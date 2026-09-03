@@ -14,8 +14,13 @@ spellings are not settled by anything written here.
 
 An app builds one fava, once, and keeps it for as long as it runs.
 
-There are three decisions, and no others: where data lives, which relays to begin with, and
-which routers decide where things go. All three have defaults worth having.
+There are three decisions, and no others: where things are kept, which relays to begin with,
+and which routers decide where things go. All three have defaults worth having.
+
+"Where things are kept" is not one place. Events fava has seen, and signed events that have
+not yet reached every relay, are different problems with different answers — one is a cache
+that can be thrown away, the other is work that must survive a crash. They are chosen
+separately.
 
 ```
 the app starts fava with nowhere to keep anything
@@ -36,12 +41,18 @@ Starting up touches no network. Connections happen when something needs one.
 // An app that keeps nothing.
 let fava = Fava::in_memory();
 
-// An app that does.
-let fava = Fava::at("~/.local/share/myapp")?;
+// Each store is its own crate, and each is chosen on its own.
+let fava = Fava::new()
+    .events(fava_events_redb::at(dir.join("events"))?)   // seen events; droppable
+    .pending(fava_pending_redb::at(dir.join("pending"))?); // signed, not yet delivered
 
-// The relays it should know about to begin with.
-let fava = Fava::at(path)?
-    .with_relays(["wss://relay.damus.io", "wss://nos.lol"]);
+// Mixing is normal: keep the work, throw away the cache.
+let fava = Fava::new()
+    .events(fava_events_memory::new())
+    .pending(fava_pending_redb::at(dir.join("pending"))?);
+
+// A convenience for the obvious layout, not the only way to say it.
+let fava = Fava::at("~/.local/share/myapp")?;
 
 // Logging in is a separate act. It can happen later, or never.
 fava.log_in(signer)?;
@@ -51,6 +62,8 @@ fava.log_in(signer)?;
 
 - One fava per app, held for the life of the process. It is not built per request.
 - The app either has somewhere to put files, or deliberately has nowhere.
+- Storing seen events and storing undelivered work are different jobs. An app may reasonably
+  want one in memory and the other on disk.
 - Signing happens outside. Fava is handed something that can sign; it does not generate,
   store, or manage keys.
 - The relays an app names at startup are a small, known set. Finding others is a later
@@ -59,6 +72,8 @@ fava.log_in(signer)?;
 ### What this requires
 
 - An app that says nothing gets something usable. Zero configuration is a real case.
+- No store is privileged. Each is its own crate, chosen independently, and a path-shaped
+  constructor is a convenience over that — never the only way to say it.
 - No protocol, decoder, applier, or capability is ever named at startup.
 - Construction does no I/O and waits for nothing. It returns, or it fails locally.
 - Starting against storage that was used before recovers what was there — including work
@@ -84,6 +99,20 @@ the app publishes a note
 the app publishes a note as bob
     -> signed by bob, sent over bob's connection, or an anonymous one
     -> whoever is logged in is unaffected, before and after
+```
+
+```rust
+fava.log_in(alice_signer)?;
+
+fava.publish(note);                    // alice signs, alice's connection
+fava.with_account(bob).publish(note);  // bob signs, bob's connection
+
+// Sign as one, send over the other's connection.
+let evt = fava.with_account(bob).sign(note)?;
+fava.publish(evt);                     // bob's event, alice's connection
+
+// Who is acting, right now.
+fava.current_account()
 ```
 
 Naming an account is the only knob. There is no other way to say who is acting.
@@ -183,16 +212,113 @@ the app asks for kind 1 from the pubkeys alice follows
 The app writes one filter, not one filter per relay. Which relays get asked, how many
 subscriptions that becomes on the wire, and which of them are still open is fava's business.
 
-Parts of a filter can themselves change. When the kind 3 follow list changes, the authors
-being asked for change with it, and the app rebuilds nothing.
+```rust
+// Opening does not wait. It returns a thing to read.
+let feed = fava.observe(Query::events().kinds([1]).authors([alice, bob]))?;
+
+// Read the current answer at any moment. No await.
+for note in feed.events() { render(note); }
+
+// Wait only if waiting is what you want.
+feed.changed().await;
+```
+
+---
+
+## Reactive queries
+
+This is the part that matters most, and the part that is easy to get wrong.
+
+A filter is not a form the app fills in and submits. Parts of it are alive. When one of those
+parts changes, the query changes with it, and the app rebuilds nothing.
+
+The live part is a set — of pubkeys, of event ids — that is itself the answer to a query.
+
+```rust
+// Not a snapshot of alice's follows. The set of them, as it stands and as it changes.
+let follows = fava.follows_of(alice);
+
+// Their notes. When `follows` changes, this feed changes.
+let feed = fava.observe(Query::events().kinds([1]).authors(follows))?;
+```
+
+The app wrote one filter. Underneath, a kind 3 had to be found, its p tags read, relays chosen
+per author, and REQs opened and closed as the set moves. None of that is the app's business.
+
+### Sets compose
+
+```rust
+let mine   = fava.follows_of(me);
+let bobs   = fava.follows_of(bob);
+
+let mutual   = mine.intersection(&bobs);   // people we both follow
+let discover = bobs.difference(&mine);     // people bob follows that I do not
+let everyone = mine.union(&bobs);
+
+// Still live. Follow someone new and `discover` shrinks by itself.
+fava.observe(Query::events().kinds([1]).authors(discover))?;
+```
+
+A set operation produces another live set, never a snapshot. Nothing here is a one-shot
+projection the app has to recompute.
+
+### The current account is live too
+
+```rust
+// Whoever is logged in, now and later.
+let feed = fava.observe(
+    Query::events().kinds([1]).authors(fava.follows_of_current_account()),
+)?;
+```
 
 ```
-the app asks for kind 1 from the pubkeys the logged-in account follows
-    -> alice logs out, bob logs in
-    -> the same filter is now about bob's follows
-    -> alice adds carol to her follow list
-    -> carol's notes start arriving under the same filter
+the app opens that feed before anyone has logged in
+    -> the set is empty, the query is open, nothing arrives
+    -> this is not an error and not "no results"
+
+alice logs in
+    -> her kind 3 is found, the set fills, her follows' notes arrive
+
+alice follows carol
+    -> carol's pubkey joins the set
+    -> carol's notes join the feed, under the same open query
+
+alice logs out
+    -> the set empties again
+    -> the query is still open, and still the same query
 ```
+
+### Empty is not the same as unknown
+
+An empty live set has two very different causes, and an app that cannot tell them apart will
+show the wrong thing.
+
+```
+the set is empty because nobody is followed
+    -> "you follow nobody yet" is the honest screen
+
+the set is empty because the kind 3 has not been found yet
+    -> "loading" is the honest screen
+```
+
+### What this assumes
+
+- A follow list is an event, so it can be missing, stale, or arrive late. That is normal.
+- Sets can be large. Ten thousand follows is a real app, not a stress test.
+- The app renders from whatever is currently known, repeatedly, and never blocks on a query
+  being "finished".
+
+### What this requires
+
+- Opening a query is synchronous and touches no network. It returns something readable.
+- The current answer is readable at any moment without awaiting anything.
+- Awaiting is opt-in, and only ever means "tell me when this changed".
+- Changing a live input never requires closing and reopening the query.
+- Set operations yield live sets, and compose to any depth.
+- An empty set is distinguishable from an unknown one.
+- The app writes one filter. It never writes one filter per relay, nor one query per member of
+  a set.
+- No limit is required. An app that wants one says so; an app that does not, does not.
 
 ---
 
@@ -218,6 +344,19 @@ the app publishes to a relay that answers auth-required:
     -> the app can answer later; a person can be asked in between
     -> when the answer is yes, the parked publish carries on by itself
     -> when the answer is no, the publish is refused, and says so
+```
+
+```rust
+let sending = fava.publish(note)?;
+
+// Per relay, right now. No await.
+for (relay, state) in sending.per_relay() { ... }
+
+// Or wait for the next thing to happen to it.
+sending.changed().await;
+
+// The relay's own words, when it said no.
+sending.rejections()   // ("wss://…", "blocked: pubkey not admitted")
 ```
 
 There are no attempt limits, no timers, no retry budgets visible to the app.
@@ -335,6 +474,8 @@ They are separate, each is its own crate, and the app composes the ones it wants
 - **The outbox router.** A person's own kind 10002 relay list — the relays they mark as write,
   and the ones they mark as read. So a note reaches the people following its author, and a
   question about someone is asked where that someone actually writes. This is the outbox model.
+  It has to be told indexer relays, because a kind 10002 must be found somewhere before it can
+  be used, and the person's own relays are precisely what is not yet known.
 - **The hints router.** Relays an event was seen on, or that an e or p tag pointed at as
   carrying it.
 - **The fallback router.** Somewhere to go when none of the others has anything to say.
@@ -361,7 +502,7 @@ the app names relays for one call
 // The app says which routers are in play, and each is its own crate.
 let fava = Fava::at(path)?
     .router(fava_router_app::relays(["wss://relay.damus.io"]))
-    .router(fava_router_outbox::new())
+    .router(fava_router_outbox::indexers(["wss://purplepag.es", "wss://relay.nostr.band"]))
     .router(fava_router_hints::new())
     .router(fava_router_fallback::relays(["wss://relay.damus.io"]));
 
@@ -480,6 +621,12 @@ the app asks about a relay
     -> whether it is authenticated, and as whom
 ```
 
+```rust
+fava.relay("wss://relay.damus.io")     // connected? authenticated as whom?
+fava.relays()                          // every relay fava currently holds open
+fava.signer_status(alice)              // could it sign right now
+```
+
 Anything the app is told is true at the moment it is read, and can be read again. The app is
 never required to remember something it was told in order to know what is true now.
 
@@ -496,6 +643,15 @@ the app publishes, then the process dies
     -> on restart the app finds it by that id
     -> it learns which relays sent OK while it was gone, and which never answered
     -> relays that already accepted it are not sent it again
+```
+
+```rust
+// After a restart, by the id it always had.
+let sending = fava.sending(event_id)?;
+sending.per_relay();
+
+// Everything still owed a relay.
+fava.undelivered()
 ```
 
 ---
@@ -538,3 +694,10 @@ design is wrong.
 - What happens when two changes to the same list are in flight at once.
 - Whether an app can ever say "replace the whole thing" deliberately, and how that is kept
   distinct from failing to see the prior.
+- Whether the outbox router's indexer relays are a separate concern from the app's own relays,
+  or the same list used for a different purpose.
+- How deep a live set can nest before it stops being a good idea.
+- Whether a live set can be built from something that is not a query.
+- What happens when a set of ten thousand pubkeys meets a relay with a filter size limit.
+- Whether "the kind 3 has not been found yet" and "there is no kind 3" are distinguishable
+  everywhere they need to be, or only in some places.
