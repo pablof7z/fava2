@@ -38,24 +38,18 @@ a group, says so at the moment it does it — never as configuration.
 Starting up touches no network. Connections happen when something needs one.
 
 ```rust
-// An app that keeps nothing.
-let fava = Fava::in_memory();
-
-// Each store is its own crate, and each is chosen on its own.
 let fava = Fava::new()
-    .events(fava_events_redb::at(dir.join("events"))?)   // seen events; droppable
-    .pending(fava_pending_redb::at(dir.join("pending"))?); // signed, not yet delivered
+    .cache(FavaSomeCacheAdapter())
+    .pending(FavaSomeDurableStoreAdapter())
+    .router(FavaSomeRouter());
 
-// Mixing is normal: keep the work, throw away the cache.
+// Mixing is normal: throw the cache away, keep the work.
 let fava = Fava::new()
-    .events(fava_events_memory::new())
-    .pending(fava_pending_redb::at(dir.join("pending"))?);
-
-// A convenience for the obvious layout, not the only way to say it.
-let fava = Fava::at("~/.local/share/myapp")?;
+    .cache(FavaEphemeralCacheAdapter())
+    .pending(FavaSomeDurableStoreAdapter());
 
 // Logging in is a separate act. It can happen later, or never.
-fava.log_in(signer)?;
+fava.log_in(signer);
 ```
 
 ### What this assumes
@@ -72,8 +66,8 @@ fava.log_in(signer)?;
 ### What this requires
 
 - An app that says nothing gets something usable. Zero configuration is a real case.
-- No store is privileged. Each is its own crate, chosen independently, and a path-shaped
-  constructor is a convenience over that — never the only way to say it.
+- No store is privileged. Each is a separate concern, chosen independently, and nothing forces
+  an app to answer one of them in order to answer another.
 - No protocol, decoder, applier, or capability is ever named at startup.
 - Construction does no I/O and waits for nothing. It returns, or it fails locally.
 - Starting against storage that was used before recovers what was there — including work
@@ -102,13 +96,13 @@ the app publishes a note as bob
 ```
 
 ```rust
-fava.log_in(alice_signer)?;
+fava.log_in(alice_signer);
 
 fava.publish(note);                    // alice signs, alice's connection
 fava.with_account(bob).publish(note);  // bob signs, bob's connection
 
 // Sign as one, send over the other's connection.
-let evt = fava.with_account(bob).sign(note)?;
+let evt = fava.with_account(bob).sign(note);
 fava.publish(evt);                     // bob's event, alice's connection
 
 // Who is acting, right now.
@@ -160,19 +154,20 @@ and get an answer that is true at the moment it reads it.
 
 ```rust
 // The app picks the sort it wants; each sort is its own crate.
-let signer = fava_signer_local::from_secret_key(sk);
-let signer = fava_signer_nip46::connect("bunker://…")?;
+let signer = FavaLocalSigner(nsec);
+let signer = FavaNip46Signer("bunker://…");
+let signer = FavaNip07Signer();
 
 // Logging in is what ties an account to the thing that can sign for it.
-fava.log_in(signer)?;
+fava.log_in(signer);
 
 // More than one account can be known at once. One of them is current.
-fava.log_in(bob_signer)?;
-fava.publish(builder);                    // the current account signs
-fava.with_account(bob).publish(builder);  // bob's signer signs
+fava.log_in(bobs_signer);
+fava.publish(note);                    // the current account signs
+fava.with_account(bob).publish(note);  // bob's signer signs
 
 // Whether it could sign now, without asking it to.
-fava.signer_status(bob)
+fava.can_sign_as(bob)
 ```
 
 ### What this assumes
@@ -214,7 +209,7 @@ subscriptions that becomes on the wire, and which of them are still open is fava
 
 ```rust
 // Opening does not wait. It returns a thing to read.
-let feed = fava.observe(Query::events().kinds([1]).authors([alice, bob]))?;
+let feed = fava.observe(Query().kinds([1]).authors([alice, bob]));
 
 // Read the current answer at any moment. No await.
 for note in feed.events() { render(note); }
@@ -239,7 +234,7 @@ The live part is a set — of pubkeys, of event ids — that is itself the answe
 let follows = fava.follows_of(alice);
 
 // Their notes. When `follows` changes, this feed changes.
-let feed = fava.observe(Query::events().kinds([1]).authors(follows))?;
+let feed = fava.observe(Query().kinds([1]).authors(follows));
 ```
 
 The app wrote one filter. Underneath, a kind 3 had to be found, its p tags read, relays chosen
@@ -256,7 +251,7 @@ let discover = bobs.difference(&mine);     // people bob follows that I do not
 let everyone = mine.union(&bobs);
 
 // Still live. Follow someone new and `discover` shrinks by itself.
-fava.observe(Query::events().kinds([1]).authors(discover))?;
+fava.observe(Query().kinds([1]).authors(discover));
 ```
 
 A set operation produces another live set, never a snapshot. Nothing here is a one-shot
@@ -267,8 +262,8 @@ projection the app has to recompute.
 ```rust
 // Whoever is logged in, now and later.
 let feed = fava.observe(
-    Query::events().kinds([1]).authors(fava.follows_of_current_account()),
-)?;
+    Query().kinds([1]).authors(fava.follows_of_current_account()),
+);
 ```
 
 ```
@@ -347,7 +342,7 @@ the app publishes to a relay that answers auth-required:
 ```
 
 ```rust
-let sending = fava.publish(note)?;
+let sending = fava.publish(note);
 
 // Per relay, right now. No await.
 for (relay, state) in sending.per_relay() { ... }
@@ -420,7 +415,7 @@ The convenient path is not the only path. An app can hand over any event it like
 any tags, any content, its own timestamp — and fava publishes it.
 
 ```rust
-let mut evt = EventBuilder::new(Kind(1));
+let mut evt = EventBuilder(kind: 1);
 evt.tags = [["t", "boobs"]];
 evt.content = "sdsdsd";
 evt.created_at = 4032432434;
@@ -499,15 +494,11 @@ the app names relays for one call
 ```
 
 ```rust
-// The app says which routers are in play, and each is its own crate.
-let fava = Fava::at(path)?
-    .router(fava_router_app::relays(["wss://relay.damus.io"]))
-    .router(fava_router_outbox::indexers(["wss://purplepag.es", "wss://relay.nostr.band"]))
-    .router(fava_router_hints::new())
-    .router(fava_router_fallback::relays(["wss://relay.damus.io"]));
-
-// An app that says nothing gets a sensible set.
-let fava = Fava::at(path)?;
+let fava = Fava::new()
+    .router(FavaAppRelaysRouter(["wss://relay.damus.io"]))
+    .router(FavaOutboxRouter(indexers: ["wss://purplepag.es"]))
+    .router(FavaHintsRouter())
+    .router(FavaFallbackRouter(["wss://relay.damus.io"]));
 
 // The normal case: nobody says where.
 fava.publish(article);
@@ -517,7 +508,7 @@ fava.observe(notes_by(alice));
 fava.to([relay1]).publish(article);
 
 // Where would this go, without sending it, and which router said so.
-fava.destinations_for(&query)
+fava.destinations_for(query)
 ```
 
 Composing routers is the third startup decision, alongside where data lives and which relays
@@ -647,7 +638,7 @@ the app publishes, then the process dies
 
 ```rust
 // After a restart, by the id it always had.
-let sending = fava.sending(event_id)?;
+let sending = fava.sending(event_id);
 sending.per_relay();
 
 // Everything still owed a relay.
