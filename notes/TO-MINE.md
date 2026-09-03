@@ -1,7 +1,12 @@
 # What still needs mining from the transcripts
 
-The corpora are `fava-utterances.md` (4,004 messages, 190 sessions) and `nmp-utterances.md`
-(8,833 messages, 112 sessions) — every message typed to a coding agent about either project.
+The corpora live in `tmp/` at the root of this repo, gitignored:
+
+    tmp/fava-utterances.md    4,004 messages, 190 sessions — the Rust library
+    tmp/nmp-utterances.md     8,833 messages, 112 sessions — the app that consumes it
+
+Both hold every message he typed to a coding agent about that project, his words only, oldest
+first. Search both, always.
 
 A mining run was stopped after it produced this map and before it retrieved anything. This is
 the map: what to investigate, and the terms to search with. Quote him verbatim, typos included;
