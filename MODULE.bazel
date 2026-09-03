@@ -1,0 +1,13 @@
+module(name = "fava2", version = "0.1.0")
+
+bazel_dep(name = "rules_rust", version = "0.73.0")
+bazel_dep(name = "platforms", version = "1.1.0")
+
+# Pinned to the same stable release as rust-toolchain.toml, so `bazel build`
+# and any editor tooling agree on the compiler.
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    versions = ["1.90.0"],
+    rustfmt_version = "1.90.0",
+)
+use_repo(rust, "rust_toolchains")
