@@ -5,7 +5,7 @@ A subscription maintains the current answer to one declarative description of wa
 ## Owned state
 
 - the immutable final [query](queries.md) supplied by the app;
-- its dependency graph over Accounts, Events, Publications, Routing and relay source state;
+- its dependency graph over Accounts, Events, Publications, Routing, relay documents and relay source state;
 - shared current values and contributor membership for equivalent query nodes;
 - materialized selection families and their bound matches;
 - each Subscription's current derived result;
@@ -16,7 +16,7 @@ Events remains the owner of accepted events and Publications remains the owner o
 
 ## Opening
 
-Opening a subscription is synchronous, finite and performs no network I/O. Subscriptions attaches to each owner's change signal before reading that owner's current revision, evaluates one coherent initial projection from those level snapshots, commits one Subscription revision and returns the handle.
+Opening a subscription is synchronous, finite and performs no network I/O. Subscriptions attaches to each owner's change signal before reading that owner's current revision, evaluates one coherent initial projection from those level snapshots, commits one Subscription revision and returns the handle. The same operation opens app subscriptions and the explicit raw subscriptions retained by Routing; there is no internal read door.
 
 It does not wait for every owner to become globally quiet. If an owner advances during opening, its level signal remains changed relative to the captured revision and causes the next Subscription transition after the handle exists. No commit can be missed and no synchronous fixed-point loop is required.
 
@@ -25,7 +25,6 @@ It does not wait for every owner to become globally quiet. If an owner advances 
 let subscription = fava.subscribe(
     Query::events().kinds([992]),
 );
-
 render(subscription.current().result);
 subscription.changed().await;
 render(subscription.current().result);
@@ -37,11 +36,15 @@ Accepted Publications contribute pending projections immediately. A matching sub
 
 ## Composition
 
-[Queries](queries.md) defines the closed structural plan, reactive `ValueSet<T>` inputs, correlated values, typed selection families and protocol projections. The app opens one final query. Subscriptions owns the resulting dependency graph; protocol packages own no subscription lifecycle.
+[Queries](queries.md) defines the closed structural plan, reactive `ValueSet<T>` inputs, correlated values, typed selection families and protocol projections. The app opens one final query. Each materialized event selection carries one `ReadRelays` value—`Routed`, `From(exact relays)` or `OnlyFrom(the same exact relays)`—and Subscriptions owns what that value causes. Protocol packages own no subscription lifecycle.
 
 An arbitrary callback cannot determine remote acquisition because Fava could not inspect or translate it. A protocol package may attach a pure final-result projection after the generic expression has already determined current matches and semantic read demand. A projection over a selection family instantiated from `ValueSet<V>` receives one `BoundMatch<V>` for every binding value and matching event; it does not recover bound matches from deduplicated raw matches, source entries or filters.
 
-Subscriptions also reads supporting descriptions from every active Route and owns the corresponding internal query nodes. Each supporting Query already carries explicit acquisition policy in its event selection, so it creates no route of its own. Its accepted matches and exact replay progress remain current query state that the originating router can read; they are not hidden notifications or a second relay-read path.
+The closed plan may require a bound event's author to equal the usable NIP-11 `self` key of a relay field in that same value. Subscriptions then retains relay-document demand, observes the Relay's current level and qualifies bound matches before projection. This is an inspectable generic predicate, not a protocol callback or private Relays read.
+
+Routing opens each Router-declared raw Query through this ordinary subscribe operation and retains the returned handle for the Route's lifetime. Every acquisition-bearing selection in that Query is explicit, so opening it creates no nested Route. The Router receives complete `SubscriptionState<EventMatch>` values keyed by normalized Query identity; it never receives a handle, notification payload or private read path.
+
+Equivalent app and Routing Queries share the same normalized node and semantic demand. Subscriptions records exact `(Route, Router, Query)` contributor identities and derives retention from that set rather than incrementing an unauditable count. One contributor leaving cannot remove work another still needs. When Routing replaces Route work, new contributors attach before obsolete ones leave, so shared read state cannot disappear between Route revisions.
 
 ## Propagation
 
@@ -52,6 +55,10 @@ new current kind 3
 → followed pubkeys change
 → dependent kind 992 selection changes
 → cached kind 992 result and semantic read demand change
+→ one settled Subscription revision becomes current
+new NIP-11 relay key
+→ relay-author-qualified bound matches change
+→ old-author typed contributions retract and new-author contributions enter
 → one settled Subscription revision becomes current
 ```
 
@@ -76,11 +83,11 @@ Subscription B wants kinds:[1111], authors:[alice]
 
 The wire subscription id attributes `EOSE` and request coverage. It never decides which app Subscription may see an accepted event.
 
-Subscriptions may maintain an internal match index from kind, author, id and tag axes to candidate query nodes. It still applies the complete predicate and source constraint to each candidate. This index and the query graph are derived: Events wins if either disagrees and Subscriptions rebuilds them from current owner state.
+Subscriptions keeps a derived reverse index from event id, author, kind and exact single-letter tag pair to normalized filter branches, plus an unindexed set for branches with no such axis. Filters inside one `EventSelection` are alternatives, so each branch chooses its own anchor and registers independently. For one changed event, Subscriptions gathers branches reachable through that event's characteristics, includes unindexed branches, deduplicates their selection nodes, then applies every complete filter and the selection's `ReadRelays` predicate.
 
-A newly accepted id, a changed relay occurrence, a replaceable winner, a deletion and an expiry can all change results. Events therefore exposes revisioned affected ids and coordinates after each commit rather than only announcing newly seen event bodies.
+The candidate index and normalized query graph change together in one Subscriptions transition. The index is rebuildable from that graph after recovery and owns no event fact. Its correctness invariant is that every current filter branch is present under one covering anchor or in the unindexed set; complete predicate evaluation then rejects false-positive candidates. The candidate set may still contain every active branch when filters share a broad anchor or lack an indexed axis. The index improves selective cases without promising a better worst case than scanning the normalized graph.
 
-An ordinary routed query, or an explicit acquisition-only query, can use a matching event accepted from any local source. A query with an exclusive relay-source constraint matches only after Events records an occurrence from one of those relays. Implicit routing never creates an exclusive result scope.
+Subscriptions also keeps reverse result membership from an event id to its current selection and bound-value contributions. A replacement, deletion or expiry can therefore retract the old result without scanning every query. An Events change names every affected id and coordinate; a relay occurrence change rechecks the existing event because an `OnlyFrom` selection may begin matching without a new body. If Events returns `SnapshotRequired` because retained change descriptions no longer cover Subscriptions' revision, Subscriptions rebuilds results from one coherent Events snapshot. Ordinary revision advancement remains incremental.
 
 For a selection family bound from `V`, matching retains one `BoundMatch<V>` for every binding value and event that satisfied a materialized selection. One event may therefore have two bound matches when it satisfies two distinct values. The generic `SubscriptionState.matches` view remains deduplicated by the underlying match; protocol projection consumes the bound matches and never tries to reconstruct them from that raw view.
 
@@ -91,14 +98,11 @@ Promotion is an ordered handoff across two owner-local transitions, not a transa
 ```text
 Publications accepts the intention
 → its pending projection may become visible
-
 Publications records a signed materialization
 → the pending projection remains eligible, now with a candidate event id
-
 Events independently verifies and commits the signed event
 → Events state becomes readable and Events signals
 → Subscriptions prefers the Events-owned match during any overlap
-
 Events returns committed acceptance to Publications
 → Publications retires the pending projection in its next transition
 ```
@@ -107,28 +111,32 @@ Subscriptions derives the overlap rule from both owners' current levels. When th
 
 Before signing, the pending match has the stable publication id and no event id. After signing but before Events acceptance, the pending match remains visible with its candidate event id and is not presented as verified. After Events acceptance, the Event match is visible even if Publications has not yet retired its projection. A local Events acceptance has no relay occurrence, so `only_from` still excludes it until Events records an occurrence at the required relay.
 
-If Events refuses the candidate, no Event match appears and the pending projection remains eligible. If the process crashes after Events commits but before Publications retires it, recovery rereads both owner levels, exposes the Event once and may replay Events acceptance idempotently before completing the Publications transition. No repair poll is required. Once retired after committed acceptance, the pending projection cannot reappear because the accepted event is later replaced, deleted or expired.
+If Events refuses the candidate or cannot commit it, no Event match appears and the pending projection remains eligible with the materialization ending inspectable through its Publication. If the process crashes after Events commits but before Publications retires it, recovery rereads both owner levels, exposes the Event once and may replay Events acceptance idempotently before completing the Publications transition. A recorded refusal or failure is not replayed. No repair poll is required. Once retired after committed acceptance, the pending projection cannot reappear because the accepted event is later replaced, deleted or expired.
 
 ## Knowledge
 
-A result carries one `SubscriptionSource` for every current materialized event selection. That source names the semantic selection, whether routing may still add relays, and each current relay's `pending` or `EOSE` replay state. Correlated selections such as one NIP-29 `(group id, relay)` therefore remain independently attributable without exposing wire filters or internal query-node ids. `SubscriptionSource` is an availability view, not projection correlation input; neither apps nor protocol packages parse it to recover which value produced a match.
+A result carries one `SubscriptionSource` for every current materialized event selection. A `Routed` source exposes the exact Route handle Subscriptions already retains; explicit sources expose no Route. The selection's `ReadRelays` value says whether its relays come from that live Route or are exact and fixed; the source entry separately reports current relay-set progress and each relay's `RelayReplayState::{Pending, Eose, Stopped}`. `Pending` covers connection waiting, request assembly and authentication waiting as well as a live `REQ` before `EOSE`; those finer wire phases remain on `RelayRead`. `Stopped` retains Relays' exact `RelayReadEnd`, such as the relay's `CLOSED` words or exact app-declined, relay-refused, or locally failed authentication end. It is a derived source projection of the Relays-owned ending, not a second stop fact or failure vocabulary.
+
+When the selection requires relay-author qualification, the same source also reports whether that relay's current author is unknown or names a usable public key. There is no second root operation that creates another Route for inspection. Subscriptions does not rename a stopped source as empty data or a global query failure. Correlated selections such as one NIP-29 `(group id, relay)` therefore remain independently attributable without exposing wire filters or internal query-node ids. `SubscriptionSource` is an availability view, not projection correlation input; neither apps nor protocol packages parse it to recover which value produced a match.
+
+`Routed` with no current choices, `From([])`, `OnlyFrom([])` and no materialized selection are four different levels. The first retains a live Route and may still show local matches; the second is fixed local-only and may show local matches; the third can match nothing; the fourth has no source entry. A currently `Settled` relay set does not erase those distinctions. Selection-result normalization and contributor sharing include the `ReadRelays` mode and exact set. Acquisition demand is derived separately, so `From(R)` and `OnlyFrom(R)` over equal filters may share one relay request without sharing matcher state or results.
 
 No matches while the relay set is unsettled differs from no matches after every current relay reached `EOSE`. Neither is a claim that no matching event exists globally.
 
-Relays owns receipt of `EOSE` for an exact wire request. Subscriptions maps that fact onto every semantic selection actually covered by the immutable request. A later query can inherit that progress only when the same request covered its normalized demand and its initial result came from the accepted Events state populated by that request. Subscriptions never turns one or several completed sources into global completeness.
+Relays owns receipt of `EOSE` or a stopped result for an exact wire request. Subscriptions maps that current fact onto every semantic selection actually covered by the immutable request. A later query can inherit replay progress only when the same request covered its normalized demand and its initial result came from the accepted Events state populated by that request. Socket loss returns only unfinished demand to `Pending`; the replacement request has a new identity, so `EOSE`, `CLOSED` or authentication results naming the ended Connection cannot settle it. A source already stopped by `CLOSED` or an `AuthenticationEnd` remains stopped for that semantic demand and is not retried merely because a Connection changes. Subscriptions never turns one or several completed sources into global completeness.
 
-An outbox supporting subscription therefore exposes two orthogonal facts to Routing:
+An outbox supporting Subscription therefore exposes two orthogonal current values to Routing:
 
 - accepted kind `10002` results, whose existence and winner come from Events;
-- `pending` or `EOSE` replay progress for each exact indexer source and covered author set, derived from Relays.
+- `pending`, `EOSE` or `Stopped` replay state for each exact indexer source and covered author set, derived from Relays.
 
-No result synthesizes an empty kind `10002`. A real accepted list with no applicable relay can be known-empty; no accepted list at `EOSE` is only absent from that source's stored replay. The supporting subscription stays live, so a later event can change the accepted-list fact without rewriting the earlier replay-progress fact.
+No result synthesizes an empty kind `10002`. A real accepted list with no applicable relay can be known-empty; no accepted list after a non-empty exact source set reaches `EOSE` is only absent from those source replays. With no accepted list and no configured source, the Route target remains unresolved because no source established absence. The supporting Subscription stays live, so a later event can change the accepted-list value without rewriting earlier replay progress.
 
 ## Does not own
 
 - accepted events;
 - the current account;
-- relay connections or `REQ` ids;
-- route projections or router opinions;
+- relay documents, connections or `REQ` ids;
+- Route projections or Router contributions;
 - publication state;
 - app presentation.

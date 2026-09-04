@@ -1,184 +1,272 @@
 # Routing
 
-Routing turns one read or publication into a changing set of relay choices. It explains where the work should go; it never connects, sends, opens a `REQ` or stores events.
+Routing turns one current read or publication description into a changing set of relay choices. It explains where the work should go; it never connects, sends, opens a `REQ` or stores events.
 
 ## Governing rule
 
-An explicit relay list bypasses routing completely for the read expression or publication carrying it.
+An explicit relay list bypasses Routing completely for the event selection or publication carrying it.
 
 ```text
 implicit event selection or publication
-→ ask every configured router
+→ ask every configured Router
 → combine their current choices
-
 explicit event selection or publication
 → use exactly the supplied relays
-→ invoke no router for that work
+→ invoke no Router for that work
 ```
 
-A composed Query may contain several event selections. Each retains its own source policy; making one explicit neither rewrites nor merges with another nested selection. Within one selection or publication, the explicit list does not merge with app relays, outbox relays, hints, fallbacks or any other router contribution. Connection-level refusals still apply; bypassing routing does not bypass Relays.
+A composed Query may contain several event selections. Each carries one `ReadRelays` value: `Routed`, `From(exact relays)` or `OnlyFrom(the same exact relays)`. Only `Routed` creates a Route. Making one selection explicit neither rewrites nor merges with another nested selection. Within one selection or publication, the explicit list does not merge with app relays, outbox relays, hints, fallbacks or any other Router contribution. Connection-level refusals still apply; bypassing Routing does not bypass Relays.
+
+## Route work
+
+One `Route` has one current `RoutingWork` and a stable identity:
+
+```rust
+// Illustrative only.
+pub struct RoutedRead {
+    pub filters: Arc<[Filter]>,
+}
+pub struct PublicationDescription {
+    pub author: PublicKey,
+    pub recipients: Arc<[PublicKey]>,
+    pub referenced_events: Arc<[EventId]>,
+    pub relay_hints: Arc<[RelayUrl]>,
+}
+pub enum RoutingWork {
+    Read(RoutedRead),
+    Publish(PublicationDescription),
+}
+pub enum RouteTarget {
+    WholeWork,
+    Author(PublicKey),
+    Recipient(PublicKey),
+    ReferencedEvent(EventId),
+}
+```
+
+Subscriptions creates `RoutedRead` only after a reactive Query has materialized one complete `EventSelection` whose `ReadRelays` value is `Routed`. The value contains the event axes Routers need and no source-mode field; constructing it is the proof that explicit work cannot enter Routing. `From` and `OnlyFrom`, including either explicit empty set, never become `RoutingWork`. If the routed selection's reactive values change, Subscriptions replaces the work on the same Route; mutable selection fields do not mint a new Route identity.
+
+A `PublicationDescription` is fixed when Publications accepts the app intention. It contains the acting author and only the recipients, references and relay hints the app or protocol constructor authored. Tags merely preserved from a prior replaceable event do not become new routing intent. Rebasing therefore changes the materialized event, not the publication's route work or Route identity.
 
 ## Owned state
 
 Routing owns each active route projection:
 
-- the read or publication being routed;
-- the current relay choices;
-- every reason each relay was chosen;
-- current state for every router-defined input, including exact supporting-source progress read from Subscriptions;
-- supporting read descriptions emitted by routers and consumed by Subscriptions;
-- its revision and change signal.
+- its current work and work revision;
+- the complete current contribution from each configured Router, resolved per work target;
+- the ordinary supporting Subscriptions retained for those contributions;
+- the Subscription revisions from which each contribution was computed;
+- the combined current target-attributed choices and every reason each relay was chosen;
+- its current progress, revision and change signal.
 
-Router configuration is immutable after construction unless a concrete need proves otherwise.
+The supporting Subscription owns its matches and source replay. Routing retains only the complete revision-stamped input used to compute one Route revision. A later Subscription revision wakes Routing; it does not mutate the prior Route revision in place.
 
-The route projection preserves what each router reports without interpreting router-specific meaning. The router remains responsible for deriving that opinion from public owner state. Events owns accepted events and relay lists, Subscriptions owns source replay projections, Accounts owns the current account, and Relays owns connections and wire work.
+Router configuration is immutable after construction unless a concrete need proves otherwise. Events owns accepted events and relay occurrences, Subscriptions owns query results and read demand, Publications owns delivery obligations, and Relays owns connections and wire work.
 
 ## Router contract
 
-A router receives a read or publication description and returns its current opinion:
+A Router is a pure two-step projection. It first declares ordinary raw queries and then chooses from their complete current states:
 
-```text
-relay choices
-router-input states
-supporting read descriptions that may advance them
+```rust
+// Illustrative only.
+pub trait Router: Send + Sync {
+    fn reads(&self, work: &RoutingWork) -> BTreeSet<Query<EventMatch>>;
+    fn choose(
+        &self,
+        work: &RoutingWork,
+        reads: &BTreeMap<Query<EventMatch>, SubscriptionState<EventMatch>>,
+    ) -> RouteContribution;
+}
+pub enum RouteContribution {
+    Ordinary(Arc<[RouteTargetState]>),
+    Fallback(Arc<[RouteTargetState]>),
+}
+pub struct RouteTargetState {
+    pub target: RouteTarget,
+    pub result: RouteTargetResult,
+    pub progress: RouteProgress,
+}
+pub enum RouteTargetResult {
+    Unresolved,
+    Chosen(Arc<[RelayChoice]>),
+    KnownEmpty,
+    AbsentFromSources,
+}
+pub enum RouteProgress {
+    Unsettled,
+    Settled,
+}
+pub struct RouterId(u64);
+pub struct RouterState {
+    pub id: RouterId,
+    pub reads: BTreeMap<Query<EventMatch>, SubscriptionState<EventMatch>>,
+    pub contribution: RouteContribution,
+}
+pub struct RouteState {
+    pub revision: RouteRevision,
+    pub targets: Arc<[RouteTargetState]>,
+    pub progress: RouteProgress,
+    pub routers: Arc<[RouterState]>,
+}
 ```
 
-A choice identifies the relay and says why it was selected. Each router-input state has a stable router-defined identity, an optional current value with evidence from its owning state, source progress and an explicit unsettled or settled status. Routing retains those fields generically; it does not learn what an author relay list, hint or protocol concept means.
+`RoutingWork` supplies a finite set of stable targets such as the author, a recipient, a referenced event or the whole work. A Router cannot mint a competing target identity. Per-target state keeps a chosen relay, a current value that deliberately chooses none, absence after non-empty exact sources settle, and unresolved work distinct. `RouteProgress` remains separate because useful choices may exist while source replay is still unsettled.
 
-How heterogeneous router-specific knowledge is represented as public Rust and foreign-language values is unsettled. The common contract requires the information to remain inspectable and composable, but the architecture does not invent opaque placeholders or select an erasure/downcast scheme without a viable end-to-end shape.
+`reads` depends only on immutable Router configuration and the supplied work. It returns the same normalized set whenever that work is unchanged; zero reads is valid. `choose` performs no I/O, changes no state and receives one complete `SubscriptionState<EventMatch>` keyed by each exact normalized Query it declared. Position and notification arrival order carry no meaning. The Router may decode protocol values, but its output contains only target-attributed relay choices, reasons, resolution and current progress. A Router that does not apply to the work returns an empty `Ordinary` contribution; there is no Router-wide refusal state without a concrete fact that could produce it.
 
-A supporting read is one ordinary raw Query whose event selection already carries explicit acquisition relays. It therefore does not recurse through routing and cannot disagree with another relay field. Each supporting Query has a stable identity within its route opinion.
+Every acquisition-bearing selection in a supporting Query must carry `ReadRelays::From` or `ReadRelays::OnlyFrom`, including `From([])` for a local-only read. Routing refuses a Router contribution containing `ReadRelays::Routed`. This one structural check prevents recursive routing and deletes any need for a privileged read path.
 
-Subscriptions reads the current supporting descriptions across active routes and owns one internal query node for each distinct description. That node, not Routing, exposes semantic read demand to Relays and current accepted matches plus source replay back to the router input. No app handle is created. When no active route retains the description, Subscriptions removes that interest without disturbing equivalent work still shared elsewhere.
+There is no router-owned lifecycle, input delta, callback, wire id, router-specific extension value or timer. A Router that needs a changing value expresses it as an ordinary Query. A value that cannot be expressed that way is not silently obtained through another door.
 
-A router may change its opinion when its inputs change. It exposes current output plus a change signal; consumers never reconstruct its output from notifications.
+## Supporting subscriptions
 
-A router does not:
+Routing opens every declared Query through the same synchronous `Subscriptions::subscribe` operation used by apps. The resulting `Subscription<EventMatch>` is retained by Routing as long as the Route needs it; the Router itself never receives or owns the handle.
 
-- judge another router's choices;
-- veto another router;
-- open a connection;
-- send `REQ`, `EVENT` or `AUTH`;
-- own events or relay lists;
-- decide when delivery is good enough.
+Opening performs no network I/O. Cached accepted events and current source replay are therefore available to the first `choose` call. The supporting Query is structurally inspectable and explicit, so the nested subscribe cannot route again.
+
+Equivalent normalized Queries share one Subscriptions node and semantic read demand. Subscriptions retains the exact contributor identities `(Route, Router, Query)` and derives whether the node remains wanted from that set; it does not maintain a naked count that duplicate attach or detach can corrupt. Releasing one Route removes only its contributors, and the Subscription plus any shared `REQ` remain until the last contributor leaves. Teardown has no grace timer. A later equal query attaches to current Events truth and opens whatever wire work it currently needs.
+
+When Routing replaces work, it computes the new normalized Query set, acquires every new contributor and reads its complete current state before committing one Route revision containing the new work and contributions. Each configured Router has one stable `RouterId` for the life of the assembled Fava instance. The Route snapshot groups that id, the Router's exact declared Query states and its contribution together; neither array position nor a merged query map supplies attribution. Only after that commit does Routing release obsolete contributors. The old Route state remains current during preparation, so replacement exposes neither a false empty route nor half old and half new input. An effect result is committed only if the expected work revision is still current; a late result for superseded work is ignored.
+
+A supporting Subscription remains live after `EOSE`. NIP-01 defines `EOSE` as the boundary between stored replay and newly received events, not as subscription completion. `Settled` therefore describes the current inputs, not a terminal Route: a later live event, connection reset or changed accepted winner may change the same Route again.
+
+When a supporting Subscription signals, Routing rereads all current states declared by that Router, invokes `choose` once and atomically commits the complete next Route revision before signalling. Notifications carry no matches, deltas or routing decisions. Nothing polls, and a running wire `REQ` is never rewritten to edit Router input.
+
+The mutual Rust dependency shows that the provisional crate split may be wrong; it does not justify another query API. The two owners may be colocated or share lower-level value traits, but Routing still owns Route state and Subscriptions still owns Subscription state.
 
 ## Composition
 
-For an implicit read or publication, all configured routers run independently. Ordinary choices are unioned. If there are no current ordinary choices, configured fallback choices are unioned instead.
+Every configured Router evaluates independently from the same work. No Router receives an upstream Route or another Router's contribution.
 
-When several routers choose the same relay, routing keeps one relay and every reason. Router order does not determine correctness. No router is asked whether another router was right.
+Routing unions every current target-attributed choice from `Ordinary` contributions. Only while that union is empty does it union `Fallback` choices. When several contributions choose the same relay for the same target, Routing keeps one relay and every reason. Router order does not determine correctness.
 
-An empty contribution means only that this router currently has no relay to add. It does not say why. Generic router-input state retains the current value, source progress and settlement separately so a router can preserve that distinction without adding its vocabulary to Routing.
+A Route is `Unsettled` while any current target in any contribution is unsettled. `Settled` means no current target is awaiting its initial source result; it does not promise that choices cannot change later.
 
-Current choices are usable immediately; one router's unresolved input does not delay another router's relay. A route with no current ordinary or fallback choices has no destinations and may gain them later. Routing never invents a relay that no configured router contributed.
+Current choices are usable immediately. One unsettled Router does not delay another Router's relay or a fallback contribution. A Route with no current ordinary or fallback choices has no destinations and may gain them later. Routing never invents a relay that no Router contributed.
 
-The combined route changes whenever any router changes. Subscriptions reread choices and update semantic read demand. Publications rereads choices and commits new destinations; if Events has accepted the current signed event and Publications has consumed that result, the new destination changes semantic send demand. Routing itself produces neither read nor send demand.
+The cost is bounded by current demand: one pure `choose` evaluation on Route opening, work replacement and each relevant Subscription revision, plus one retained interest per distinct normalized supporting Query. Equivalent work shares Subscription nodes and wire requests. There is no periodic reconciliation pass.
 
-## App relay router
+## App relay Router
 
-The app relay router accepts a small set of relays supplied by the app.
+The app relay Router has no supporting reads. For every implicit read and publication it returns a settled ordinary contribution containing all configured app relays. Other Routers may add relays but cannot remove them. Explicit work bypasses it.
 
-For every implicit read and publication, it contributes all of them. This is what “always used” means: other routers may add relays, but cannot remove app relays.
+## Outbox Router
 
-It performs no discovery and has no dependency on Events.
+The outbox Router accepts indexer relays at construction.
 
-An explicit relay list bypasses it.
+For a read about an author, it contributes that author's NIP-65 write relays. For a publication, it may contribute the acting author's write relays and the read relays of people the authored publication description intends to reach. NIP-65 assigns those directions. The Router does not infer new recipients from arbitrary or source-preserved tags.
 
-## Outbox router
+For every relevant author, the Router always declares an ordinary kind `10002` Query with `from(indexers)`. An empty indexer set is an explicit local-only read. This single path provides both any current winner already in Events and exact replay progress from the configured indexers; the Router never checks Events through another API before deciding whether to subscribe.
 
-The outbox router accepts indexer relays at construction.
+`from`, rather than `only_from`, is deliberate. The explicit indexers determine acquisition, while any matching accepted local winner may determine the current route. Each query remains live after `EOSE` and may receive a newer winner later.
 
-For a read about an author, it contributes that author's write relays from their current kind `10002`.
-
-For a publication, it may contribute:
-
-- the acting account's write relays;
-- the read relays of people the event is intended to reach.
-
-The exact publication-recipient rules belong to the publication description. The outbox router does not infer protocol meaning from arbitrary tags.
-
-### Discovering relay lists
-
-If Events already knows the current kind `10002`, the outbox router uses it immediately.
-
-For each author and routing role, the outbox router maps two facts into the common router-input state:
+For each author and routing role, `choose` reads two orthogonal parts of the ordinary `SubscriptionState`:
 
 ```text
-accepted list in Events: none | kind 10002(event id, applicable relays)
-discovery source replay: indexer and exact request coverage → pending | EOSE
+current Events-owned match: none | kind 10002(event id, applicable relays)
+configured indexer source: each exact source and coverage → RelayReplayState::{Pending, Eose, Stopped}
 ```
 
-`known-empty` is derived only when Events has accepted a real kind `10002` and that event selects no relay for the requested role. No accepted list plus `EOSE` means only that the author was absent from that exact source's stored replay. It does not create an empty list, prove global absence or stop a later live event from becoming the accepted list.
+A pending Publication match is visible in the raw state but cannot choose relays; Events acceptance remains the single boundary at which a relay-list event becomes routing input.
 
-The generic state carries the author-and-role as the router-defined input identity, the accepted event and applicable relays as its optional current value, and exact indexer replay as source progress. These facts pass through the same contract as every other router's input state; `fava-routing` contains no outbox field, type or branch.
-
-If there is no accepted list, the router emits a supporting Query for that author's kind `10002` whose event selection acquires from its configured indexer relays. The read is one internal subscription over the unresolved author set. It retains replay progress per exact indexer source and request coverage, and remains live after `EOSE`. Because source policy is already explicit in that selection, routing is skipped and no recursive outbox lookup occurs.
+`choose` maps these combinations without inventing another input type:
 
 ```text
-route alice's events
-→ alice's relay list unresolved
-→ explicitly ask the indexers for alice's kind 10002
-→ Events accepts a relay-list winner
-→ outbox route changes
-→ dependant read or publication gains alice's relays
+accepted list with applicable relays → Chosen
+accepted list with no applicable relay → KnownEmpty
+no accepted list and any required source Pending → Unresolved / Unsettled
+no accepted list and every source Eose → AbsentFromSources / Settled
+no accepted list, no Pending source and at least one Stopped → Unresolved / Settled
+no accepted list and no configured source → Unresolved / Unsettled
 ```
+
+A current accepted list contributes its choices immediately. Progress remains `Unsettled` while any required configured source is still replaying, whether or not a current list already supplies choices. Once no configured source is pending, the target is `Settled`. `AbsentFromSources` requires a non-empty source set in which every source reached `EOSE`; a stopped source never establishes absence. With no accepted list, no pending source and at least one `Stopped` source, the target is therefore `Unresolved` and `Settled`, with the exact `RelayReadEnd` still inspectable in its supporting Subscription. An accepted list with no configured source is `Settled`, as `Chosen` or `KnownEmpty`; that current value is enough to choose now, and settlement remains nonterminal. With no accepted list and no configured source, the target remains `Unresolved` and `Unsettled`: no source established absence, even though another Subscription may later add an accepted list to Events. `AbsentFromSources` is not an empty relay-list event or global absence. A later live event may replace any current result without making earlier source states untrue.
+
+The Route exposes the exact supporting Query and its ordinary `SubscriptionState` beside the Router's choices and progress. It needs no heterogeneous extension value, `Any` payload or outbox branch in Routing.
 
 Indexer relays are discovery inputs. They are not automatically destinations for the original read or publication.
 
-If one indexer reaches `EOSE` while another has not, both facts remain visible. If a live source later produces a valid kind `10002`, Events accepts the winner and the outbox input immediately derives from that list; the earlier `EOSE` remains source progress, not a negative event to retract.
-
 ## Staged publication route
 
-Current choices are usable while discovery is unreachable, and later choices extend the current route:
+Current choices are usable while discovery is unreachable, and later choices extend the current Route:
 
 ```text
-app relay router                                      → r1
+app relay Router                                      → r1
 acting author's cached kind 10002 write relay         → r2
 first recipient's cached kind 10002 read relay         → r3
 later recipient, no accepted list; indexer unreachable → unresolved
-
 the indexer later returns that recipient's kind 10002  → r4 is added
 ```
 
-Routing exposes `r1`, `r2` and `r3` immediately, with their distinct reasons. The unresolved recipient does not delay or erase them. When Events accepts the later recipient list, the route adds `r4` and wakes Publications. Routing neither stores the publication's delivery obligation nor sends the event.
+Routing exposes `r1`, `r2` and `r3` immediately, with their distinct reasons. The unresolved recipient does not delay or erase them, but its pending supporting replay keeps the Route unsettled. When Events accepts the later recipient list, the same support Subscription changes; the Route adds `r4` and wakes Publications. Routing neither stores the publication's delivery obligation nor sends the event.
 
-An accepted recipient list that selects no read relay is separately `known-empty`. Another recipient for whom an indexer reaches `EOSE` without a list is only absent from that source's replay. These states never collapse into one empty result.
+An accepted recipient list that selects no read relay is known-empty. Another recipient for whom every configured indexer reaches `EOSE` without a list is only absent from those source replays. Both may be settled current inputs, but they remain different states.
 
-## Relay hint router
+## Relay-hint Router
 
-The relay hint router contributes relays carried by normalized hints in the read or publication description.
+The relay-hint Router contributes normalized relay hints already present in the current work. When it needs current occurrences for a referenced event, it declares a local-only raw Query using `from([])` and chooses from the accepted event's recorded relays. It does not inspect Events privately or decode every protocol.
 
-Hints may come from:
+Hints are suggestions, not commands. Connection restrictions and fan-out rules remain separate from Routing.
 
-- relay hints in Nostr references;
-- relay values in `e` or `p` tags;
-- relays that actually delivered a referenced event.
+## Fallback Router
 
-The router receives normalized references and occurrences. It does not decode every protocol or inspect another owner's private state.
+The fallback Router has no supporting reads and returns a settled `Fallback` contribution containing its configured relays. An unsettled ordinary Router does not delay fallback work. If an ordinary choice appears later, it replaces fallback choices in the current Route. Publications keeps any fallback destination it already acquired, because its delivery ledger is monotonic.
 
-Hints are suggestions, not commands. Connection restrictions and fan-out rules remain separate from routing.
-
-## Fallback router
-
-The fallback router accepts relays to use only when every ordinary router currently contributes none. It performs no discovery.
-
-An unresolved ordinary router does not delay fallback work. If an ordinary destination appears later, it replaces the fallback choices for that route. Explicit relays bypass the fallback router with every other router.
-
-App, outbox, hint and fallback routers are examples of the router contract, not an exhaustive list.
+App, outbox, hint and fallback Routers are examples of the contract, not an exhaustive list.
 
 ## State propagation
 
 ```text
+Routing accepts current work
+→ every Router declares ordinary explicit Queries
+→ Routing opens ordinary Subscriptions and reads current states
+→ every Router chooses from those complete states
+→ Routing commits one current target-attributed Route revision
 new kind 10002 winner in Events
-→ outbox router wakes and rereads it
-→ active route projection changes
-├── for a read, Subscriptions changes semantic read demand
-└── for a publication, Publications durably acquires new destinations
-    → if Publications has consumed committed Events acceptance, it changes semantic send demand
+→ its supporting Subscription commits and signals
+→ Routing rereads complete current Subscription states
+→ outbox choose returns another complete contribution
+→ Routing commits and signals the next Route revision
+├── Subscriptions updates semantic read demand
+└── Publications durably acquires added destinations
+    → accepted signed work may gain semantic send demand
 → Relays translates semantic demand into wire work
 ```
 
-No root object advances this sequence. Each owner transitions from a change in its declared dependency.
+No root object advances this sequence. No notification is the source of truth.
+
+## Executable app proof
+
+One unchanged implicit author query and its inspectable Route must satisfy this sequence:
+
+```rust
+// Illustrative only.
+let query = Query::events().kinds([1]).authors([alice]);
+let subscription = fava.subscribe(query);
+let route = subscription.current().sources[0]
+    .route
+    .clone()
+    .expect("a Routed selection exposes its Route");
+render(route.current(), subscription.current());
+loop {
+    tokio::select! {
+        _ = route.changed() => render_route(route.current()),
+        _ = subscription.changed() => render_events(subscription.current()),
+    }
+}
+```
+
+The fixture begins with Alice's accepted kind `10002` naming `r1`. Both handles open synchronously; the first Route state already contains `r1` and the raw supporting Subscription state. The indexer has not answered yet.
+
+A second identical app query and one pending publication for Alice share the same normalized kind `10002` supporting node and one relay `REQ`. Dropping either app handle leaves the work alive for the remaining contributors; dropping the last Route interest sends `CLOSE` only when no other semantic demand retains that request.
+
+For Bob, no accepted list exists. The outbox contribution is unsettled while the explicit indexer replay is pending, so current app and fallback choices remain usable. `EOSE` changes Bob to source-scoped settled absence without creating a kind `10002`. A later live Bob list naming `r2` changes the same Route to include `r2`.
+
+Changing the implicit selection from Alice to Bob replaces work on the same Route. New supporting contributors are current before the Route revision changes, and old contributors remain until after that commit; the app never observes an empty relay set caused only by rewiring.
+
+An otherwise identical selection carrying `from([r9])` creates no Route and invokes no Router, but a matching event already accepted from `r8` remains in its result. Changing only that selection to `only_from([r9])` excludes the event until Events records an `r9` occurrence. `from([])` remains fixed local-only, `only_from([])` matches nothing, and a routed selection with no current choices remains live and distinguishable from both. A `reads` invocation counter therefore remains unchanged for every explicit case and increases only once per implicit Route work revision, never recursively for kind `10002` support.
+
+The proof fails if these modes normalize together, cached `r1` is unavailable at open, `EOSE` closes support, one dropped contributor tears down shared work, an old signal is treated as current state, a running `REQ` is rewritten, an explicit query invokes a Router, or a zero-input Router is reevaluated on a timer.
 
 ## App-facing shape
 
@@ -189,26 +277,22 @@ let fava = Fava::new()
     .router(Outbox::new([indexer]))
     .router(RelayHints::new())
     .router(Fallback::new([fallback_relay]));
-
-// Routers contribute together.
 fava.subscribe(query);
 fava.publish(event).await?;
-
-// Explicit relays bypass every router for this event selection or publication.
 fava.subscribe(Query::events().kinds([1]).from([relay]));
 fava.to([relay]).publish(event).await?;
 ```
 
-The app can inspect the current route and every contributing reason without performing the read or publication.
+A routed `SubscriptionSource` exposes the exact Route already retained for that materialized selection; `From` and `OnlyFrom` sources expose none. An implicit Publication exposes its one Route through `Publication::route`. There is no separate app operation that creates a second Route merely to inspect destinations. Through those handles the app can inspect current combined choices and one `RouterState` per configured `RouterId`, containing that Router's contribution and exact supporting Query states.
 
 ## Provisional crates
 
 ```text
-fava-routing          router contract, active route projections and composition
+fava-routing          Router contract, active Route projections and composition
 fava-router-app       configured relays always included in implicit routes
 fava-router-outbox    relay-list routing and indexer discovery
 fava-router-hints     normalized relay hints and event occurrences
-fava-router-fallback  relays used when ordinary routers currently contribute none
+fava-router-fallback  relays used when ordinary Routers currently contribute none
 ```
 
-Each router crate is independently optional. `fava` assembles the chosen routers but owns no routing state or decisions.
+Each Router crate is independently optional. `fava` assembles the chosen Routers but owns no Routing state or decisions.

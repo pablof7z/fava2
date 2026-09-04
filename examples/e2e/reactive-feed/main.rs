@@ -6,7 +6,7 @@ use fava::*;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fava = Fava::new();
 
-    let groups = simple_groups::bookmarked_by(follows::followed_by(CurrentAccount::key()));
+    let groups = simple_groups::saved_by(follows::followed_by(CurrentAccount::key()));
     let states: Query<SimpleGroupState> = simple_groups::state_of(groups);
     let subscription = fava.subscribe(states);
 

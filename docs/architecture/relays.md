@@ -1,78 +1,154 @@
 # Relays
 
-Relays own the live relationship between Fava and each Nostr relay.
+Relays own each Nostr relay's current NIP-11 document, every live connection to it and the wire work carried by those connections.
 
 ## Owned state
 
-- stable connection identities;
-- the relay belonging to each connection;
-- connectivity;
-- authentication progress and authenticated account;
-- connection resets;
-- active `REQ` ids and their normalized filters;
+- the current NIP-11 document and its latest load state for each relay URL;
+- the stable identity of each open or retained-ended physical connection;
+- the relay belonging to it;
+- its open authentication state or ended reason and replacement;
+- the exact semantic read and send contributors currently retaining it;
+- active `REQ` ids and their immutable normalized filters;
 - sent events awaiting `OK`;
 - protocol failures reported by the relay or socket.
 
-A connection keeps its identity while connectivity and authentication change. This deliberately rejects identifying a connection by its current authenticated account: authentication is mutable state, not identity.
+A `Relay` is the stable app-facing view of one URL and may contain zero or more Connections. A Connection is one physical socket: its identity begins when the socket opens, survives authentication transitions and remains as an ended row only while current work or its replacement refers to it. Reconnecting creates another Connection because it is another socket, not because a property of the old one changed. The ended row exposes its replacement without a relay-wide latest-reset value.
 
-## State machines
+More than one Connection to the same relay may exist. One Connection may carry reads and sends authored by at most one account, even before authentication; Alice's and Bob's sends never share it. If no current Connection can serve required work, Relays creates another. Authentication never changes its identity or makes conflicting authored work compatible.
 
-```text
-connectivity:
-disconnected → connecting → connected
+## Relay document
 
- authentication:
-unauthenticated → requested → authenticating → authenticated(account)
-                                         └──→ rejected
+The stable Relay owns the NIP-11 document fetched from the HTTP form of its URL. It preserves accepted external fields and exposes tolerant typed projections such as a usable `self` public key. An absent or malformed optional field does not invalidate the document.
+
+Document load state is explicit:
+
+```rust
+// Illustrative only.
+pub enum RelayDocumentState {
+    NotLoaded,
+    Loading { previous: Option<RelayDocument> },
+    Loaded { document: RelayDocument },
+    LoadFailed {
+        previous: Option<RelayDocument>,
+        reason: String,
+    },
+}
 ```
 
-Connectivity says only whether the socket is connected. It never implies authentication.
+A successful load atomically replaces the current document. A failed refresh records the failure and keeps the prior document available; failure to fetch is not proof that its fields became false. A successful document with no usable `self` key removes the prior key.
 
-## Semantic demand and wire work
+Subscriptions may express semantic demand for the relay public key through its closed query plan. First demand starts a load, and the Relay state changes only after the load state is readable. Creating a replacement physical Connection also loads the document again because reconnection is an honest new interaction with that relay. The app may call `reload_document` when it has another reason to refresh. There is no periodic expiry or refresh loop: NIP-11 supplies no change signal, so an unbroken process cannot know about a server-side change until one of these triggers occurs.
 
-Subscriptions owns semantic read demand. Publications owns semantic send demand, produced only for the current Events-accepted signed event paired with destinations already committed to its durable ledger. Relays alone translates those demands into `REQ`, `CLOSE`, `EVENT` and `AUTH` wire work.
+A changed usable key wakes Subscriptions, which rereads complete Relay state and reevaluates relay-author-qualified bound matches. Relays does not interpret NIP-29 or decide which events become group state.
 
-Routing produces relay choices and supporting read descriptions, never semantic or wire demand. A supporting description becomes read demand only through Subscriptions. A newly routed publication relay first becomes a committed Publications destination, and an `EVENT` send exists only after Events has accepted the signed candidate and Publications has consumed that result. This preserves the delivery obligation across a crash, prevents transient route revisions from erasing it and makes an unaccepted send unrepresentable.
+## Connection demand
 
-Equivalent normalized reads on one relay share one `REQ`. Removing one subscription removes only its demand; shared work remains until nobody needs it.
+Subscriptions owns semantic read demand. Publications owns semantic send demand, produced only for the current Events-accepted signed event paired with destinations already committed to its durable ledger. Relays alone turns those levels into Connections, `REQ`, `CLOSE`, `EVENT` and `AUTH` work. At assembly it attaches to both owners' wake signals and rereads their complete current demand. Those levels are its only wire-work ingress; there is no direct `read` or `send` operation through which an app or internal component can bypass the semantic owner.
 
-A running REQ cannot be edited. Added coverage may open another REQ. Events no longer wanted by a particular Subscription may still arrive through shared work and are filtered from that Subscription.
+Relays retains exact contributor identities rather than a naked count. Equivalent current demands may share a compatible Connection and wire operation. Removing one contributor removes only its interest. When the last semantic contributor leaves a Connection, Relays closes it; reading `fava.relay(url)` or retaining a `Relay` value creates no demand and keeps no socket alive.
 
-An inbound `EVENT` carries a wire subscription id, but that id is not semantic ownership. Relays passes the event and serving relay into the single Events acceptance operation. Once Events commits it, Subscriptions matches that accepted truth against every active query. The wire id remains relevant only to request coverage and `EOSE`.
+A Connection is created only when current semantic demand has no compatible existing Connection. An unauthenticated Connection may carry reads and sends authored by one account. A read adds no account requirement; an authored send binds the Connection to its author. Accepted authentication also binds it. Once a Connection is bound to Alice, Bob's send is incompatible whether or not the relay has challenged Alice yet. A challenge on that Connection may be answered only as Alice; it cannot move to another socket. An unbound read-only Connection may instead be bound by the policy's chosen account. While that choice is pending, the Connection is incompatible with every authored send; new send demand uses another Connection rather than changing the binding beneath the policy.
+
+Connection establishment and different Connections proceed concurrently. A slow or unavailable relay does not serialize another relay or another connection to the same relay. The first design has no finite reconnect budget: while unfinished semantic demand remains, each actual connection failure may schedule another attempt after awaited backoff. Removing the demand stops future attempts. The backoff curve is implementation policy and does not turn failure count into a relay decision or a public `AttemptsExhausted` ending. Backoff waits on a deadline already caused by failure; it never polls for demand or state.
+
+## Connection state
+
+```rust
+// Illustrative only.
+pub struct ConnectionId;
+pub struct RelayState {
+    pub revision: RelayRevision,
+    pub document: RelayDocumentState,
+    pub connections: Arc<[ConnectionState]>,
+    pub reads: Arc<[RelayRead]>,
+    pub sends: Arc<[RelaySend]>,
+}
+pub struct ConnectionState {
+    pub id: ConnectionId,
+    pub phase: ConnectionPhase,
+}
+pub enum ConnectionPhase {
+    Open { authentication: AuthenticationState },
+    Ended {
+        reason: String,
+        replacement: Option<ConnectionId>,
+    },
+}
+```
+
+A Connection exists only once a physical socket opens. `Open` says only that the socket exists; it does not mean authenticated. An open socket with no proved account is unauthenticated, never “public”; `AuthenticationAttempt::NoChallenge` says only that no challenge occasion is current. Connection establishment and backoff remain visible through waiting wire work rather than minting an identity for a socket that does not exist.
+
+A reset is one visible Relay transition:
+
+```text
+old Connection becomes Ended with its reason
+→ its authentication proves nothing about another socket
+→ any replacement is a new Connection named by that ended row
+→ old-Connection REQ ids, EOSE, OK and AUTH results can settle nothing
+→ current semantic demand may create a new Connection
+```
+
+The ended Connection is not renamed or mutated into the replacement. It remains in current Relay state while current wire work or its replacement refers to it, so simultaneous resets cannot overwrite one relay-wide “latest” reset. Live `RelayRead` and `RelaySend` work rereads current Relay state. It is never sent a reconnect notification containing truth.
+
+## Wire work
+
+A Router produces ordinary supporting Query values and target-attributed relay choices, never connection or wire demand. Routing retains each supporting Query through the ordinary Subscriptions lifecycle; Subscriptions alone exposes its semantic read demand. A routed publication relay first becomes a committed Publications destination, and an `EVENT` send exists only after Events has accepted the signed candidate and Publications has consumed that result.
+
+Before wire handoff, the first uncovered read demand starts one fixed, non-sliding assembly window. Every compatible demand that arrives before its deadline is compiled into the same immutable `REQ`. When a compatible Connection already exists, each participating `RelayRead` is `Assembling { connection }` until the request freezes. Demand without a Connection remains `WaitingForConnection`; if its assembly deadline passes first, opening a Connection hands the frozen request off without another window. The deadline is caused by the first demand and awaited; it is not a poll. Its duration is implementation policy.
+
+After handoff, the same Relays-owned coverage relation decides whether new demand attaches to an existing `REQ` that already covers it or opens another `REQ` alongside it. A running `REQ` is never widened, narrowed or reopened. Removing one contributor leaves shared work untouched; only the last contributor sends `CLOSE`. The `REQ` id attributes wire replay while Events and Subscriptions independently fan accepted events out to every matching semantic query.
+
+A `RelayRead` current state distinguishes waiting for a Connection, assembling a request on one open Connection, waiting for authentication, a live Connection-qualified `REQ`, and `Ended`. Its live replay is either `Pending` or `Eose`; `EOSE` does not end the `REQ`. `Ended` alone carries `RelayReadEnd`: either the relay's exact `CLOSED` words or an exact `AuthenticationEnd` preserving app decline, relay refusal of AUTH, or local failure to answer. Both retain the Connection and request identity; an authentication ending also retains the exact `auth-required:` `CLOSED` that caused the wait. `ReplayProgress` therefore has no `Stopped` variant. Subscriptions projects the same ending as `RelayReplayState::Stopped`; it does not create another mutable fact or failure vocabulary.
+
+A `RelaySend` current state distinguishes waiting for a Connection, waiting for authentication, handing off, awaiting `OK`, and `Ended`. `RelaySendEnd` distinguishes accepted, refused by the relay, and stopped by an `AuthenticationEnd`, always retaining the Connection and exact event id. A non-authentication `OK false` is the relay's final refusal. An `auth-required:` answer instead moves that exact work to authentication waiting; a later authentication ending retains that triggering answer. Equivalent demand for the same relay and event may share wire work, but the answer returns only to matching current demand. A late `OK` for a predecessor event or replaced connection cannot answer current work.
+
+Socket loss is not a read or send ending. It ends the physical Connection and moves only current unfinished work to connection waiting. Continuing demand may create a new Connection; a read gets a new immutable `REQ` id, and a current send may hand off the same event id again because the missing `OK` cannot prove whether the relay accepted it. Old-Connection `EOSE`, `CLOSED`, `OK` and authentication results settle nothing. Work already stopped, accepted, refused or withdrawn before handoff is not recreated by reset. A withdrawn send already awaiting `OK` may consume that exact answer while its Connection remains open but is not recreated after interruption. While a live socket remains silent, the read remains pending or live after `EOSE`, and a current send remains awaiting `OK`. Neither elapsed time nor failed connection attempts become a relay answer.
+
+The exact Rust enums remain illustrative. The distinctions are required because “waiting” cannot tell an app whether bytes were handed off, authentication is undecided, or the relay supplied a final answer. No `Cancelled` ending exists: removing Subscription demand withdraws the read, while durable Publication demand remains until a future explicit cancellation operation is designed.
+
+An inbound `EVENT` carries a wire subscription id, but that id is not semantic ownership. Relays passes the event and serving relay into the single Events acceptance operation. Once Events commits it, Subscriptions matches that accepted truth against every active query. The wire id remains relevant only to exact request coverage and `EOSE`.
 
 ## Authentication
 
-A relay challenge changes authentication state and invokes the app's chosen policy. The policy answers for that relay and occasion, including which account authenticates when authentication is allowed.
+[Authentication](authentication.md) is Connection state owned by Relays. One app policy decides each challenge for reads and writes and chooses the account. The policy, Accounts and signers own no Connection and open none.
 
-The read or publication that encountered the challenge waits on connection state. It does not implement NIP-42 or retry the operation itself.
-
-Refusing authentication ends only the work that required it. It is not a relay-wide failure.
+A `CLOSED` or `OK false` carrying `auth-required:` moves that exact wire work to authentication waiting rather than recording an ordinary relay refusal. If authentication is accepted, Relays recreates the exact `REQ` or `EVENT` work on the same compatible Connection. If the app declines, the relay refuses AUTH, or answering fails locally, only exact waiting `RelayRead` and `RelaySend` work stops with that `AuthenticationEnd`; the Relay, Connection, Subscription and Publication are not reclassified as failures. `restricted:` after accepted authentication is instead the relay's final `CLOSED` or `OK false` for that exact work.
 
 ## Routing
 
-Relays does not decide where a query or publication should go. It receives semantic read demand from Subscriptions and signed send demand from Publications, including why each relay is wanted, and owns translating that demand into current connection and wire state.
+Relays does not decide which relay a query or publication wants. It receives semantic read demand from Subscriptions and signed send demand from Publications. [Routing](routing.md) contributes choices consumed by those owners and never sees connection state.
 
-[Routing](routing.md) contributes the relay choices consumed by Subscriptions and Publications. Keeping choices separate from demand prevents socket and authentication state from learning outbox, hint or application policy.
+Keeping choices, semantic demand and wire work separate prevents socket and authentication state from learning outbox, hint or application routing policy.
 
 ## App-facing shape
 
 ```rust
 // Illustrative only.
 let relay = fava.relay("wss://relay.example");
-relay.current();
+let state = relay.current();
+show_document(&state.document);
+for connection in state.connections.iter() {
+    show(connection.id, &connection.phase);
+}
+for read in state.reads.iter() {
+    show(read.filters(), read.current());
+}
+for send in state.sends.iter() {
+    show(send.event_id(), send.current());
+}
+relay.reload_document();
 relay.changed().await;
-
 fava.relays();
-fava.destinations_for(query);
 ```
 
-Reading relay state never creates a connection. Connections exist because a subscription or publication currently needs them.
+A Relay handle exposes every current Connection and Relays-owned wire operation for its URL. It never selects, opens or retains one; reading these handles creates no demand. Routes are inspected through the `SubscriptionSource` or Publication that already retains them, not through Relays or a second root operation.
 
 ## Does not own
 
 - event validity or replacement;
-- query results;
-- publication completion;
-- account session state;
+- query results or relay-author qualification;
+- publication signing, routing or delivery state;
+- account session state or signers;
 - the app's authentication decision;
 - routing or protocol-specific relay meaning.

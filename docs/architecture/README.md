@@ -40,16 +40,22 @@ Network and signing work remain concurrent. Each owner serializes only its own t
 |---|---|---|
 | Accounts | Known accounts, the current account, signer attachment and the session payload | [accounts](accounts.md) |
 | Events | Verified events, relay occurrences, replaceable winners, deletions and expiry | [events](events.md) |
-| Publications | Durable app intentions, materialized event ids, pending-projection eligibility and delivery outcomes | [publications](publications.md) |
-| Routing | Active relay choices, generic router-input knowledge and supporting read descriptions | [routing](routing.md) |
-| Relays | Connections, authentication and wire work | [relays](relays.md) |
+| Publications | Durable app intentions, materialized event ids, pending-projection eligibility and event-qualified delivery outcomes | [publications](publications.md) |
+| Routing | Active Routes, pure Router contributions, supporting Subscription interests and combined relay choices | [routing](routing.md) |
+| Relays | Relay aggregates, NIP-11 documents, compatible physical Connections, authentication and Connection-qualified wire work | [relays](relays.md) |
 | Subscriptions | Open app queries, routing-support queries and their current derived results | [subscriptions](subscriptions.md) |
 
-Persistence belongs to the owner whose state is being persisted. Its cross-cutting rules are described in [persistence](persistence.md).
+[Authentication](authentication.md) defines the NIP-42 state owned by Relays, the one app policy that decides each challenge, and how exact reads and sends wait without learning that protocol.
+
+Storage belongs behind its owner boundary. Events requires one app-supplied `EventStore`; Publications requires one `PublicationStore`. The MVP supplies memory for Events and redb for Publications. The cross-cutting rules are described in [persistence](persistence.md).
 
 [Queries](queries.md) describes the closed reactive plan, complete correlated values, typed selection-family projection and contribution semantics evaluated by Subscriptions.
 
+[NIP-29 simple groups](nip29.md) applies these primitives to relay-hosted groups without adding protocol-owned state.
+
 [Local-first operation](local-first.md) describes how accepted local work becomes visible immediately and later progresses through these owners without a central pipeline.
+
+The [Mosaico MVP](mosaico-mvp.md) defines the first deliberately constrained product profile and its executable proof. Its [implementation plan](mvp-plan.md) delivers that profile in six gated slices and ends at the actual Mosaico binary.
 
 The [provisional API](API.md) exercises these boundaries as public Rust shapes. It is a plausibility sketch rather than a settled or exhaustive symbol inventory.
 
@@ -68,7 +74,9 @@ There is no global event bus, shared mutable state or private inspection of anot
 
 A publication reads account state through the same account view available elsewhere. Once Events has accepted its signed event and Publications has a committed destination, Publications exposes semantic send demand. Relays alone turns that demand into wire work.
 
-A subscription reads events and publications to derive its current answer. A pending publication is not copied into event state merely to make the subscription see it. One final Query contains a closed plan of nested reactive values; the app never opens or coordinates those intermediate reads. Subscriptions owns plan-node values, current contributor membership, materialized selection families and their bound matches. It also owns the internal query nodes described by active Routing support reads, so routers use the same read path as apps.
+A subscription reads events and publications to derive its current answer. A pending publication is not copied into event state merely to make the subscription see it. One final Query contains a closed plan of nested reactive values; the app never opens or coordinates those intermediate reads. Every materialized event selection carries one `ReadRelays` value—routed, exact acquisition, or exact acquisition plus occurrence qualification—so no hidden flag or outer override can change its relay behavior. Each routed `SubscriptionSource` exposes the exact Route already retained for that selection; no second root call creates one merely for inspection. Subscriptions owns plan-node values, current contributor membership, materialized selection families and their bound matches.
+
+A Router declares ordinary raw Queries. Routing opens them through the same synchronous `Subscriptions::subscribe` operation used by apps and retains the handles while its Route needs them. Subscriptions owns those query nodes, matches, source replay and exact contributor identities; Routing owns only the Route projection computed from their revisioned current states. Every supporting selection is explicit, so this reuse cannot recurse through Routing.
 
 ## Local consistency
 
@@ -109,12 +117,12 @@ A cached projection records the source revisions from which it was built. `curre
 
 Each owner performs only effects intrinsic to its responsibility:
 
-- Accounts attaches signers and tracks their availability;
-- Events persists accepted event state;
-- Publications asks signers, acquires routed destinations and exposes semantic send demand only after Events acceptance;
+- Accounts attaches signers, tracks their availability and performs every signing request through one operation;
+- Events stores accepted event state;
+- Publications asks Accounts to sign, acquires routed destinations and exposes semantic send demand only after Events acceptance;
 - Subscriptions exposes semantic read demand;
-- Routing turns implicit work into relay choices, generic input knowledge and supporting read descriptions;
-- Relays connects, authenticates and translates semantic read or send demand into Nostr wire work.
+- Routing retains ordinary supporting Subscriptions and turns their complete current states into target-attributed relay choices;
+- Relays loads NIP-11 documents required by current demand, creates physical Connections retained by semantic demand, authenticates them through one app policy, and translates demand into Connection-qualified Nostr wire work.
 
 Effect results return through the public state of the owner that performed them. They do not mutate another owner's state from the outside.
 
@@ -137,15 +145,18 @@ A feature that requires inspecting another owner's internals, maintaining a sync
 ```text
 fava                         assembly and app-facing delegation only
 fava-accounts                account and current-account state
-fava-events                  accepted event state and event persistence
-fava-publications            durable intentions, signing and delivery state
+fava-events                  accepted event state over one required EventStore
+fava-event-store-memory      volatile MVP EventStore
+fava-publications            durable intentions over one PublicationStore
+fava-publications-redb       durable MVP PublicationStore
 fava-routing                 router composition and active route projections
 fava-router-app              relays always included in implicit routes
 fava-router-outbox           relay-list routing and indexer discovery
 fava-router-hints            relay hints and event occurrences
 fava-router-fallback         relays used when ordinary routers currently contribute none
-fava-relays                  connections, authentication and Nostr wire state
+fava-relays                  relay aggregates, Connections, authentication and Nostr wire state
 fava-subscriptions           queries, projections and subscription demand
+fava-transport-websocket     WebSocket translation isolated from relay state
 fava-signer-*                independently chosen signer implementations
 fava-<protocol-concept>      pure protocol packages
 ```
@@ -154,7 +165,7 @@ The exact crate split remains provisional. The rule is not "one concept document
 
 Routing owns live route projections but no connection, event, publication or subscription state. Each router is independently optional; `fava` only assembles the chosen set.
 
-Supporting discovery creates a bidirectional public-state dependency: Subscriptions consumes active supporting read descriptions, while router opinions consume their current accepted matches and source replay. This is coherent between owners but awkward for the provisional separate Rust crates. The crate split must either place their shared contract below both or colocate implementation without merging ownership; the architecture does not add that abstraction before a viable Rust shape exists.
+Routing and Subscriptions directly use each other's public primitives: Subscriptions requests Routes for implicit selections, while Routing opens explicit supporting Subscriptions. Explicit acquisition makes the recursion finite. This mutual use may make the provisional two-crate split wrong; it does not justify a second query type, privileged callback or bridge state. The implementations may be colocated while their mutable truths remain separately owned.
 
 Protocol packages are named for concepts such as follows, articles, bookmarks and simple groups. They construct `Query<T>`, reactive `ValueSet<T>`, typed selection families, bound-match projections, builders, decoders and edits from public owner values. A bound-match projection receives the complete binding value beside each matching `EventMatch`; it never receives an internal node id or wire filter. Protocol packages never subscribe, publish, connect, persist state, sign or register runtime behaviour.
 

@@ -31,14 +31,15 @@ A recovered account may have no attached signer. Existing unsigned publications 
 fava.log_in(alice_signer).await?;
 fava.switch_account(bob);
 fava.log_out(alice);
-
 fava.current_account();
 fava.can_sign_as(bob);
-
 fava.with_account(alice).publish(article).await?;
+let authorization = fava.with_account(alice).sign(builder).await?;
 ```
 
 Not naming an account uses the current account. A one-call override never changes which account is current.
+
+Direct `sign` uses the same account selection and Signer boundary when the app needs a signed event without a Publication. It returns the signed event to the caller and creates no accepted Event, relay work or durable intention. Publications and NIP-42 use the same signing primitive internally rather than adding another signer door.
 
 ## Projections
 

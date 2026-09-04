@@ -5,7 +5,7 @@ This is the approved app-facing target for a query whose inputs change while it 
 The app asks for the current NIP-29 state of every simple group bookmarked by people followed by the current account:
 
 ```rust
-let groups = simple_groups::bookmarked_by(
+let groups = simple_groups::saved_by(
     follows::followed_by(CurrentAccount::key()),
 );
 let states: Query<SimpleGroupState> = simple_groups::state_of(groups);
@@ -25,7 +25,7 @@ The app opens one final `Query` synchronously, renders current local state and t
 - `CurrentAccount::key()` and both protocol combinators remain nodes in the final query's closed structural plan.
 - A follow-list change adds or retracts only the values, selections and results that lose their last contributor.
 - Each usable kind `10009` `group` row yields one complete `(group id, relay)` value.
-- `state_of` binds both `d` and `only_from` from that value. Equal group ids at different relays remain distinct, and every explicit selection bypasses Routing.
+- `state_of` binds both `d` and `ReadRelays::OnlyFrom` from that value. Equal group ids at different relays remain distinct, every explicit selection bypasses Routing, and no callback or hidden source flag performs the binding.
 - The typed projection receives one bound match containing the exact group value and matching event. It does not infer the relay from a raw event list, source entry, semantic selection or wire filter.
 - Cached accepted events appear immediately. A pending Publication may contribute only materialized fields, and no pending stage satisfies `only_from`.
 - After Events accepts a locally signed candidate, the same handle exposes the Events-owned match once during any overlap with Publications. It remains excluded from `only_from` until the required relay occurrence exists.
@@ -37,6 +37,7 @@ The app opens one final `Query` synchronously, renders current local state and t
 2. Following Bob adds only Bob's list and groups on the same handle.
 3. `photos@r2` remains distinct from `photos@r1`; neither relay's state can be attributed to the other value.
 4. Unfollowing Alice retracts Alice-only work and results. Values still contributed by Bob or another Subscription remain.
-5. An unsigned matching Publication is visible locally, signing adds only its candidate id, Events acceptance replaces it without a duplicate or gap, and a forced crash during the overlap recovers the same one-visible-match state.
+5. An unsigned kind `10009` Publication matching the intermediate bookmark selection contributes its materialized `(group id, relay)` value and dependent state selection. It is not a final `OnlyFrom` state match. Signing and Events acceptance replace that bookmark contribution without duplicating or retracting the value, and a forced crash during the overlap recovers the same dependent work.
+6. For an ordinary event selection, `From([r1])` still shows a matching event accepted from `r2`; `OnlyFrom([r1])` excludes it until `r1` supplies an occurrence. Their result nodes remain distinct while equal filters and relay sets share one acquisition request. `From([])` remains local-only, `OnlyFrom([])` matches nothing, and an empty `Routed` selection stays live. The four states never normalize together.
 
-Implementation is done only when this shape runs through ordinary Fava assembly and scripted relay fixtures with the router-bypass, contribution, retraction, promotion and no-poll assertions above.
+Implementation is done only when this shape runs through ordinary Fava assembly and scripted relay fixtures with the source-mode identity, router-bypass, contribution, retraction, promotion and no-poll assertions above.
