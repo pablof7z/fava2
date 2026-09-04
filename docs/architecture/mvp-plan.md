@@ -154,9 +154,10 @@ no `AUTH` is emitted. An unsolicited
 challenge need not have blocked work. Do not implement successful NIP-42
 authentication.
 Gate: strict relay fixtures prove fixed-window pre-send batching, post-send
-attachment, last-contributor `CLOSE`, EOSE versus stopped replay,
-event-qualified `OK` outcomes, reconnection of only unfinished work with the same
-immutable event id, stale-result rejection, NIP-11 replacement, continued
+attachment, last-contributor `CLOSE`, EOSE versus stopped replay, tolerant
+ignoring of trailing EOSE fields, event-qualified `OK` outcomes and
+reconnection of only unfinished work with the same immutable event id,
+stale-result rejection, NIP-11 replacement, continued
 backoff after repeated connection failure and zero polling. They also prove that
 `ReplayProgress` cannot represent `Stopped`, connection loss and silence create
 no relay outcome, and ended work is not recreated by an unrelated reset. The fixture
@@ -165,7 +166,10 @@ declined with no captured `AUTH` frame. An unsolicited challenge reaches
 `AuthenticationAttempt::Ended(AuthenticationEnd::Declined { challenge })`
 without ending unrelated wire work. A policy fixture holds one decision pending,
 delivers a later challenge on the same Connection, and proves the late first
-answer changes neither the newer attempt nor its waiting work.
+answer changes neither the newer attempt nor its waiting work. Another starts
+from `Ended(Declined)`, delivers a later challenge on that still-open Connection
+and proves the new current attempt is `Deciding` while any accepted account is
+unchanged.
 ### 5. Pure NIP-29 package
 Implement `SimpleGroup { id, relay }`, naddr/reference codecs, tolerant kind
 `10009` reads, group-content `From(host)` queries and relay-state
@@ -239,8 +243,9 @@ This is a clean cut, not a live dual-engine migration.
 
 ## Explicit exclusions
 No slice may add multi-relay configuration or Routing, outbox/hint/indexer
-discovery, successful NIP-42, a durable MVP EventStore, durable account/session
-payloads, saved-group writes, portable edits, remote/browser signers,
+discovery, successful NIP-42, NIP-67 EOSE hints or pagination, a durable MVP
+EventStore, durable account/session payloads, saved-group writes, portable
+edits, remote/browser signers,
 foreign-language bindings, LiveKit ownership, relay migration/fork policy,
 aggregate Publication
 finality or general query operations beyond the closed MVP graph. Existing

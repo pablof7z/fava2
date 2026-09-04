@@ -10,7 +10,7 @@ A relay may send `AUTH` on any live Connection. It may also answer an event with
 
 The challenge identifies one physical Connection. Relays records it before invoking policy, so `Relay.current()` immediately exposes what is being decided. Any later challenge on that open Connection replaces the current attempt, including `Ended`, without clearing accepted authentication. A policy or signer result for an ended Connection or older challenge revision cannot advance the newer one.
 
-An unsolicited challenge may be answered even when no wire work has yet been refused. It does not itself prove that every operation on the relay requires authentication. A `REQ` or `EVENT` becomes blocked only when its own wire result requires authentication or when it was explicitly waiting for an authenticated connection.
+An unsolicited challenge may be answered even when no wire work has yet been refused. It does not itself prove that every operation on the relay requires authentication. A `REQ` or `EVENT` becomes blocked only when its own wire result requires authentication or when it was explicitly waiting for an authenticated connection. The current architecture does not implement NIP-67: an `auth` hint appended to `EOSE` is ignored, does not block the live request and does not cause it to be recreated after successful authentication.
 
 ## App policy
 
@@ -149,9 +149,15 @@ one challenge leaves its policy decision pending
 → a later AUTH on the same open Connection becomes the current challenge
 → the first decision returns late and changes nothing
 → the second challenge alone can advance to signing or an exact ending
-one challenge has already ended
-→ a later AUTH on that Connection replaces Ended with Deciding
-→ accepted authentication, if any, remains unchanged until a new AUTH response is accepted
+
+repeat with authenticated_as already set and the first challenge ending as each of:
+  Declined { challenge: first }
+  Refused { challenge: first, message }
+  Failed { challenge: first, reason }
+→ the relay sends a second AUTH on that same open Connection
+→ Ended is replaced by Deciding { challenge: second }
+→ authenticated_as retains its prior account
+→ any late policy, signer, handoff or OK result naming first changes nothing
 ```
 
 A third fixture must prove account isolation:
