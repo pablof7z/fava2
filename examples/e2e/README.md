@@ -9,7 +9,7 @@ Each directory holds a `main.rs` and a `README.md`. The harness convention throu
 | Directory | What the app does |
 | --- | --- |
 | [`publish-as-account/`](publish-as-account/) | Publishing and accounts. Publishes as whoever is logged in, switches acting account for one call, and signs as one key while sending over another's connection. |
-| [`reactive-feed/`](reactive-feed/) | Observing: one declarative query, reactive inputs. Opens a query synchronously, renders the current snapshot immediately, re-renders on every newer complete snapshot; account and follow-list changes reroot the same open query. |
+| [`reactive-feed/`](reactive-feed/) | Subscribing: one closed declarative query with reactive inputs. Opens synchronously, renders current state immediately and rereads the same handle after changes; account, follow-list and group-list changes update and retract dependent work. |
 | [`relay-auth/`](relay-auth/) | NIP-42: policy, deferred approval, a parked publish. Registers an auth policy, is asked about one relay, defers to the human, answers yes, and the waiting publish resumes by itself. |
 | [`simple-groups/`](simple-groups/) | Simple groups: read, post into several at once, manage, save. Observes a group's content and state, posts one event into two groups, runs the NIP-29 lifecycle, maintains the kind-10009 saved list. |
 | [`receipts/`](receipts/) | Receipts: settlement, durability, restart. Publishes, waits for every destination to actually ack, and after a crash finds the same receipt by id with nothing republished. |
