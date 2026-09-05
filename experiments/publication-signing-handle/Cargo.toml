@@ -1,0 +1,22 @@
+[package]
+name = "publication-signing-handle"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+tokio = { version = "=1.53.1", features = ["macros", "rt", "sync", "time"] }
+
+[[bin]]
+name = "example"
+path = "src/bin/example.rs"
+
+[[test]]
+name = "criteria"
+path = "tests/criteria.rs"
