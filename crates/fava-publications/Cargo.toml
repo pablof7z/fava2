@@ -1,0 +1,18 @@
+[package]
+name = "fava-publications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fava-accounts.workspace = true
+fava-events.workspace = true
+nostr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+fava-event-store-memory.workspace = true
+fava-signer-local.workspace = true

@@ -1,7 +1,18 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary")
-
-rust_binary(
-    name = "fava2",
-    srcs = ["src/main.rs"],
-    edition = "2024",
+test_suite(
+    name = "all",
+    tests = [
+        "//crates/fava:tests",
+        "//crates/fava-accounts:tests",
+        "//crates/fava-event-store-memory:conformance",
+        "//crates/fava-event-store-memory:tests",
+        "//crates/fava-events:tests",
+        "//crates/fava-publications:tests",
+        "//crates/fava-publications-redb:tests",
+        "//crates/fava-relays:tests",
+        "//crates/fava-simple-groups:tests",
+        "//crates/fava-subscriptions:tests",
+        "//crates/fava-subscriptions:retained",
+        "//examples/e2e/events-lifecycle:test",
+        "//crates/fava-transport-websocket:tests",
+    ],
 )

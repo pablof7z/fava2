@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/fava",
+    "crates/fava-accounts",
+    "crates/fava-event-store-memory",
+    "crates/fava-events",
+    "crates/fava-publications",
+    "crates/fava-publications-redb",
+    "crates/fava-relays",
+    "crates/fava-signer-local",
+    "crates/fava-simple-groups",
+    "crates/fava-subscriptions",
+    "crates/fava-transport-websocket",
+    "examples/e2e/events-lifecycle",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+
+[workspace.dependencies]
+nostr = { version = "=0.45.3", default-features = false, features = ["std", "os-rng"] }
+tokio = { version = "=1.53.1", features = ["macros", "rt", "sync", "time", "net", "io-util"] }
+futures-util = "=0.3.31"
+tokio-tungstenite = "=0.30.0"
+redb = "=3.1.0"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+
+fava = { path = "crates/fava" }
+fava-accounts = { path = "crates/fava-accounts" }
+fava-events = { path = "crates/fava-events" }
+fava-publications = { path = "crates/fava-publications" }
+fava-publications-redb = { path = "crates/fava-publications-redb" }
+fava-relays = { path = "crates/fava-relays" }
+fava-event-store-memory = { path = "crates/fava-event-store-memory" }
+fava-signer-local = { path = "crates/fava-signer-local" }
+fava-simple-groups = { path = "crates/fava-simple-groups" }
+fava-subscriptions = { path = "crates/fava-subscriptions" }
+fava-transport-websocket = { path = "crates/fava-transport-websocket" }

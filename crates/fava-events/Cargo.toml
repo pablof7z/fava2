@@ -1,0 +1,10 @@
+[package]
+name = "fava-events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+nostr.workspace = true
+tokio.workspace = true

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+task_tmp="$workspace/tmp/cargo-tmp"
+mkdir -p "$task_tmp"
+export TMPDIR="$task_tmp"
+exec cargo "$@"

@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+task_tmp="$workspace/tmp/bazel-tmp"
+mkdir -p "$task_tmp"
+export TMPDIR="$task_tmp"
+exec bazel \
+  --output_user_root="$workspace/tmp/bazel-output" \
+  "$@" \
+  --repo_contents_cache= \
+  --disk_cache="$workspace/tmp/bazel-disk-cache"
