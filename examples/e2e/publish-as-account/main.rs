@@ -1,62 +1,43 @@
 use fava::*;
 
-fn main() {
-    let fava = Fava::new();
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let relay = RelayUrl::parse("wss://relay.example")?;
+    let alice_signer = LocalSigner::new("nsec1…")?;
+    let bob_signer = LocalSigner::new("nsec1…")?;
 
-    fava.session().select_account(alice).unwrap();
+    let fava = Fava::new(/* owners */);
+    let alice = fava.log_in(alice_signer).await?;
+    let bob = fava.log_in(bob_signer).await?;
+    fava.switch_account(alice);
 
-    // Signs with alice, goes out on alice's connection. Nothing names her.
-    fava.publish(EventBuilder::new(Kind::TextNote).content("gm"))
-        .unwrap();
+    let alice_note = fava
+        .to([relay.clone()])
+        .publish(EventBuilder::new(Kind::TextNote).content("gm"))
+        .await?;
 
-    // Same note, but bob signs it and it rides bob's connection.
-    fava.with_account(bob)
-        .publish(EventBuilder::new(Kind::TextNote).content("gm from bob"))
-        .unwrap();
-
-    // Bob's event, alice's connection: the acting account and the author split.
-    let evt = fava
+    let bob_note = fava
         .with_account(bob)
-        .sign(EventBuilder::new(Kind::TextNote).content("bob speaking, alice carrying"))
-        .unwrap();
-    fava.publish(evt).unwrap();
+        .to([relay.clone()])
+        .publish(EventBuilder::new(Kind::TextNote).content("gm from bob"))
+        .await?;
 
-    // A reply, tagged from the observed event itself.
-    let record = fava.observe(Query::events().kinds([Kind::TextNote])).unwrap();
-    let parent = record.first();
-    fava.publish(
-        EventBuilder::new(Kind::TextNote)
-            .content("agreed")
-            .tag(&parent.event, "reply")
-            .tag(parent.event.author)
-            .tag(["client", "publish-as-account"]),
-    )
-    .unwrap();
+    let signed = fava
+        .with_account(bob)
+        .sign(EventBuilder::new(Kind::TextNote).content("signed first"))
+        .await?;
 
-    // Explicit destination for one call.
-    fava.with_account(alice)
-        .to([relay1])
-        .unwrap()
-        .publish(EventBuilder::new(Kind::TextNote).content("only here"))
-        .unwrap();
+    let bob_signed_note = fava.to([relay.clone()]).publish(signed).await?;
 
-    // A builder that already carries its route needs no .to().
-    fava.publish(
-        EventBuilder::new(Kind::TextNote)
-            .content("routed by the builder")
-            .publish_to(relay1),
-    )
-    .unwrap();
+    // Signed elsewhere; its author was never added to Accounts.
+    let externally_signed: Event = receive_signed_event().await?;
+    let foreign_note = fava.to([relay]).publish(externally_signed).await?;
 
-    // Protocol crates hand back builders; fava is the only door out.
-    fava.publish(fava_nip02::follow(alice).unwrap()).unwrap();
-    fava.publish(fava_bookmarks::add(&parent.event).unwrap())
-        .unwrap();
-
-    // Logged out, a publish is refused rather than unsigned.
-    fava.session().clear_current_account().unwrap();
-    assert!(matches!(
-        fava.publish(EventBuilder::new(Kind::TextNote).content("gm")),
-        Err(PublishError::MissingAuthor)
-    ));
+    render(
+        alice_note.current(),
+        bob_note.current(),
+        bob_signed_note.current(),
+        foreign_note.current(),
+    );
+    Ok(())
 }

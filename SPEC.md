@@ -14,13 +14,14 @@ spellings are not settled by anything written here.
 
 An app builds one fava, once, and keeps it for as long as it runs.
 
-There are three decisions, and no others: where things are kept, which relays to begin with,
-and which routers decide where things go. All three have defaults worth having.
-
 "Where things are kept" is not one place. Events fava has seen, and signed events that have
 not yet reached every relay, are different problems with different answers — one is a cache
 that can be thrown away, the other is work that must survive a crash. They are chosen
 separately.
+
+A third thing is kept, and fava does not keep it: which accounts are logged in and which is
+current. Storing a signer might need a keychain, a fingerprint, or nothing. Only the app knows
+which. Fava hands the payload out when it changes and takes it back at startup.
 
 ```
 the app starts fava with nowhere to keep anything
@@ -32,8 +33,17 @@ the app starts fava with a place on disk
     -> so is any signed event that had not yet reached every relay
 ```
 
-Nothing about protocols is said at startup. An app that wants to follow someone, or post into
-a group, says so at the moment it does it — never as configuration.
+Nothing about protocols is named at startup. An app that wants to follow someone, or post into
+a group, says so at the moment it does it.
+
+One consequence: reapplying a pending edit after a restart needs whatever understands that kind
+to be there before recovery runs. How it gets there is not settled. Making the app list it is
+not the answer.
+
+Whether to authenticate to a relay is the app's choice, and one choice covers reading and
+writing. It should rarely have to write that choice itself: fava knows the user's relay list and
+who they follow, so it offers the obvious answers — authenticate to the user's own relays, never
+to one their follows have blocked. An app takes one, combines them, or writes its own.
 
 Starting up touches no network. Connections happen when something needs one.
 
@@ -41,7 +51,9 @@ Starting up touches no network. Connections happen when something needs one.
 let fava = Fava::new()
     .cache(FavaSomeCacheAdapter())
     .pending(FavaSomeDurableStoreAdapter())
-    .router(FavaSomeRouter());
+    .router(FavaSomeRouter())
+    .auth(FavaAcceptTheUsersOwnRelays())
+    .session(FavaSomeSessionStore());
 
 // Mixing is normal: throw the cache away, keep the work.
 let fava = Fava::new()
@@ -60,15 +72,28 @@ fava.log_in(signer);
   want one in memory and the other on disk.
 - Signing happens outside. Fava is handed something that can sign; it does not generate,
   store, or manage keys.
+- A question answerable from the user's relay list or follows is one the app should not have to
+  answer itself.
+- Where a login is stored is the app's business. Fava never picks the storage and never requires
+  a particular kind of it.
 - The relays an app names at startup are a small, known set. Finding others is a later
   concern, not part of starting.
 
 ### What this requires
 
-- An app that says nothing gets something usable. Zero configuration is a real case.
+- An app that says nothing gets something usable. Zero configuration is a real case: no auth
+  policy means it never authenticates, and no session store means it starts logged out.
+- Fava ships the auth policies its own knowledge makes obvious, and an app takes one, combines
+  them, or replaces them entirely.
+- Fava asks the chosen policy before authenticating, and never decides on its own.
+- Fava never writes the session payload. It reports that the payload changed; keeping it is the
+  app's.
 - No store is privileged. Each is a separate concern, chosen independently, and nothing forces
   an app to answer one of them in order to answer another.
-- No protocol, decoder, applier, or capability is ever named at startup.
+- Nothing about protocols is named at startup. An app never declares in advance what it will
+  use.
+- Recovery can reapply a pending edit only if whatever understands that kind is present.
+  Something has to guarantee that, and asking the app to name it is not it.
 - Construction does no I/O and waits for nothing. It returns, or it fails locally.
 - Starting against storage that was used before recovers what was there — including work
   that was signed and had not yet reached every relay it was headed for.
@@ -88,10 +113,10 @@ says otherwise for one call.
 ```
 the app publishes a note
     -> signed by whoever is logged in
-    -> sent over that account's connection to each relay, or an anonymous one
+    -> sent over that account's connection to each relay, or an unauthenticated one
 
 the app publishes a note as bob
-    -> signed by bob, sent over bob's connection, or an anonymous one
+    -> signed by bob, sent over bob's connection, or an unauthenticated one
     -> whoever is logged in is unaffected, before and after
 ```
 
@@ -101,15 +126,102 @@ fava.log_in(alice_signer);
 fava.publish(note);                    // alice signs, alice's connection
 fava.with_account(bob).publish(note);  // bob signs, bob's connection
 
-// Sign as one, send over the other's connection.
-let evt = fava.with_account(bob).sign(note);
-fava.publish(evt);                     // bob's event, alice's connection
+// The follow list produces the edit; with_account says who is acting.
+fava.with_account(bob).publish(follows.add(alice));
 
 // Who is acting, right now.
 fava.current_account()
 ```
 
-Naming an account is the only knob. There is no other way to say who is acting.
+Naming an account is the only knob. Nothing else says who is acting: not the event builder, not
+not whatever produced it, not a query. Anything that produces something to publish leaves the author
+open, and the acting account fills it in.
+
+---
+
+## Relay connections
+
+A connection is a socket to a relay as somebody. Publishing as bob never uses a connection
+authenticated as alice; that connection does not exist for bob, and another is opened.
+
+Two things change independently. Where the connection is:
+
+```
+disconnected -> connecting -> connected
+```
+
+And how far authentication has got:
+
+```
+none -> requested -> authenticating -> authenticated(bob)
+                  -> rejected
+```
+
+`connected` means connected and unauthenticated. Not "public".
+
+```
+the app publishes as bob, and relay1 has a connection authenticated as alice
+    -> that connection cannot serve bob
+    -> a second connection to relay1 is opened
+    -> which one is used is never ambiguous
+
+a connection is reset
+    -> the app can see that it was
+    -> whatever was waiting on it learns, and carries on when it comes back
+```
+
+Work waiting on a connection waits for the state it needs — connected, or authenticated as
+someone — and continues when that arrives. It does not poll, and knows nothing about how
+connections are made.
+
+### What this assumes
+
+- Whether a connection is up and who it is authenticated as are independent. Neither implies
+  the other.
+- Connections come and go for reasons no app controls.
+
+### What this requires
+
+- A connection is identified by the relay and by who it is authenticated as. Both, always.
+- Connection state is readable at any moment. A reset is visible to the app.
+- Nothing polls a connection to learn its state.
+- The unauthenticated state is called unauthenticated.
+
+---
+
+## Authenticating to a relay
+
+A relay can demand authentication before answering a REQ as well as before accepting an event.
+Both park the same way. NIP-42 is not a publishing feature.
+
+Answering a challenge is publishing an event to that relay. Nothing more.
+
+```
+a relay demands authentication, for a read or for a write
+    -> the app's chosen policy is asked, for that relay, that time
+    -> the policy also says which account authenticates
+    -> yes: the challenge is answered, and whatever was waiting carries on
+    -> no: that one read or write ends, saying it ended on authentication
+```
+
+A "no" terminates the thing that was waiting. It is not a relay failure and not a global state.
+
+What is waiting knows only that authentication stopped it, and that it can carry on if the
+connection reaches authenticated.
+
+### What this assumes
+
+- A relay may demand authentication at any time, for reading or writing.
+- The same person may answer differently for different relays, and differently on different
+  days.
+
+### What this requires
+
+- One policy answers for reads and writes. Not one each.
+- The policy is asked per relay and per occasion, not once and cached forever.
+- The policy chooses which account authenticates, not just whether to.
+- A refusal ends the read or write that provoked it, and says that is why it ended.
+- Nothing guards against answering a challenge from the wrong relay. Not worth the machinery.
 
 ---
 
@@ -177,6 +289,8 @@ fava.can_sign_as(bob)
   changing fava.
 - Signing can take arbitrarily long, and can fail in ways that are temporary.
 - An account fava holds no signer for can still be read about. It just cannot act.
+- A signer is never gone for good. It is down. The account stays known and stays part of the
+  restored session; whatever provides that sort of signer can offer it again.
 
 ### What this requires
 
@@ -222,10 +336,8 @@ feed.changed().await;
 
 ## Reactive queries
 
-This is the part that matters most, and the part that is easy to get wrong.
-
-A filter is not a form the app fills in and submits. Parts of it are alive. When one of those
-parts changes, the query changes with it, and the app rebuilds nothing.
+Parts of a filter are alive. When one changes, the query changes with it and the app rebuilds
+nothing.
 
 The live part is a set — of pubkeys, of event ids — that is itself the answer to a query.
 
@@ -239,6 +351,33 @@ let feed = fava.observe(Query().kinds([1]).authors(follows));
 
 The app wrote one filter. Underneath, a kind 3 had to be found, its p tags read, relays chosen
 per author, and REQs opened and closed as the set moves. None of that is the app's business.
+
+A filter nests. What an author axis wants can itself be a filter, to any depth.
+
+```
+kinds [30023]
+  authors <- kinds [3], authors [the current account]
+```
+
+and deeper, which is how a real feed is expressed — every chat message in every group that the
+people I follow have saved:
+
+```
+kinds [39000, 39001, 39002]
+  #d <- kinds [39002]
+          #p <- kinds [3], authors [the current account]
+```
+
+The app writes that, not the three rounds of REQs underneath it.
+
+### What comes out has to be cleaned before it goes in
+
+A kind 3 written by a broken client contains entries that are not pubkeys — `["p", "_@f7z.io"]`.
+Fed to the next level unfiltered, that asks a relay for nonsense.
+
+A nested filter says how its output is reduced before it becomes the next filter's input. That
+reduction is declarative, not a callback the app supplies: it crosses into other languages and
+runs on every change, and a closure is wrong for both.
 
 ### Sets compose
 
@@ -329,17 +468,8 @@ the app publishes
 ```
 
 Publishing waits when it has to. If the destination needs a connection, one is made. If the
-relay answers with `auth-required:` and a NIP-42 AUTH challenge, the publish parks until that
-is answered, then continues on its own. The app does not poll and does not retry by hand.
-
-```
-the app publishes to a relay that answers auth-required:
-    -> the relay's AUTH challenge arrives
-    -> the app is asked whether to sign it
-    -> the app can answer later; a person can be asked in between
-    -> when the answer is yes, the parked publish carries on by itself
-    -> when the answer is no, the publish is refused, and says so
-```
+relay demands authentication first, the publish parks until that is settled and then continues
+on its own. The app does not poll and does not retry by hand.
 
 ```rust
 let sending = fava.publish(note);
@@ -356,14 +486,33 @@ sending.rejections()   // ("wss://…", "blocked: pubkey not admitted")
 
 There are no attempt limits, no timers, no retry budgets visible to the app.
 
+A relay that answers is waited on. A relay that cannot be reached is not waited on forever.
+
+```
+the app publishes to r1, r2 and r3, because bob reads there
+    -> r1 and r2 accept
+    -> r3 cannot be reached, so r4 and r5 from bob's list are tried instead
+    -> none of the three can be reached
+    -> the publish is good enough: it is finished, not stuck
+    -> the app is told bob was only reached at r2
+```
+
+Good enough is terminal. The publish is finished and can be forgotten. How hard to try before
+calling it — whether an unreachable relay gets one more attempt later, and how much later — is
+not settled.
+
+Substitution is immediate: an unreachable relay is replaced by the next in that person's list at
+once, not after a wait. Only unreachable relays. A relay that answers is never given up on; it
+will say yes or no.
+
 ---
 
 ## Saying what you mean
 
 An app that wants to post an article should say "article", not a number and a pile of tags.
 
-Each protocol area is its own crate, and it offers the thing itself, with the fields the thing
-obviously has. The app fills them in and hands the result over. Fava is still the only way out.
+Each protocol area is its own crate, offering the thing itself with the fields it has. The app
+fills them in and hands the result over. Fava is still the only way out.
 
 ```
 the app wants to post an article
@@ -389,6 +538,27 @@ no separate step to turn the thing into an event before it can go.
 
 A protocol crate never publishes. It never opens a connection, never signs, never talks to a
 relay. It knows one protocol and nothing else.
+
+A crate extends the builder rather than wrapping it. What comes back is the same thing, so
+another crate can add to it and the app can add a tag nothing knows about:
+
+```rust
+let post = EventBuilder(kind: 1)
+    .content("hello both rooms")
+    .simple_group(&a)
+    .simple_group(&b)
+    .tag(["something made up", "value"]);
+
+fava.publish(post);
+```
+
+Nothing becomes a wrapper, a plan, or a different type on the way through. One event can belong
+to two groups.
+
+Reading a group is an ordinary query. A group crate hands back a filter and decodes what comes
+past; it runs no observation of its own. Managing one is what it is for — create, edit metadata,
+invite, join, promote, archive — so an app never writes a bare kind number or a raw protocol tag.
+The list of groups a person has saved is an ordinary replaceable list, edited like any other.
 
 ### What this assumes
 
@@ -468,9 +638,9 @@ They are separate, each is its own crate, and the app composes the ones it wants
 - **The app router.** The relays the app itself was given. Always in play.
 - **The outbox router.** A person's own kind 10002 relay list — the relays they mark as write,
   and the ones they mark as read. So a note reaches the people following its author, and a
-  question about someone is asked where that someone actually writes. This is the outbox model.
-  It has to be told indexer relays, because a kind 10002 must be found somewhere before it can
-  be used, and the person's own relays are precisely what is not yet known.
+  question about someone is asked where that someone writes. This is the outbox model. It has
+  to be told indexer relays: a kind 10002 must be found somewhere before it can be used, and
+  the person's own relays are what is not yet known.
 - **The hints router.** Relays an event was seen on, or that an e or p tag pointed at as
   carrying it.
 - **The fallback router.** Somewhere to go when none of the others has anything to say.
@@ -552,15 +722,15 @@ let follow = bob.follow(alice);
 fava.publish(follow);
 ```
 
-That is the app saying "bob follows alice". It is not the app saying "bob's follow list is now
-exactly this". The difference is the entire section.
+That says bob follows alice. It does not say bob's follow list is now exactly this. Everything
+below turns on that difference.
 
 ```
 the app adds alice to bob's follows
     -> fava goes looking for bob's current kind 3
     -> relay3.com turns out to hold one with a newer created_at than anything seen before
     -> alice's pubkey is added as a p tag to THAT event
-    -> the result goes to every relay this was meant for, not only relay3.com
+    -> the result goes to every relay this was meant for, not just relay3.com
     -> its created_at is set so relays accept it as the newer version
 
 a newer kind 3 turns up while this is still in flight
@@ -568,7 +738,7 @@ a newer kind 3 turns up while this is still in flight
     -> what gets published is the newer list with alice's p tag added
 ```
 
-The dangerous case is the one that looks like success:
+The case that looks like success:
 
 ```
 the app adds alice to bob's follows, and bob's kind 3 cannot be seen anywhere
@@ -577,8 +747,21 @@ the app adds alice to bob's follows, and bob's kind 3 cannot be seen anywhere
     -> the app is told, and bob's follows are not destroyed
 ```
 
-An app must never be able to wipe a list by editing it. Not seeing something is never
-permission to replace it.
+An app must never wipe a list by editing it. Not seeing something is not permission to replace
+it.
+
+Wiping on purpose is a different act, and it exists:
+
+```rust
+let list = fava_nip51::bookmarks();
+list.add(item);
+list.remove(other);
+list.reset();          // deliberately, the whole thing goes
+list.save();
+```
+
+Replacing the whole thing is said out loud. It never happens because a prior could not be
+found.
 
 ### What this assumes
 
@@ -596,8 +779,8 @@ permission to replace it.
 - If a newer version arrives before publishing, the change is applied to that one instead.
 - A prior version that cannot be seen is never treated as absent. That case refuses and says
   so; it never publishes a replacement built on nothing.
-- The result carries a timestamp that genuinely supersedes what it replaces.
-- The result goes everywhere this publish was headed, not merely where the newest version was
+- The result carries a created_at that supersedes what it replaces.
+- The result goes everywhere this publish was headed, not only where the newest version was
   found.
 
 ---
@@ -625,13 +808,28 @@ never required to remember something it was told in order to know what is true n
 
 ## Work that outlives the process
 
-A signed event that has not reached every relay it was headed for is not forgotten when the app
-restarts.
+A publish is durably accepted the moment the app asks for it, before signing and before any
+relay is reached. Nothing is forgotten on restart.
+
+Signing can take a while; the signer may be a phone, and the phone may be asleep. The event does
+not wait to exist.
+
+```
+the app publishes while its signer has not answered yet
+    -> the publish is accepted and stored
+    -> the event appears immediately in every observation that matches it
+    -> it carries the real pubkey, because that is known
+    -> its signature is explicitly pending, and says so
+    -> it has no id yet; an id is what signing produces
+```
+
+An app never keeps its own copy of what it just wrote in order to show it. What it wrote arrives
+the way everything else arrives.
 
 ```
 the app publishes, then the process dies
-    -> the event was already signed, so its id is what it always was
-    -> on restart the app finds it by that id
+    -> on restart the app finds the same work again
+    -> if it was signed, it is found by the id signing gave it
     -> it learns which relays sent OK while it was gone, and which never answered
     -> relays that already accepted it are not sent it again
 ```
@@ -664,29 +862,19 @@ design is wrong.
 
 ## Not settled yet
 
+- Whether one observe can carry more than one query, so that different branches of a feed can
+  be scoped to different relays — including per-group scoping in a single group feed.
 - How the app names relays it wants, and when it must.
-- What a "description of events wanted" can actually say.
-- What groups look like from here.
 - Whether an app can read at all while logged out, and what it sees.
-- What happens on a relay that never answers.
-- Whether an account is named when logging in, or discovered by asking the signer.
-- Whether logging out forgets the signer, or only stops it being the current one.
-- Whether a signer that has gone away for good is distinguishable from one that is merely
-  unreachable, and who decides.
-- Whether a half-filled article is refused when published or cannot be built at all.
-- How a higher-level thing carries relays, groups, or replies without growing a builder chain.
-- What an app does when it wants a protocol crate's thing with one extra tag on it.
+- How hard to try a relay that cannot be reached before calling a publish good enough.
+- How long fava looks for a prior version before deciding it cannot see one.
+- What happens when two changes to the same list are in flight at once.
 - Whether an app can silence one source of relay opinion, or only add to them.
 - What happens when a person's list and the relays an event was seen on disagree.
 - Whether asking somewhere and publishing somewhere are decided by the same rules or by
   different ones.
-- How long fava looks for a prior version before deciding it cannot see one.
-- Whether the app can tell which version its change was applied to.
-- What happens when two changes to the same list are in flight at once.
-- Whether an app can ever say "replace the whole thing" deliberately, and how that is kept
-  distinct from failing to see the prior.
-- Whether the outbox router's indexer relays are a separate concern from the app's own relays,
-  or the same list used for a different purpose.
+- Whether an account is named when logging in, or discovered by asking the signer.
+- Whether logging out forgets the signer, or only stops it being the current one.
 - How deep a live set can nest before it stops being a good idea.
 - Whether a live set can be built from something that is not a query.
 - What happens when a set of ten thousand pubkeys meets a relay with a filter size limit.

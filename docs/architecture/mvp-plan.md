@@ -1,17 +1,18 @@
-# Mosaico MVP implementation plan
-This plan delivers the product profile in [Mosaico MVP](mosaico-mvp.md) without
-adding a transitional architecture. Fava2 becomes the only owner of accounts,
+# Mosaico Fava2 cutover
+The cutover delivers the product profile in [Mosaico MVP](mosaico-mvp.md)
+without a transitional architecture. Fava2 is the only owner of accounts,
 signing, accepted Nostr events, subscriptions, publications and relay work;
 Mosaico keeps product policy, product decoding and host-local continuity.
 
 
 ## Delivery contract
-The first releasable result is one Mosaico daemon using one configured,
+The delivered result is one Mosaico daemon using one configured,
 unauthenticated NIP-29 relay. Several local session keys can act concurrently.
 Reads use retained synchronous `Subscription` handles, writes become durable
-before returning acceptance, and every signature goes through the selected
-Fava account. The actual Mosaico binary, not a Fava-only example, is the final
-acceptance boundary.
+before returning acceptance, and every signature Mosaico creates goes through
+the selected Fava account. An already signed `Event` is accepted unchanged
+rather than signed again. The actual Mosaico binary, not a Fava-only example,
+is the final acceptance boundary.
 The following architecture constraints are fixed throughout delivery:
 - Accounts, Events, Publications, Subscriptions and Relays each serialize only
   their own mutable truth. The `fava` entry point only assembles and delegates.
@@ -19,33 +20,32 @@ The following architecture constraints are fixed throughout delivery:
   value; notification payloads never become state.
 - Mosaico uses explicit `From([relay])`, `OnlyFrom([relay])` and `to([relay])`
   scopes. No Router is assembled and there is no implicit relay path.
-- Publications owns durable accepted intent and delivery evidence. Events owns
-  verified event truth and relay occurrences. Subscriptions derives the
-  pending-to-accepted handoff without either owner copying the other's state.
+- Publications owns durable accepted intent, event-qualified delivery outcomes
+  and its process-local running-or-failed condition. Events owns verified event
+  truth and relay occurrences. Subscriptions derives the pending-to-accepted
+  handoff without either owner copying the other's state.
 - The one Accounts signing primitive serves direct BUD-11 signing and
   Publications. Direct signing creates no Publication, accepted Event state or
   relay work.
 - Mosaico never stores relay-derived groups, profiles, statuses, messages or
   reactions in `state.db`, and Fava never owns sessions, inbox execution,
   attachments or harness lifecycle.
-- There is no old-Fava fallback, compatibility facade, dual write or shadow
-  observation path. A slice that replaces a path deletes that path and its
-  dedicated tests in the same change.
+- There is no old-Fava dependency, fallback, compatibility facade, dual write
+  or shadow observation path. The cutover deleted those paths and their
+  dedicated tests.
 
-
-## Verified starting point
-This baseline was read from the two working repositories on 2026-09-04. Dirty
-files were treated as user-owned evidence, not as completed implementation.
-| Area | Current fact | Consequence for this plan |
+## Cutover state
+This state was verified from the two working repositories on 2026-09-05.
+| Area | Current fact | Architectural consequence |
 |---|---|---|
-| Fava2 at `0fd83fd` | The only production target is the Bazel `fava2` binary and `src/main.rs` prints `hello, world`. Architecture documents and illustrative examples exist, but no owner, library or test target implements them. | No Fava2 MVP slice is already implemented. Start with executable owner boundaries and tests; do not port old Fava's crate graph wholesale. |
-| Fava2 build proof | The repository has no runnable test target. A sandboxed `bazel test //...` attempt could not use the configured external cache, so it supplied no green evidence. | Slice 1 must establish a hermetic, writable build/test entry point before behavior claims begin. |
-| Mosaico at `e397bbc0` | `Cargo.toml` still points at `/Users/pablofernandez/Work/fava/crates/*`, including the app-relay Router and separate profile indexer path. | Adoption is dependency replacement, not an incremental second engine. |
-| Mosaico build proof | `cargo check --locked --all-targets` reaches Mosaico and fails because `fava_host/write/group_management.rs` calls removed old-Fava method `.by(author)`. | Do not repair this obsolete call in isolation. Consumer compilation becomes a gate of the Fava2 cutover slice. |
-| Reusable Mosaico work | One daemon-owned `FavaHost` already centralizes relay access; session signers are registered by public key; relay-derived tables have already left SQLite; product codecs, RPC/CLI flows, inbox claims, attachments and actual-binary Croissant harnesses exist. | Preserve these product boundaries and proof infrastructure. Reuse codecs and user flows, not the old engine API. |
-| Paths to retire | `FavaHost` currently assembles an `AppRelayRouter`, joins an indexer relay, converts `SubscriptionQuery` into old `Query`, drains `Observation` snapshots into `ObservedViews`, and often waits on `all_terminal()`. | Replace these with exact Fava2 handles and exact destination state. Delete the bridge, router/indexer and aggregate-terminal semantics rather than wrapping them. |
-Implementation status is determined by executable evidence at each slice gate,
-not by the presence of an architecture type name or an illustrative example.
+| Fava2 | Owner crates implement Accounts, Events, Subscriptions, Publications and Relays; Mosaico consumes them from the Fava2 workspace. | The old-Fava crate graph is absent. |
+| Relay configuration | Mosaico configuration owns one `relay`, used for profiles, groups, reads and publications. | There is no router, indexer relay or multi-relay product path. |
+| Observations | `FavaHost` retains Fava2 `Subscription` handles and readers reread each handle's complete current level. | The observation bridge and relay-derived SQLite mirrors are gone. |
+| NIP-29 | `fava-simple-groups` supplies group values, queries, projections and management builders. | Mosaico retains product codecs and lifecycle policy, not NIP-29 runtime ownership. |
+| Failure handling | The daemon watches `PublicationsCondition` and exits on `Failed`. | Reopening and reconstruction, rather than an in-place retry, recover a failed Publications owner. |
+| BUD-11 | Upload authorization uses `with_account(author).sign(...)`. | Signing an authorization creates no Publication, accepted Event or relay work. |
+Implementation status remains determined by executable evidence, not by an
+architecture type name or illustrative example.
 
 
 ## Physical starting shape
@@ -80,18 +80,31 @@ retains bounded change descriptions for incremental Subscription updates.
 Implement Accounts with several public-key-indexed signer attachments, current
 account switching, exact `with_account` selection, signer availability and the
 single signing operation. Define `EventStore` at the Events boundary and make
-it required to construct Events. Implement `MemoryEventStore` for the MVP, then
-implement Events' one verified acceptance door, id/signature verification,
-relay occurrences, replaceable and addressable winners, same-author deletion,
-expiry and the minimum ordered indexes in `events.md` over that store. The
-contract assumes no relational, document or key-value layout so a later
-SQLite, document or key-value implementation changes neither Events nor
-Subscriptions.
+it required to construct Events. Its fixed shape is one coherent `read` door
+and one atomic `transact` door that runs an Events-supplied decision against
+that read; do not grow per-protocol or per-feature store operations. Implement
+`MemoryEventStore` for the MVP with unbounded process-lifetime event retention,
+no event eviction and independently bounded change descriptions. Its `read` and
+`transact` operations return no operational store failure: it has no I/O,
+capacity refusal or protocol-validation branch. Then implement Events' one
+verified acceptance door, id/signature verification, relay occurrences,
+replaceable and addressable winners, same-author deletion, expiry and the
+minimum ordered indexes in `events.md` over that store. The contract assumes no
+relational, document or key-value layout so a later SQLite, document or key-value
+implementation changes neither Events nor Subscriptions.
 Gate: the construction API has no path without an `EventStore`;
-`MemoryEventStore` tests prove coherent snapshots, atomic commits, bounded
-change fallback and a fresh empty store. Owner tests also prove exact-account
-concurrent signing, an override that does not change the current account,
-direct signing with no other owner mutation, idempotent repeat arrival,
+`MemoryEventStore` tests prove coherent reads, one atomic decision-and-commit,
+no partial or empty-batch revision, bounded change fallback, no eviction, a
+fresh empty store and no returned operational store failure. Controlled-clock
+owner tests prove expiry without later traffic, replacement by an earlier
+deadline, no restart when an unrelated commit leaves the deadline unchanged, a
+fresh wait when successful expiry leaves the same next deadline, rejection of
+a completion for a superseded deadline, atomic invisibility for an already-due
+arrival, tolerant malformed and multiple expiration tags, no revision or
+signal for an empty due-time transaction, and no failed-store transition in
+the production memory-store path. Owner tests also prove
+exact-account concurrent signing, an override that does not change the current
+account, direct signing with no other owner mutation, idempotent repeat arrival,
 occurrence-only revision changes and replacement/deletion/expiry retraction.
 Bazel and Cargo test the same library sources.
 ### 2. Closed queries and synchronous Subscriptions
@@ -114,35 +127,75 @@ projection and no missed change during synchronous opening.
 ### 3. Durable local-first Publications
 Define `PublicationStore` at the Publications boundary and implement it in
 `fava-publications-redb`. Publications owns the queue transitions and depends on
-no database API. One acceptance transaction records the stable `PublicationId`,
-selected account, authorless body, exact `to([relay])` destinations and pending
-projection eligibility before success returns. An in-memory store remains a
-test implementation only.
-Drive signing through Accounts, record the candidate event id, submit that
-candidate through Events' sole acceptance door, and retire the pending
+no database API. Every store transition returns `Committed`, proved `Aborted`,
+or `Indeterminate`; redb explicitly requests immediate durability before
+returning `Committed`. Only `Aborted` proves both absence and continued store
+usability. One acceptance transaction records the stable `PublicationId`,
+exact `to([relay])` destinations, pending projection eligibility and either one
+complete authorless `EventBuilder` plus selected account or an already signed
+Event with its fixed author and id before success returns. An in-memory store
+remains a test implementation only.
+A pure protocol update constructor receives the app-selected current
+`EventRecord` and returns that complete builder before this boundary. Publications
+never fetches another base, interprets protocol changes or rematerializes the
+accepted input when a later winner arrives. Drive input that needs signing
+through Accounts. An already signed Event skips Accounts and begins at Events
+acceptance; `with_account` cannot override its author, which is also the account
+required by its send demand. Submit either candidate through Events' sole
+acceptance door, and retire the pending
 projection only after consuming committed acceptance. Expose current
 `MaterializationState`, including Events refusal and acceptance failure, exact
-destinations and event-qualified delivery entries; do not add Publication-level
-`Finished`. Subscriptions reads Publications directly
+destinations and event-qualified delivery entries. For `WriteRelays::To`, derive
+`is_terminal()` from terminal materialization or the closed set of terminal
+deliveries, and derive `all_destinations_accepted()` only from a non-empty fixed
+set accepted by every relay. Neither predicate creates a stored aggregate
+outcome or applies to routed work. Subscriptions reads Publications directly
 and implements the overlap rule so the user sees one logical local action with
 neither a gap nor a duplicate.
 Gate: a crash matrix restarts before signing, after signing, after Events
-acceptance and before pending retirement. Every case reconstructs one logical
-result and the same identity. Persistence failure exposes nothing. A local
-accepted event has no relay occurrence, so `OnlyFrom` excludes it. Dropping a
-handle does not cancel its durable Publication.
+acceptance and before pending retirement. An already signed Event is separately
+restarted before and after Events acceptance, never invokes Accounts, and keeps
+its exact author and id. Every case reconstructs one logical result and the same
+identity. A proved-aborted acceptance exposes nothing and leaves the owner
+running. An indeterminate acceptance returns its attempted id, fails the owner
+and exposes no unconfirmed projection; reopening plus exact-id lookup proves
+whether the complete acceptance survived. A local accepted event has no relay
+occurrence, so `OnlyFrom` excludes it. Dropping a handle does not cancel
+its durable Publication. Explicit-publication tests prove one accepted result
+in a multi-relay set remains nonterminal, a later accepted/refused mix is
+terminal without complete acceptance, local stop is terminal without acceptance,
+relay silence remains nonterminal, `to([])` becomes terminal only after
+materialization ends while `all_destinations_accepted()` remains false, and a
+result naming the wrong relay or event id settles nothing. A settled routed
+Publication remains nonterminal and can acquire a later destination. A race fixture accepts a newer winner after an update
+builder was constructed and proves the first Publication still produces and
+delivers at most one event id; incorporating the winner requires another
+complete builder and another Publication. Publishing the same signed Event again
+creates another `PublicationId`, keeps the prior identity terminal and starts
+independent demand while one accepted event match exposes both correlations.
+Two concurrently accepted updates for one coordinate keep independent ids and
+deliveries while Events chooses one current NIP-01 winner. Fault-controlled
+store tests inject both `Aborted` and `Indeterminate` after acceptance. Either
+failure makes the current Publications instance `Failed`, freezes every last
+committed fact, preserves its pending projections, withdraws all effect demand,
+rejects new acceptance and wakes each waiter once. `is_terminal()` remains
+false unless the frozen durable Publication was already terminal. Reopening
+must cover both possible indeterminate outcomes—the complete transition present
+or absent—and resume only from that durable state. No in-place retry, repair
+operation, traffic-driven retry or test loop is permitted.
 ### 4. One relay, exact wire work and always-decline authentication
 Implement the stable Relay level, fresh `ConnectionId` per socket, demand-led
 connection lifecycle and WebSocket translation for `REQ`, `EVENT`, `EOSE`,
 `CLOSE` and `OK`. Subscriptions supplies semantic read demand; Publications
 supplies send demand only after destination commit and Events acceptance.
+Expose each Connection's current `required_account` independently from its accepted authentication.
 Connection reset recreates only unfinished wire work from current demand, and
 stale results qualified by an ended connection settle nothing. Before handoff,
 one fixed non-sliding assembly window compiles compatible read demand into one
 immutable `REQ`; after handoff, the same coverage relation either attaches new
 demand or opens another request without rewriting the live one. Socket loss
-returns current work to connection waiting; `CLOSED`, non-authentication `OK false`
-and `AuthenticationEnd` remain stopped. The MVP has no finite connection-attempt
+returns current work to connection waiting; `CLOSED` and `AuthenticationEnd`
+remain stopped, while non-authentication `OK false` remains a relay refusal. The MVP has no finite connection-attempt
 ceiling: actual failures trigger awaited backoff while demand remains, silence
 creates no outcome, and removing demand stops future attempts.
 Implement NIP-11 document loading on first relay-author-qualified demand and on
@@ -154,12 +207,12 @@ no `AUTH` is emitted. An unsolicited
 challenge need not have blocked work. Do not implement successful NIP-42
 authentication.
 Gate: strict relay fixtures prove fixed-window pre-send batching, post-send
-attachment, last-contributor `CLOSE`, EOSE versus stopped replay, tolerant
+attachment, last-contributor `CLOSE`, `Pending` versus `Live` versus `Stopped`, tolerant
 ignoring of trailing EOSE fields, event-qualified `OK` outcomes and
 reconnection of only unfinished work with the same immutable event id,
 stale-result rejection, NIP-11 replacement, continued
 backoff after repeated connection failure and zero polling. They also prove that
-`ReplayProgress` cannot represent `Stopped`, connection loss and silence create
+`RelayReadPhase` cannot represent `Stopped`, connection loss and silence create
 no relay outcome, and ended work is not recreated by an unrelated reset. The fixture
 refuses one exact `REQ` and `EVENT` as authentication-required; both stop as
 declined with no captured `AUTH` frame. An unsolicited challenge reaches
@@ -167,9 +220,15 @@ declined with no captured `AUTH` frame. An unsolicited challenge reaches
 without ending unrelated wire work. A policy fixture holds one decision pending,
 delivers a later challenge on the same Connection, and proves the late first
 answer changes neither the newer attempt nor its waiting work. Another starts
-from `Ended(Declined)`, delivers a later challenge on that still-open Connection
-and proves the new current attempt is `Deciding` while any accepted account is
-unchanged.
+from unbound `Ended(Declined)`, delivers a later challenge on that still-open
+Connection and proves the new current attempt is `Deciding`, with both
+Connection `required_account`, `authenticated_as` and the second challenge's
+`required_account` still absent. The signed-event fixture proves that assigning
+an author sets Connection `required_account` before authentication without
+requiring an Account. A separate policy fixture chooses an account for an
+unbound challenge and proves the Connection requirement becomes that key while
+the immutable challenge retains `required_account: None`. No open Connection
+ever changes from one required account to another.
 ### 5. Pure NIP-29 package
 Implement `SimpleGroup { id, relay }`, naddr/reference codecs, tolerant kind
 `10009` reads, group-content `From(host)` queries and relay-state
@@ -187,37 +246,42 @@ raw but cannot become authoritative state, a late or changed NIP-11 key
 reevaluates already accepted events, management builders remain authorless and
 no package code subscribes, signs, persists or opens a socket.
 ### 6. Mosaico cutover
-Pin Fava2 and remove every old-Fava dependency. Make Mosaico configuration own
-one singular `relay`; remove the `relays` collection and `indexerRelay` field
-and use that same relay for groups and profiles. Build one Fava with Events
-using `MemoryEventStore`, Publications using `fava-publications-redb`, several
-attached local signers and the decline policy. Do not assemble Routing.
-Keep `FavaHost` only as lifecycle/assembly glue. Replace `Observation`,
-`observe_sync`, `SubscriptionQuery`/`SubEffect` translation and the
-`ObservedViews`/`RowTransition`/`RecentRows` mirror with retained Fava2
-`Subscription` handles. Product readers decode each handle's complete current
-snapshot. The demux worker also rereads complete snapshots and uses Mosaico's
-existing durable arrival/inbox claims for one-time local effects; it does not
-become a second owner of current relay truth.
-Move NIP-29 query/building semantics to `fava-simple-groups`; retain Mosaico's
-profile, status, chat, reaction, attachment and lifecycle codecs. Every
-publication selects its exact session or backend account with `with_account`
-and returns after durable acceptance. RPCs that promise relay acknowledgement
-wait for the one configured destination's event-qualified state and return its
-relay, event id and exact outcome; they never wait on aggregate finality. BUD-11
+Mosaico pins Fava2 and has removed every old-Fava dependency. Configuration
+owns one singular `relay` for groups and profiles; Fava assembles
+`MemoryEventStore`, redb-backed Publications, attached local signers and the
+decline policy without Routing. The daemon observes `PublicationsCondition` as
+a level and exits with the exact storage error on `Failed`, leaving reopening
+and reconstruction as the recovery boundary.
+`FavaHost` is lifecycle and assembly glue only. Retained Fava2 `Subscription`
+handles replace `Observation`, `observe_sync`, `SubscriptionQuery`/`SubEffect`
+translation and the `ObservedViews`/`RowTransition`/`RecentRows` mirror.
+Product readers and the demux reread complete snapshots; the latter uses durable
+arrival/inbox claims only for one-time local effects and never becomes a second
+owner of relay truth. Publication waiters read the owner condition before
+terminality so storage failure cannot leave an RPC waiting forever.
+`fava-simple-groups` owns NIP-29 queries and builders. Mosaico retains profile,
+status, chat, reaction, attachment and lifecycle codecs. Every publication
+selects its exact session or backend account with `with_account` and returns
+after durable acceptance; acknowledgement RPCs report success only from
+`all_destinations_accepted()` or an exact `DeliveryState::Accepted`. BUD-11
 upload authorization calls direct signing and leaves Publications untouched.
-Delete the old bridge modules, router/indexer configuration, special group
-builder path, terminal-receipt helpers and tests whose only purpose was the
-retired API. Mosaico's existing `daemon reset-state` containment rules include
-the new `publications.redb` while preserving any separately archived legacy
-store. Update the existing Mosaico architecture docs in the same Mosaico change
-rather than adding another durable plan there.
+The cutover deleted the bridge modules, router/indexer configuration, special
+group-builder path, terminal-receipt helpers and their retired-API tests.
+`daemon reset-state` includes `publications.redb` while preserving a separately
+archived legacy store.
 Gate: `cargo check --locked --all-targets`, `just fmt-check`, `just lint`,
 `just loc-check`, `just test-unit`, `just test-hermetic-integration`,
 `just test-local-relay`, `just test-local-nip29` and
-`just test-behavior-contracts` pass against the pinned Fava2 revision. A source
+`just test-behavior-contracts` pass against the pinned Fava2 revision. A daemon
+fixture injects Publications failure and observes explicit daemon termination,
+not an RPC hang or an in-place retry. A source
 gate rejects legacy Fava packages, absolute path dependencies, Router/indexer
-types and retired observation-bridge vocabulary.
+types, retired observation-bridge vocabulary, `all_terminal()` and the old
+`.settled(...)` receipt path.
+
+
+## Signed-event account gate
+Slice 3 must prove that a valid externally signed `Event` whose author was never added to Accounts is durably accepted, becomes Events-owned truth and creates author-bound send demand without invoking a signer. Slice 4 must send those exact bytes successfully to an unauthenticated relay. Against the always-decline challenge fixture, the same shape must instead expose that author as `required_account`, emit no `AUTH`, and stop only the exact delivery as `AuthenticationEnd::Declined { challenge }`. Alice's current or authenticated Account must never substitute for the event author.
 
 
 ## Migration and rollback
@@ -234,8 +298,8 @@ This is a clean cut, not a live dual-engine migration.
 - Before Fava2 accepts its first Publication, rollback is restoring the old
   binary, old config and archived old store. After acceptance, no automated
   downgrade is claimed: the old binary cannot see Fava2's durable obligations,
-  and current delivery quiescence is not Publication finality. Recovery or a
-  forward fix uses the Fava2 store.
+  and current delivery quiescence without a closed destination-set fact is not
+  Publication terminality. Recovery or a forward fix uses the Fava2 store.
 - Keep the old store and exact old binary until the acceptance run and one
   restart cycle pass, then archive them deliberately. Neither remains a runtime
   fallback.
@@ -244,13 +308,12 @@ This is a clean cut, not a live dual-engine migration.
 ## Explicit exclusions
 No slice may add multi-relay configuration or Routing, outbox/hint/indexer
 discovery, successful NIP-42, NIP-67 EOSE hints or pagination, a durable MVP
-EventStore, durable account/session payloads, saved-group writes, portable
-edits, remote/browser signers,
+EventStore, durable account/session payloads, saved-group writes, automatic
+replaceable rebasing, remote/browser signers,
 foreign-language bindings, LiveKit ownership, relay migration/fork policy,
-aggregate Publication
-finality or general query operations beyond the closed MVP graph. Existing
-Mosaico product behavior unrelated to the Fava boundary is preserved, not
-refactored.
+routed Publication terminality, automatic destination abandonment or durable
+Publication garbage collection. Existing Mosaico product behavior unrelated to
+the Fava boundary is preserved, not refactored.
 
 
 ## Final user-shaped proof through the Mosaico binary
@@ -270,8 +333,10 @@ The MVP is done only when one retained evidence bundle shows all nine outcomes:
    update from retained Subscription snapshots while `state.db` contains none
    of those relay rows.
 3. Run one management command and capture the binary's structured result:
-   relay URL, immutable event id and that event's exact `DestinationState`/`OK`
-   outcome agree with the relay frame.
+   its fixed Publication becomes terminal, `all_destinations_accepted()` is true,
+   and the relay URL, immutable event id and exact `DestinationState`/`OK`
+   outcome agree with the relay frame. A refusal fixture instead becomes terminal
+   while `all_destinations_accepted()` remains false.
 4. From the second isolated process, list and enter the first process's new
    group without copying any local database or configuration beyond the one
    relay URL, then observe one remote chat. Stop that process and the relay.
@@ -284,9 +349,10 @@ The MVP is done only when one retained evidence bundle shows all nine outcomes:
    the relay and exactly one current chat match in Mosaico.
 6. Against a strict challenge fixture, exercise one read and one write that
    the relay refuses as authentication-required. The binary reports both exact
-   operations stopped by `AuthenticationEnd::Declined { challenge }`, and the wire
-   capture
-   contains no `AUTH`.
+   operations stopped by `AuthenticationEnd::Declined { challenge }`; the fixed
+   write Publication is terminal, `all_destinations_accepted()` is false, its
+   exact `DestinationState` is locally stopped, and the wire capture contains no
+   `AUTH`.
 7. Exercise attachment upload authorization as a chosen session. The BUD-11
    signature verifies under that account while the durable Publication store
    and relay frame capture do not change. The slice-1 owner test separately

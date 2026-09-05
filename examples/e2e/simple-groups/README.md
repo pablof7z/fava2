@@ -43,4 +43,4 @@ The executable fixture must prove:
 7. no Router runs for the explicit group selections or publications;
 8. dropping the last Subscription releases its demand without polling.
 
-The design fails if the app coordinates child subscriptions, supplies raw protocol tags, or lets one relay's group state satisfy another relay's group. Durable saved-group edits remain outside this proof until their recovery contract is settled.
+The design fails if the app coordinates child subscriptions, supplies raw protocol tags, or lets one relay's group state satisfy another relay's group. Durable saved-group updates remain outside this MVP; a later update must take the app-selected current `EventRecord` and return one complete builder without hidden rebasing.

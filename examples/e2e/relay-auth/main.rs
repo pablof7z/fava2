@@ -26,11 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .authentication_policy(AskUser { account: bob });
     fava.log_in(bob_signer).await?;
 
-    let notes = fava.subscribe(
-        Query::events()
-            .kinds([1])
-            .from([relay.clone()]),
-    );
+    let notes = fava.subscribe(Query::events().kinds([1]).from([relay.clone()]));
     let publication = fava
         .with_account(bob)
         .publish(EventBuilder::new(1).content("gm"))
