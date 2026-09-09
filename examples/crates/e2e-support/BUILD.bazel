@@ -1,0 +1,26 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "nip01-wire",
+    crate_name = "nip01_wire",
+    srcs = ["src/bin/nip01_wire.rs"],
+    edition = "2024",
+    deps = [
+        "@crates//:nostr",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "auth-profiles",
+    crate_name = "e2e_support_auth_profiles",
+    srcs = ["tests/auth_profiles.rs"],
+    edition = "2024",
+    data = [
+        ":nip01-wire",
+        "//examples/crates/e2e-support/live:fixture_files",
+    ],
+    env_inherit = ["PATH"],
+)

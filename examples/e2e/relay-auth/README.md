@@ -1,63 +1,31 @@
-# Relay authentication: one policy, current Connection state
+# relay authentication
 
-This illustrative app shape opens one explicit read and publishes through its one configured app relay. The relay rejects both with `auth-required:`, Fava invokes one app policy for that Connection, and the read and send resume after the relay accepts the NIP-42 response.
+this app runs seven asserted NIP-42 scenarios through `Fava::with_transport_and_authentication` and the production `WebSocketTransport`. it generates disposable Alice, Bob, late-signer, and foreign keys on every run and accepts only harness-owned loopback `ws://` endpoints.
 
-```rust
-let notes = fava.subscribe(
-    Query::events().kinds([1]).from([relay.clone()]),
-);
-let publication = fava
-    .with_account(bob)
-    .publish(EventBuilder::new(1).content("gm"))
-    .await?;
-
-render(
-    notes.current(),
-    publication.current(),
-    fava.relay(relay.clone()).current(),
-);
+```console
+bazel test //examples/e2e/relay-auth:e2e --test_output=all
 ```
 
-The policy is the app-owned decision and prompt boundary:
+the Cargo integration test also uses the same shared lifecycle and requires a prepared verifier rather than building or downloading one inside the test:
 
-```rust
-impl AuthenticationPolicy for AskUser {
-    async fn decide(
-        &self,
-        challenge: AuthenticationChallenge,
-    ) -> AuthenticationDecision {
-        let account = challenge.required_account.unwrap_or(self.account);
-        if ask_user(challenge.relay, challenge.text, account).await {
-            AuthenticationDecision::Authenticate { account }
-        } else {
-            AuthenticationDecision::Decline
-        }
-    }
-}
+```console
+bazel build //examples/crates/e2e-support:nip01-wire
+FAVA_E2E_NIP01_WIRE_BIN="$PWD/bazel-bin/examples/crates/e2e-support/nip01-wire" \
+  examples/e2e/relay-auth/cargo-e2e.sh
 ```
 
-While `ask_user` waits, the Connection exposes `AuthenticationAttempt::Deciding` with the exact Connection-qualified challenge. Signing, answering and `AuthenticationAttempt::Ended` retain that same challenge. There is no `Defer` value, pending registry, authenticator handle or notification stream to replay. Returning from the policy future is the one answer. A present `required_account` is a constraint: the Connection is already bound to that account and cannot answer as another.
+the all-Cargo prerequisite is `cargo build -p e2e-support --locked --bin nip01_wire`, followed by `FAVA_E2E_NIP01_WIRE_BIN="$PWD/target/debug/nip01_wire" examples/e2e/relay-auth/cargo-e2e.sh`. absent or non-executable input fails; no scenario is skipped. both entrypoints select the shared `auth-matrix` profile in `examples/crates/e2e-support/live/run-supervised.py`; there is no app-private launcher. the profile must inject:
 
-The successful wire sequence is:
+- `FAVA_E2E_AUTH_ACCEPT_URL`: verify kind-22242 ids, signatures, exact challenge tags, and relay tags; reject unauthenticated `REQ`/`EVENT` with `auth-required:`; accept valid `AUTH`; resume the exact request on the same socket. its audit must observe separate concurrent connections: Bob's EVENT is resent byte-for-byte after Bob's AUTH while the original Bob-filtered REQ remains blocked, then Alice's AUTH resumes that exact subscription id and filter and returns Bob's event plus EOSE. a later-author EVENT must remain blocked until its signer attachment produces AUTH. the released REQ connection must close without AUTH.
+- `FAVA_E2E_AUTH_DECLINE_URL`: challenge and reject the foreign EVENT with `auth-required:`, retain a wire audit through client closure, and fail the profile if any AUTH arrives. the runner must accept the audit only after observing exactly one opened and closed connection with no AUTH marker.
+- `FAVA_E2E_AUTH_REJECT_URL`: enforce authentication, then answer a valid `AUTH` with `OK false "error: ..."`.
+- `FAVA_E2E_AUTH_RESTRICTED_URL`: enforce authentication, then answer a valid `AUTH` with `OK false "restricted: ..."`; fail if another `AUTH` follows.
+- `FAVA_E2E_AUTH_STALE_URL`: on attempt 1, challenge and reject the `REQ`, then close while its policy future is pending. on attempt 2, challenge and reject the replacement `REQ`; after its first valid `AUTH`, send a replacement challenge; after the second valid `AUTH`, send `OK true` for the superseded AUTH id, require that no `REQ` resumes, and then send a third challenge as the positive ordered witness. after the third valid `AUTH`, acknowledge only that current id, require the client to resend the exact subscription id and filter, and only then return `EOSE`. all challenges and AUTH ids must be distinct, and the fixture must fail on any AUTH written by attempt 1 or any unsolicited EOSE path.
 
-```text
-REQ and Bob's EVENT are sent on one unauthenticated Connection
-→ CLOSED and OK false say auth-required
-→ exact RelayRead and RelaySend wait on that Connection
-→ one current challenge invokes the policy
-→ Accounts signs kind 22242 as Bob
-→ Relays sends AUTH on that Connection
-→ matching OK true for the current Answering event id sets authenticated_as = Bob
-→ Relays opens a fresh REQ and resends the same immutable event id
-→ EOSE and the event's OK advance the original Subscription and Publication
-```
+all endpoints must be disposable loopback listeners with bounded readiness and shutdown. fixture inspection is wire-side only; the app receives no fixture control API.
 
-`AUTH` is an ephemeral wire response, not a Publication or accepted Event. Neither `subscribe` nor `publish` knows NIP-42 or retries it.
+the scenarios prove that an unbound read decision can remain pending while Bob's separate author-bound publication authenticates and succeeds; the read can then authenticate as Alice and receive Bob's exact event. another send authenticates only after positive observation of its unavailable signer capability and `Authenticating` state, followed by Accounts attachment. a foreign signed author absent from Accounts reaches policy with that exact `required_account`, is declined, emits no AUTH under the fixture's wire-enforced audit, and stops only its delivery. relay rejection and `restricted:` become `AuthenticationRefused`, with no policy retry. releasing a read cancels its policy future. a reconnect rejects the old policy result; after a stale AUTH acknowledgement, a further challenge positively witnesses that no REQ resumed, and only the final valid acknowledgement may cause the exact REQ followed by EOSE.
 
-A complete implementation must additionally prove concurrent account demand. If a read-only Connection is awaiting an unbound policy choice, Bob's later send cannot attach and bind it beneath that pending decision; Relays creates another physical Connection. Likewise, Bob's authenticated Connection cannot carry Alice's event. Fava deliberately supports one authenticated account per Connection even though NIP-42 permits several keys on one socket. This costs sockets and preserves account isolation.
+public surface exercised: `Fava::{with_transport_and_authentication,with_account,to,relay_read,relay_send,add_account,add_signer,account_state,shutdown}`, `AuthenticationPolicy`, `AuthenticationChallenge`, `AuthenticationDecision`, `WebSocketTransport`, `Accounts`, `LocalSigner`, `RelayRead`/`RelaySend` snapshots and live observations, publication delivery observation, and ordinary Nostr builders, filters, signatures, and ids. the app has no retry loop, global authentication state, transport/store bypass, mock, polling, or persistent key material.
 
-It must also prove the signed-event account boundary. A valid Event signed by an author absent from Accounts is sent unchanged on its own author-bound Connection. If the relay blocks it on NIP-42, `required_account` names that author; the policy cannot substitute Alice, the always-decline path emits no `AUTH`, and only that exact delivery stops.
-
-It must also prove challenge replacement and reset behavior. On an unbound Connection, a second `AUTH` after `Ended(Declined)` must create `Deciding { challenge: second }` while `authenticated_as` and `required_account` remain absent. Repeat with an accepted account and the first challenge ending as each of `Declined`, relay `Refused` and local `Failed`: the second challenge must replace `Ended`, retain the accepted account and ignore every completion launched for the first challenge because its expected challenge and phase are no longer current. `OK true` for the first AUTH event id changes nothing. A reset ends the physical Connection. The stable Relay view exposes the ended and replacement connection ids. Continuing semantic demand recreates wire work; stale `EOSE`, `CLOSED`, `OK`, policy and signer completions associated with the ended Connection change nothing.
-
-The proof fails if the app coordinates retries, an Alice-authenticated Connection carries Bob's event, one global authentication value is stored on the Relay, an unsolicited challenge alone marks all work blocked, `restricted:` triggers another authentication attempt, or a replacement socket reuses the ended Connection identity.
+package: `fava2-relay-auth`. Cargo integration test: `tests/e2e.rs`. binary target: `//examples/e2e/relay-auth:relay-auth`. automated target: `//examples/e2e/relay-auth:e2e`; root Cargo and Bazel aggregates include both app and verifier prerequisites. `examples/e2e/relay-auth/RUN-CARGO-WEAKER.log` remains historical weaker-proof evidence. the current strict Cargo run is retained in `examples/e2e/relay-auth/RUN-CARGO.log`; uncached Bazel output is retained at `bazel-testlogs/examples/e2e/relay-auth/e2e/test.log`. both require successful initial-response processing and the expected relay occurrence before claiming read success.

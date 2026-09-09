@@ -1,0 +1,42 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "replaceable-update",
+    crate_name = "fava2_replaceable_update",
+    srcs = ["src/main.rs"],
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True) + [
+        "//crates/fava-accounts:lib",
+        "//crates/fava-event-store-memory:lib",
+        "//crates/fava-events:lib",
+        "//crates/fava-follows:lib",
+        "//crates/fava-publications:lib",
+        "//crates/fava-queries:lib",
+        "//crates/fava-router-fallback:lib",
+        "//crates/fava-routing:lib",
+        "//crates/fava-signer-local:lib",
+        "//crates/fava-subscriptions:lib",
+        "//crates/fava:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    compile_data = ["Cargo.toml"],
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "e2e",
+    crate_name = "fava2_replaceable_update_e2e",
+    srcs = ["tests/bazel_e2e.rs"],
+    edition = crate_edition(),
+    aliases = aliases(),
+    data = [
+        ":replaceable-update",
+        "//:nostr-rs-relay",
+        "//examples/crates/e2e-support/live:fixture_files",
+    ],
+    env_inherit = ["PATH"],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    timeout = "long",
+)

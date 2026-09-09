@@ -1,13 +1,16 @@
 # fava2 consumer API, by example
 
-These six apps are the API the rewrite is aiming at, recovered from what the repository owner actually asked for across 190 sessions of `fava` — not from `fava`'s code, which is the accretion he is walking away from. None of it compiles yet, by design: it is the target, and every directory is a scenario an app has to be able to express.
+all nine apps below are runnable examples of the current public Fava APIs. each app's README describes its scenarios and run instructions. automated Cargo and Bazel tests execute the same apps.
 
-Each directory holds a `main.rs` and a `README.md`. The harness convention throughout is his own, at line 34407 of the corpus: the runner "simply receives ordinary repl command lines and executes sequentially without a pty; any omitted promptable input fails, proving the script broken. […] no separate scenario format, terminal automation, or prose assertions."
+the shared [fixture instructions](../crates/e2e-support/live/README.md) describe the isolated relay profiles and required executable inputs. fixtures are prepared before tests, not downloaded or built by test bodies.
 
-## Topics
+## implemented proofs
 
 | Directory | What the app does |
 | --- | --- |
+| [`events-lifecycle/`](events-lifecycle/) | exercises retained event acceptance and replacement, deletion, source occurrence, expiry, and invalid-signature behavior. |
+| [`live-identities/`](live-identities/) | exercises live account snapshots, signer attachment, selection, signing, removal, and observer closure. |
+| [`relay-query-routing-explorer/`](relay-query-routing-explorer/) | observes NIP-11, performs a disposable signed-event round trip through an owned local relay, and optionally performs bounded read-only relay reads. |
 | [`publish-as-account/`](publish-as-account/) | Publishing and accounts. Publishes with the current or one-call account, signs directly without creating work, and publishes signed Events without changing their authors—including an author absent from Accounts. |
 | [`reactive-feed/`](reactive-feed/) | Subscribing: one closed declarative query with reactive inputs. Opens synchronously, renders current state immediately and rereads the same handle after changes; account, follow-list and group-list changes update and retract dependent work. |
 | [`relay-auth/`](relay-auth/) | NIP-42: one asynchronous app policy, current physical-Connection state, account isolation, reset and stale-result rejection. |
@@ -15,9 +18,15 @@ Each directory holds a `main.rs` and a `README.md`. The harness convention throu
 | [`publication-progress/`](publication-progress/) | Publication progress: fixed-destination terminality, exact success, and routed work that remains open. |
 | [`replaceable-update/`](replaceable-update/) | Replaceable updates: build once from the app-selected current `EventRecord`, publish one complete event, and accept optimistic races without hidden rebasing. |
 
-## Superseded
+## historical request notes
 
-Shapes he asked for earlier and then killed. Later beats earlier; do not rebuild these.
+these notes preserve the original survey of 190 `fava` sessions, not current callable Rust API signatures. current foundation contracts and the implemented apps describe the accepted API; the earlier illustrations below remain provenance, not compatibility promises.
+
+the harness convention was recovered at line 34407 of the corpus: the runner "simply receives ordinary repl command lines and executes sequentially without a pty; any omitted promptable input fails, proving the script broken. […] no separate scenario format, terminal automation, or prose assertions."
+
+### superseded shapes
+
+shapes requested earlier and later rejected. later decisions beat earlier ones; do not rebuild these.
 
 **Account selection.** Everything collapses into `fava.with_account(x)`. His proposal at 40222, confirmed at 40274 ("yes => .with_account()"), closed at 55353: "Eliminate ALL other ways of specifying an account other than fava.with_account(bob). Not specifying it means it uses the current logged in account."
 - `fava.by(author)` — 21 appearances, dead. He killed it on redundancy first, 9275: "the `.by(my_public_key)` is OBVIOUSLY completely unnecessary, right????"

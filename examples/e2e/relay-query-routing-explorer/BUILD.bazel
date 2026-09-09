@@ -1,0 +1,70 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+COMMON_DEPS = all_crate_deps(normal = True) + [
+    "//crates/fava-accounts:lib",
+    "//crates/fava-event-store-memory:lib",
+    "//crates/fava-events:lib",
+    "//crates/fava-follows:lib",
+    "//crates/fava-live:lib",
+    "//crates/fava-publications:lib",
+    "//crates/fava-queries:lib",
+    "//crates/fava-relays:lib",
+    "//crates/fava-router-fallback:lib",
+    "//crates/fava-router-outbox:lib",
+    "//crates/fava-routing:lib",
+    "//crates/fava-subscriptions:lib",
+    "//crates/fava:lib",
+]
+
+rust_binary(
+    name = "relay-query-routing-explorer",
+    crate_name = "fava2_relay_query_routing_explorer",
+    srcs = ["src/main.rs"],
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = COMMON_DEPS,
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    compile_data = ["Cargo.toml"],
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "test",
+    crate_name = "fava2_relay_query_routing_explorer_tests",
+    srcs = ["src/main.rs"],
+    edition = crate_edition(),
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//crates/fava-accounts:lib",
+        "//crates/fava-event-store-memory:lib",
+        "//crates/fava-events:lib",
+        "//crates/fava-follows:lib",
+        "//crates/fava-live:lib",
+        "//crates/fava-publications:lib",
+        "//crates/fava-queries:lib",
+        "//crates/fava-relays:lib",
+        "//crates/fava-router-fallback:lib",
+        "//crates/fava-router-outbox:lib",
+        "//crates/fava-routing:lib",
+        "//crates/fava-subscriptions:lib",
+        "//crates/fava:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    compile_data = ["Cargo.toml"],
+)
+
+rust_test(
+    name = "e2e",
+    crate_name = "fava2_relay_query_routing_explorer_e2e",
+    srcs = ["tests/bazel_e2e.rs"],
+    edition = crate_edition(),
+    aliases = aliases(),
+    data = [
+        ":relay-query-routing-explorer",
+        "@crates//:nostr-rs-relay__nostr-rs-relay",
+        "//examples/crates/e2e-support/live:fixture_files",
+    ],
+    env_inherit = ["PATH"],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+)

@@ -1,0 +1,48 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+COMMON_DEPS = all_crate_deps(normal = True) + [
+    "//crates/fava-accounts:lib",
+    "//crates/fava-event-store-memory:lib",
+    "//crates/fava-events:lib",
+    "//crates/fava-follows:lib",
+    "//crates/fava-publications:lib",
+    "//crates/fava-queries:lib",
+    "//crates/fava-router-fallback:lib",
+    "//crates/fava-routing:lib",
+    "//crates/fava-simple-groups:lib",
+    "//crates/fava-subscriptions:lib",
+    "//crates/fava:lib",
+]
+
+rust_binary(
+    name = "reactive-feed",
+    crate_name = "fava2_reactive_feed",
+    srcs = ["main.rs"],
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = COMMON_DEPS,
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    compile_data = ["Cargo.toml"],
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "e2e",
+    crate_name = "fava2_reactive_feed_e2e",
+    srcs = ["tests/bazel_e2e.rs"],
+    edition = crate_edition(),
+    aliases = aliases(),
+    data = [
+        ":reactive-feed",
+        "//:nostr-rs-relay",
+        "//examples/crates/e2e-support:nip01-wire",
+        "//examples/crates/e2e-support/live:fixture_files",
+    ],
+    env_inherit = ["PATH"],
+    rustc_env = {
+        "FAVA_E2E_NIP01_WIRE_RUNFILE": "$(rootpath //examples/crates/e2e-support:nip01-wire)",
+        "FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)",
+    },
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+)

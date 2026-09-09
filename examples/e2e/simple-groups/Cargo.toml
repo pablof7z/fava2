@@ -1,0 +1,31 @@
+[package]
+name = "fava2-simple-groups"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[[test]]
+name = "e2e"
+path = "tests/e2e.rs"
+
+[[bin]]
+name = "simple-groups"
+path = "main.rs"
+
+[dependencies]
+fava.workspace = true
+fava-accounts.workspace = true
+fava-event-store-memory.workspace = true
+fava-events.workspace = true
+fava-publications.workspace = true
+fava-queries.workspace = true
+fava-relays.workspace = true
+fava-signer-local.workspace = true
+fava-simple-groups.workspace = true
+fava-subscriptions.workspace = true
+fava-transport-websocket.workspace = true
+nostr.workspace = true
+tokio.workspace = true

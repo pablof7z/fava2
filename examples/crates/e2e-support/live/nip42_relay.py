@@ -30,12 +30,18 @@ Modes (selected once, at process start, with `--mode`):
   with `auth-required:`. Fava records this as a refusal like any other (see
   `crates/fava-auth/src/authenticator/answer.rs`); what separates it from
   ``reject`` is the relay's own wording, not the state it produces.
+* ``stale``          -- a two-connection reconnect fixture. Its first
+  connection closes after an unauthenticated request. On the replacement
+  connection two separately challenged, valid AUTH events are required; an
+  acknowledgement for the first (now stale) AUTH is sent before the current
+  one, and only the current acknowledgement resumes the saved request.
 
 A malformed or unverifiable `AUTH` (bad signature, wrong challenge, wrong
 kind) is always answered `OK false "invalid: <reason>"`, regardless of mode.
 
-Every connection is challenged exactly once, with a fresh random nonce; a new
-connection gets a new challenge.
+Each ordinary profile connection is challenged exactly once with a fresh random
+nonce; the stale profile deliberately sends its replacement connection a second
+fresh challenge after accepting the first valid AUTH.
 """
 
 from __future__ import annotations
@@ -45,6 +51,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -87,6 +94,19 @@ class Store:
         return matched
 
 
+@dataclass
+class StaleScenario:
+    """Bounded cross-connection state for one reconnect exercise."""
+
+    connections: int = 0
+
+    def next_connection(self) -> int:
+        self.connections += 1
+        if self.connections > 2:
+            raise RelayError("stale reconnect fixture accepts exactly two connections")
+        return self.connections
+
+
 class RelayError(RuntimeError):
     """A frame this relay refuses to process further."""
 
@@ -94,12 +114,15 @@ class RelayError(RuntimeError):
 async def verify_event(verify_bin: str, event: dict[str, Any]) -> tuple[bool, str]:
     """Verify one event's exact NIP-01 id/signature through the Rust helper."""
 
+    ownership_fd = os.environ.get("FAVA_E2E_OWNERSHIP_FD")
+    pass_fds = () if ownership_fd is None else (int(ownership_fd),)
     process = await asyncio.create_subprocess_exec(
         verify_bin,
         "verify",
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        pass_fds=pass_fds,
     )
     payload = json.dumps(event).encode("utf-8")
     try:
@@ -108,6 +131,7 @@ async def verify_event(verify_bin: str, event: dict[str, Any]) -> tuple[bool, st
         )
     except TimeoutError:
         process.kill()
+        await process.wait()
         return False, "verifier timed out"
     if process.returncode == 0:
         return True, stdout.decode("utf-8", "replace").strip()
@@ -118,6 +142,7 @@ class Connection:
     def __init__(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
         store: Store, mode: str, verify_bin: str, relay_url: str,
+        stale: StaleScenario | None = None, audit_fd: int | None = None,
     ) -> None:
         self.reader = reader
         self.writer = writer
@@ -128,6 +153,21 @@ class Connection:
         self.challenge = str(uuid.uuid4())
         self.authenticated = False
         self.buffer = bytearray()
+        self.close_after_frame = False
+        self.stale_attempt = stale.next_connection() if mode == "stale" and stale else 0
+        self.stale_request: tuple[str, dict[str, Any]] | None = None
+        self.stale_auth_id: str | None = None
+        # B answers challenge B, but is deliberately superseded by challenge C
+        # before it receives an acknowledgement.  Do not call it "current":
+        # only C can authorize resumption.
+        self.stale_superseded_auth_id: str | None = None
+        self.stale_witness_auth_id: str | None = None
+        self.stale_resumption_open = False
+        self.audit_fd = audit_fd
+
+    def audit(self, value: str) -> None:
+        if self.audit_fd is not None:
+            os.write(self.audit_fd, f"{value}\n".encode("ascii"))
 
     async def handshake(self) -> bool:
         request = b""
@@ -254,9 +294,12 @@ class Connection:
                 if not isinstance(frame, list) or not frame or not isinstance(frame[0], str):
                     continue
                 await self._dispatch(frame)
+                if self.close_after_frame:
+                    return
         except RelayError as error:
             await self.send_json(["NOTICE", str(error)])
         finally:
+            self.audit("closed")
             self.writer.close()
 
     async def _dispatch(self, frame: list[Any]) -> None:
@@ -287,10 +330,30 @@ class Connection:
         await self.send_json(["OK", event_id, True, ""])
 
     async def _on_req(self, subscription: str, event_filter: dict[str, Any]) -> None:
+        if self.mode == "stale" and self.stale_attempt == 2 and self.stale_auth_id is not None:
+            if not self.stale_resumption_open:
+                raise RelayError("stale authentication acknowledgement resumed REQ before current acknowledgement")
+            if self.stale_request != (subscription, event_filter):
+                raise RelayError("resumed REQ did not exactly match the rejected request")
+            self.authenticated = True
+            for event in self.store.match(event_filter):
+                await self.send_json(["EVENT", subscription, event])
+            await self.send_json(["EOSE", subscription])
+            self.stale_request = None
+            self.stale_resumption_open = False
+            return
         if not self.authenticated:
             await self.send_json(
                 ["CLOSED", subscription, "auth-required: this relay requires authentication for reads"]
             )
+            if self.mode == "stale":
+                if self.stale_attempt == 1:
+                    # Any policy result for this physical socket is stale.
+                    self.close_after_frame = True
+                elif self.stale_attempt == 2:
+                    if self.stale_request is not None:
+                        raise RelayError("replacement connection sent more than one request")
+                    self.stale_request = (subscription, event_filter)
             return
         for event in self.store.match(event_filter):
             await self.send_json(["EVENT", subscription, event])
@@ -311,10 +374,44 @@ class Connection:
             await self.send_json(["OK", event_id, True, "authenticated"])
         elif self.mode == "reject":
             await self.send_json(["OK", event_id, False, "error: authentication rejected by policy"])
+        elif self.mode == "decline-audit":
+            self.audit("auth")
+            raise RelayError("ordinary-auth-decline received an unexpected AUTH")
         elif self.mode == "accept-refuse":
             await self.send_json(["OK", event_id, False, "restricted: pubkey not permitted by policy"])
+        elif self.mode == "silence":
+            return
+        elif self.mode == "stale":
+            await self._on_stale_auth(event_id)
         else:
             raise RelayError(f"unknown relay mode {self.mode!r}")
+
+    async def _on_stale_auth(self, event_id: str) -> None:
+        if self.stale_attempt != 2:
+            raise RelayError("attempt one must close before accepting AUTH")
+        if self.stale_request is None:
+            raise RelayError("replacement AUTH arrived before its rejected request")
+        if self.stale_auth_id is None:
+            self.stale_auth_id = event_id
+            self.challenge = str(uuid.uuid4())
+            await self.send_json(["AUTH", self.challenge])
+            return
+        if self.stale_superseded_auth_id is None:
+            if event_id == self.stale_auth_id:
+                raise RelayError("stale reconnect fixture requires a distinct replacement AUTH id")
+            self.stale_superseded_auth_id = event_id
+            # The superseded acknowledgement must not resume the request. A
+            # fresh challenge supplies an ordered client-response witness
+            # without a timer or an unsolicited EOSE.
+            await self.send_json(["OK", self.stale_auth_id, True, "superseded authentication"])
+            self.challenge = str(uuid.uuid4())
+            await self.send_json(["AUTH", self.challenge])
+            return
+        if self.stale_witness_auth_id is not None:
+            raise RelayError("stale reconnect fixture received an unexpected fourth AUTH")
+        self.stale_witness_auth_id = event_id
+        await self.send_json(["OK", event_id, True, "authenticated"])
+        self.stale_resumption_open = True
 
     def _auth_defect(self, event: dict[str, Any]) -> str | None:
         if event.get("kind") != 22242:
@@ -326,18 +423,19 @@ class Connection:
         if challenge_values != [self.challenge]:
             return "challenge tag does not match the exact challenge this connection was given"
         relay_values = [tag[1] for tag in tags if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "relay"]
-        if not relay_values or not relay_values[0]:
-            return "AUTH event carries no relay tag"
+        if relay_values != [self.relay_url]:
+            return "relay tag does not match this connection's exact relay URL"
         created_at = event.get("created_at")
         if not isinstance(created_at, int) or abs(created_at - int(time.time())) > CLOCK_SKEW_SECONDS:
             return "AUTH event created_at is outside the accepted clock skew"
         return None
 
 
-async def serve(host: str, port: int, mode: str, verify_bin: str) -> None:
+async def serve(host: str, port: int, mode: str, verify_bin: str, audit_fd: int | None) -> None:
     store = Store()
     relay_url = f"ws://{host}:{port}"
     active = 0
+    stale = StaleScenario() if mode == "stale" else None
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         nonlocal active
@@ -346,13 +444,17 @@ async def serve(host: str, port: int, mode: str, verify_bin: str) -> None:
             return
         active += 1
         try:
-            connection = Connection(reader, writer, store, mode, verify_bin, relay_url)
+            if audit_fd is not None:
+                os.write(audit_fd, b"open\n")
+            connection = Connection(reader, writer, store, mode, verify_bin, relay_url, stale, audit_fd)
             await connection.run()
         finally:
             active -= 1
 
     server = await asyncio.start_server(handle, host, port)
-    print(f"ready {relay_url}", flush=True)
+    bound_port = server.sockets[0].getsockname()[1]
+    relay_url = f"ws://{host}:{bound_port}"
+    print(f"AUTH_BOUND=ws://{host}:{bound_port}", flush=True)
     async with server:
         await server.serve_forever()
 
@@ -361,7 +463,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
-    parser.add_argument("--mode", choices=["accept", "reject", "accept-refuse"], required=True)
+    parser.add_argument("--mode", choices=["accept", "reject", "decline-audit", "accept-refuse", "silence", "stale"], required=True)
     parser.add_argument("--verify-bin", required=True, help="path to the built nip01_wire binary")
     return parser.parse_args()
 
@@ -369,7 +471,8 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     try:
-        asyncio.run(serve(args.host, args.port, args.mode, args.verify_bin))
+        audit = os.environ.get("FAVA_E2E_AUDIT_FD")
+        asyncio.run(serve(args.host, args.port, args.mode, args.verify_bin, int(audit) if audit else None))
     except KeyboardInterrupt:
         pass
     return 0

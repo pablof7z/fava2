@@ -1,68 +1,52 @@
-# Publication progress: exact terminality
+# Publication progress
 
-This illustrative app contrasts a fixed destination set with live routed work.
+This runnable app executes full local-relay scenarios through `Fava`:
 
-An explicit Publication can become terminal without being successful:
+- a fixed publication gets exact `Accepted` and `Refused` outcomes, becomes terminal, and does not report all destinations accepted;
+- a transport ending becomes exact `Stopped`, also terminal without success;
+- a fixture receipt side channel first witnesses the intended exact `EVENT` at the silent relay; only then does the app observe its public delivery remaining `Waiting` for 750 ms, an observer deadline rather than publication completion;
+- `to([])` returns `PublishError::EmptyDestinations` before admission;
+- one routed publication gets the same exact accepted/refused outcomes but never becomes terminal;
+- the retained `Route` is read with `Route::snapshot` and observed with `Route::live`; an owned indexer event expands that same route, and the original event is delivered to the later destination;
+- an explicitly labelled `PublicationStore` boundary wrapper refuses one post-admission commit before delegating to a real isolated `RedbPublicationStore`; the retained publication wakes with `PublicationsCondition::Failed`, neither terminal predicate changes, the failed owner and storage are dropped, and a new owner is reconstructed from reopened Redb storage.
 
-```rust
-let publication = fava.to([r1, r2]).publish(note).await?;
-loop {
-    let state = publication.current();
-    if let PublicationsCondition::Failed(failure) = &state.condition {
-        return Err(report_and_restart(failure));
-    }
-    if state.is_terminal() {
-        render_exact_outcomes(state);
-        break;
-    }
-    publication.changed().await;
-}
+The package is `fava2-publication-progress`. Its Bazel targets are `//examples/e2e/publication-progress:publication-progress`, `//examples/e2e/publication-progress:test`, and `//examples/e2e/publication-progress:e2e`. The `:test` regression destroys the final wrapper on one runtime worker, waits for the close edge on another, and immediately reopens Redb, proving the notification follows durable-store destruction without sleeps or polling. `tests/e2e.rs`, `tests/bazel_e2e.rs`, and `run.sh` select the shared `publication-progress` profile and use `run-supervised.py` directly. The Bazel test declares `//:nostr-rs-relay` as a runfile and passes its resolved path as `FAVA_E2E_ORDINARY_RELAY_BIN`; Cargo and `run.sh` require that variable from their caller. Root aggregation and the shared profile implementation are intentionally owned elsewhere.
+
+Run with the root-supplied ordinary relay:
+
+```sh
+FAVA_E2E_ORDINARY_RELAY_BIN=/path/to/nostr-rs-relay \
+  examples/e2e/publication-progress/run.sh
+FAVA_E2E_ORDINARY_RELAY_BIN=/path/to/nostr-rs-relay \
+  cargo test -p fava2-publication-progress --test e2e
+bazel test //examples/e2e/publication-progress:e2e
 ```
 
-The fixed sequence is:
+The shared launcher profile supplies:
 
 ```text
-r1 accepts e1; r2 refuses e1
-→ both exact deliveries are terminal
-→ PublicationState::is_terminal() is true
-→ PublicationState::all_destinations_accepted() is false
+FAVA_E2E_ACCEPT_URL
+FAVA_E2E_REFUSE_URL
+FAVA_E2E_SILENCE_URL
+FAVA_E2E_SILENCE_RECEIPT_SOCKET
+FAVA_E2E_FAILURE_URL
+FAVA_E2E_INDEXER_URL
+FAVA_E2E_LATER_URL
+FAVA_E2E_STORE_FAILURE_URL
+FAVA_E2E_PUBLICATION_STORE_PATH
 ```
 
-A stopped local delivery has the same terminal-but-not-accepted shape. Relay silence remains `Waiting`, so neither predicate becomes true. `to([])` becomes terminal only after materialization is accepted or ends; it is never reported as all destinations accepted.
+All URLs must be disposable loopback WebSocket endpoints. The accept relay must return matching `OK true` responses for the fixed and routed events. The refuse relay must return matching `OK false` responses for both. The silence relay must complete the handshake, consume its intended `EVENT`, emit no relay response, and remain connected beyond 750 ms. The profile must expose a ready Unix stream at `FAVA_E2E_SILENCE_RECEIPT_SOCKET`; after receiving that exact `EVENT`, it writes the event's 64-character lowercase hexadecimal id plus newline to the side channel. This is positive fixture observation only, never a relay `OK`, acceptance, or Publications transition. The app verifies the id and starts its 750 ms public `Waiting` observation afterward. The failure relay must complete the handshake, consume its `EVENT`, then close without `OK`; an HTTP 503 connect refusal is not equivalent. The indexer must keep the route-support `REQ` live, return `OK true` for the control event, and deliver that event to the active read. The later relay must return `OK true` for the original routed event.
 
-A routed Publication remains open even when every current delivery is terminal:
-
-```rust
-let publication = fava.publish(note).await?;
-let route = publication.route().expect("implicit publication has a Route");
-
-render(publication.current(), route.current());
-loop {
-    tokio::select! {
-        _ = publication.changed() => {
-            let state = publication.current();
-            if let PublicationsCondition::Failed(failure) = &state.condition {
-                return Err(report_and_restart(failure));
-            }
-            render_publication(state);
-        }
-        _ = route.changed() => render_route(route.current()),
-    }
-}
-```
+`FAVA_E2E_PUBLICATION_STORE_PATH` must be a fresh path for one isolated Redb file. The store-failure relay must complete the handshake, consume and retain its one `EVENT` without answering. When the app flushes
 
 ```text
-r1 and r2 are acquired and receive event e1
-→ r1 accepts e1; r2 refuses e1
-→ both exact deliveries are terminal
-→ the current Route is Settled
-→ PublicationState::is_terminal() remains false
-later, the live Route discovers r3
-→ the same Publication durably acquires r3
-→ r3 receives a new Waiting delivery for e1
-→ the r1 and r2 outcomes remain inspectable
+store injection=refuse-one-post-admission-commit armed=true
+publication-progress store-failure-ready publication=… event=…
 ```
 
-A PublicationStore failure wakes the same handle but makes no Publication terminal. The app reports the owner failure and reconstructs from a reopened store; it never waits, retries, or resumes that owner in place.
+the fixture must end that relay send only after both the marker and `EVENT` have arrived, in either order. The app has already armed its one explicit boundary refusal, so recording `Stopped` receives `StoreCommit::Aborted` without calling Redb or claiming persistence. The last acknowledged durable `Waiting` state therefore remains in the isolated file. The app observes complete old-storage release, reopens that file with `RedbPublicationStore::open`, and constructs a new owner. This is labelled fault injection at the public store boundary, not a production fault API, synthesized Publications state, queued `MemoryPublicationStore` outcome, automatic healing, or resumed delivery.
 
-The design fails if terminality implies success, owner failure becomes terminality, an empty destination set implies acceptance, silence creates an ending, current Route settlement closes routed work, or a later routed destination misses the exact event.
+No route settlement or elapsed deadline closes a routed publication, and the app defines no completion threshold.
+
+historical failures are retained in [`RUN-E2E-1.log`](RUN-E2E-1.log) and [`RUN-E2E-2.log`](RUN-E2E-2.log). the first exposed the post-handshake-close defect; the second reached the store barrier and failed because the marker did not recognize hexadecimal publication IDs. both defects were subsequently corrected. the current fixture matches `publication=[0-9a-f]{32}`. neither historical log is a successful full run; use the automated commands above to verify the current implementation.

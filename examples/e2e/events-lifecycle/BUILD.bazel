@@ -6,7 +6,7 @@ COMMON_DEPS = all_crate_deps(normal = True) + [
     "//crates/fava-event-store-memory:lib",
     "//crates/fava-events:lib",
     "//crates/fava-publications:lib",
-    "//crates/fava-relays:lib",
+    "//crates/fava-queries:lib",
     "//crates/fava-subscriptions:lib",
     "//crates/fava:lib",
 ]
@@ -34,7 +34,7 @@ rust_test(
         "//crates/fava-event-store-memory:lib",
         "//crates/fava-events:lib",
         "//crates/fava-publications:lib",
-        "//crates/fava-relays:lib",
+        "//crates/fava-queries:lib",
         "//crates/fava-subscriptions:lib",
         "//crates/fava:lib",
     ],

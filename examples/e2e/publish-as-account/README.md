@@ -1,56 +1,54 @@
 # Publishing with an account
 
-An authorless `EventBuilder` uses the current account unless one call names another with `with_account`. The selected account fixes both the event author and the account required by its relay send demand. Switching the current account later changes neither an accepted Publication nor its Connection compatibility.
+This runnable proof creates fresh Alice, Bob, and foreign keys on every run. It uses only public Fava APIs and two owned loopback WebSocket relays.
 
-```rust
-let alice = fava.log_in(alice_signer).await?;
-let bob = fava.log_in(bob_signer).await?;
-fava.switch_account(alice);
+It proves that:
 
-let alice_note = fava
-    .to([relay.clone()])
-    .publish(EventBuilder::new(Kind::TextNote).content("gm"))
-    .await?;
+- an authorless `EventBuilder` published through `fava.to(...).publish(...)` uses the current account;
+- `fava.with_account(bob)` selects Bob for one call without changing the current Alice account;
+- changing the current account after publication acceptance does not change that publication's author;
+- publishing without a current account is refused without adding a Publication;
+- an unsigned publication naming an account with no attached signer returns `PublishError::NoSigner` without changing Publications or Events;
+- an account with an attached temporarily unavailable signer is distinct: its Publication is accepted and remains in `WaitingForSigner` with zero deliveries, no Route, and no Events or relay work;
+- `sign` returns a real signed `Event` without changing Events or Publications and without relay delivery;
+- publishing that signed `Event` preserves its author and id;
+- a real signed event whose author is absent from Accounts is accepted, delivered without NIP-42, and read back from the relay;
+- explicit destinations create no Route;
+- NIP-42 challenges for Alice-, Bob-, and foreign-authored sends name the event author as `required_account`; an always-decline policy stops each delivery without sending `AUTH`.
 
-let bob_note = fava
-    .with_account(bob)
-    .to([relay.clone()])
-    .publish(EventBuilder::new(Kind::TextNote).content("gm from bob"))
-    .await?;
+The proof waits on retained change observations and processed EOSE boundaries. It has no polling, mock transport, direct store mutation, raw relay send, or app-side relay driver.
+
+## Shared-suite run
+
+Use the retained shared launcher at `examples/crates/e2e-support/live/run-supervised.py` with profile `ordinary-auth-decline`. It injects `FAVA_E2E_RELAY_URL` and `FAVA_E2E_AUTH_RELAY_URL`; the app rejects non-loopback values and rejects one URL reused for both roles.
+
+The ordinary relay must accept four signed `EVENT` frames, return four successful `OK` frames, then serve those exact ids and signatures through `REQ`/`EVENT`/`EOSE`. The NIP-42 relay must create three independent connections and challenge the Alice-, Bob-, and foreign-authored sends. Proving that no `AUTH` frame reaches the wire is the shared fixture's obligation; the app proves the three policy declines and stopped deliveries.
+
+The retained Cargo package and integration test are `fava2-publish-as-account` and `tests/e2e.rs`. The retained Bazel targets are `//examples/e2e/publish-as-account:publish-as-account` and `//examples/e2e/publish-as-account:e2e`. The Bazel wrapper is `tests/bazel_e2e.rs`; its declared runfile data includes `//:nostr-rs-relay`, `//examples/crates/e2e-support:nip01-wire`, and the shared fixture files.
+
+With the root-provisioned ordinary relay executable exported, run the Cargo integration test with:
+
+```sh
+bazel build //examples/crates/e2e-support:nip01-wire
+: "${FAVA_E2E_ORDINARY_RELAY_BIN:?root fixture executable is required}"
+FAVA_E2E_NIP01_WIRE_BIN="$PWD/bazel-bin/examples/crates/e2e-support/nip01-wire" \
+  cargo test -p fava2-publish-as-account --test e2e -- --nocapture
 ```
 
-Both calls use the same `publish` operation. The explicit destination bypasses Routing. Alice's Publication requires an Alice-compatible Connection; Bob's requires a Bob-compatible Connection. If neither current nor explicitly selected account can sign, the request is refused before Publications accepts anything.
+Run the Bazel wrapper with:
 
-Direct signing is distinct:
-
-```rust
-let signed = fava
-    .with_account(bob)
-    .sign(EventBuilder::new(Kind::TextNote).content("not published"))
-    .await?;
+```sh
+bazel test //examples/e2e/publish-as-account:e2e --test_output=streamed
 ```
 
-It returns Bob's signed `Event` without creating a Publication, accepted Event, destination, or relay work. Passing that Event to `publish` later creates ordinary durable work, skips Accounts, and begins at Events acceptance:
+Both wrappers select `ordinary-auth-decline` and invoke only the retained shared launcher.
 
-```rust
-let bob_signed_note = fava
-    .to([relay.clone()])
-    .publish(signed)
-    .await?;
-```
+A successful run prints nine scenario records and `result=passed` with `ordinary_relay_acceptances=4` and `authenticated_relay_challenges=3`.
 
-Its signature still fixes Bob as both author and required Connection account. The current Alice account cannot override it. This example does not claim that a Bob-authored event may use a Connection authenticated as Alice. That narrow capability is deferred because it would split event authorship from current send-demand and NIP-42 account binding.
+## Public surface exercised
 
-A signed event may also come from an author absent from Accounts:
+The app uses `Fava::with_transport_and_authentication`, `Fava::log_in`, `Fava::switch_account`, `Fava::clear_current_account`, `Fava::current_account`, `Fava::account_state`, `Fava::with_account`, `Fava::to`, `ActingAs::sign`, `WriteAt::publish`, `Fava::subscribe`, `Publication::{current,subscribe_changes}`, `PublicationState` inspection, `Query::only_from`, `Subscription::{snapshot,live}`, `AuthenticationPolicy`, `WebSocketTransport`, `LocalSigner`, and ordinary Nostr `EventBuilder`/`Event` verification.
 
-```rust
-let externally_signed: Event = receive_signed_event().await?;
-let foreign_publication = fava
-    .to([relay.clone()])
-    .publish(externally_signed)
-    .await?;
-```
+## Deliberate deferral
 
-Publication acceptance, Events verification and unauthenticated delivery require no Account or signer for that author. The send still binds its Connection to the event author. If the relay requires NIP-42, `required_account` names that author; Alice cannot substitute, and an always-decline policy stops only the exact delivery without emitting `AUTH`.
-
-The proof fails if `with_account` changes the current account, an author field returns to `EventBuilder`, direct signing creates durable or relay work, publishing a signed Event invokes Accounts or changes its author or id, an author absent from Accounts prevents unauthenticated delivery, an explicit destination invokes Routing, or Alice's, Bob's and the foreign author's sends share one account-bound Connection.
+This app does not claim or attempt a Bob-authored send authenticated as Alice. Cross-author authenticated sends remain explicitly deferred because they would split event authorship from send demand and NIP-42 account binding.

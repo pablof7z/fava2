@@ -1,16 +1,8 @@
-# Events lifecycle
+# events lifecycle
 
-This executable is the Slice 1 user-shaped proof. It constructs the public
-`Fava` assembly with an application-supplied `MemoryEventStore`, opens one
-retained `OnlyFrom` raw-event handle, and drives signed events through ordinary
-acceptance. The same handle observes occurrence qualification, replacement,
-same-author deletion, and clock-driven expiry.
+this executable constructs the public `Fava` assembly with an application-supplied `MemoryEventStore`, opens one retained `Query<Event>` with `Query::only_from`, and drives signed events through ordinary acceptance. the same `Subscription` observes occurrence qualification, replacement, same-author deletion, and clock-driven expiry through `snapshot().accepted().values()` and `live().changed()`.
 
-It creates no relay connection: relay URLs are factual occurrence inputs. It
-does not prove restart retention, Publications, Routing, Mosaico integration,
-or the complete MVP.
-
-Run with either build graph:
+it creates no relay connection: relay URLs are factual occurrence inputs. it does not prove restart retention, Publications, Routing, or external integration.
 
 ```console
 tools/cargow run -p fava2-events-lifecycle

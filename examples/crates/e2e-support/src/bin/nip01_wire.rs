@@ -19,6 +19,7 @@ use std::process::ExitCode;
 
 use nostr::event::{Event, Kind, SignEvent, Tag, UnsignedEvent};
 use nostr::key::{Keys, SecretKey};
+use nostr::nips::nip19::ToBech32;
 use nostr::types::{RelayUrl, Timestamp};
 use serde::Deserialize;
 use serde_json::Value;
@@ -29,8 +30,9 @@ fn main() -> ExitCode {
         Some("verify") => verify(),
         Some("sign-auth") => sign_auth(),
         Some("pubkey") => pubkey(),
+        Some("nsec") => nsec(),
         _ => {
-            eprintln!("usage: nip01-wire-helper <verify|sign-auth|pubkey>");
+            eprintln!("usage: nip01-wire-helper <verify|sign-auth|pubkey|nsec>");
             ExitCode::from(2)
         }
     }
@@ -41,7 +43,7 @@ fn pubkey() -> ExitCode {
         eprintln!("usage: nip01-wire-helper pubkey <secret-key-hex>");
         return ExitCode::from(2);
     };
-    let secret_key = match SecretKey::from_hex(&secret_key) {
+    let secret_key = match SecretKey::parse(&secret_key) {
         Ok(key) => key,
         Err(error) => {
             eprintln!("invalid secret_key: {error}");
@@ -50,6 +52,30 @@ fn pubkey() -> ExitCode {
     };
     println!("{}", Keys::new(secret_key).public_key());
     ExitCode::SUCCESS
+}
+
+fn nsec() -> ExitCode {
+    let Some(secret_key) = std::env::args().nth(2) else {
+        eprintln!("usage: nip01-wire-helper nsec <secret-key-hex>");
+        return ExitCode::from(2);
+    };
+    let key = match SecretKey::from_hex(&secret_key) {
+        Ok(key) => key,
+        Err(error) => {
+            eprintln!("invalid secret_key: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    match key.to_bech32() {
+        Ok(nsec) => {
+            println!("{nsec}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("could not encode nsec: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn verify() -> ExitCode {
