@@ -108,8 +108,15 @@ concurrent shared-connection changes (not a stable whole-workspace gate):
 - Controlled tests cover withdrawal before held write completion and terminal
   ACK before failed durable recording, including exact rejected-commit identity.
 
-Still required: independent review, deterministic observer/dependency teardown,
-withdrawal with an unrelated operation on the same physical connection, and broad
-stable-source verification. The current custom-auth fixture deliberately isolates
-connections; it is not proof of shared-socket interaction. An ACK arriving after
-withdrawal is not claimed to have been observed or retained.
+Independent review found a remaining check/drop race: the reconciler snapshots a
+nonterminal send, then drops it because demand disappeared. Accepted can install
+between that snapshot and release, after which the wake-only observer cannot read
+the final fact. Snapshot-before-drop is not an atomic outcome handoff. The candidate
+must fix this with non-retaining final-state access or an equivalent atomic release
+boundary and prove this exact interleaving before closure.
+
+Also required: deterministic observer/dependency teardown, withdrawal with an
+unrelated operation on the same physical connection, and broad stable-source
+verification. The current custom-auth fixture deliberately isolates connections;
+it is not proof of shared-socket interaction. An ACK arriving after withdrawal is
+not claimed to have been observed or retained.

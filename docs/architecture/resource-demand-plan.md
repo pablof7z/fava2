@@ -5,9 +5,9 @@ Contract: [resource demand and ownership](resource-demand.md). Tracker:
 [OWN-04–OWN-10](issues/README.md). Settled input: routed-REQ Pad revision 14,
 `fava2/2026-09-routed-req-resource-ownership`. This repository plan and its linked
 issues are the execution/evidence tracker; the Pad remains the design discussion.
-Pad revisions 16–17 also reconcile baseline wording, consumer/provider identity,
-bounded selection and the initial shared-read mechanism; they do not mark
-implementation complete.
+Pad revisions 16–20 also reconcile baseline wording, consumer/provider identity,
+bounded selection, shared reads and release/AUTH ordering requirements; they do
+not mark the whole implementation complete.
 
 ## Baseline and direction
 
@@ -35,9 +35,12 @@ direction differs: the concrete WebSocket adapter depends on the relay-owned
 `Transport` contract, while assembly injects that adapter into the relay owner.
 
 Current implementation checkpoint: shared connection ownership and attributed
-routing are in progress. Publication withdrawal has a regression-backed candidate
+routing are in progress. Shared-owner peer review found an AUTH resumption-order
+defect; publication peer review found a terminal-fact release race. Both remain
+open despite initial focused test passes. Publication withdrawal has a candidate
 ([OWN-10 evidence](issues/publication-demand-withdrawal.md#candidate-and-focused-evidence)),
-not closure. Shared Events reads is in progress as the independent storage slice.
+not closure. Shared Events reads passed peer review and is committed in `3e38315`;
+the remaining current-read index/metadata copying is explicitly not eliminated.
 
 ## Milestone ladder
 
@@ -90,6 +93,12 @@ new sends while its existing reads/work continue; later sends acquire another
 compatible session. Never evict a used ID or disconnect retained work merely to
 reset that history.
 
+Intentional send-policy correction: connect failures before EVENT writing may
+retry; after write submission, write failure or connection interruption ends
+Unconfirmed. `TransportError` cannot prove zero transmitted bytes. Both notification
+orders must agree; completed-write/lost-ACK work is never replayed by connection
+recovery. This replaces the baseline's write-error retry branch.
+
 ### Initial routing and shared-read policies
 
 Routed reads select up to two deterministic candidates per exact portion, with
@@ -129,6 +138,29 @@ tests, formatting, Clippy and build parity for each slice; run the documented
 workspace Nextest, doctest and uncached Bazel gates on a stable source interval
 before broad closure. Never weaken old acceptance tests to make sharing pass.
 Metrics above are architectural counts; LOC totals alone cannot prove improvement.
+
+### Shared Events reads: verified slice
+
+Commit `3e38315`, independently reviewed. In the retained real-Redb overlap
+scenario, full decodes fell from 39 to 1 and distinct simultaneously retained
+Alice payload allocations from 34 to 1. These are scenario counts, not a general
+allocation benchmark. Query membership, indexes and occurrence metadata still
+clone; the current canonical level grows with persisted event history.
+
+- `tools/cargow nextest run -p fava-event-store-redb -p fava-events -p fava-event-store-memory -p fava-subscriptions`:
+  55/55, run `141abeda-0b7a-4af2-b5e4-816d67dcd890`.
+- `tools/cargow clippy -p fava-event-store-redb --all-targets --no-deps -- -D warnings`: passed.
+- `tools/cargow test -p fava-events -p fava-event-store-redb --doc`: passed.
+- `tools/bazelw test //crates/fava-event-store-redb:tests --nocache_test_results`:
+  8/8, invocation `61bc633f-4d16-4c1b-9770-1a5ab45953c5`.
+- Formatting, diff and build-parity checks passed. Peer rerun: Redb Nextest 8/8,
+  run `2588b2a5-0008-45e0-9954-c84e76615c75`.
+
+Coverage includes store-clone/direct-transaction coherence, shared replacements,
+old snapshots through occurrence/replacement/deletion/expiry, reopen with retained
+values, and actual FileBackend sync failure invalidating the read level before a
+fresh decode matching raw durable state. No global cache, Events API change or
+per-query payload store was added. This is not whole-Fava shutdown proof.
 
 ## Bounded implementation decisions still required
 

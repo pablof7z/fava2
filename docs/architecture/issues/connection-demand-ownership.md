@@ -1,13 +1,15 @@
 # OWN-05: relay operations own independent connection lifecycles
 
-Status: open structural gap against the intended resource model. Source review
-confirms independent connection paths; this is not a claim that the currently
-documented isolated-operation behavior is accidentally broken.
+Status: open; shared-owner candidate implemented and under independent review.
+The baseline below confirms the former independent connection paths, not an
+accidental failure of the documented isolated-operation behavior.
 
 Contract: [ownership follows the resource](../resource-demand.md#ownership-follows-the-resource)
 and [sharing and lifetime constraints](../resource-demand.md#sharing-and-lifetime-constraints).
 
-## Current flow and evidence
+## Reviewed baseline flow and evidence
+
+This section describes `bdc0d1e`, before the shared-owner candidate.
 
 In `fava-relays`, [Relays::read](../../../crates/fava-relays/src/autonomous.rs#L545)
 and [Relays::send](../../../crates/fava-relays/src/autonomous.rs#L585) each allocate
@@ -86,3 +88,22 @@ Execution starts with [milestone 1](../resource-demand-plan.md#first-executable-
   not publication policy, query lifetime, or hidden demand aggregation.
 - Controlled slow acceptance and bounded queue pressure preserve control progress
   or expose honest interruption; no unbounded buffering or false processed EOSE.
+
+## Candidate checkpoint
+
+`connection.rs` now owns physical connect/retry/receive/AUTH/write/close. Read/send
+tasks retain claims and their own protocol outcomes. Explicit no-auth construction
+pools; custom policy remains isolated through the same owner path. Final-view
+release removes demand synchronously. Per-operation/connection EVENT budgets,
+bounded handoffs and send-identity history have controlled overflow witnesses.
+
+The worker's first stable candidate passed 31/31 relay tests, strict Clippy and
+an uncached Bazel relay target. Independent review then found the held-write AUTH
+resumption defect recorded in [OWN-09](connection-authentication-state.md), so
+this is not closure or final stable-source acceptance.
+
+Remaining M2 boundary correction: the connection currently infers read CLOSE
+from its dispatch key. The physical REQ owner must declare that cleanup; generic
+connectivity enforces ordering without choosing subscription lifetime policy.
+Keep that removal explicit while adding grouping; do not preserve it as a second
+REQ authority. Composed shutdown remains OWN-08.

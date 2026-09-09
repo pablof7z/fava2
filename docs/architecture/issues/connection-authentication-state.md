@@ -1,14 +1,16 @@
 # OWN-09: connection authentication is embedded in operation loops
 
-Status: open structural consequence of
-[OWN-05](connection-demand-ownership.md). Source-confirmed duplicated lifecycle
-shape; not a newly demonstrated AUTH bug or current simultaneous ownership of
-the same physical connection by two owners.
+Status: open; candidate centralizes session AUTH, but independent review found a
+resumption-ordering defect described below. The original concern was the duplicated
+lifecycle shape in [OWN-05](connection-demand-ownership.md), not two owners of one
+physical baseline connection.
 
 Contract: [resource ownership](../resource-demand.md#ownership-follows-the-resource)
 and [compatibility constraints](../resource-demand.md#sharing-and-lifetime-constraints).
 
-## Current flow and evidence
+## Reviewed baseline flow and evidence
+
+This section describes `bdc0d1e`, before the shared-owner candidate.
 
 In `fava-relays`, [run_read](../../../crates/fava-relays/src/autonomous.rs#L996)
 keeps authentication futures, AUTH write progress, awaited AUTH event identity,
@@ -78,3 +80,23 @@ readiness wakes several dependents; connection readiness is never a global repla
   compatibility is determined before one consumer's identity can affect another.
 - Existing isolated read/send authentication tests remain valid, and shared
   connection tests exercise their interaction rather than only a common helper.
+
+## Candidate review finding
+
+The connection owner now contains one AUTH exchange; operations retain only their
+own eligibility. A remaining interleaving loses required resumption:
+
+```text
+original REQ/EVENT write completion held
+  -> auth-required response suspends operation
+  -> AUTH succeeds while original write remains pending
+  -> original write completes and clears suspension
+  -> required post-AUTH REQ/EVENT is never written
+```
+
+Read incorrectly appears Receiving; send waits for a reply until timeout.
+The initial 31 passing relay tests did not exercise this success ordering.
+Original write completion must not discharge a later resumption requirement;
+prove both read and send schedules with controlled public transport/signing.
+Preserve AUTH identity installation before writing and do not introduce another
+connection-authentication authority to fix an operation-state defect.
