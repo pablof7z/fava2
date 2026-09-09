@@ -47,6 +47,8 @@ rust_test(
         "//crates/fava-accounts:lib",
         "//crates/fava-event-store-memory:lib",
         "//crates/fava-events:lib",
+        "//crates/fava-live:lib",
+        "//crates/fava-routing:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml"],

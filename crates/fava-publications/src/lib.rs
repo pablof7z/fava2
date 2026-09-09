@@ -3,7 +3,7 @@
 //! This crate defines the storage contract.  Backends receive complete opaque
 //! owner levels; publication policy never depends on a database API.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1513,11 +1513,24 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
             return;
         };
         let route = routing.route(description);
-        self.inner
-            .routes
-            .lock()
-            .expect("Publications lock poisoned")
-            .insert(id, route.clone());
+        let installed = {
+            let mut routes = self
+                .inner
+                .routes
+                .lock()
+                .expect("Publications lock poisoned");
+            match routes.entry(id) {
+                Entry::Vacant(entry) => {
+                    entry.insert(route.clone());
+                    true
+                }
+                Entry::Occupied(_) => false,
+            }
+        };
+        if !installed {
+            drop(route);
+            return;
+        }
         self.consume_route(id, &route);
         self.observe_route(id, route);
     }

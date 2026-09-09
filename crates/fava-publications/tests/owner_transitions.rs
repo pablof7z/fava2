@@ -3,7 +3,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -16,15 +16,21 @@ use fava_event_store_memory::MemoryEventStore;
 use fava_events::{
     EventStore, EventStoreDecision, EventStoreTransactionError, Events, EventsSnapshot,
 };
+use fava_live::Value;
 use fava_publications::{
     DeliveryState, MemoryPublicationStore, PublicationInput, PublicationRoutes, PublicationStore,
     PublicationStoreState, Publications, PublicationsCondition, PublishError,
     RoutedPublicationDescription, StoreCommit, StoreFailure, WriteRelays,
 };
-use fava_routing::Route;
+use fava_routing::{
+    DestinationProposal, DestinationReason, Route, RouteContribution, RouteId, RouteState,
+    RouterId, RouterState, SupportingWork, compose,
+};
 use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 
 const BOUND: Duration = Duration::from_secs(2);
+
+type TestPublications = Publications<MemoryPublicationStore, MemoryEventStore>;
 
 struct Reenter {
     progress: mpsc::Sender<&'static str>,
@@ -154,7 +160,7 @@ impl PublicationRoutes for EmptyRoutes {
 }
 
 struct ReenterInstallOnDrop {
-    publications: Publications<MemoryPublicationStore, MemoryEventStore>,
+    publications: Weak<TestPublications>,
     replacement: Arc<dyn PublicationRoutes>,
     progress: mpsc::Sender<&'static str>,
 }
@@ -169,6 +175,8 @@ impl Drop for ReenterInstallOnDrop {
     fn drop(&mut self) {
         self.progress.send("callback entered").unwrap();
         self.publications
+            .upgrade()
+            .expect("Publications owner dropped before routing retirement")
             .install_routing(Arc::clone(&self.replacement));
         self.progress.send("callback returned").unwrap();
     }
@@ -177,20 +185,204 @@ impl Drop for ReenterInstallOnDrop {
 #[test]
 fn replacing_routing_retires_user_payload_before_destructor_reentry() {
     assert_reentry_returns(|progress| {
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let publications = Arc::new(
+            Publications::new(
+                MemoryPublicationStore::new(),
+                Accounts::new(),
+                Events::new(MemoryEventStore::new()).unwrap(),
+            )
+            .unwrap(),
+        );
         let replacement: Arc<dyn PublicationRoutes> = Arc::new(EmptyRoutes);
         publications.install_routing(Arc::new(ReenterInstallOnDrop {
-            publications: publications.clone(),
+            publications: Arc::downgrade(&publications),
             replacement,
             progress: progress.clone(),
         }));
 
         publications.install_routing(Arc::new(EmptyRoutes));
+        progress.send("outer transition returned").unwrap();
+    });
+}
+
+struct RouteCreationPause {
+    entered: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+struct ReenterRouteRegistration {
+    publications: Weak<TestPublications>,
+    expected_installed: RouteId,
+    progress: mpsc::Sender<&'static str>,
+    armed: Arc<AtomicBool>,
+}
+
+impl Drop for ReenterRouteRegistration {
+    fn drop(&mut self) {
+        if !self.armed.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        self.progress.send("callback entered").unwrap();
+        let publications = self
+            .publications
+            .upgrade()
+            .expect("Publications owner dropped before route retirement");
+        let id = publications
+            .current()
+            .publications()
+            .next()
+            .expect("routed publication missing during route retirement")
+            .id();
+        let installed = publications
+            .publication(id)
+            .route()
+            .expect("retained route missing during route retirement");
+        assert_eq!(installed.snapshot().id(), self.expected_installed);
+        self.progress.send("callback returned").unwrap();
+    }
+}
+
+struct GatedRoutes {
+    value: Value<RouteState>,
+    publications: Weak<TestPublications>,
+    expected_installed: RouteId,
+    progress: mpsc::Sender<&'static str>,
+    armed: Arc<AtomicBool>,
+    pause: Option<RouteCreationPause>,
+}
+
+impl GatedRoutes {
+    fn new(
+        route_id: RouteId,
+        destination: RelayUrl,
+        publications: Weak<TestPublications>,
+        expected_installed: RouteId,
+        progress: mpsc::Sender<&'static str>,
+        armed: Arc<AtomicBool>,
+        pause: Option<RouteCreationPause>,
+    ) -> Self {
+        Self {
+            value: Value::new(RouteState::new(
+                route_id,
+                compose([RouterState::new(
+                    RouterId::new(route_id.get()),
+                    [],
+                    RouteContribution::ordinary([DestinationProposal::new(
+                        destination,
+                        DestinationReason::App,
+                    )]),
+                )]),
+                SupportingWork::Observed,
+            )),
+            publications,
+            expected_installed,
+            progress,
+            armed,
+            pause,
+        }
+    }
+}
+
+impl PublicationRoutes for GatedRoutes {
+    fn route(&self, _: &RoutedPublicationDescription) -> Route {
+        if let Some(pause) = &self.pause {
+            pause.entered.send(()).unwrap();
+            pause.release.lock().unwrap().recv().unwrap();
+        }
+        Route::from_live(self.value.live().retain_registration(Arc::new(
+            ReenterRouteRegistration {
+                publications: self.publications.clone(),
+                expected_installed: self.expected_installed,
+                progress: self.progress.clone(),
+                armed: Arc::clone(&self.armed),
+            },
+        )))
+    }
+}
+
+#[test]
+fn concurrent_route_creation_keeps_first_installed_route_and_retires_loser_outside_lock() {
+    assert_reentry_returns(|progress| {
+        let publications = Arc::new(
+            Publications::new(
+                MemoryPublicationStore::new(),
+                Accounts::new(),
+                Events::new(MemoryEventStore::new()).unwrap(),
+            )
+            .unwrap(),
+        );
+        let first_route = RouteId::new(1);
+        let installed_route = RouteId::new(2);
+        let loser_relay = RelayUrl::parse("wss://loser.example").unwrap();
+        let winner_relay = RelayUrl::parse("wss://winner.example").unwrap();
+        let armed = Arc::new(AtomicBool::new(true));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        publications.install_routing(Arc::new(GatedRoutes::new(
+            first_route,
+            loser_relay,
+            Arc::downgrade(&publications),
+            installed_route,
+            progress.clone(),
+            Arc::clone(&armed),
+            Some(RouteCreationPause {
+                entered: entered_tx,
+                release: Mutex::new(release_rx),
+            }),
+        )));
+
+        let publishing = publications.clone();
+        let (published_tx, published_rx) = mpsc::channel();
+        let publish = std::thread::spawn(move || {
+            published_tx
+                .send(
+                    publishing
+                        .publish(PublicationInput::signed(
+                            signed("concurrent route creation"),
+                            WriteRelays::Routed,
+                        ))
+                        .unwrap()
+                        .id(),
+                )
+                .unwrap();
+        });
+        entered_rx
+            .recv_timeout(BOUND)
+            .expect("first route factory did not reach its ordering boundary");
+
+        publications.install_routing(Arc::new(GatedRoutes::new(
+            installed_route,
+            winner_relay.clone(),
+            Arc::downgrade(&publications),
+            installed_route,
+            progress.clone(),
+            Arc::clone(&armed),
+            None,
+        )));
+        release_tx.send(()).unwrap();
+
+        let id = published_rx
+            .recv_timeout(BOUND)
+            .expect("publication did not return after its losing route retired");
+        publish.join().unwrap();
+        assert_eq!(
+            publications
+                .publication(id)
+                .route()
+                .expect("routed publication lost its retained route")
+                .snapshot()
+                .id(),
+            installed_route,
+            "the later factory result replaced the route already installed for this publication"
+        );
+        assert!(
+            !armed.load(Ordering::SeqCst),
+            "the losing route was not retired before the competing publication returned"
+        );
+        publications.advance_event_acceptance();
+        let demand = publications.current().send_demand();
+        assert_eq!(demand.len(), 1);
+        assert_eq!(demand[0].relay(), &winner_relay);
         progress.send("outer transition returned").unwrap();
     });
 }
