@@ -64,6 +64,7 @@ test_suite(
         "//examples/e2e/events-lifecycle:test",
         "//examples/e2e/live-identities:test",
         "//examples/crates/e2e-support:auth-profiles",
+        "//examples/crates/e2e-support:ordinary-checks",
         "//examples/e2e/publication-progress:test",
         "//examples/e2e/publication-progress:e2e",
         "//examples/e2e/publish-as-account:e2e",
