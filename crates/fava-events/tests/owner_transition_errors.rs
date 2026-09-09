@@ -329,16 +329,17 @@ fn dropping_events_closes_and_wakes_pending_observers() {
     let events = Events::new(fava_event_store_memory::MemoryEventStore::new()).unwrap();
     let mut revisions = events.subscribe_changes();
     let mut conditions = events.subscribe_condition();
-    let (wake_tx, wake_rx) = mpsc::channel();
+    let (revision_wake_tx, revision_wake_rx) = mpsc::channel();
+    let (condition_wake_tx, condition_wake_rx) = mpsc::channel();
     let mut revision_changed = std::pin::pin!(revisions.changed());
     let mut condition_changed = std::pin::pin!(conditions.changed());
-    arm(revision_changed.as_mut(), wake_tx.clone());
-    arm(condition_changed.as_mut(), wake_tx);
+    arm(revision_changed.as_mut(), revision_wake_tx);
+    arm(condition_changed.as_mut(), condition_wake_tx);
 
     drop(events);
 
-    wake_rx.recv_timeout(BOUND).unwrap();
-    wake_rx.recv_timeout(BOUND).unwrap();
+    revision_wake_rx.recv_timeout(BOUND).unwrap();
+    condition_wake_rx.recv_timeout(BOUND).unwrap();
     assert!(matches!(
         revision_changed.poll(&mut Context::from_waker(Waker::noop())),
         Poll::Ready(Err(_))
