@@ -207,6 +207,30 @@ reopens real Redb files after owner handles drop. Independently retained
 Events/Publications/Publication/store owners may still retain a backend; test that
 negative control explicitly. No reopen guarantee while those owners remain.
 
+### REQ grouping and relay completion: focused candidate proof
+
+The uncommitted M2 + Relays/transport M6 candidate has source review and focused
+proof, not yet integrated acceptance. `req.rs` owns independent consumers and
+physical providers, fixed 20-ms pending compilation, active coverage and CLOSE
+declaration. `RelayReadState` separates narrow consumer filters from physical
+provider identity/filters; processed query response facts carry that provider.
+Connectivity no longer infers read CLOSE policy.
+
+- `tools/cargow nextest run -p fava-relays -p fava-queries -p fava-transport-websocket --no-fail-fast`:
+  57/57, run `02f09e0e-bc2a-455d-a760-5cf7e52c0e4e`.
+- `tools/cargow clippy -p fava-relays -p fava-queries -p fava-transport-websocket --all-targets -- -D warnings`: passed.
+- Doctests, formatting and diff checks passed.
+- `tools/bazelw test //crates/fava-relays:tests //crates/fava-queries:tests //crates/fava-transport-websocket:tests --nocache_test_results`:
+  3/3, invocation `df683275-53d8-4452-b93f-e46484ca5e15`.
+
+Controlled cases include 5-ms union/original deadline, offline sealing, uncovered
+5-second arrival, late covering attachment with old provider EOSE, native limits,
+independent release, and held grouped REQ-before-CLOSE ordering. Relay completion
+is held pending by a transport close barrier, then witnesses writer/destructor
+and injected dependency release with final views retained. Unpolled stop,
+concurrent admission, and real WebSocket/TCP release also pass. Whole-Fava Redb
+reopen and Subscriptions stale-admission/reentry correction remain separate work.
+
 ## Bounded implementation decisions still required
 
 - Additional finite grouping/claim bounds and their explicit overflow outcomes.

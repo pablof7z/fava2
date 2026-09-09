@@ -1,11 +1,14 @@
 # OWN-06: query identity substitutes for relay resource identity
 
-Status: open structural gap. Source-confirmed registration and operation
-creation paths; no shared-wire regression is claimed to have been run here.
+Status: open for integrated query/source acceptance. The relay-level candidate
+now has controlled shared-wire and lifetime proof; baseline and current evidence
+are separated below.
 
 Contract: [query demand and sharing](../resource-demand.md#example-one-query-two-routed-fragments).
 
-## Current flow and evidence
+## Baseline flow and evidence
+
+This section describes `bdc0d1e`, before physical REQ grouping.
 
 `fava-subscriptions` already [shares query nodes](../../../crates/fava-subscriptions/src/lib.rs#L1972)
 through a registry keyed by `QueryId`. Multiple observations of the same query
@@ -90,3 +93,22 @@ and logical identity. Execution: [milestone 2](../resource-demand-plan.md#milest
 
 Related: [OWN-05](connection-demand-ownership.md) owns connection aggregation;
 [OWN-07](routing-filter-fragments.md) supplies correctly assigned fragments.
+
+## Candidate and focused proof
+
+`fava-relays::req` now owns physical groups and independent consumer registrations.
+Admission checks sealed coverage first, then compatible pending author union.
+The original 20-ms deadline seals even offline; connection demand starts at the
+first arrival. Uncovered late claims get new providers, and sent filters never
+reshape. Final consumer release declares CLOSE; connectivity only orders cleanup.
+
+`RelayReadState` carries the narrow consumer filters separately from provider
+identity and filters. A covering late consumer inherits provider-attributed
+attempt/EOSE history, not a fabricated new response. The existing Queries response
+vocabulary carries those same facts without a dependency on Relays.
+
+Controlled tests cover 5-ms/5-second arrivals, offline sealing/readiness, native
+limits, late covered EOSE, pending withdrawal and final release while a grouped
+REQ write is held. Focused relay/query/transport gates pass 57 tests; exact commands
+and runs are in the [plan](../resource-demand-plan.md#req-grouping-and-relay-completion-focused-candidate-proof).
+This is not yet a complete app-query integration or whole-foundation claim.
