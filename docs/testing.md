@@ -63,3 +63,12 @@ real relay process groups, post-bind readiness, a 300-second fixture/app
 deadline, and fixture cleanup. nextest's process-group timeout complements
 that supervision; its leak check detects inherited stdout/stderr handles,
 not arbitrary detached children.
+
+the supervisor-lifetime, fixture-lifetime and ordinary AUTH-decline checks
+(including deliberate AUTH rejection) also run in the ordinary workspace and
+root Bazel suites. after fixture preparation, their focused commands are:
+
+```sh
+tools/cargow nextest run -p e2e-support --test ordinary_checks --locked --offline
+tools/bazelw test //examples/crates/e2e-support:ordinary-checks --nocache_test_results --repository_disable_download
+```
