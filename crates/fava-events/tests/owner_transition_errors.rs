@@ -243,6 +243,112 @@ fn expect(transitions: &mpsc::Receiver<Transition>, expected: Transition) {
     assert_eq!(transitions.recv_timeout(BOUND), Ok(expected));
 }
 
+fn nonexpiring_event(content: &str) -> Event {
+    EventBuilder::new(Kind::TextNote, content)
+        .custom_created_at(Timestamp::from_secs(START))
+        .finalize(&Keys::generate())
+        .unwrap()
+}
+
+#[test]
+fn indeterminate_accept_notification_allows_synchronous_accept_reentry() {
+    super::assert_reentry_returns(|progress| {
+        let (store, transitions) = Store::new([Plan::Indeterminate, Plan::Committed]);
+        let (clock, _) = GateClock::new(Timestamp::from_secs(START));
+        let events = Events::with_clock(store, clock).unwrap();
+        let reentrant = events.clone();
+        let mut changes = events.subscribe_changes();
+        let mut changed = std::pin::pin!(changes.changed());
+        let nested = nonexpiring_event("nested indeterminate acceptance");
+        super::arm(changed.as_mut(), progress.clone(), move || {
+            reentrant.accept(nested.clone(), None).unwrap();
+        });
+
+        let result = events.accept(nonexpiring_event("indeterminate acceptance"), None);
+
+        assert!(matches!(
+            result,
+            Err(fava_events::AcceptanceError::Indeterminate(
+                "injected lost commit acknowledgement"
+            ))
+        ));
+        expect(&transitions, Transition::Indeterminate(1));
+        expect(&transitions, Transition::Committed(2));
+        assert_eq!(events.current().unwrap().revision().get(), 2);
+        progress.send("outer transition returned").unwrap();
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expiry_failure_condition_notification_allows_synchronous_recovery_reentry() {
+    let (store, transitions) =
+        Store::new([Plan::Committed, Plan::NotCommitted, Plan::Indeterminate]);
+    let (clock, scheduled) = GateClock::new(Timestamp::from_secs(START));
+    let events = Events::with_clock(store, clock.clone()).unwrap();
+    events.accept(event("expiry failure"), None).unwrap();
+    expect(&transitions, Transition::Committed(1));
+    assert_eq!(
+        scheduled.recv_timeout(BOUND),
+        Ok(Timestamp::from_secs(EXPIRY))
+    );
+
+    let reentered = Arc::new(AtomicBool::new(false));
+    let nested = events.clone();
+    let reentered_from_wake = Arc::clone(&reentered);
+    let (progress_tx, progress_rx) = mpsc::channel();
+    let mut conditions = events.subscribe_condition();
+    let mut changed = std::pin::pin!(conditions.changed());
+    super::arm(changed.as_mut(), progress_tx, move || {
+        reentered_from_wake.store(
+            matches!(
+                nested.recover_expiry(),
+                Err(ExpiryRecoveryError::Indeterminate(
+                    "injected lost commit acknowledgement"
+                ))
+            ),
+            Ordering::SeqCst,
+        );
+    });
+
+    clock.advance_to(Timestamp::from_secs(EXPIRY));
+
+    assert_eq!(progress_rx.recv_timeout(BOUND), Ok("callback entered"));
+    assert_eq!(progress_rx.recv_timeout(BOUND), Ok("callback returned"));
+    expect(&transitions, Transition::NotCommitted(1));
+    expect(&transitions, Transition::Indeterminate(2));
+    assert!(
+        reentered.load(Ordering::SeqCst),
+        "synchronous condition callback did not complete the reentrant recovery"
+    );
+    assert_eq!(events.current().unwrap().revision().get(), 2);
+    assert_eq!(events.condition(), EventsCondition::ExpiryBlocked);
+}
+
+#[test]
+fn dropping_events_closes_and_wakes_pending_observers() {
+    let events = Events::new(fava_event_store_memory::MemoryEventStore::new()).unwrap();
+    let mut revisions = events.subscribe_changes();
+    let mut conditions = events.subscribe_condition();
+    let (wake_tx, wake_rx) = mpsc::channel();
+    let mut revision_changed = std::pin::pin!(revisions.changed());
+    let mut condition_changed = std::pin::pin!(conditions.changed());
+    arm(revision_changed.as_mut(), wake_tx.clone());
+    arm(condition_changed.as_mut(), wake_tx);
+
+    drop(events);
+
+    wake_rx.recv_timeout(BOUND).unwrap();
+    wake_rx.recv_timeout(BOUND).unwrap();
+    assert!(matches!(
+        revision_changed.poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Err(_))
+    ));
+    assert!(matches!(
+        condition_changed.poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Err(_))
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn successful_accept_survives_post_commit_read_failure_with_wake_and_expiry_schedule() {
     let (store, transitions) = Store::new([Plan::CommittedThenUnreadable]);
