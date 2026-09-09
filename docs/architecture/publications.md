@@ -36,7 +36,7 @@ A store may return `Aborted` only when it proves both absence and continued usab
 
 After a Publication has been accepted, either failure irreversibly moves that Publications instance from `Running` to `Failed`. Even a known abort cannot remain live: the signer, Events, Route or Relay result that caused the transition is an edge whose owner has no honest future wake on which to try again. The failure is owner-wide because every accepted Publication depends on the same store. It is not a materialization ending, relay outcome or Publication terminal.
 
-A failed instance freezes every previously committed Publication fact and keeps those facts readable. Subscriptions continues deriving pending projections from that durable state. Publications exposes no new signing, Events-acceptance, route-acquisition, projection-retirement or send demand; Relays therefore withdraws current semantic send demand through its ordinary level read. New `publish` calls return the current owner failure. The owner failure becomes readable before its change signal wakes root and Publication handles, so an app cannot wait forever on unchanged terminality.
+A failed instance freezes every previously committed Publication fact and keeps those facts readable. Subscriptions continues deriving pending projections from that durable state. Publications exposes no new signing, Events-acceptance, route-acquisition, projection-retirement or send demand; Fava's delivery attachment therefore opens no new relay sends. New `publish` calls return the current owner failure. The owner failure becomes readable before its change signal wakes root and Publication handles, so an app cannot wait forever on unchanged terminality.
 
 There is no in-place retry, resume or repair operation. The app closes the failed store instance, reopens it and constructs another Publications owner. That owner reads whichever complete transactions survived and resumes only from durable state. Old handles remain attached to the failed instance. Lookup by the attempted `PublicationId` lets an app reconcile an indeterminate acceptance after reconstruction. This is reconstruction, not repeating the failed transition, and nothing polls.
 
@@ -49,7 +49,24 @@ waiting for signer
 → accepted by Events
 ```
 An already signed `Event` skips signing and starts at `awaiting Events acceptance` with its immutable event id. Signing may instead end as `SigningRefused`. Events may return `EventRefused` for a bad id or signature, or `EventAcceptanceFailed` when its store cannot commit. These endings apply to the current materialization, not to the already accepted Publication and not to any relay delivery. They retain the pending projection and create no send demand.
-Signer unavailability leaves the materialization waiting. None of the three endings retries automatically; another attempt is another Publication rather than a reopening of this identity. Orthogonal relay outcomes remain separate rather than being compressed into one success flag. Relay silence is neither acceptance, refusal nor a local stop.
+An unsigned input is admitted only when its chosen account already has an
+attached signer; otherwise `PublishError::NoSigner` returns before any durable
+publication exists. An attached signer may still be temporarily unavailable,
+which leaves the admitted materialization waiting. None of the three endings
+retries automatically; another attempt is another Publication rather than a
+reopening of this identity. Orthogonal relay outcomes remain separate rather
+than being compressed into one success flag. Relay silence is neither
+acceptance, refusal nor a local stop.
+
+At construction, Publications reads its complete durable level and observes
+Accounts and Events wake signals itself. A recovered `WaitingForSigner`
+publication resumes only when Accounts reports its exact stored author
+available; it needs no unrelated query, publication or root advancement call.
+Publications commits `Signing` before asking Accounts to sign, performs that
+call outside its transition lock, and accepts a completion only while the same
+publication id, author and `Signing` phase remain current in a running owner.
+An unavailable signer returns the work to waiting. A late completion after an
+owner failure or another phase change changes nothing.
 
 
 ## Promotion into Events
@@ -60,7 +77,7 @@ A crash in the overlap preserves both facts. Recovery may replay Events acceptan
 
 
 ## Acquiring destinations
-An implicit publication has a live route projection, but that projection is not delivery authority. Publications wakes on a route change, rereads the complete current route and atomically unions every current choice and reason into its durable destination ledger. A committed destination becomes eligible for delivery; it does not become send demand until Events has accepted the signed candidate and Publications has consumed that result.
+An implicit publication retains the same live `fava_routing::Route` exposed for read routing, but that read-only view is not delivery authority. `PublicationRoutes` supplies it; Publications wakes on a route change, rereads the complete current route and atomically unions every current choice and reason into its durable destination ledger. A committed destination becomes eligible for delivery; it does not become send demand until Events has accepted the signed candidate and Publications has consumed that result.
 Acquisition is monotonic for one publication:
 - a later route revision may add a relay or add another reason for an existing relay;
 - it never removes an acquired relay, erases an event-qualified answer or creates another publication;
@@ -97,16 +114,22 @@ Terminal means that this Publication can produce no later Publications-owned sta
 `PublicationState::is_terminal()` is true exactly when the Publication has `WriteRelays::To(D)` and either:
 - materialization ended as `SigningRefused`, `EventRefused` or `EventAcceptanceFailed`; or
 - materialization is `Accepted { event_id }` and every relay in the fixed set `D` has that same event id in `DeliveryState::Accepted`, `Refused` or `Stopped`.
-The predicate becomes true in the same Publications transaction that records the materialization ending or final terminal delivery. `To([])` becomes terminal when materialization is accepted, or when materialization ends earlier; the app explicitly chose no network destinations, so no synthetic `NoDestination` outcome is created. `all_destinations_accepted()` is stricter: it is true only for a non-empty fixed set whose exact deliveries are all `Accepted`. A refusal or stop may make `is_terminal()` true but can never make `all_destinations_accepted()` true.
+The predicate becomes true in the same Publications transaction that records the materialization ending or final terminal delivery. At the lower-level Publications owner, a represented `To([])` becomes terminal when materialization is accepted, or when materialization ends earlier, so no synthetic `NoDestination` outcome is created. Fava's app boundary rejects a new explicit-empty request before this owner accepts it. `all_destinations_accepted()` is stricter: it is true only for a non-empty fixed set whose exact deliveries are all `Accepted`. A refusal or stop may make `is_terminal()` true but can never make `all_destinations_accepted()` true.
 These derived values add no stored aggregate outcome. Publications remains the sole owner of the complete state from which they are answered. Retrying an ended explicit Publication is not another transition on its identity; an app that wants another attempt accepts another Publication, using the prior signed event as `Signed(Event)` when the exact bytes must be retried. The new Publication has another `PublicationId` even when its `EventId` is identical. The prior terminal identity remains terminal and contributes no send demand; Subscriptions may correlate both identities with the one accepted Event without duplicating that event match. Relay silence and connection loss leave a delivery `Waiting`, so they cannot make either predicate true.
 A routed Publication is never terminal under this predicate, even when every current delivery is terminal and its Route is currently `Settled`. Its live Route may still add a destination or another reason. Closing routed work therefore still requires a separately designed boundary and a rule for abandoning destinations that remain unreachable. Neither can be inferred from silence, elapsed time, `EOSE`, current Route settlement or current delivery outcomes.
-The Publication's Route handle exposes current target resolution, supporting Query states and Router contributions. Publications owns only the durable destinations it has acquired and event-qualified deliveries; it does not copy accepted-list or source-progress truth out of Routing. An explicit Publication has no Route handle because its one `WriteRelays::To` value durably records exactly the supplied relays, including an explicitly empty set. No Router runs, no outbox discovery begins, and later route or relay-list changes cannot extend it. Dropping either handle is not cancellation, and the current design exposes no cancellation operation.
+The Publication's `Route` handle is deliberately narrow: it exposes the retained route revision and its current relay/reason destinations. It is the same `fava_routing::Route` used by read routing, not a publication projection or compatibility type. Publications consumes that complete level into its durable ledger; it does not copy accepted-list, source-progress, supporting-query or Router-contribution truth out of routing. Those read-side facts remain on the route. An explicit Publication has no Route handle because its one `WriteRelays::To` value durably records exactly the supplied relays. No Router runs, no outbox discovery begins, and later route or relay-list changes cannot extend it. Fava rejects an empty explicit set as an app-boundary error. Dropping either handle is not cancellation, and the current design exposes no cancellation operation.
 
 
 ## Replaceable updates
 A replaceable update is complete before `publish`. A pure protocol constructor receives the app-selected accepted `EventRecord`, preserves every source field it does not deliberately change, and returns one complete `EventBuilder`. Publications persists that builder and never interprets the protocol or asks Events for a newer base.
 The app normally selects the best-known current record from its Subscription immediately before constructing the update. This is optimistic, not serialized: another winner may arrive before or after acceptance. That winner changes Events' current result but never mutates the accepted Publication, which still signs and delivers at most one event. If the app wants to incorporate the newer winner, it constructs another complete update and accepts another Publication. Two concurrent Publications for one coordinate remain independent: each produces at most one event id and keeps its own delivery obligation while Events alone chooses the current NIP-01 winner.
 To update the same replaceable coordinate, the app signs as the source record's author. Selecting another account creates that account's distinct coordinate; Fava does not pretend otherwise. Deliberate first-value or reset constructors are separate complete builders and say explicitly that no prior contents are being preserved.
+
+
+## Builder construction
+`fava-publications` extends the ordinary `nostr::EventBuilder`; it does not introduce a second builder or publication lifecycle. Its one `tag_value` operation accepts a raw `Tag`, a public key, a complete accepted reference or a protocol-owned tag value such as `SimpleGroup`. Raw rows remain exact while typed values expand to their complete applicable Nostr rows.
+
+`AcceptedEventReference` starts with an Events-owned `EventRecord`. It keeps a relay hint only when the record has exactly one occurrence; callers can instead provide an explicit hint. It never ranks multiple factual occurrences. `reply` and `repost` consume this complete target: replies produce the marked NIP-10 or scoped NIP-22 root/parent rows, and reposts produce NIP-18 kind 6 or kind 16 references. A repost requiring relay material fails when neither the exact target nor the caller supplies it. Construction returns an ordinary builder and starts no signing, publication, routing or relay work.
 
 
 ## App-facing shape

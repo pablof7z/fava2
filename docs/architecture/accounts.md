@@ -7,8 +7,11 @@ Accounts own who Fava can act as and which account is current.
 - which account is current, if any;
 - the signer currently attached to each account;
 - signer availability as reported by that signer;
-- the serializable session payload handed to the app.
-The app owns storage of the session payload and the signer implementations themselves. Accounts owns the meaning and transitions of account state.
+Accounts is live process state only. The app owns durable account membership,
+current selection, signer restoration data, and signer implementations. At
+startup it adds each stored public key, selects its stored current key when
+present, and reattaches its signers. Accounts owns those reconstructed live
+transitions only.
 
 
 ## Transitions
@@ -43,13 +46,25 @@ Direct `sign` uses the same account selection and Signer boundary when the app n
 ## Projections
 - known accounts;
 - current account;
-- whether a signer is attached and currently available;
-- the current session payload.
-Each projection exposes its current value and a change signal. The app never has to reconstruct account state from login notifications.
+- whether a signer is attached and currently available.
+`Accounts::snapshot()` returns the current immutable `Arc<AccountsSnapshot>`.
+`Accounts::live()` attaches an independent cursor to that same level;
+`Live::changed()` is a wake to reread `Live::snapshot()`, not an incremental
+account log. A snapshot read does not consume a wake, so the next wake may
+legitimately correspond to the revision already read. Dropping the last
+Accounts owner closes every view with the shared `fava_live::Closed` result,
+while the final snapshot remains readable. Neither the snapshot nor its live
+view retains signer implementations or the Accounts producer.
+
+This is the first bounded owner integration of `fava-live`. Events keeps its
+fallible store-backed `current()` contract, and whole-owner/store-backed live
+adaptation remains deferred rather than fabricating an infallible cached level.
+The app never has to reconstruct account state from login notifications.
 
 
 ## Does not own
 - private keys or their storage;
+- durable account membership, selection, or signer restoration data;
 - signing request progress;
 - relay authentication state;
 - publication state;

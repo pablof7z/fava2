@@ -6,23 +6,25 @@ Local-first is not another owner. It is the consequence of each owner committing
 ## Accepting a publication offline
 `publish` asks Publications to accept one app intention. Acceptance mints its stable publication id and attempts to commit the complete intention in one local transaction. `Committed` makes it available to Subscriptions and returns its handle; no connection, route, signature or relay answer is required.
 An aborted store transaction proves nothing was accepted and makes nothing visible. An indeterminate transaction returns the attempted id but cannot say whether the complete acceptance is durable; the current Publications owner fails without exposing that unconfirmed intention. After the app reopens the store and constructs another owner, lookup by that id reveals whether acceptance survived. Storage uncertainty is never called local acceptance.
-Being offline does not itself make a publication unsigned. A local signer may still sign. If the chosen signer is unavailable because it needs the network, the publication remains accepted and awaiting that signer.
+Being offline does not itself make a publication unsigned. A local signer may
+still sign. A selected account with no attached signer is rejected before
+publication admission; if its attached signer is unavailable because it needs
+the network, the publication remains accepted and awaiting that signer.
 
 ## Immediate visibility
 Subscriptions derive matching results from Publications as well as Events. An accepted kind `1` with a `p` tag therefore appears immediately in every open subscription whose known filters match it.
 ```rust
 // Illustrative only.
 let notes = fava.subscribe(
-    Query::events()
-        .kinds([1])
-        .tag_values("p", [bob]),
-);
+    Query::events([Filter::new().kind(Kind::TextNote).pubkey(bob)]),
+)?;
+let mut note_changes = notes.live();
 let publication = fava.publish(
     EventBuilder::new(1).tag(["p", bob]),
 ).await?;
 // No network round trip is needed.
-notes.current().result;
-publication.current();
+notes.snapshot().accepted().values();
+publication.snapshot();
 ```
 Before signing, the subscription entry is a pending projection of the publication. It carries the known author, kind, tags and content, its publication id, and the fact that no event id or signature exists yet. It is not copied into Events and is not presented as a verified Nostr event.
 Only known fields can satisfy a filter. A filter by event id cannot match before signing creates that id.

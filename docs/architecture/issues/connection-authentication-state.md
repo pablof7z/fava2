@@ -1,0 +1,67 @@
+# OWN-09: connection authentication is embedded in operation loops
+
+Status: open structural consequence of
+[OWN-05](connection-demand-ownership.md). Source-confirmed duplicated lifecycle
+shape; not a newly demonstrated AUTH bug or current simultaneous ownership of
+the same physical connection by two owners.
+
+Contract: [resource ownership](../resource-demand.md#ownership-follows-the-resource)
+and [compatibility constraints](../resource-demand.md#sharing-and-lifetime-constraints).
+
+## Current flow and evidence
+
+In `fava-relays`, [run_read](../../../crates/fava-relays/src/autonomous.rs#L996)
+keeps authentication futures, AUTH write progress, awaited AUTH event identity,
+and an authenticated flag inside its read attempt. It separately tracks the
+suspended REQ and its resumption.
+
+[run_send](../../../crates/fava-relays/src/autonomous.rs#L1281) keeps the analogous
+authentication lifecycle inside its send attempt, alongside suspended-event
+and resumption state. The common `prepare_authentication` helper already
+shares preparation policy; this is not a claim that all AUTH code is duplicated.
+
+Both paths correctly record the expected AUTH event identity before permitting
+the AUTH frame write: [read path](../../../crates/fava-relays/src/autonomous.rs#L1014)
+and [send path](../../../crates/fava-relays/src/autonomous.rs#L1312).
+Preserve that causal ordering.
+
+## Why this matters for shared ownership
+
+With one connection per operation, these separate locals describe separate
+connections and can be internally correct. Once REQs and sends share a
+connection, independently retaining those same connection-level facts in each
+operation would create multiple authorities for one session.
+
+Connection authentication progress and the eligibility of a particular REQ or
+send are also different facts. A shared connection can change authentication
+state without authorizing every dependent operation to replay its payload.
+Combining the existing loops mechanically would blur that distinction.
+
+## Responsibility correction
+
+The connection owner retains connection identity, challenge progress, expected
+AUTH reply identity, and established authentication state. Operation owners
+retain their own waiting/resumption/completion state and compatibility needs.
+They observe connection changes and decide only their own next transition.
+
+Account availability and signing still belong to Accounts and its signer
+boundary. A pool must not select an arbitrary current account and silently
+change another consumer's identity. The shared-resource compatibility contract
+must state when claims may use the same authenticated session.
+
+This is a responsibility separation inside Relays, not a proposal for another
+app-facing authentication manager or a second copy of account state.
+
+## Closure criteria
+
+- Read and send claims on a shared compatible connection observe one
+  authoritative connection authentication lifecycle.
+- Late signer completions and AUTH replies from an old connection attempt
+  cannot authenticate its replacement or resume obsolete work.
+- Expected AUTH identity is installed before transmission can receive a reply.
+- Repeated authentication/readiness wakes cannot replay completed operations;
+  only eligible waiting work resumes under its own operation policy.
+- Incompatible identity requirements do not silently share or switch a session
+  in a way that changes another consumer's behavior.
+- Existing isolated read/send authentication tests remain valid, and shared
+  connection tests exercise their interaction rather than only a common helper.

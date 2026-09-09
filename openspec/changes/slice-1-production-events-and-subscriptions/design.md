@@ -1,6 +1,6 @@
 ## Context
 
-See [proposal.md](proposal.md) for motivation and scope. The design is constrained by the current `fava2/architecture` pad and its `docs/architecture` mirror, especially `events.md`, `subscriptions.md`, `persistence.md`, `queries.md`, and Slice 1 in `mvp-plan.md`. A targeted read on 2026-09-05 found the canonical pad and those mirrored files content-equivalent apart from trailing newlines; this change does not revise them.
+See [proposal.md](proposal.md) for motivation and scope. The design is constrained by the current `fava2/architecture` pad and its `docs/architecture` mirror, especially `events.md`, `subscriptions.md`, `persistence.md` and `queries.md`. A targeted read on 2026-09-05 found the canonical pad and those mirrored files content-equivalent apart from trailing newlines; this change does not revise them.
 
 Current project evidence is deliberately thin:
 
@@ -18,7 +18,7 @@ Current project evidence is deliberately thin:
 - Make Events production code rather than an illustrative type: verified ingress, coherent snapshots, owner-local revisions, lifecycle, occurrence facts, bounded changes, and clock-driven expiry.
 - Make `EventStore` mandatory while keeping it a narrow Events implementation boundary.
 - Deliver the smallest retained Subscription that exercises the real ownership chain: an explicit-source raw event query over Events, synchronous opening, immediate current state, and later wake-and-reread on the same handle.
-- Leave interfaces in the direction required by later Publications, Relays, Routing, typed projections, and Mosaico without implementing their behavior early.
+- Leave interfaces in the direction required by later Publications, Relays, Routing, and typed projections without implementing their behavior early.
 
 **Non-Goals:**
 
@@ -26,7 +26,7 @@ Current project evidence is deliberately thin:
 - No routed selection, semantic relay demand, wire request, connection, EOSE/source progress, authentication, or transport.
 - No typed protocol projection, current-account query root, reactive `ValueSet`, correlated selection family, or NIP-29 package.
 - No durable EventStore, event eviction, garbage collection, restart-retention claim, or completed failure/recovery policy for autonomous expiry on a fallible store.
-- No compatibility API, old-Fava adapter, Mosaico dependency change, or edits to existing aspirational e2e scenarios.
+- No alternate API, prior-codebase adapter, external integration change, or edits to existing aspirational e2e scenarios.
 
 ## Decisions
 
@@ -45,7 +45,7 @@ fava-subscriptions           raw queries, derived current results, retained hand
 
 The current `fava2` binary is either removed or converted into the runnable lifecycle scenario; it does not remain a misleading production placeholder.
 
-Alternative considered: port the old Fava crate graph or create every provisional MVP crate immediately. Rejected because the accepted plan says to start from owner boundaries and not copy the accreted implementation or add crates without an independently selected implementation need.
+Alternative considered: import an earlier crate graph or create every provisional MVP crate immediately. Rejected because the accepted plan says to start from owner boundaries and not copy an accreted implementation or add crates without an independently selected implementation need.
 
 ### 2. Keep EventStore domain-shaped and transaction-oriented
 
@@ -120,9 +120,9 @@ Alternative considered: scan for expiry on each event arrival. Rejected because 
 
 `fava-subscriptions` initially supports `Query<EventMatch>` built from one or more ordinary NIP-01 filters plus an explicit `ReadRelays::From(exact)` or `ReadRelays::OnlyFrom(exact)` per event selection. Filter alternatives are normalized as alternatives within the selection; axes inside one filter are conjunctive.
 
-The `Routed` variant remains part of the accepted architecture but is not constructible through this slice's production assembly because no Routing owner exists. The slice does not reinterpret it as local-only. `From` and `OnlyFrom` affect local result matching exactly as specified, while their future acquisition demand has no consumer yet.
+The `Routed` variant remains part of the accepted architecture but is not constructible through this slice's production assembly because no Routing owner exists. The slice does not reinterpret it as local-only. `From` and `OnlyFrom` affect local result matching exactly as specified, while later acquisition demand remains unimplemented.
 
-Equivalent normalized raw selections share Subscriptions-owned matcher/result nodes keyed by the complete filter plan, source mode, and exact relay set. The derived acquisition identity can be represented separately for forward compatibility, but no relay work is emitted. `From(R)` and `OnlyFrom(R)` therefore never share result identity accidentally.
+Equivalent normalized raw selections share Subscriptions-owned matcher/result nodes keyed by the complete filter plan, source mode, and exact relay set. The derived acquisition identity can be represented separately without emitting relay work. `From(R)` and `OnlyFrom(R)` therefore never share result identity accidentally.
 
 Alternative considered: make a source-less query silently local-only. Rejected because it would collapse `Routed with no choices` into `From([])` and make later Routing adoption a behavior change.
 
@@ -163,7 +163,7 @@ Alternative considered: declare the existing `reactive-feed` example the Slice 1
 1. **Executable skeleton** — add the Cargo workspace, aligned Bazel library/test targets, writable build invocation, empty owner crate boundaries, and a source gate that prevents duplicate implementations. Gate: both build graphs analyze and run one shared smoke test.
 2. **EventStore contract and memory conformance** — define coherent views, Events decisions/mutations, revisions, bounded changes, and `MemoryEventStore`; add a backend-independent conformance suite. Gate: atomicity, freshness, no eviction, empty-transition, snapshot-fallback, and `Infallible` behavior pass under Cargo and Bazel.
 3. **Production Events lifecycle** — add verification, occurrence facts, NIP-01 filters and indexes, replacement/addressable winners, same-author deletion, revision publication, and wake ordering. Gate: deterministic acceptance and lifecycle falsifiers pass with no Subscription code required.
-4. **Clock-driven expiry** — add tolerant expiration extraction, one current wait, atomic already-due acceptance, deadline replacement, stale completion rejection, and fresh same-deadline waits. Gate: controlled-clock tests cover every expiry case in `mvp-plan.md` without traffic or polling.
+4. **Clock-driven expiry** — add tolerant expiration extraction, one current wait, atomic already-due acceptance, deadline replacement, stale completion rejection, and fresh same-deadline waits. Gate: controlled-clock tests cover every expiry case without traffic or polling.
 5. **Retained raw Subscriptions** — add explicit-source raw queries, normalized nodes, synchronous opening, complete current levels, wake-and-reread handles, incremental Events changes, reverse membership, and `SnapshotRequired` rebuild. Gate: opening-race, occurrence, replacement, deletion, expiry, empty-source, drop-retention, and irrelevant-change tests pass.
 6. **User-shaped proof and full verification** — add and run the public `events-lifecycle` scenario, then formatting, focused, and full Cargo+Bazel suites. Gate: retain exact command/output evidence and audit that no excluded owner, polling loop, compatibility path, or illustrative-only claim entered the change.
 
@@ -181,11 +181,9 @@ Each slice must leave both build systems green before the next begins. If implem
 - **[The runnable scenario could become a bespoke test API]** → Drive ordinary public assembly and signed-event acceptance; confine deterministic clock control to an infrastructure dependency also used by owner tests.
 - **[Dirty-worktree overlap could overwrite accepted work]** → Recheck status and diffs before each implementation slice, never normalize unrelated files, and stage only change-owned paths.
 
-## Migration Plan
+## New-codebase boundary
 
-1. Add build/workspace files and new crate/scenario paths without changing Mosaico or old Fava dependencies.
+1. Add build/workspace files and new crate/scenario paths without importing another Fava codebase or changing an external integration.
 2. Land each implementation slice only after its Cargo and Bazel gate passes on identical sources.
-3. Keep `MemoryEventStore` process-local; no schema, import, or migration command is introduced.
-4. Do not advertise the new API to Mosaico until later slices add Accounts, Publications, Relays, protocol packages, and the explicit cutover.
-5. Before downstream adoption, rollback is a source revert of this isolated Fava2 change. Because this slice writes no durable state and changes no consumer dependency, rollback requires no data repair.
-6. After downstream adoption begins in a later change, that later change owns its clean-cut migration and rollback boundary; this slice must not preinstall a fallback facade.
+3. Keep `MemoryEventStore` process-local; no schema evolution, import, or migration command is introduced.
+4. Keep this repository free of external integration, data conversion, alternate API, and compatibility code.

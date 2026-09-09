@@ -11,7 +11,7 @@ pub struct SimpleGroup {
     pub relay: RelayUrl,
 }
 ```
-The same id at another relay is another group. Migration, replication and forking are collections or transitions between these identities; Fava does not merge their state or histories.
+The same id at another relay is another group. Replication and forking are collections or transitions between these identities; Fava does not merge their state or histories.
 A group reference codec reads and writes the NIP-29 `naddr`, including the relay public key, group id, relay hint and optional invite code. Decoding a reference does not make its relay key current truth; the host's current NIP-11 document does.
 
 
@@ -23,8 +23,8 @@ Kinds `39000` through `39005` are authoritative only when all of these are true:
 Relays owns each relay's NIP-11 document because it already owns the stable Relay identified by that URL. There is no second relay-document owner. The document is accepted as external material; fields a reader does not understand remain untouched. An absent or malformed `self` field yields no relay public key rather than invalidating the document. NIP-29 consumes the current `RelayDocumentState` defined by [Relays](relays.md); it does not repeat or own that state machine.
 A successful load replaces the current document atomically. A failed refresh retains the previous document and records the failure; failure is not a claim that its fields became false. A successful document without a usable `self` key removes the prior key.
 The first current query that requires a relay author loads the document. A replacement physical Connection loads it again. An app may explicitly request another load through the Relay handle. There is no periodic refresh or cache-expiry poll. NIP-11 has no push signal, so a server-side key change cannot become known until one of those honest triggers causes another load.
-Subscriptions' closed query plan supports one inspectable relay-author predicate: qualify a bound event only when its author equals the current NIP-11 public key of the relay field in the same complete binding value. This operation creates relay-document demand and a dependency on Relay state; it is not a protocol callback. The event selection still acquires kinds `39000`–`39005` from the host with `OnlyFrom(host)`, so raw matching events remain available even while the key is unknown. The typed projection receives only qualified bound matches.
-Each affected `SubscriptionSource` exposes the current relay-author qualification beside its per-relay source state. With no usable key, raw matches remain in `SubscriptionState.matches` but authoritative typed group state is empty. When the key changes, Subscriptions rereads the Relay level, retracts old-author contributions and admits stored events by the new author in one Subscription transition.
+Subscriptions' closed query plan supports one inspectable relay-author predicate: qualify a bound event only when its author equals the current NIP-11 public key of the relay field in the same complete binding value. This operation creates relay-document demand and a dependency on Relay state; it is not a protocol callback. The event selection still acquires kinds `39000`–`39005` from the host with `OnlyFrom(host)`, while the typed projection receives only qualified bound matches.
+Each affected `SubscriptionSource` exposes the current relay-author qualification beside its per-relay source state. With no usable key, authoritative typed group state is empty. When the key changes, Subscriptions rereads the Relay level, retracts old-author contributions and admits stored events by the new author in one Subscription transition.
 
 
 ## Queries
@@ -62,7 +62,7 @@ A future saved-group update is a pure one-shot constructor: it receives the app-
 
 ## Package boundary
 `fava-simple-groups` owns only immutable protocol vocabulary: group values, reference codecs, tolerant decoders, query constructors, typed projections and event builders. It owns no subscription, mutable group state, relay document, connection, signer, publication, persistence, timer or runtime registration.
-Fava does not infer negative membership from optional state, choose migration or fork policy, merge groups across relays, choose `previous` references, or own LiveKit HTTP/JWT work. Those are protocol omissions or app decisions, not hidden group machinery.
+Fava does not infer negative membership from optional state, choose a replication or fork policy, merge groups across relays, choose `previous` references, or own LiveKit HTTP/JWT work. Those are protocol omissions or app decisions, not hidden group machinery.
 
 
 ## Executable proof

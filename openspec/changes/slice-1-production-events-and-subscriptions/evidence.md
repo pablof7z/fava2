@@ -5,7 +5,7 @@ Recorded on 2026-09-05 in `/Users/pablofernandez/Work/fava2`.
 ## Source and preservation baseline
 
 - Source HEAD before and after implementation: `a9600db5a3a2f4a76f38f09cde3e91aa497334b8a`.
-- The canonical `fava2/architecture` pad was reread at `mvp-plan.md`; the accepted
+- The canonical `fava2/architecture` pad was reread; the accepted
   OpenSpec design records the targeted pad-to-mirror comparison. No architecture
   document was changed by this implementation.
 - Before implementation the worktree already contained user-owned modifications
@@ -38,7 +38,7 @@ The committed dependency inputs pin `nostr = 0.45.3`, `tokio = 1.53.1`, and
 Rust `1.90.0`. Cargo metadata reports four production packages (`fava`,
 `fava-events`, `fava-event-store-memory`, and `fava-subscriptions`) plus the
 non-production `fava2-events-lifecycle` package. There is no absolute local
-dependency or old-Fava package.
+dependency or import from another Fava codebase.
 
 ## Executed gates
 
@@ -128,4 +128,4 @@ production manifest and calls neither `EventStore::read` nor `transact`.
 
 This evidence does **not** prove a real relay, restart retention, a durable
 EventStore, Accounts, Publications, Routing, transport, authentication, typed
-protocol projection, NIP-29, Mosaico adoption, or the complete MVP.
+protocol projection, NIP-29, external integration, or the complete MVP.

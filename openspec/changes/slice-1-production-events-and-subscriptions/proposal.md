@@ -1,6 +1,6 @@
 ## Why
 
-Fava2 currently has accepted production architecture and consumer examples but only a `hello, world` production target, no owner crates, and no runnable root test suite. The first implementation slice must turn accepted-event truth into a real, testable owner and expose that truth through the retained synchronous Subscription shape applications will keep using, without pulling later Accounts, Publications, Routing, or relay work into the foundation.
+Fava2 currently has accepted production architecture and illustrative examples but only a `hello, world` production target, no owner crates, and no runnable root test suite. The first implementation slice must turn accepted-event truth into a real, testable owner and expose that truth through retained synchronous Subscriptions, without pulling later Accounts, Publications, Routing, or relay work into the foundation.
 
 ## What Changes
 
@@ -33,12 +33,12 @@ None. This repository has no existing OpenSpec capability specifications.
 
 ## Scope and Exclusions
 
-This slice ends at production accepted Events plus raw retained Subscriptions over their current state. It does not implement Accounts or signing; pending Publications or promotion overlap; typed protocol projections; current-account roots; correlated reactive values; semantic relay demand; Routing; Connections; wire `REQ`; durable Events; durable Publications; NIP-29 packages; Mosaico cutover; compatibility facades; polling; or fallback to old Fava. Illustrative examples that require those later capabilities remain architecture targets rather than false green proof.
+This slice ends at production accepted Events plus raw retained Subscriptions over their current state. It does not implement Accounts or signing; pending Publications or promotion overlap; typed protocol projections; current-account roots; correlated reactive values; semantic relay demand; Routing; Connections; wire `REQ`; durable Events; durable Publications; NIP-29 packages; external integration; polling; or a second API surface. Illustrative examples that require those later capabilities remain architecture targets rather than false green proof.
 
-## Migration and Rollback
+## New-codebase boundary
 
-There is no persisted Fava2 state or consumer dependency to migrate in this slice. `MemoryEventStore` intentionally starts empty after process restart. Before downstream adoption, rollback is reverting the new Fava2 library/build change to the placeholder baseline; no data conversion or dual-run path is needed. This slice must not edit, import, or delete old Fava or Mosaico stores.
+There is no prior Fava2 state or external integration in this slice. `MemoryEventStore` intentionally starts empty after process restart. The slice introduces no data conversion, dual-run path, alternate API, migration command, or import from another Fava codebase.
 
 ## Acceptance Evidence
 
-Completion requires both Cargo and Bazel to compile and test the same production sources, all focused lifecycle and race tests to pass under deterministic clocks, and the runnable retained-handle scenario to emit inspectable revisions and event ids through public APIs. The evidence record must distinguish build/test results from the scenario run and must not claim relay, restart retention, Publications, Mosaico, or full-MVP proof.
+Completion requires both Cargo and Bazel to compile and test the same production sources, all focused lifecycle and race tests to pass under deterministic clocks, and the runnable retained-handle scenario to emit inspectable revisions and event ids through public APIs. The evidence record must distinguish build/test results from the scenario run and must not claim relay, restart retention, Publications, external integration, or full-MVP proof.

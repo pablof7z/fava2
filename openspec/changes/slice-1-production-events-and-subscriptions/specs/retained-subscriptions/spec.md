@@ -106,4 +106,4 @@ The project SHALL include a runnable scenario assembled through the same public 
 
 #### Scenario: Retain proof evidence
 - **WHEN** the runnable scenario and focused tests pass
-- **THEN** the evidence records exact source revision, toolchain commands, test results, scenario output, and observed event ids without claiming relay, restart-retention, Publications, Mosaico, or full-MVP completion
+- **THEN** the evidence records exact source revision, toolchain commands, test results, scenario output, and observed event ids without claiming relay, restart-retention, Publications, external integration, or full-MVP completion

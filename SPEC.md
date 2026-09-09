@@ -21,7 +21,8 @@ separately.
 
 A third thing is kept, and fava does not keep it: which accounts are logged in and which is
 current. Storing a signer might need a keychain, a fingerprint, or nothing. Only the app knows
-which. Fava hands the payload out when it changes and takes it back at startup.
+which. On startup, the app reconstructs Fava's live account state by adding its public keys,
+selecting its current key, and reattaching its signers.
 
 ```
 the app starts fava with nowhere to keep anything
@@ -52,8 +53,7 @@ let fava = Fava::new()
     .cache(FavaSomeCacheAdapter())
     .pending(FavaSomeDurableStoreAdapter())
     .router(FavaSomeRouter())
-    .auth(FavaAcceptTheUsersOwnRelays())
-    .session(FavaSomeSessionStore());
+    .auth(FavaAcceptTheUsersOwnRelays());
 
 // Mixing is normal: throw the cache away, keep the work.
 let fava = Fava::new()
@@ -86,8 +86,8 @@ fava.log_in(signer);
 - Fava ships the auth policies its own knowledge makes obvious, and an app takes one, combines
   them, or replaces them entirely.
 - Fava asks the chosen policy before authenticating, and never decides on its own.
-- Fava never writes the session payload. It reports that the payload changed; keeping it is the
-  app's.
+- Fava never reads, writes, migrates or chooses account storage. The app restores live accounts
+  explicitly from its own representation.
 - No store is privileged. Each is a separate concern, chosen independently, and nothing forces
   an app to answer one of them in order to answer another.
 - Nothing about protocols is named at startup. An app never declares in advance what it will
@@ -289,8 +289,8 @@ fava.can_sign_as(bob)
   changing fava.
 - Signing can take arbitrarily long, and can fail in ways that are temporary.
 - An account fava holds no signer for can still be read about. It just cannot act.
-- A signer is never gone for good. It is down. The account stays known and stays part of the
-  restored session; whatever provides that sort of signer can offer it again.
+- A signer is never gone for good. It is down. The account stays known for the current process;
+  whatever provides that sort of signer can offer it again.
 
 ### What this requires
 

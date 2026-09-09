@@ -209,6 +209,10 @@ URL regardless of identity, or unrestricted merging of overlapping filters.
 
 ## Relationship to the implementation
 
+The [resource ownership issue inventory](issues/README.md) records the current
+gaps, source evidence, and observable criteria for resolving them. It separates
+reproduced defects from structural gaps and unresolved admission concerns.
+
 The working tree inspected on 2026-09-09 has retained operation handles and query
 execution sharing, but does not yet implement this complete resource model:
 
