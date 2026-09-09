@@ -34,3 +34,20 @@ rust_test(
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml"],
 )
+
+rust_test(
+    name = "owner_transition_tests",
+    crate_name = "fava_publications_owner_transition_tests",
+    crate_root = "tests/owner_transitions.rs",
+    srcs = glob(["tests/**/*.rs"]),
+    edition = crate_edition(),
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = all_crate_deps(normal = True, normal_dev = True) + [
+        ":lib",
+        "//crates/fava-accounts:lib",
+        "//crates/fava-event-store-memory:lib",
+        "//crates/fava-events:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    compile_data = ["Cargo.toml"],
+)

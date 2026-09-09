@@ -1,7 +1,12 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::Duration;
+use std::{
+    future::Future,
+    pin::Pin,
+    task::{Context, Wake, Waker},
+};
 
 use fava_accounts::{Accounts, SignError, Signer, SignerAvailability, SignerError};
 use fava_event_store_memory::MemoryEventStore;
@@ -263,4 +268,213 @@ fn stale_availability_sample_cannot_overwrite_a_replacement_attachment() {
             .signer_availability(),
         Some(SignerAvailability::Available)
     );
+}
+
+const OWNER_TRANSITION_BOUND: Duration = Duration::from_secs(2);
+
+struct Reenter {
+    progress: mpsc::Sender<&'static str>,
+    call: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Wake for Reenter {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.progress.send("callback entered").unwrap();
+        (self.call)();
+        self.progress.send("callback returned").unwrap();
+    }
+}
+
+fn arm_reentry<F: Future>(
+    future: Pin<&mut F>,
+    progress: mpsc::Sender<&'static str>,
+    call: impl Fn() + Send + Sync + 'static,
+) {
+    let waker = Waker::from(Arc::new(Reenter {
+        progress,
+        call: Box::new(call),
+    }));
+    assert!(future.poll(&mut Context::from_waker(&waker)).is_pending());
+}
+
+fn assert_reentry_returns(run: impl FnOnce(mpsc::Sender<&'static str>) + Send + 'static) {
+    let (progress_tx, progress_rx) = mpsc::channel();
+    std::thread::spawn(move || run(progress_tx));
+
+    assert_eq!(
+        progress_rx.recv_timeout(OWNER_TRANSITION_BOUND),
+        Ok("callback entered")
+    );
+    assert_eq!(
+        progress_rx.recv_timeout(OWNER_TRANSITION_BOUND),
+        Ok("callback returned"),
+        "synchronous observer callback did not return after reentering its owner"
+    );
+    assert_eq!(
+        progress_rx.recv_timeout(OWNER_TRANSITION_BOUND),
+        Ok("outer transition returned"),
+        "outer owner transition did not return after observer reentry"
+    );
+}
+
+#[test]
+fn accounts_observer_can_reenter_accounts() {
+    assert_reentry_returns(|progress| {
+        let accounts = Accounts::new();
+        let reentrant = accounts.clone();
+        let mut live = accounts.live();
+        let mut changed = std::pin::pin!(live.changed());
+        arm_reentry(changed.as_mut(), progress.clone(), move || {
+            reentrant.clear_current_account();
+        });
+
+        accounts.add_account(Keys::generate().public_key()).unwrap();
+        progress.send("outer transition returned").unwrap();
+    });
+}
+
+struct DropReenterSigner {
+    public_key: PublicKey,
+    progress: mpsc::Sender<&'static str>,
+    callback: Weak<dyn Fn() + Send + Sync>,
+}
+
+impl Drop for DropReenterSigner {
+    fn drop(&mut self) {
+        self.progress.send("callback entered").unwrap();
+        self.callback.upgrade().unwrap()();
+        self.progress.send("callback returned").unwrap();
+    }
+}
+
+impl Signer for DropReenterSigner {
+    fn public_key(&self) -> PublicKey {
+        self.public_key
+    }
+
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Available
+    }
+
+    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
+        Err(SignerError::new("unused test signer"))
+    }
+}
+
+struct PassiveSigner(PublicKey);
+
+impl Signer for PassiveSigner {
+    fn public_key(&self) -> PublicKey {
+        self.0
+    }
+
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Available
+    }
+
+    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
+        Err(SignerError::new("unused test signer"))
+    }
+}
+
+fn assert_signer_destructor_reentry_returns(
+    operation: impl FnOnce(&Accounts, PublicKey) + Send + 'static,
+) {
+    assert_reentry_returns(|progress| {
+        let accounts = Accounts::new();
+        let reentrant = accounts.clone();
+        let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            reentrant.clear_current_account();
+        });
+        let public_key = Keys::generate().public_key();
+        accounts
+            .add_signer(Arc::new(DropReenterSigner {
+                public_key,
+                progress: progress.clone(),
+                callback: Arc::downgrade(&callback),
+            }))
+            .unwrap();
+
+        operation(&accounts, public_key);
+        progress.send("outer transition returned").unwrap();
+    });
+}
+
+#[test]
+fn add_signer_can_drop_a_reentering_replaced_signer() {
+    assert_signer_destructor_reentry_returns(|accounts, public_key| {
+        accounts
+            .add_signer(Arc::new(PassiveSigner(public_key)))
+            .unwrap();
+    });
+}
+
+#[test]
+fn replace_signer_can_drop_a_reentering_replaced_signer() {
+    assert_signer_destructor_reentry_returns(|accounts, public_key| {
+        accounts
+            .replace_signer(Arc::new(PassiveSigner(public_key)))
+            .unwrap();
+    });
+}
+
+#[test]
+fn remove_account_can_drop_a_reentering_signer() {
+    assert_signer_destructor_reentry_returns(|accounts, public_key| {
+        accounts.remove_account(public_key).unwrap();
+    });
+}
+
+struct AvailabilityReenterSigner {
+    public_key: PublicKey,
+    armed: AtomicBool,
+    progress: mpsc::Sender<&'static str>,
+    callback: Weak<dyn Fn() + Send + Sync>,
+}
+
+impl Signer for AvailabilityReenterSigner {
+    fn public_key(&self) -> PublicKey {
+        self.public_key
+    }
+
+    fn availability(&self) -> SignerAvailability {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.progress.send("callback entered").unwrap();
+            self.callback.upgrade().unwrap()();
+            self.progress.send("callback returned").unwrap();
+        }
+        SignerAvailability::Available
+    }
+
+    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
+        Err(SignerError::new("unused test signer"))
+    }
+}
+
+#[test]
+fn signer_availability_callback_can_reenter_accounts_during_refresh() {
+    assert_reentry_returns(|progress| {
+        let accounts = Accounts::new();
+        let reentrant = accounts.clone();
+        let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            reentrant.clear_current_account();
+        });
+        let signer = Arc::new(AvailabilityReenterSigner {
+            public_key: Keys::generate().public_key(),
+            armed: AtomicBool::new(false),
+            progress: progress.clone(),
+            callback: Arc::downgrade(&callback),
+        });
+        accounts.add_signer(signer.clone()).unwrap();
+        signer.armed.store(true, Ordering::SeqCst);
+
+        accounts
+            .refresh_signer_availability(signer.public_key)
+            .unwrap();
+        progress.send("outer transition returned").unwrap();
+    });
 }

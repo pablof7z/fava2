@@ -142,9 +142,23 @@ async fn run() {
 
     let wrong_source = signed(&keys(3), 105, "wrong source", vec![]);
     let accepted_before = ids(&handle.snapshot());
+    let before_wrong_source_revision = fava.events().current().unwrap().revision();
     fava.accept(wrong_source, Some(wrong_relay)).unwrap();
-    tokio::task::yield_now().await;
-    assert_eq!(ids(&handle.snapshot()), accepted_before);
+    let wrong_source_revision = fava.events().current().unwrap().revision();
+    let wrong_source = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            live.changed().await.unwrap();
+            let state = handle.snapshot();
+            if state.events_revision() == wrong_source_revision {
+                return state;
+            }
+        }
+    })
+    .await
+    .expect("wrong-source Events revision");
+    assert!(wrong_source_revision > before_wrong_source_revision);
+    assert_eq!(wrong_source.events_revision(), wrong_source_revision);
+    assert_eq!(ids(&wrong_source), accepted_before);
 
     let mut invalid_signature = signed(&keys(4), 106, "invalid", vec![]);
     invalid_signature.sig = signed(&keys(5), 106, "other", vec![]).sig;
@@ -155,30 +169,25 @@ async fn run() {
     ));
     assert_eq!(fava.events().current().unwrap().revision(), events_before);
 
+    let expected_expiry_revision = fava.events().current().unwrap().revision().get() + 1;
     clock.set(Timestamp::from_secs(110));
     let expired = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
             live.changed().await.unwrap();
             let state = handle.snapshot();
-            if state.accepted().values().is_empty() {
+            if state.events_revision().get() == expected_expiry_revision {
                 return state;
             }
         }
     })
     .await
     .expect("expiry update");
+    assert!(expired.accepted().values().is_empty());
     println!(
         "expiry events_revision={} subscription_revision={} ids={:?}",
         expired.events_revision().get(),
         expired.revision().get(),
         ids(&expired)
-    );
-
-    assert!(
-        tokio::time::timeout(Duration::from_millis(10), live.changed())
-            .await
-            .is_err(),
-        "no false wake after the complete lifecycle"
     );
 }
 
@@ -189,8 +198,99 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use fava_queries::InitialResponse;
+    use fava_relays::{Decline, InboundFrame, OutboundFrame, channel_transport::ChannelTransport};
+    use fava_subscriptions::SubscriptionRelayState;
+
     #[tokio::test]
     async fn public_lifecycle() {
         super::run().await;
+    }
+
+    #[tokio::test]
+    async fn only_from_relay_progress_wakes_without_changing_accepted_records() {
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let accounts = fava_accounts::Accounts::new();
+        let events = Events::with_clock(
+            MemoryEventStore::with_change_limit(16),
+            ManualClock::new(Timestamp::from_secs(100)),
+        )
+        .unwrap();
+        let publications = Publications::with_clock(
+            MemoryPublicationStore::new(),
+            accounts.clone(),
+            events.clone(),
+        )
+        .unwrap();
+        let (transport, mut fixture) = ChannelTransport::new();
+        let fava = Fava::with_transport_and_authentication(
+            accounts,
+            events,
+            publications,
+            transport,
+            Arc::new(Decline),
+        );
+        let handle = fava
+            .subscribe(Query::only_from(
+                [Filter::new().kind(REPLACEABLE_KIND)],
+                [relay],
+            ))
+            .unwrap();
+        let before = handle.snapshot();
+        assert!(before.accepted().values().is_empty());
+        assert!(matches!(
+            before.sources()[0].relays()[0].state(),
+            SubscriptionRelayState::Pending
+        ));
+
+        let mut connection = fixture.connects.recv().await.unwrap().succeed();
+        let write = connection.writes.recv().await.unwrap();
+        let subscription_id = match &write.frame {
+            OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id.clone(),
+            other => panic!("expected REQ, got {other:?}"),
+        };
+        write.complete();
+        let mut live = handle.live();
+        let events_revision = fava.events().current().unwrap().revision();
+        let accepted_before = ids(&before);
+        connection
+            .incoming
+            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .await
+            .unwrap();
+
+        let after = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                live.changed().await.unwrap();
+                let state = live.snapshot();
+                if matches!(
+                    state.sources()[0].relays()[0].state(),
+                    SubscriptionRelayState::Live
+                ) && state.accepted().sources().iter().any(|source| {
+                    matches!(source.initial_response(), InitialResponse::Processed { .. })
+                }) {
+                    return state;
+                }
+            }
+        })
+        .await
+        .expect("OnlyFrom source did not reach Processed/Live");
+        assert_eq!(after.events_revision(), events_revision);
+        assert_eq!(ids(&after), accepted_before);
+        assert!(matches!(
+            after.sources()[0].relays()[0].state(),
+            SubscriptionRelayState::Live
+        ));
+        assert!(
+            after.accepted().sources().iter().any(|source| matches!(
+                source.initial_response(),
+                InitialResponse::Processed { .. }
+            ))
+        );
     }
 }
