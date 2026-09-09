@@ -1,6 +1,7 @@
 # OWN-08: shutdown does not acknowledge completion and resource release
 
-Status: open; completion contract selected and implementation in progress.
+Status: open for stable integrated acceptance; the completion candidate now has
+independently reviewed real-Redb and held-job release proof.
 The baseline cancellation-only boundary and historical failed Redb reopen below
 are not a claim that the current candidate has remained unchanged.
 
@@ -81,7 +82,24 @@ Drop retained owner handles, await completion, then reopen. Immutable final
 snapshots and result payloads must remain readable without retaining the backend;
 independent Events/Publications/Publication/store owners can still hold its lock.
 The composed real-Redb witness must demonstrate both cases without sleeps/yields.
-These are implementation requirements, not a completed verification claim.
+The candidate implements these boundaries; focused evidence follows. This is not
+whole-foundation closure while Subscriptions admission work remains open.
+
+## Candidate and focused proof
+
+External public-Fava tests hold real AUTH signing and Redb acceptance jobs, then
+verify shutdown cannot finish early. With closed query/relay views and immutable
+values still held, both Redb files reopen immediately after completion and final
+independent-owner drop, with no intervening await. A retained Publication keeps
+both locks until dropped, as documented. Durable waiting delivery and cached
+events survive; late signing cannot alter a closed owner or erase Failed facts.
+
+Expiry and signing destruction checks use nonblocking witnesses at the promised
+boundary. Exported shutdown futures cross real crate boundaries and permit
+dropping the caller before awaiting; precise Rust 2024 lifetime capture is tested.
+Source peer review and an independent 9-test lifecycle rerun pass. Exact 82-test,
+Clippy, docs and seven-target uncached Bazel evidence is in the
+[plan](../resource-demand-plan.md#composed-release-focused-candidate-proof).
 
 ## Closure criteria
 

@@ -5,7 +5,7 @@ Contract: [resource demand and ownership](resource-demand.md). Tracker:
 [OWN-04–OWN-10](issues/README.md). Settled input: routed-REQ Pad revision 14,
 `fava2/2026-09-routed-req-resource-ownership`. This repository plan and its linked
 issues are the execution/evidence tracker; the Pad remains the design discussion.
-Pad revisions 16–23 also reconcile baseline wording, consumer/provider identity,
+Pad revisions 16–24 also reconcile baseline wording, consumer/provider identity,
 bounded selection, shared reads, fixed grouping deadlines and release/AUTH/shutdown contracts; they do
 not mark the whole implementation complete.
 
@@ -229,12 +229,42 @@ independent release, and held grouped REQ-before-CLOSE ordering. Relay completio
 is held pending by a transport close barrier, then witnesses writer/destructor
 and injected dependency release with final views retained. Unpolled stop,
 concurrent admission, and real WebSocket/TCP release also pass. Whole-Fava Redb
-reopen and Subscriptions stale-admission/reentry correction remain separate work.
+evidence is below; Subscriptions stale-admission/reentry correction remains open.
 
 The final rerun includes an exported-API regression: an external caller obtains
 shutdown completion, drops Relays, then awaits. Rust 2024 implicit return-type
 capture initially rejected that use despite the `'static` bound; precise capture
 now makes the promised owned future usable across the actual crate boundary.
+
+### Composed release: focused candidate proof
+
+The Fava/Events/Publications candidate passes immediate real-Redb reopen after
+completion and final independent-owner drop. Closed Subscription/Live and
+RelayRead/Live views remain held alongside immutable results. A retained
+Publication is the negative control: both databases remain locked until it drops.
+No extra await intervenes between completion/owner release and the successful
+opens; expected completed destruction is checked nonblockingly.
+
+Separate witnesses hold an actual AUTH signing job and an actual Redb acceptance
+job after its async wrapper is canceled. Shutdown cannot report their release
+early. Publication signing cannot install a late result after closure; existing
+Failed facts and durable waiting delivery survive shutdown/reopen. Replaced expiry
+waits are actively retired and their destructor completion is checked immediately.
+
+- `tools/cargow nextest run -p fava-events -p fava-publications -p fava --locked --offline`:
+  82/82, run `55eeca40-0670-46d6-89b4-239abd8c28c3`.
+- `tools/cargow clippy -p fava-events -p fava-publications -p fava --all-targets --locked --offline --no-deps -- -D warnings`: passed.
+- `tools/cargow test -p fava-events -p fava-publications -p fava --doc --locked --offline`:
+  3/3; formatting/diff and build parity passed.
+- `tools/bazelw test //crates/fava:shutdown_release //crates/fava-events:tests //crates/fava-events:owner_transition_tests //crates/fava-publications:tests //crates/fava-publications:owner_transition_tests //crates/fava:tests //crates/fava:autonomous_relay --nocache_test_results --repository_disable_download`:
+  7/7, invocation `6ce666fd-aaae-41b8-bc8f-48a5c87b4586`.
+- Independent lifecycle review/rerun: 9/9 selected shutdown/reentry/cancellation
+  tests, run `2293f9c0-3652-4da7-aeb0-c054e1aeac13`.
+
+The new `shutdown_release` target is included in root `//:all`. A workspace
+compile probe passes, but source is still changing for OWN-04. Neither these
+focused passes nor that probe close integrated demand behavior or replace the
+required stable-source workspace gates.
 
 ## Bounded implementation decisions still required
 
