@@ -1112,6 +1112,14 @@ struct Inner<P: PublicationStore, S: EventStore, C: Clock> {
     routing: Mutex<Option<Arc<dyn PublicationRoutes>>>,
     routes: Mutex<BTreeMap<PublicationId, Route>>,
     observer_shutdown: watch::Sender<()>,
+    #[cfg(test)]
+    admission_commit_pause: Mutex<Option<AdmissionCommitPause>>,
+}
+
+#[cfg(test)]
+struct AdmissionCommitPause {
+    entered: std::sync::mpsc::Sender<bool>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
 impl<P: PublicationStore, S: EventStore, C: Clock> Drop for Inner<P, S, C> {
@@ -1172,6 +1180,8 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                 routing: Mutex::new(None),
                 routes: Mutex::new(BTreeMap::new()),
                 observer_shutdown,
+                #[cfg(test)]
+                admission_commit_pause: Mutex::new(None),
             }),
         };
         publications.start_progress_observer();
@@ -1350,6 +1360,8 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
             .and_then(PublicationState::routed_description);
         let (result, changed) = match self.inner.store.commit(next.clone()) {
             StoreCommit::Committed => {
+                #[cfg(test)]
+                self.pause_after_successful_admission_commit();
                 *self.inner.state.lock().expect("Publications lock poisoned") = next;
                 (Ok(()), true)
             }
@@ -1367,6 +1379,36 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
             self.install_route(id, &description);
         }
         result.map(|()| self.publication(id))
+    }
+
+    #[cfg(test)]
+    fn pause_after_successful_admission_commit(&self) {
+        let pause = self
+            .inner
+            .admission_commit_pause
+            .lock()
+            .expect("Publications lock poisoned")
+            .take();
+        let Some(pause) = pause else {
+            return;
+        };
+        let serialization_held = self.inner.transition.try_lock().is_err();
+        pause.entered.send(serialization_held).unwrap();
+        pause
+            .release
+            .lock()
+            .expect("Publications lock poisoned")
+            .recv()
+            .unwrap();
+    }
+
+    #[cfg(test)]
+    fn pause_after_next_successful_admission_commit(&self, pause: AdmissionCommitPause) {
+        *self
+            .inner
+            .admission_commit_pause
+            .lock()
+            .expect("Publications lock poisoned") = Some(pause);
     }
 
     /// Consume current Accounts availability once.  It never signs a supplied
@@ -2341,6 +2383,31 @@ mod tests {
         Publications::new(store, Accounts::new(), events).unwrap()
     }
 
+    fn assert_admitted(snapshot: &PublicationsSnapshot, id: PublicationId, event: &Event) {
+        let publication = snapshot
+            .publication(id)
+            .expect("admitted publication missing");
+        assert_eq!(publication.id(), id);
+        assert!(matches!(publication.input(), EventInput::Signed(actual) if actual == event));
+        assert_eq!(publication.materialization().event_id(), Some(event.id));
+    }
+
+    fn assert_accepted_delivery(
+        snapshot: &PublicationsSnapshot,
+        id: PublicationId,
+        relay: &RelayUrl,
+        event: &Event,
+    ) {
+        let delivery = snapshot
+            .publication(id)
+            .expect("delivered publication missing")
+            .deliveries()
+            .find(|delivery| delivery.relay() == relay)
+            .expect("exact delivery missing");
+        assert_eq!(delivery.event_id(), event.id);
+        assert_eq!(delivery.state(), DeliveryState::Accepted);
+    }
+
     #[derive(Clone)]
     struct DelayedAcceptanceStore {
         inner: MemoryEventStore,
@@ -2969,6 +3036,151 @@ mod tests {
             publications.current().condition(),
             PublicationsCondition::Failed(_)
         ));
+    }
+
+    #[test]
+    fn admission_commit_pause_serializes_two_admissions_before_installing_current_state() {
+        let store = MemoryPublicationStore::new();
+        let publications = owner(store.clone());
+        let first_event = signed(&Keys::generate(), "first paused admission");
+        let second_event = signed(&Keys::generate(), "second competing admission");
+        let (entered, observed_entry) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        publications.pause_after_next_successful_admission_commit(AdmissionCommitPause {
+            entered,
+            release: Mutex::new(released),
+        });
+
+        let first = publications.clone();
+        let first_event_for_call = first_event.clone();
+        let (first_result, first_returned) = mpsc::channel();
+        let first_call = std::thread::spawn(move || {
+            first_result
+                .send(
+                    first
+                        .publish(PublicationInput::signed(
+                            first_event_for_call,
+                            WriteRelays::to([]),
+                        ))
+                        .map(|publication| publication.id()),
+                )
+                .unwrap();
+        });
+        let serialization_held = observed_entry.recv().unwrap();
+
+        let second = publications.clone();
+        let second_event_for_call = second_event.clone();
+        let (second_result, second_returned) = mpsc::channel();
+        let second_call = std::thread::spawn(move || {
+            second_result
+                .send(
+                    second
+                        .publish(PublicationInput::signed(
+                            second_event_for_call,
+                            WriteRelays::to([]),
+                        ))
+                        .map(|publication| publication.id()),
+                )
+                .unwrap();
+        });
+        let second_before_release =
+            (!serialization_held).then(|| second_returned.recv().unwrap().unwrap());
+
+        release.send(()).unwrap();
+        let first_id = first_returned.recv().unwrap().unwrap();
+        let second_id =
+            second_before_release.unwrap_or_else(|| second_returned.recv().unwrap().unwrap());
+        first_call.join().unwrap();
+        second_call.join().unwrap();
+
+        assert_ne!(first_id, second_id);
+        assert!(
+            serialization_held,
+            "a competing admission completed while the committed first admission was paused"
+        );
+        let current = publications.current();
+        assert_admitted(&current, first_id, &first_event);
+        assert_admitted(&current, second_id, &second_event);
+        let reopened = owner(store);
+        let durable = reopened.current();
+        assert_admitted(&durable, first_id, &first_event);
+        assert_admitted(&durable, second_id, &second_event);
+    }
+
+    #[test]
+    fn admission_commit_pause_serializes_admission_with_delivery_progress() {
+        let store = MemoryPublicationStore::new();
+        let publications = owner(store.clone());
+        let delivered_event = signed(&Keys::generate(), "delivery alongside admission");
+        let relay = relay("wss://delivery.example");
+        let delivered = publications
+            .publish(PublicationInput::signed(
+                delivered_event.clone(),
+                WriteRelays::to([relay.clone()]),
+            ))
+            .unwrap();
+        publications.advance_event_acceptance();
+        let admission_event = signed(&Keys::generate(), "paused admission alongside delivery");
+        let (entered, observed_entry) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        publications.pause_after_next_successful_admission_commit(AdmissionCommitPause {
+            entered,
+            release: Mutex::new(released),
+        });
+
+        let admitting = publications.clone();
+        let admission_event_for_call = admission_event.clone();
+        let (admission_result, admission_returned) = mpsc::channel();
+        let admission_call = std::thread::spawn(move || {
+            admission_result
+                .send(
+                    admitting
+                        .publish(PublicationInput::signed(
+                            admission_event_for_call,
+                            WriteRelays::to([]),
+                        ))
+                        .map(|publication| publication.id()),
+                )
+                .unwrap();
+        });
+        let serialization_held = observed_entry.recv().unwrap();
+
+        let progressing = publications.clone();
+        let delivery_id = delivered.id();
+        let delivery_relay = relay.clone();
+        let delivered_event_for_call = delivered_event.clone();
+        let (delivery_result, delivery_returned) = mpsc::channel();
+        let delivery_call = std::thread::spawn(move || {
+            delivery_result
+                .send(progressing.record_delivery(
+                    delivery_id,
+                    delivery_relay,
+                    delivered_event_for_call.id,
+                    DeliveryState::Accepted,
+                ))
+                .unwrap();
+        });
+        let delivery_before_release =
+            (!serialization_held).then(|| delivery_returned.recv().unwrap().unwrap());
+
+        release.send(()).unwrap();
+        let admission_id = admission_returned.recv().unwrap().unwrap();
+        delivery_before_release.unwrap_or_else(|| delivery_returned.recv().unwrap().unwrap());
+        admission_call.join().unwrap();
+        delivery_call.join().unwrap();
+
+        assert_ne!(admission_id, delivered.id());
+        assert!(
+            serialization_held,
+            "delivery completed while the committed admission was paused"
+        );
+        let current = publications.current();
+        assert_admitted(&current, admission_id, &admission_event);
+        assert_accepted_delivery(&current, delivered.id(), &relay, &delivered_event);
+        let reopened = owner(store);
+        let durable = reopened.current();
+        assert_admitted(&durable, admission_id, &admission_event);
+        assert_accepted_delivery(&durable, delivered.id(), &relay, &delivered_event);
     }
 
     #[test]
