@@ -149,6 +149,16 @@ new claims. A stale calculation must not leak a claim or revive a closed query.
 Demand admission and result publication are separate local decisions; neither
 requires the whole graph to become idle.
 
+Mechanically, query evaluation produces a desired `EventRequest` level.
+Subscriptions admits that level with its request generation in a short local
+transition. Its owned reconciler observes the admitted level and acquires or
+releases supporting queries, routes and relay/filter claims outside transition
+locks. It does not legitimize already-started effects with a final stale check.
+Route replacement reservation, commit and close share one local transition;
+foreign preparation and retired-value destruction occur outside it. A late
+preparation cannot reinstall closed work; rejected replacement cannot strand the
+surviving admitted route.
+
 ### Offline, partial discovery, then online
 
 `F0[A]` means `{kinds:[0],authors:[alice]}`. `I` is an indexer, `F` fallback.
@@ -232,6 +242,13 @@ not presented as a fresh EOSE. Cache presence alone does not prove response
 completion. `only_from` still requires the qualifying Events-owned occurrence.
 Terminal reads are fixed outcomes, not active coverage; ordinary wakes do not
 reopen them or turn an additional view into fresh acquisition.
+
+The existing relay read state makes both identities explicit: `id` and `filters`
+describe the independent consumer; `provider` and `provider_filters` describe its
+physical REQ. Both identities use `OperationId`; no new public ID type is needed.
+Compatible consumers share the provider and its response history, not mutable
+consumer filters or lifetime. Queries' processed-response facts retain the
+provider attribution without depending on the Relays crate.
 
 ## Example: a publication to relay A
 

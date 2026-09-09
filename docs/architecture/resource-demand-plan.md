@@ -16,7 +16,7 @@ At that baseline, runtime sources were unchanged from `2a39a75`; OWN-01–OWN-03
 remain closed with their existing evidence. The initial planning pass ran no
 runtime tests; candidate evidence is recorded separately below.
 
-| Current source | Required change / removal |
+| Baseline source | Required change / removal |
 | --- | --- |
 | `fava-relays::run_read`, `run_send` each connect and retain AUTH state | One compatible-session owner; remove operation-local socket authorities, not hide pooling inside Transport. |
 | `fava-subscriptions::read_id`, `RelayLevels::reconcile` use query identity for wire retention | Keep logical consumer attribution, move physical compatibility/grouping/identity to Relays. |

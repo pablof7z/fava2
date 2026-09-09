@@ -1,13 +1,16 @@
 # OWN-04: query demand changes before evaluation passes its final check
 
-Status: open concern. The source ordering is confirmed; a harmful stale network
-trace has not been demonstrated. This needs an explicit admission contract,
-not an assumption that all acquisition before result publication is invalid.
+Status: open architectural correction. Attributed routing has focused candidate
+proof, but review found remaining foreign-work-under-lock and close/replacement
+admission races. The baseline ordering below does not itself prove every rejected
+evaluation leaks a claim.
 
 Contract: [query demand admission](../resource-demand.md#example-one-query-two-routed-fragments)
 and [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
 
-## Current flow and evidence
+## Baseline flow and evidence
+
+This section describes `bdc0d1e`, before the current admission refactor.
 
 In `fava-subscriptions`, [Node::recompute](../../../crates/fava-subscriptions/src/lib.rs#L1661):
 
@@ -64,8 +67,18 @@ replacing the logical request releases its set. Separate this admission/lifetime
 state from result derivation; the current private `Node` need not survive intact.
 Keep one executor for app and supporting queries, and no physical grouping here.
 
-Execution: [milestone 3](../resource-demand-plan.md#milestone-ladder). This is an
-open implementation item, not a claim that the current ordering was corrected.
+Execution: [milestone 3](../resource-demand-plan.md#milestone-ladder). Admit a
+desired-request level locally; owned reconciliation observes it and performs
+resource work outside the transition lock. Keep existing handles through foreign
+preparation, then install/retire through a short generation-checked transition.
+Route replacement reservation, commit and close must share that transition;
+neither late nor failed preparation may reinstall closed work or strand the
+surviving route. This is in progress, not a completed ordering correction.
+
+Review rejected a partial approach that moved result notification outside a guard
+but retained store/pending/input validation and `sync_demand`'s router/dependency
+effects under other guards. A final epoch check cannot undo already-started old
+work. The correction must separate responsibilities, not rename their locks.
 
 ## Closure criteria
 
