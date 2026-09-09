@@ -1,18 +1,76 @@
+exports_files([
+    "nostr-rs-relay-post-bind.patch",
+    "verse-groups-relay-fixture.patch",
+    "verse-groups-relay.BUILD.bazel",
+    "verse-groups-relay.Cargo.Bazel.lock",
+])
+
+load(":verse_groups_relay_transition.bzl", "rust_toolchain_flag", "verse_groups_relay_binary")
+
+rust_toolchain_flag(
+    name = "fava_rust_toolchain",
+    build_setting_default = "1.90",
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "fava_rust_190",
+    flag_values = {":fava_rust_toolchain": "1.90"},
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "verse_groups_relay_rust_191",
+    flag_values = {":fava_rust_toolchain": "1.91"},
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "nostr-rs-relay",
+    actual = "@crates//:nostr-rs-relay__nostr-rs-relay",
+    visibility = ["//visibility:public"],
+)
+
+verse_groups_relay_binary(
+    name = "verse-groups-relay",
+    relay = "@verse_groups_relay//:groups-relay",
+    visibility = ["//visibility:public"],
+)
+
 test_suite(
     name = "all",
     tests = [
         "//crates/fava:tests",
+        "//crates/fava:autonomous_relay",
         "//crates/fava-accounts:tests",
         "//crates/fava-event-store-memory:conformance",
         "//crates/fava-event-store-memory:tests",
+        "//crates/fava-event-store-redb:tests",
         "//crates/fava-events:tests",
+        "//crates/fava-follows:tests",
+        "//crates/fava-live:tests",
         "//crates/fava-publications:tests",
         "//crates/fava-publications-redb:tests",
+        "//crates/fava-queries:tests",
+        "//crates/fava-queries:contract",
         "//crates/fava-relays:tests",
+        "//crates/fava-router-hints:routed_reads",
+        "//crates/fava-routing:tests",
         "//crates/fava-simple-groups:tests",
         "//crates/fava-subscriptions:tests",
         "//crates/fava-subscriptions:retained",
         "//examples/e2e/events-lifecycle:test",
+        "//examples/e2e/live-identities:test",
+        "//examples/crates/e2e-support:auth-profiles",
+        "//examples/e2e/publication-progress:test",
+        "//examples/e2e/publication-progress:e2e",
+        "//examples/e2e/publish-as-account:e2e",
+        "//examples/e2e/reactive-feed:e2e",
+        "//examples/e2e/relay-auth:e2e",
+        "//examples/e2e/relay-query-routing-explorer:test",
+        "//examples/e2e/relay-query-routing-explorer:e2e",
+        "//examples/e2e/replaceable-update:e2e",
+        "//examples/e2e/simple-groups:e2e",
         "//crates/fava-transport-websocket:tests",
     ],
 )

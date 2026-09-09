@@ -4,15 +4,34 @@ members = [
     "crates/fava",
     "crates/fava-accounts",
     "crates/fava-event-store-memory",
+    "crates/fava-event-store-redb",
+    "crates/fava-e2e-relay-fixture",
     "crates/fava-events",
+    "crates/fava-follows",
+    "crates/fava-live",
     "crates/fava-publications",
     "crates/fava-publications-redb",
+    "crates/fava-queries",
     "crates/fava-relays",
+    "crates/fava-routing",
+    "crates/fava-router-app",
+    "crates/fava-router-outbox",
+    "crates/fava-router-hints",
+    "crates/fava-router-fallback",
     "crates/fava-signer-local",
     "crates/fava-simple-groups",
     "crates/fava-subscriptions",
     "crates/fava-transport-websocket",
+    "examples/crates/e2e-support",
     "examples/e2e/events-lifecycle",
+    "examples/e2e/live-identities",
+    "examples/e2e/publication-progress",
+    "examples/e2e/publish-as-account",
+    "examples/e2e/reactive-feed",
+    "examples/e2e/relay-auth",
+    "examples/e2e/relay-query-routing-explorer",
+    "examples/e2e/replaceable-update",
+    "examples/e2e/simple-groups",
 ]
 
 [workspace.package]
@@ -23,20 +42,31 @@ license = "MIT"
 
 [workspace.dependencies]
 nostr = { version = "=0.45.3", default-features = false, features = ["std", "os-rng"] }
-tokio = { version = "=1.53.1", features = ["macros", "rt", "sync", "time", "net", "io-util"] }
+nostr-rs-relay = "=0.8.12"
+tokio = { version = "=1.53.1", features = ["macros", "rt", "rt-multi-thread", "sync", "time", "net", "io-util"] }
 futures-util = "=0.3.31"
-tokio-tungstenite = "=0.30.0"
+tokio-tungstenite = { version = "=0.30.0", features = ["native-tls"] }
+reqwest = { version = "=0.13.4", default-features = false, features = ["native-tls", "stream"] }
 redb = "=3.1.0"
-serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.149"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
 
 fava = { path = "crates/fava" }
 fava-accounts = { path = "crates/fava-accounts" }
 fava-events = { path = "crates/fava-events" }
+fava-follows = { path = "crates/fava-follows" }
+fava-live = { path = "crates/fava-live" }
 fava-publications = { path = "crates/fava-publications" }
 fava-publications-redb = { path = "crates/fava-publications-redb" }
+fava-queries = { path = "crates/fava-queries" }
 fava-relays = { path = "crates/fava-relays" }
+fava-routing = { path = "crates/fava-routing" }
+fava-router-app = { path = "crates/fava-router-app" }
+fava-router-outbox = { path = "crates/fava-router-outbox" }
+fava-router-hints = { path = "crates/fava-router-hints" }
+fava-router-fallback = { path = "crates/fava-router-fallback" }
 fava-event-store-memory = { path = "crates/fava-event-store-memory" }
+fava-event-store-redb = { path = "crates/fava-event-store-redb" }
 fava-signer-local = { path = "crates/fava-signer-local" }
 fava-simple-groups = { path = "crates/fava-simple-groups" }
 fava-subscriptions = { path = "crates/fava-subscriptions" }

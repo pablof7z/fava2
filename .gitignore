@@ -6,3 +6,12 @@
 /.claude/
 /.agents/
 /experiments/*/target/
+/examples/e2e/relay-query-routing-explorer/target/
+**/.tmp/
+**/__pycache__/
+/examples/e2e/**/RUN-*.log
+/examples/e2e/**/test-logs/
+/spikes/owner-transition-errors/logs/
+/spikes/owner-transition-policy/
+/spikes/owner-transitions/logs/
+/spikes/owner-transitions/production-verification-*/
