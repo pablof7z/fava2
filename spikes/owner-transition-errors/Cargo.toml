@@ -1,0 +1,14 @@
+[workspace]
+members = []
+resolver = "3"
+
+[package]
+name = "fava-owner-transition-error-regressions"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+fava-events = { path = "../../crates/fava-events" }
+nostr = { version = "=0.45.3", default-features = false, features = ["std", "os-rng"] }
+tokio = { version = "=1.53.1", features = ["macros", "rt-multi-thread", "sync"] }
