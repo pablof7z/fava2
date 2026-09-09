@@ -1,0 +1,40 @@
+diff --git a/src/server.rs b/src/server.rs
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -824,7 +824,7 @@
+         let persist_buffer_limit = settings.limits.event_persist_buffer;
+         let verified_users_active = settings.verified_users.is_active();
+         let settings = settings.clone();
+-        info!("listening on: {}", socket_addr);
++        info!("preparing endpoint: {}", socket_addr);
+         // all client-submitted valid events are broadcast to every
+         // other client on this channel.  This should be large enough
+         // to accommodate slower readers (messages are dropped if
+@@ -967,9 +967,24 @@
+                 }))
+             }
+         });
+-        let server = Server::bind(&socket_addr)
+-            .serve(make_svc)
+-            .with_graceful_shutdown(ctrl_c_or_signal(webserver_shutdown_listen));
++        let ready_fifo = std::env::var("FAVA_E2E_READY_FIFO").ok();
++        let builder = match Server::try_bind(&socket_addr) {
++            Ok(builder) => builder,
++            Err(error) => {
++                if let Some(path) = ready_fifo.as_ref() {
++                    let _ = std::fs::write(path, format!("ERROR:{error}\n"));
++                }
++                eprintln!("server bind error: {error}");
++                return;
++            }
++        };
++        let server = builder.serve(make_svc);
++        if let Some(path) = ready_fifo.as_ref() {
++            std::fs::write(path, format!("BOUND:{}\n", server.local_addr()))
++                .expect("write fixture post-bind readiness");
++        }
++        info!("bound on: {}", server.local_addr());
++        let server = server.with_graceful_shutdown(ctrl_c_or_signal(webserver_shutdown_listen));
+         // run hyper in this thread.  This is why the thread does not return.
+         if let Err(e) = server.await {
+            eprintln!("server error: {e}");
