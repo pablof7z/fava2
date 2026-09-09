@@ -1,12 +1,16 @@
 # OWN-02: publication admission unlocks before installing committed state
 
-Status: open. Source-confirmed serialization gap; the concurrent loss scenario
-below has not yet been forced by an executable regression. This is an
-implementation defect in the owner's authoritative-transition boundary.
+Status: open — implementation corrected in `5eb8bfb`; original closure
+verification incomplete. commit, installation and failure freeze are serialized.
+the passing freeze regression has an observed before/after failure but uses a
+large payload to widen the old scheduling window; its rendezvous does not prove
+entry into that window. controlled concurrent successful admissions and
+admission-versus-delivery preservation remain to be verified. the flow below
+records the original defect.
 
 Contract: [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
 
-## Current flow and evidence
+## Original flow and evidence
 
 In `fava-publications`, [Publications::publish_as](../../../crates/fava-publications/src/lib.rs#L1258):
 

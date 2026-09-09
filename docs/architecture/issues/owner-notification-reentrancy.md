@@ -1,13 +1,15 @@
 # OWN-01: owner transitions wake observers while locked
 
-Status: open. Reproduced in the earlier 2026-09-09 local audit; the same call
-ordering was rechecked in this documentation pass. This is an implementation
-defect with an architectural cause: notification is treated as part of the
-locked owner transition rather than an effect after it.
+Status: open — implementation corrected in `5eb8bfb`; original closure
+verification incomplete. normal regressions cover all three owners' success-path
+reentry, signer destruction, delayed notifications and coalescing. focused
+Events/Publications failure-path synchronous reentry and applicable closure
+checks remain. the flow below records the original defect, not the current
+corrected implementation.
 
 Contract: [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
 
-## Current flow and evidence
+## Original flow and evidence
 
 - `fava-accounts`: [Accounts::mutate](../../../crates/fava-accounts/src/lib.rs#L432)
   holds `Inner.state` while `commit` calls `Value::set`.

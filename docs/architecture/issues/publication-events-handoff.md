@@ -1,13 +1,15 @@
 # OWN-03: Publications invokes Events inside its own transition
 
-Status: open. Source-confirmed cross-owner execution coupling; a deadlock
-specifically exercising this two-owner path has not been independently
-reproduced. Calling a public owner API is legitimate; holding the calling
-owner's transition lock across that call is the problem here.
+Status: open — implementation corrected in `5eb8bfb`; original closure
+verification incomplete. ordinary tests cover cross-owner reentry, delayed
+handoff, obsolete completion after owner failure, and failed progress after
+Events acceptance without uncommitted send demand. repeated-wakeup acceptance
+still needs focused verification. the flow below records the original coupling;
+Events execution now occurs outside Publications serialization.
 
 Contract: [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
 
-## Current flow and evidence
+## Original flow and evidence
 
 In `fava-publications`, [Publications::accept_one](../../../crates/fava-publications/src/lib.rs#L1724)
 locks `Inner.transition`, selects an `AwaitingEventAcceptance` candidate, and

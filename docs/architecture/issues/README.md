@@ -10,7 +10,29 @@ uncommitted implementation changes, on top of `9147139b61f67d059fc9cc31b6e92a158
 That commit identifies the ownership document, not an immutable implementation
 snapshot. Recheck the named methods before using line links after further edits.
 
-## Overall finding
+## current disposition
+
+OWN-01 through OWN-03 have production corrections in `5eb8bfb` and ordinary
+regressions in `7cc72f2`. the documented workspace checks and 35/35 uncached
+Bazel targets passed. that does not finish this audit's closure criteria:
+
+- OWN-01 still needs focused synchronous reentry checks on Events/Publications
+  failure notifications and applicable closure/destruction paths.
+- OWN-02 still needs controlled concurrent successful admissions and concurrent
+  admission versus delivery progress, checking current and durable state.
+  the existing freeze regression's large payload helps expose the old window;
+  its rendezvous does not prove the competitor entered that window.
+- OWN-03 still needs focused repeated-wakeup/nonconflicting-acceptance checks.
+  delayed handoff, obsolete results after failure, and failed progress after
+  Events acceptance already have passing tests.
+
+OWN-04 through OWN-10 have no implementation correction from this work.
+the three implementation tasks were closed against narrower verification than
+this audit required; their verification steps have been reopened. the findings
+below describe the original audit, not an assertion that the corrected lock
+boundaries remain unchanged.
+
+## Original finding
 
 The direction is already visible: consumers request reads and sends, routing is
 pure, Events owns accepted event truth, and Publications exposes committed send
@@ -31,9 +53,9 @@ a broken promise of the currently documented per-operation implementation.
 
 | ID | Issue | Kind and evidence |
 | --- | --- | --- |
-| [OWN-01](owner-notification-reentrancy.md) | Owner transitions synchronously wake reentrant observers while locked | Implementation defect exposing a transition-boundary problem; reproduced in the earlier local audit, source rechecked; fresh rerun blocked by build cache. |
-| [OWN-02](publication-admission-serialization.md) | Publication admission unlocks before installing committed state | Implementation defect exposing a serialization-boundary problem; source-confirmed race window, no controlled concurrent reproduction yet. |
-| [OWN-03](publication-events-handoff.md) | Publications calls Events while holding its own transition lock | Architectural execution coupling; source-confirmed, cross-owner deadlock not independently reproduced. |
+| [OWN-01](owner-notification-reentrancy.md) | Owner transitions synchronously wake reentrant observers while locked | implementation corrected; success-path reentry, destructor and notification tests pass; failure/closure verification remains. |
+| [OWN-02](publication-admission-serialization.md) | Publication admission unlocks before installing committed state | implementation corrected; an observed before/after freeze regression exists, with a timing limitation; controlled success/admission-versus-delivery verification remains. |
+| [OWN-03](publication-events-handoff.md) | Publications calls Events while holding its own transition lock | implementation corrected; cross-owner reentry/delay, obsolete-result and failed-progress tests pass; repeated-wakeup verification remains. |
 | [OWN-04](subscription-demand-admission.md) | Query evaluation changes execution demand before its final consistency check | Admission-contract concern; source-confirmed ordering, harmful stale network trace not demonstrated. |
 | [OWN-05](connection-demand-ownership.md) | Each relay operation owns a separate connection lifecycle | Structural gap; source-confirmed independent connection paths. |
 | [OWN-06](relay-request-sharing.md) | Read sharing follows originating query identity, not compatible relay work | Structural gap; source-confirmed registration keys and operation creation. |
@@ -76,7 +98,7 @@ to close an architectural entry.
 - Publication cancellation policy and more ambitious overlapping-filter
   optimization remain separate design decisions, not presumed existing bugs.
 
-## Evidence limits
+## Original audit verification limits
 
 This pass reread the named source paths. It did not rerun the workspace or E2E
 suites. The earlier public-API reentrancy probe is described in OWN-01; a fresh
