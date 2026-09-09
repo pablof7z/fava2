@@ -1213,11 +1213,15 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
     /// Install the sole implicit-destination policy. Existing and later
     /// routed publications retain one route identity through this owner.
     pub fn install_routing(&self, routing: Arc<dyn PublicationRoutes>) {
-        *self
-            .inner
-            .routing
-            .lock()
-            .expect("Publications lock poisoned") = Some(routing);
+        let retired = {
+            let mut installed = self
+                .inner
+                .routing
+                .lock()
+                .expect("Publications lock poisoned");
+            installed.replace(routing)
+        };
+        drop(retired);
         let publications: Vec<_> = self
             .current()
             .publications()

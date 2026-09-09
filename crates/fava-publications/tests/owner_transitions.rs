@@ -17,10 +17,11 @@ use fava_events::{
     EventStore, EventStoreDecision, EventStoreTransactionError, Events, EventsSnapshot,
 };
 use fava_publications::{
-    DeliveryState, MemoryPublicationStore, PublicationInput, PublicationStore,
-    PublicationStoreState, Publications, PublicationsCondition, PublishError, StoreCommit,
-    StoreFailure, WriteRelays,
+    DeliveryState, MemoryPublicationStore, PublicationInput, PublicationRoutes, PublicationStore,
+    PublicationStoreState, Publications, PublicationsCondition, PublishError,
+    RoutedPublicationDescription, StoreCommit, StoreFailure, WriteRelays,
 };
+use fava_routing::Route;
 use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 
 const BOUND: Duration = Duration::from_secs(2);
@@ -144,6 +145,109 @@ fn events_observer_can_reenter_publications_during_event_handoff() {
     });
 }
 
+struct EmptyRoutes;
+
+impl PublicationRoutes for EmptyRoutes {
+    fn route(&self, _: &RoutedPublicationDescription) -> Route {
+        unreachable!("the replacement-lifecycle regression creates no routed publication")
+    }
+}
+
+struct ReenterInstallOnDrop {
+    publications: Publications<MemoryPublicationStore, MemoryEventStore>,
+    replacement: Arc<dyn PublicationRoutes>,
+    progress: mpsc::Sender<&'static str>,
+}
+
+impl PublicationRoutes for ReenterInstallOnDrop {
+    fn route(&self, _: &RoutedPublicationDescription) -> Route {
+        unreachable!("the replacement-lifecycle regression creates no routed publication")
+    }
+}
+
+impl Drop for ReenterInstallOnDrop {
+    fn drop(&mut self) {
+        self.progress.send("callback entered").unwrap();
+        self.publications
+            .install_routing(Arc::clone(&self.replacement));
+        self.progress.send("callback returned").unwrap();
+    }
+}
+
+#[test]
+fn replacing_routing_retires_user_payload_before_destructor_reentry() {
+    assert_reentry_returns(|progress| {
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            Events::new(MemoryEventStore::new()).unwrap(),
+        )
+        .unwrap();
+        let replacement: Arc<dyn PublicationRoutes> = Arc::new(EmptyRoutes);
+        publications.install_routing(Arc::new(ReenterInstallOnDrop {
+            publications: publications.clone(),
+            replacement,
+            progress: progress.clone(),
+        }));
+
+        publications.install_routing(Arc::new(EmptyRoutes));
+        progress.send("outer transition returned").unwrap();
+    });
+}
+
+#[test]
+fn events_wakeup_reenters_nonconflicting_acceptance_for_the_same_candidate() {
+    assert_reentry_returns(|progress| {
+        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            events.clone(),
+        )
+        .unwrap();
+        let event = signed("repeated Events wakeup");
+        let publication = publications
+            .publish(PublicationInput::signed(
+                event.clone(),
+                WriteRelays::to([RelayUrl::parse("wss://relay.example").unwrap()]),
+            ))
+            .unwrap();
+
+        let reentrant = publications.clone();
+        let mut changes = events.subscribe_changes();
+        let mut changed = std::pin::pin!(changes.changed());
+        arm(changed.as_mut(), progress.clone(), move || {
+            reentrant.advance_event_acceptance();
+        });
+
+        let revision_before_acceptance = events.current().unwrap().revision();
+        publications.advance_event_acceptance();
+        let accepted = events.current().unwrap();
+        assert_eq!(
+            accepted.revision().get(),
+            revision_before_acceptance.get() + 1,
+            "reentrant acceptance changed the exact Events level more than once"
+        );
+        assert_eq!(accepted.accepted_len(), 1);
+        assert_eq!(accepted.record(&event.id).unwrap().event(), &event);
+        assert_eq!(
+            accepted.record(&event.id).unwrap().occurrences().len(),
+            0,
+            "reentrant local acceptance invented a relay occurrence"
+        );
+        assert_eq!(
+            publication.current().unwrap().materialization().event_id(),
+            Some(event.id)
+        );
+        assert_eq!(
+            publications.current().send_demand().len(),
+            1,
+            "repeated acceptance created conflicting publication demand"
+        );
+        progress.send("outer transition returned").unwrap();
+    });
+}
+
 #[derive(Clone)]
 struct DelayedEventStore {
     inner: MemoryEventStore,
@@ -219,6 +323,57 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
         Ok(true),
         "an external Events effect held the Publications transition lock"
     );
+}
+
+#[test]
+fn failed_delivery_progress_wakes_a_reentrant_publications_observer() {
+    assert_reentry_returns(|progress| {
+        let store = MemoryPublicationStore::new();
+        let publications = Publications::new(
+            store.clone(),
+            Accounts::new(),
+            Events::new(MemoryEventStore::new()).unwrap(),
+        )
+        .unwrap();
+        let event = signed("failure notification reentry");
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let publication = publications
+            .publish(PublicationInput::signed(
+                event.clone(),
+                WriteRelays::to([relay.clone()]),
+            ))
+            .unwrap();
+        publications.advance_event_acceptance();
+
+        let reentrant = publications.clone();
+        let mut changes = publications.subscribe_changes();
+        let mut changed = std::pin::pin!(changes.changed());
+        arm(changed.as_mut(), progress.clone(), move || {
+            assert!(matches!(
+                reentrant.publish(PublicationInput::signed(
+                    signed("reentry after failed progress"),
+                    WriteRelays::to([]),
+                )),
+                Err(PublishError::Failed { .. })
+            ));
+        });
+
+        store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
+            "delivery commit acknowledgement lost",
+        )));
+        assert!(
+            publications
+                .record_delivery(publication.id(), relay, event.id, DeliveryState::Accepted)
+                .is_err()
+        );
+        let current = publications.current();
+        assert!(matches!(
+            current.condition(),
+            PublicationsCondition::Failed(_)
+        ));
+        assert!(current.send_demand().is_empty());
+        progress.send("outer transition returned").unwrap();
+    });
 }
 
 #[derive(Clone)]
