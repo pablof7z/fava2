@@ -1,0 +1,117 @@
+format_version = 1
+repository_id = "sg-f236022c9fb0740fd67e262ba0451186"
+normalization_version = 1
+roots = [
+    "crates/fava",
+    "crates/fava-accounts",
+    "crates/fava-event-store-memory",
+    "crates/fava-event-store-redb",
+    "crates/fava-events",
+    "crates/fava-publications",
+    "crates/fava-publications-redb",
+    "crates/fava-relays",
+    "crates/fava-router-app",
+    "crates/fava-router-fallback",
+    "crates/fava-router-hints",
+    "crates/fava-router-outbox",
+    "crates/fava-routing",
+    "crates/fava-signer-local",
+    "crates/fava-simple-groups",
+    "crates/fava-subscriptions",
+    "crates/fava-transport-websocket",
+    "examples/e2e/events-lifecycle",
+]
+exclude = [
+    "**/.git/**",
+    "**/.symbol-gate/**",
+    "**/__mocks__/**",
+    "**/__tests__/**",
+    "**/benches/**",
+    "**/dist/**",
+    "**/examples/**",
+    "**/node_modules/**",
+    "**/target/**",
+    "**/tests/**",
+    "**/vendor/**",
+]
+source_globs = [
+    "**/*.c",
+    "**/*.cc",
+    "**/*.cpp",
+    "**/*.cs",
+    "**/*.go",
+    "**/*.h",
+    "**/*.hpp",
+    "**/*.java",
+    "**/*.js",
+    "**/*.jsx",
+    "**/*.kt",
+    "**/*.mjs",
+    "**/*.php",
+    "**/*.py",
+    "**/*.rb",
+    "**/*.rs",
+    "**/*.scala",
+    "**/*.swift",
+    "**/*.ts",
+    "**/*.tsx",
+]
+generated_code = "exclude"
+include_test_code = false
+labels = []
+
+[[extractors]]
+id = "rust"
+language = "rust"
+preset = "rust-analyzer-scip"
+protocol = "scip"
+command = [
+    "rust-analyzer",
+    "scip",
+    ".",
+    "--output",
+    ".symbol-gate/work/rust.scip",
+]
+version_command = [
+    "rust-analyzer",
+    "--version",
+]
+pinned_version = "rust-analyzer 1.90.0 (1159e78c 2025-09-14)"
+output_path = ".symbol-gate/work/rust.scip"
+claims = ["**/*.rs"]
+timeout_secs = 900
+unindexed_files = "fail"
+
+[symbol_kinds]
+included = [
+    "class",
+    "constant",
+    "constructor",
+    "enum",
+    "enum_variant",
+    "field",
+    "function",
+    "interface",
+    "lifetime_parameter",
+    "macro",
+    "method",
+    "module",
+    "namespace",
+    "package",
+    "parameter",
+    "property",
+    "repository",
+    "static",
+    "struct",
+    "trait",
+    "type_alias",
+    "type_parameter",
+    "union",
+]
+
+[reviewable]
+excluded_kinds = [
+    "parameter",
+    "enum_variant",
+]
+exclude_non_public = true
