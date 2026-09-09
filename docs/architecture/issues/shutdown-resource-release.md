@@ -1,12 +1,14 @@
 # OWN-08: shutdown does not acknowledge completion and resource release
 
-Status: open lifecycle-contract gap. Source-confirmed cancellation-only public
-boundary, with a historical failed Redb reopen in the app-construction spike.
-The latest spike report explicitly leaves safe immediate reopen unproved.
+Status: open; completion contract selected and implementation in progress.
+The baseline cancellation-only boundary and historical failed Redb reopen below
+are not a claim that the current candidate has remained unchanged.
 
 Contract: [sharing and lifetime constraints](../resource-demand.md#sharing-and-lifetime-constraints).
 
-## Current flow and evidence
+## Baseline flow and evidence
+
+This section describes `bdc0d1e`, before the current owner-lifetime work.
 
 [Fava::shutdown](../../../crates/fava/src/lib.rs#L305) signals the delivery
 attachment and calls `Relays::shutdown`. It returns synchronously. It does not
@@ -59,6 +61,27 @@ REQ writes and ordered CLOSE all need a bounded release path. No stale completio
 may restore a claim. Final cleanup can temporarily retain the connection but may
 not authorize new acquisition. The composed proof is
 [milestone 6](../resource-demand-plan.md#milestone-ladder).
+
+## Selected public and private boundary
+
+One verb per owner:
+`shutdown(&self) -> impl Future<Output = ()> + Send + 'static`.
+Calling stops admission synchronously; awaiting proves owned work and its
+destructors have finished. It does not borrow the caller. Fava composes child
+owners, its attachment and actual blocking acceptance/signing jobs. Canceling
+their async wrappers is insufficient. Preserve Failed facts and durable intent.
+
+Private task tracking must register against the owner's admission-stop gate;
+closing a tracker alone does not prevent a late spawn. Foreign callbacks,
+notifications and resource drops run outside transition locks. Replaced waits
+retire rather than linger until old deadlines. Transport completion follows
+destruction of the underlying sink/stream.
+
+Drop retained owner handles, await completion, then reopen. Immutable final
+snapshots and result payloads must remain readable without retaining the backend;
+independent Events/Publications/Publication/store owners can still hold its lock.
+The composed real-Redb witness must demonstrate both cases without sleeps/yields.
+These are implementation requirements, not a completed verification claim.
 
 ## Closure criteria
 

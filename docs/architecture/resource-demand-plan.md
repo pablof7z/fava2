@@ -5,8 +5,8 @@ Contract: [resource demand and ownership](resource-demand.md). Tracker:
 [OWN-04–OWN-10](issues/README.md). Settled input: routed-REQ Pad revision 14,
 `fava2/2026-09-routed-req-resource-ownership`. This repository plan and its linked
 issues are the execution/evidence tracker; the Pad remains the design discussion.
-Pad revisions 16–20 also reconcile baseline wording, consumer/provider identity,
-bounded selection, shared reads and release/AUTH ordering requirements; they do
+Pad revisions 16–22 also reconcile baseline wording, consumer/provider identity,
+bounded selection, shared reads, fixed grouping deadlines and release/AUTH/shutdown contracts; they do
 not mark the whole implementation complete.
 
 ## Baseline and direction
@@ -34,12 +34,13 @@ the pool never becomes another owner of that relay's socket state. Rust dependen
 direction differs: the concrete WebSocket adapter depends on the relay-owned
 `Transport` contract, while assembly injects that adapter into the relay owner.
 
-Current implementation checkpoint: shared connection ownership and attributed
-routing are in progress. Shared-owner peer review found an AUTH resumption-order
-defect; publication peer review found a terminal-fact release race. Both remain
-open despite initial focused test passes. Publication withdrawal has a candidate
+Current implementation checkpoint: shared connection ownership is committed in
+`380716b`; the peer-found AUTH resumption defect now has failing-before,
+passing-after read/send regressions. REQ grouping and attributed routing remain
+in progress. Publication withdrawal's peer-found terminal-fact release race is
+fixed in the candidate with a controlled same-socket release witness
 ([OWN-10 evidence](issues/publication-demand-withdrawal.md#candidate-and-focused-evidence)),
-not closure. Shared Events reads passed peer review and is committed in `3e38315`;
+not whole-foundation closure. Shared Events reads passed peer review and is committed in `3e38315`;
 the remaining current-read index/metadata copying is explicitly not eliminated.
 
 ## Milestone ladder
@@ -100,6 +101,11 @@ orders must agree; completed-write/lost-ACK work is never replayed by connection
 recovery. This replaces the baseline's write-error retry branch.
 
 ### Initial routing and shared-read policies
+
+REQ grouping starts with a 20-ms engineering default, not a user-prescribed value.
+The original deadline seals filters even while offline. Covered late demand may
+attach to that provider; uncovered late demand gets another group. Connectivity
+starts immediately and knows neither filters nor grouping deadlines.
 
 Routed reads select up to two deterministic candidates per exact portion, with
 separate lifetime budgets of two ordinary and two fallback acquisitions. Retain
@@ -162,11 +168,50 @@ values, and actual FileBackend sync failure invalidating the read level before a
 fresh decode matching raw durable state. No global cache, Events API change or
 per-query payload store was added. This is not whole-Fava shutdown proof.
 
+### Shared connections: verified first slice
+
+Commit `380716b` removes the separate read/send connect authorities. Explicit
+no-auth work shares compatible sessions; opaque custom policy remains isolated
+through the same owner. Session AUTH and operation resumption stay separate.
+Controlled held-original-write/AUTH-success schedules failed before the peer fix
+and now pass for REQ and EVENT, including a newer rejection during replay.
+
+- Relay Nextest: 35/35, run `15c9ed64-93ac-41ef-be63-ff30e88ad7a7`.
+- Strict scoped Clippy, formatting/diff checks and doctests passed.
+- Uncached Bazel relay target passed, invocation
+  `28da3940-31e9-4526-b3d9-4ce242c7964b`.
+
+This commit does not include REQ grouping, composed shutdown, or the concurrent
+Fava assembly changes. M2 must remove inferred CLOSE policy from connectivity:
+the REQ owner supplies a finalizer; connectivity only orders that write or tears
+down a zero-demand socket. OWN-05/09 remain open for composed acceptance.
+
+### Composed shutdown: selected contract, implementation in progress
+
+Each owner exposes one `shutdown(&self) -> impl Future<Output = ()> + Send + 'static`.
+Calling stops admission synchronously; awaiting completes after tracked work and
+its destructors finish. The future does not borrow the caller. Fava composes its
+attachment, child owners and actual blocking acceptance/signing jobs, not merely
+the cancelable async wrappers awaiting them. Preserve existing failure facts and
+durable intent; repeated shutdown is safe.
+
+Use private `tokio-util` 0.7.19 task tracking. Its close operation does not prevent
+new spawn: the existing owner transition gate must linearize registration against
+admission stop. Foreign callbacks, notifications and resource drops stay outside
+the gate. Replaced waits retire promptly; transport completion follows actual
+sink/stream destruction.
+
+Proof retains immutable snapshots/results through shutdown, holds real blocking
+work to demonstrate completion is still pending, then releases it and immediately
+reopens real Redb files after owner handles drop. Independently retained
+Events/Publications/Publication/store owners may still retain a backend; test that
+negative control explicitly. No reopen guarantee while those owners remain.
+
 ## Bounded implementation decisions still required
 
-- Numerical grouping interval, finite queue limits, and whether a due but unsent
-  group seals at its original deadline. None may delay starting connection demand
-  or extend that deadline; sent filters are never rewritten.
+- Additional finite grouping/claim bounds and their explicit overflow outcomes.
+  None may delay starting connection demand, extend its deadline or rewrite sent
+  filters. The initial 20-ms window and deadline sealing are decided above.
 - Explicit discovery failure/deadline fallback policy. A failed/unfinished source
   is not successfully empty, and `SupportingWork::Observed` alone is not proof.
 - General authenticated sharing consent and concrete registry/relay packaging.

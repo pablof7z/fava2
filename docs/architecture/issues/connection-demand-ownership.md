@@ -1,6 +1,6 @@
 # OWN-05: relay operations own independent connection lifecycles
 
-Status: open; shared-owner candidate implemented and under independent review.
+Status: open for composed acceptance; first shared-owner slice committed in `380716b`.
 The baseline below confirms the former independent connection paths, not an
 accidental failure of the documented isolated-operation behavior.
 
@@ -97,12 +97,14 @@ pools; custom policy remains isolated through the same owner path. Final-view
 release removes demand synchronously. Per-operation/connection EVENT budgets,
 bounded handoffs and send-identity history have controlled overflow witnesses.
 
-The worker's first stable candidate passed 31/31 relay tests, strict Clippy and
-an uncached Bazel relay target. Independent review then found the held-write AUTH
-resumption defect recorded in [OWN-09](connection-authentication-state.md), so
-this is not closure or final stable-source acceptance.
+Independent review found and reproduced a held-write AUTH resumption defect after
+the first 31-test pass. The fix now has controlled read/send regressions:
+35/35 relay tests, strict Clippy, doctests and an uncached Bazel relay target pass
+for the committed slice. Exact run identifiers are in the
+[plan](../resource-demand-plan.md#shared-connections-verified-first-slice).
+This is not composed shutdown or whole-foundation acceptance.
 
-Remaining M2 boundary correction: the connection currently infers read CLOSE
+Remaining M2 boundary correction: the committed connection infers read CLOSE
 from its dispatch key. The physical REQ owner must declare that cleanup; generic
 connectivity enforces ordering without choosing subscription lifetime policy.
 Keep that removal explicit while adding grouping; do not preserve it as a second

@@ -1,7 +1,8 @@
 # OWN-10: delivery attachment admits demand but does not reconcile withdrawal
 
-Status: open; implementation candidate has focused regression evidence, pending
-independent review and composed release proof. The failure/withdrawal interleaving
+Status: open for integration and composed release proof; the candidate fixes
+both the original withdrawal defect and the peer-found terminal-fact race.
+The failure/withdrawal interleaving
 was reproduced before the candidate and passes afterward. This is a lifetime
 mismatch at the Publications-to-Relays boundary, independent of pooling.
 
@@ -95,28 +96,34 @@ withdraws absent demand, and captures terminal facts separately. Wake-only send
 observers do not retain operations. Permanent Publications failure terminates
 those observers and releases domain-owner clones instead of retrying forever.
 
-Worker verification on 2026-09-10, based on `1447c6c` plus the candidate and
-concurrent shared-connection changes (not a stable whole-workspace gate):
+Worker verification on 2026-09-10, with concurrent shared-connection and routing
+changes (not a stable whole-workspace gate):
 
 - Before the fix, `tools/cargow test -p fava tests::publication_failure_withdraws_a_held_send_without_stopping_unrelated_read -- --exact --nocapture`
   failed at the physical connection-release witness. Afterward it passes.
-- `tools/cargow nextest run -p fava`: 9/9 passed, run
-  `fd839094-2e09-4753-a309-6ac7d9fcd085`.
+- `tools/cargow nextest run -p fava`: 10/10 passed, run
+  `23cd34b8-54f1-4c6b-b28b-7b4894ac19a1`.
 - `tools/cargow clippy -p fava --all-targets --no-deps -- -D warnings`,
   formatting/diff checks and `tools/check-build-parity.sh` passed. Fava has no
   doctests. Full-dependency Clippy was not claimed green during concurrent edits.
-- Controlled tests cover withdrawal before held write completion and terminal
-  ACK before failed durable recording, including exact rejected-commit identity.
+- Uncached Bazel Fava unit/integration targets passed, invocation
+  `b0900e13-f65d-4b16-a1d7-70ada963abed`. Fava source stayed stable; Bazel flagged
+  concurrent Subscriptions mutation, so this is not stable combined-tree proof.
+- Controlled tests cover withdrawal before held write completion, terminal ACK
+  before failed durable recording, and the exact snapshot/release race below.
 
-Independent review found a remaining check/drop race: the reconciler snapshots a
+Independent review found a check/drop race: the reconciler snapshots a
 nonterminal send, then drops it because demand disappeared. Accepted can install
 between that snapshot and release, after which the wake-only observer cannot read
-the final fact. Snapshot-before-drop is not an atomic outcome handoff. The candidate
-must fix this with non-retaining final-state access or an equivalent atomic release
-boundary and prove this exact interleaving before closure.
+the final fact. The candidate fixes it with `RelaySend::release(self)`, which
+withdraws that retained handle and returns non-retaining observation of the same
+final-state value. Other retained operation clones still retain their claims.
+Attachment keeps active claims, releasing observations and immutable outcomes
+separate. Local Released is not recorded as a new durable delivery result.
 
-Also required: deterministic observer/dependency teardown, withdrawal with an
-unrelated operation on the same physical connection, and broad stable-source
-verification. The current custom-auth fixture deliberately isolates connections;
-it is not proof of shared-socket interaction. An ACK arriving after withdrawal is
-not claimed to have been observed or retained.
+The exact race failed before the fix: “installed ACK was lost at claim release.”
+It now preserves Accepted installed after the nonterminal check but before
+release. A neighboring REQ processes EOSE on the same pooled socket afterward;
+observer and store-owner drop witnesses complete while immutable facts remain
+readable. No claim is made that an ACK arriving only after withdrawal was seen.
+Whole-Fava release and broad stable-source verification remain required.

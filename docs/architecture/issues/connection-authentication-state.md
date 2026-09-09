@@ -1,7 +1,7 @@
 # OWN-09: connection authentication is embedded in operation loops
 
-Status: open; candidate centralizes session AUTH, but independent review found a
-resumption-ordering defect described below. The original concern was the duplicated
+Status: open for composed acceptance; `380716b` centralizes session AUTH and fixes
+the peer-found resumption-ordering defect below. The original concern was the duplicated
 lifecycle shape in [OWN-05](connection-demand-ownership.md), not two owners of one
 physical baseline connection.
 
@@ -81,10 +81,10 @@ readiness wakes several dependents; connection readiness is never a global repla
 - Existing isolated read/send authentication tests remain valid, and shared
   connection tests exercise their interaction rather than only a common helper.
 
-## Candidate review finding
+## Peer finding and verified correction
 
 The connection owner now contains one AUTH exchange; operations retain only their
-own eligibility. A remaining interleaving loses required resumption:
+own eligibility. Review reproduced this lost-resumption interleaving:
 
 ```text
 original REQ/EVENT write completion held
@@ -94,9 +94,12 @@ original REQ/EVENT write completion held
   -> required post-AUTH REQ/EVENT is never written
 ```
 
-Read incorrectly appears Receiving; send waits for a reply until timeout.
+Read incorrectly appeared Receiving; send waited for a reply until timeout.
 The initial 31 passing relay tests did not exercise this success ordering.
-Original write completion must not discharge a later resumption requirement;
-prove both read and send schedules with controlled public transport/signing.
-Preserve AUTH identity installation before writing and do not introduce another
-connection-authentication authority to fix an operation-state defect.
+`OperationWrite` now carries the suspension generation it can resolve. Completion
+of an older write cannot discharge a newer resumption requirement. Controlled
+public transport/signing regressions failed before and pass after the correction
+for both read and send, including a second rejection during replay. AUTH identity
+still installs before writing; no second authentication owner was added.
+The committed slice passes 35 relay tests and focused gates recorded in the
+[plan](../resource-demand-plan.md#shared-connections-verified-first-slice).
