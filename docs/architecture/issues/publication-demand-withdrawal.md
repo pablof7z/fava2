@@ -61,6 +61,13 @@ until Publications records it. Withdrawal cannot undo transmitted bytes or
 turn a real acceptance into a refusal. Conversely, retaining an outcome must
 not keep pending socket work alive or authorize retransmission.
 
+This is an independently useful parallel slice, not blocked by pooling:
+[milestone 4](../resource-demand-plan.md#milestone-ladder). Replace the start-only
+attachment with reconciliation of the current admitted demand set. Release a
+removed active registration outside transition locks; do not teach Relays to
+read Publications internals. Keep a terminal outcome's value separately until
+recording is settled, without retaining active socket demand.
+
 ## Closure criteria
 
 - A controlled public-API test admits a send, holds its connection/write

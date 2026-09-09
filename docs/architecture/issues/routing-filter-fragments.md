@@ -47,21 +47,43 @@ Subscriptions admits those assignments as retained demands belonging to the
 logical request. Relay operation management shares compatible resulting REQs.
 Routing remains pure and does not acquire connections or execute subscriptions.
 
-Define how assignments compose across contributors, fallback choices, changing
-route knowledge, and explicit relay requests. Preserve existing publication
-routing semantics: this read-fragment requirement does not imply splitting or
-resigning a publication event.
+Compose attributed assignments per filter portion and select a subset of proposed
+relays. A usable hit can start acquisition before EOSE. For an uncovered author,
+fallback becomes eligible after applicable ordinary initial checks finish; Alice's
+hit cannot suppress Bob's fallback. Processed-empty, pending and failed support
+remain distinct. A fallback router supplies candidates, not an executor or DSL.
+
+Subscriptions accumulates admitted assignments for the logical request. If Bob's
+10002 arrives later, add its selected relay and retain his acquired fallback.
+Preference omission is not withdrawal. Final logical release cleans both, plus
+supporting queries. Repeated routes do not duplicate claims; late routes cannot
+revive a closed generation.
+
+Preserve native constraints and bounds. Initially split finite author sets only
+on unbounded filters; limited filters remain indivisible. Preserve explicit-relay
+bypass and publication routing semantics: read fragmentation does not split or
+resign a publication event. Remove the destination-by-original-filter expansion
+rather than keeping it as an alternative execution path.
+
+Execution: [milestone 3](../resource-demand-plan.md#milestone-ladder), together
+with [OWN-04](subscription-demand-admission.md) admission and logical separation.
 
 ## Closure criteria
 
 - The single Alice/Bob query yields the Alice-only filter on relay1 and the
   Bob-only filter on relay2, verified at the relay operation or wire boundary.
-- A changed assignment replaces only obsolete claims and retains request,
-  contributor, and source attribution.
+- Routes arrive at different times; selected hits start without waiting for all
+  discovery. Bob fallback waits for Bob's applicable ordinary initial checks,
+  then survives alongside a later ordinary Bob acquisition with attribution.
+- Final logical release removes all acquired claims. Repeated proposals create
+  no duplicate claims; obsolete calculations cannot revive a closed request.
 - Multiple router contributions have explicit fragment composition rules;
   fallback cannot silently discard or broaden an assignment.
 - Explicit-relay queries continue to bypass routing as contracted.
 - Local typed query results and occurrence/source requirements remain correct
   when acquisition is fragmented or shared.
+- Cached kind-0 results appear while offline, independently of routing. Cached
+  Alice 10002 creates Alice's relay demand; unavailable connections retain demand
+  and recover without app resubscription. Supporting EOSE does not close its REQ.
 - The app supplies the original logical query, not a hand-assembled set of
   transport-specific queries used to make the acceptance test pass.

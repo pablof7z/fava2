@@ -5,6 +5,13 @@ These findings compare the working implementation with the intended
 architecture audit and resolution criteria, not implementation changes or an
 approved set of new APIs.
 
+Implementation is now authorized under the existing resource-demand direction.
+[The milestone plan](../resource-demand-plan.md) is the execution handoff, not a
+second tracker. OWN-04–OWN-10 below incorporate the settled routed-REQ Pad rev14:
+immediate generic connection demand, fixed-deadline pending grouping, active
+coverage, additive author fragments and retained fallback. This updates target
+criteria; it does not close any of those issues or retroactively prove them.
+
 Reviewed: 2026-09-09. Source references describe the working tree, including
 uncommitted implementation changes, on top of `9147139b61f67d059fc9cc31b6e92a158db20bf7`.
 That commit identifies the ownership document, not an immutable implementation
@@ -71,28 +78,30 @@ a broken promise of the currently documented per-operation implementation.
 | [OWN-01](owner-notification-reentrancy.md) | Owner transitions synchronously wake reentrant observers while locked | closed; success/failure reentry, closure, monotonicity and both routing-retirement corrections verified. |
 | [OWN-02](publication-admission-serialization.md) | Publication admission unlocks before installing committed state | closed; controlled before/after admission ordering and exact current/durable preservation verified; earlier freeze-test timing limitation retained. |
 | [OWN-03](publication-events-handoff.md) | Publications calls Events while holding its own transition lock | closed; cross-owner reentry/delay, repeated acceptance, obsolete-result and failed-progress behavior verified. |
-| [OWN-04](subscription-demand-admission.md) | Query evaluation changes execution demand before its final consistency check | Admission-contract concern; source-confirmed ordering, harmful stale network trace not demonstrated. |
+| [OWN-04](subscription-demand-admission.md) | Separate logical derivation from generation-safe retained acquisition | Admission-contract concern; source-confirmed ordering, harmful stale network trace not demonstrated. |
 | [OWN-05](connection-demand-ownership.md) | Each relay operation owns a separate connection lifecycle | Structural gap; source-confirmed independent connection paths. |
-| [OWN-06](relay-request-sharing.md) | Read sharing follows originating query identity, not compatible relay work | Structural gap; source-confirmed registration keys and operation creation. |
-| [OWN-07](routing-filter-fragments.md) | Routing selects destinations without preserving filter assignments | Structural gap; source-confirmed route representation and filter expansion. |
+| [OWN-06](relay-request-sharing.md) | Move pending grouping and active covering reuse below logical query identity | Structural gap; source-confirmed registration keys and operation creation. |
+| [OWN-07](routing-filter-fragments.md) | Preserve streamed author fragments and additive acquisitions, including fallback | Structural gap; source-confirmed route representation and filter expansion. |
 | [OWN-08](shutdown-resource-release.md) | Shutdown requests cancellation without acknowledging resource release | Lifecycle-contract gap; source-confirmed, historical Redb reopen failure, current reopen guarantee unproved. |
 | [OWN-09](connection-authentication-state.md) | Connection authentication state is embedded separately in read/send loops | Consequence of OWN-05; source-confirmed structure, not a newly demonstrated authentication bug. |
 | [OWN-10](publication-demand-withdrawal.md) | Delivery attachment starts sends but does not reconcile disappearing demand | Architectural lifetime mismatch; source-confirmed, failure/withdrawal trace not yet reproduced. |
 
-## Suggested resolution order
+## Implementation order
 
 1. Completed: establish sound local transitions with OWN-01 and OWN-02 so
    moving notifications out of locks does not introduce stale state publication.
-2. Make effect admission and completion explicit at the existing owner
-   boundaries: OWN-03 is complete; OWN-04 and OWN-10 remain. Separate valid local demand transitions
-   from discarded calculations, and withdraw execution when its requirement
-   ends; do not require global graph quiescence.
-3. Design the shared relay resource boundary as one coherent change:
-   OWN-05, OWN-06, and OWN-09. Operation sharing, connection sharing, and
-   authentication compatibility have different identities and lifetimes.
-4. Preserve relay/filter assignment through routing and admission: OWN-07.
-   Test this together with shared reads before claiming the Alice/Bob example.
-5. Apply OWN-08 throughout those changes. Define shutdown completion early;
+2. Implement one compatible connection owner: OWN-05 and OWN-09. Generic demand
+   initiates connection immediately, independent of REQ scheduling. Preserve
+   custom authentication isolation and honest event-ID-only send correlation.
+3. Implement pending grouping and active coverage in Relays: OWN-06. Original
+   deadlines, unchanged sent filters and independent release are required.
+4. Carry per-author fragments into additive, generation-safe acquisition:
+   OWN-04 and OWN-07. Reduce the bundled private `Node`; retain logical evaluation
+   and one executor, not wire identity in the query layer.
+5. Run OWN-10 independently in assembly: current demand must withdraw active
+   work as well as start it. Separately address repeated Redb full reads/payload
+   copies under Events ownership, tracked in milestone 5 of the same plan.
+6. Apply OWN-08 throughout those changes. Define shutdown completion early;
    prove release for the completed owner graph before building higher-level work.
 
 Each linked issue specifies observable closure criteria. A moved method, new
@@ -110,8 +119,9 @@ to close an architectural entry.
 - Current route observers listen for shutdown, and internal subscription
   execution uses a weak owner reference. Older leak/cycle findings are not
   asserted against this snapshot.
-- Publication cancellation policy and more ambitious overlapping-filter
-  optimization remain separate design decisions, not presumed existing bugs.
+- Publication cancellation policy and arbitrary overlapping-filter optimization
+  remain separate design decisions. Pending author union and active author-set
+  coverage are settled requirements, not optional future optimizations.
 
 ## Original audit verification limits
 

@@ -53,15 +53,29 @@ Operations retain compatible connection requirements; the connection owner
 aggregates those claims and alone decides connect, reconnect, and release.
 REQs and sends observe readiness and advance their own protocol work.
 
+The first generic relay demand starts connection establishment immediately,
+including while a REQ group is waiting for its deadline. Connection management
+does not inspect filters or grouping timers. A registry/pool chooses compatible
+relay instances; each relay's connectivity component alone owns socket state.
+Execution flows pool -> relay -> transport I/O, without an ownership cycle or a
+second app-facing pool. The Rust WebSocket adapter depends on the relay-owned
+`Transport` contract, not the reverse. Retire both operation-local
+connect authorities; isolated compatibility classes use the same owner path.
+
 This need not add a public crate or an app-facing pool API. Compatibility must
 account for authentication and operation requirements, not merely relay URL.
 Resolve [OWN-09](connection-authentication-state.md) as part of this boundary.
+Independent same-event sends also require isolation unless their event-ID-only
+OK replies can be correlated by a separately defined shared-delivery contract.
+Execution starts with [milestone 1](../resource-demand-plan.md#first-executable-slice).
 
 ## Closure criteria
 
 - A controlled transport witnesses one connection satisfying multiple
   compatible REQs and a pending send through the public relay API.
 - Finishing the send or releasing one REQ leaves other operations working.
+- The first demand begins connect before any grouping deadline; further demand
+  joins the same compatible attempt/backoff without restarting either.
 - Releasing the final operation claim permits connection release under an
   explicit pool policy, with an observable resource-release witness.
 - A retained final result can outlive active connection demand.
@@ -70,3 +84,5 @@ Resolve [OWN-09](connection-authentication-state.md) as part of this boundary.
   and cannot revive withdrawn operations.
 - Incompatible claims remain isolated. Transport stays responsible for I/O,
   not publication policy, query lifetime, or hidden demand aggregation.
+- Controlled slow acceptance and bounded queue pressure preserve control progress
+  or expose honest interruption; no unbounded buffering or false processed EOSE.

@@ -53,6 +53,13 @@ Durable publication intent also differs from active execution. Shutting down
 the process need not abandon persisted delivery obligations, while its active
 relay claims and background ownership must still be released as promised.
 
+Apply this contract during each resource migration; do not defer task ownership
+until an end-stage cleanup. Pending groups, connect/backoff, acceptance, admitted
+REQ writes and ordered CLOSE all need a bounded release path. No stale completion
+may restore a claim. Final cleanup can temporarily retain the connection but may
+not authorize new acquisition. The composed proof is
+[milestone 6](../resource-demand-plan.md#milestone-ladder).
+
 ## Closure criteria
 
 - A public completion boundary proves the documented tasks have terminated
@@ -66,6 +73,9 @@ relay claims and background ownership must still be released as promised.
 - Pending publication intent survives shutdown/reopen according to its durable
   contract; shutdown does not fabricate accepted delivery or abandonment.
 - Repeated shutdown is safe, and admission after closure has a defined result.
+- Final release during pending grouping, connect/backoff and admitted write is
+  covered. A queued REQ cannot appear after its CLOSE; final zero-demand retry
+  and I/O tasks end, without disrupting another still-retained resource.
 
 Do not close this issue merely because a cancellation flag is visible or one
 task dropped. The acceptance boundary is the resource release promised to the

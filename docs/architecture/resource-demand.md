@@ -11,32 +11,51 @@ and connections. It is not a claim that resource sharing and filter fragmentatio
 are already implemented. The responsibility names below do not prescribe new
 crates, public types, literal reference counters, or a particular scheduler.
 
+This contract incorporates the settled routed-REQ Pad revision 14,
+`fava2/2026-09-routed-req-resource-ownership`. Implementation is now authorized;
+[the milestone plan](resource-demand-plan.md) records the changes, removal targets,
+proof still required, and remaining implementation decisions separately.
+
 ## Ownership follows the resource
 
 | Responsibility | Home | Owns |
 | --- | --- | --- |
 | Query description | `fava-queries` | What results are requested; no execution or resource lifetime. |
 | Routing policy | `fava-routing` and router implementations | Pure calculation of relay choices and the filter fragments assigned to them, with attribution. |
-| Query execution | `fava-subscriptions` | Active logical queries, routing-support queries, accepted route results, and their retained relay-read demand. |
+| Query execution | `fava-subscriptions` | Logical result derivation, independent observations, supporting queries, and generation-safe retained relay/filter acquisitions. No wire grouping. |
 | Publication lifecycle | `fava-publications` | Durable intentions, event identity, delivery obligations, and decisions to finish or abandon those obligations. |
-| Relay operation management | Within `fava-relays` | Compatible REQ sharing, send execution, wire identities and outcomes, and the connection demand required by those operations. |
-| Connection management | Within `fava-relays` | Shared connections, connection attempts, authentication state, and connection acquisition/release policy. |
+| Relay operation management | Within `fava-relays` | Per-relay pending filter groups, fixed deadlines, active covering REQs, independent consumer claims, sends, wire identities and outcomes. |
+| Relay registry and connection demand | Within `fava-relays` | Compatible relay-instance selection and aggregate generic connection demand; no query or publication policy. |
+| Connection management | Each relay instance within `fava-relays` | Physical attempts, authentication, readiness, reconnect, frame dispatch and teardown. No query filters or grouping deadlines. |
+| Accepted events | `fava-events` and its store | Accepted event truth and immutable reads shared by query results; no per-query or relay-owned event cache. |
 | Transport | `fava-transport-websocket` or another adapter | Performing the requested physical I/O and returning its results. |
 | Assembly | `fava` | Wiring the owners' public operations and observations; no second resource policy. |
 
-These are responsibilities before they are module boundaries. Relay operations
-and connections can be internal parts of the same owner. They must nevertheless
-have distinct lifetimes: ending a REQ does not necessarily end its connection.
+These are responsibilities before they are crate boundaries. A split into
+`fava-relay-pools -> fava-relay` is a candidate packaging of the registry and
+single-relay owner, not a second socket authority or a required app-facing pool.
+One compatible relay instance owns its connection and REQ components. Ending a
+REQ does not necessarily end its connection.
+The pool -> relay -> transport diagram describes execution, not Rust dependencies:
+the WebSocket adapter implements and depends on the relay-owned `Transport`
+contract; assembly supplies that concrete adapter to Relays.
 
-```mermaid
-flowchart TD
-    Q[Active queries] --> R[Routing and filter fragments]
-    R --> O[Relay operation demand]
-    P[Publication delivery obligations] --> O
-    O --> W[Shared REQs and pending sends]
-    W --> C[Connection demand]
-    C --> S[Shared connections]
-    S --> T[Transport I/O]
+```text
+fava-subscriptions                         fava-publications
+  selected relay/filter claims               committed send demand
+              |                              | via fava attachment
+              +------------------------------+
+                             |
+            fava-relays: operation demand admitted
+                 |                          |
+       REQ grouping / send state    generic connection claim NOW
+                 |                          |
+                 |                 registry -> relay connection owner
+                 |                       connect / retry / ready
+                 |                          |
+                 +---- due + ready -> wire work
+                                      |
+                           fava-transport-websocket
 ```
 
 The arrows represent demand relationships, not an imperative call stack.
@@ -60,7 +79,9 @@ connection. The owner reconciles those facts and performs the necessary effects:
 
 - Needed connection plus no usable connection: acquire one according to connection policy.
 - Pending send plus a usable connection: write the required event according to its operation state.
-- Active REQ demand plus no matching wire subscription: open that REQ.
+- New REQ demand: attach to compatible active coverage, otherwise group pending
+  filters; retain connection demand immediately, independently of grouping.
+- Due pending group plus a usable connection: send the grouped REQ immediately.
 - No remaining REQ demand: end that wire subscription and release its connection claim.
 - No remaining operation claims on a connection: release it according to the pool's lifecycle policy.
 
@@ -111,17 +132,106 @@ remains because the second query still needs it. The Bob REQ closes if nobody
 else needs it. Each closed REQ releases its connection claim; either connection
 can still be needed by other REQs or sends.
 
-An EOSE ends the initial response, not necessarily the live query's demand.
+An EOSE ends the initial response, not the live query's demand.
 Incoming events go through `Events` acceptance. Subscriptions observes Events
 and derives results; neither a REQ nor the connection pool owns accepted event
 truth. Sharing acquisition must preserve each query's source and occurrence
 requirements.
 
-Route changes replace the demands that the query no longer needs. Relevant
-captured inputs must be checked when a calculated demand is admitted. A discarded
-calculation must not leak a resource claim. Already-admitted work has its own
-recorded lifetime; a later input change causes a subsequent local transition,
-without requiring the whole graph to become idle at once.
+Routes stream in; selection chooses a subset for each portion, not every proposed
+relay. Admitted assignments accumulate for the lifetime of the logical request.
+A changed router preference does not remove an earlier acquisition. Repeated
+proposals do not create duplicate claims. Ending that request, or explicitly
+replacing the logical request in a derived query, releases its acquisition set.
+
+Subscriptions validates relevant inputs and request generation before admitting
+new claims. A stale calculation must not leak a claim or revive a closed query.
+Demand admission and result publication are separate local decisions; neither
+requires the whole graph to become idle.
+
+### Offline, partial discovery, then online
+
+`F0[A]` means `{kinds:[0],authors:[alice]}`. `I` is an indexer, `F` fallback.
+Alice has a cached 10002 naming R1; Bob has no 10002. Filters here have no limit.
+
+```text
+app: subscribe F0[A,B]
+  fava-subscriptions -> Events: read cached kind-0 results -> app immediately
+  fava-subscriptions -> Outbox: cached 10002 -> selected A:R1, B still pending
+  fava-subscriptions -> Relays: R1:F0[A] + I:F10002[A,B] support demand
+  Relays connection owner: begin connects immediately; offline failures retry
+  Relays REQ manager: grouping expires independently; due groups wait for ready
+
+network returns -> existing connect / next retry succeeds
+  connection readiness -> due REQs send; no new grouping delay
+I: EOSE, no Bob list -> Relays finishes preceding event acceptance
+  processed support response -> Subscriptions -> Outbox + routing composition
+  Bob initially checked, uncovered -> select F -> retain F:F0[B]
+
+later I: Bob 10002 names R2 (support REQ stayed live after EOSE)
+  Relays -> fava::EventsAccess -> Events::accept -> support wake
+  Subscriptions -> Outbox + composition -> ADD R2:F0[B], KEEP F:F0[B]
+
+last query release -> release support + R1 Alice + F Bob + R2 Bob claims
+```
+
+The indexer demand shown above combines compatible support filters that arrive
+inside one grouping window; otherwise there are separate support REQ IDs.
+Fallback eligibility is per uncovered portion, after its applicable ordinary
+initial checks finish. Alice's hit can start before EOSE; it does not suppress
+Bob's fallback. Pending or failed discovery is not a successfully empty response.
+Failure/deadline fallback policy remains an explicit implementation decision.
+Fallback supplies candidates; it does not sequence other routers. No pipeline
+DSL is needed. Fragmentation preserves all other filter constraints; native
+limited filters remain indivisible until their split-bound semantics are defined.
+
+## Pending grouping and active coverage
+
+These examples use an illustrative 20-ms window, not a selected default.
+`fava-subscriptions` retains two logical claims; `fava-relays` owns grouping:
+
+```text
+R1 already connected                         wire
+0 ms   Alice -> pending g:F0[A], due=20 ms
+5 ms   Bob   -> merge g:F0[A,B], same deadline
+20 ms  g due + R1 ready -------------------> REQ g F0[A,B] NOW
+drop A       g stays F0[A,B]                 no rewrite / CLOSE
+drop B       last consumer ----------------> CLOSE g
+
+R1 initially disconnected
+0 ms   Alice demand -> connection owner starts connect NOW
+5 ms   Bob joins pending g; deadline unchanged
+ready at 10 ms -> send at 20 ms
+ready at 80 ms -> group due at 20 ms; send immediately at 80 ms
+
+Bob instead arrives 5 seconds after Alice
+5 s    active g:F0[A] cannot cover Bob -> new pending h:F0[B]
+5.020 s ----------------------------------> REQ h F0[B] on same connection
+                                             g remains unchanged
+
+Alice joins active g:F0[A,C]
+       compatible coverage -> attach Alice consumer; no new REQ or timer
+       Alice-only results derive from Events; Carol is not an Alice result
+       original broad consumer leaves -> g stays until Alice also leaves
+```
+
+Author union and author-set containment are required when every other native
+field is equal, with no response limit and compatible access. Keep consumer
+filters separate from provider wire filters. Do not widen several fields into
+an unintended cross-product, split a native limit, or add a general query optimizer.
+
+The first arrival fixes a pending group's deadline; later arrivals never extend
+it. Connection readiness does not skip or restart that window. An active covering
+REQ takes precedence over forming another group. Once a REQ is sent, neither new
+uncovered demand nor partial release rewrites its filters. Last-consumer release
+cancels pending work or CLOSEs the entire sent REQ; it does not wait for EOSE.
+
+Late attachment reuses existing acquisition and Events-derived values. Processed
+initial-response history stays attributed to the provider and connection attempt,
+not presented as a fresh EOSE. Cache presence alone does not prove response
+completion. `only_from` still requires the qualifying Events-owned occurrence.
+Terminal reads are fixed outcomes, not active coverage; ordinary wakes do not
+reopen them or turn an additional view into fresh acquisition.
 
 ## Example: a publication to relay A
 
@@ -185,7 +295,9 @@ replacement connection.
 
 - Share only compatible operations and connections. Relay URL or textual filter
   equality alone does not settle authentication, source semantics, or response
-  requirements. Incompatible claims must not change each other's behavior.
+  requirements. REQ reuse stays within the same Relays and accepted-event domain;
+  work feeding another Events owner is not this consumer's acquisition.
+  Incompatible claims must not change each other's behavior.
 - Preserve each consumer's initial-response and live-observation contract when
   attaching to existing work. Seeing an old EOSE does not by itself prove that a
   newly attached consumer's acquisition requirement has been satisfied.
@@ -195,17 +307,54 @@ replacement connection.
   may explicitly retain a claim; an immutable snapshot does not do so merely
   because it describes former work.
 - Releasing one claim has no effect on other claimants. Releasing the final
-  claim ends the resource requirement; connection teardown timing remains pool
-  policy and must not manufacture another consumer's demand.
+  claim ends the resource requirement. After ordered cleanup, release the
+  connection; do not invent zero-demand idle/retry work. A later bounded idle
+  policy would belong to the connection owner, not to an operation or query.
 - Owner shutdown ends admission and withdraws owned execution demands. Its
   completion contract must distinguish a cancellation request from actual task
   termination and resource release. Retained final observations must not
   silently keep the closed execution graph alive.
 
-Exact compatibility keys, broader filter merging, fragment/fallback composition,
-and publication cancellation policy require their own concrete contracts. This
-model does not settle them by assuming literal reference counting, one socket per
-URL regardless of identity, or unrestricted merging of overlapping filters.
+Arbitrary authentication policies are not compatible merely because the relay URL
+or currently required account matches. An explicitly non-authenticating profile
+can share; unknown consent stays isolated until compatibility is represented.
+Each physical session has one AUTH authority, including isolated sessions.
+Independent same-event send episodes cannot share ambiguous event-ID-only OK
+correlation, even sequentially on the same session. Isolate them unless a shared
+delivery contract is explicitly designed; socket-write completion is not acceptance.
+
+Record a write's admitted identity before transmission. Final REQ release must
+preserve REQ-before-CLOSE ordering; dropping a future does not retract bytes
+already handed to transport. A closing wire ID cannot be revived. Demultiplex
+by connection instance and REQ ID; a slow event acceptance must not block all
+other operation progress. Finite queues fail explicitly rather than silently
+dropping events and reporting successful EOSE.
+
+Exact compatibility keys, the due-but-disconnected grouping edge, discovery
+failure policy, and publication cancellation policy retain bounded decisions in
+[the plan](resource-demand-plan.md#bounded-implementation-decisions-still-required).
+They do not reopen the grouping, additive acquisition, or independent connection
+demand behavior agreed above.
+
+## Logical results and event memory
+
+`fava-subscriptions::Node` is a current private implementation, not a required
+architecture concept. Logical identity, evaluation, result membership, source
+facts and independent app retention remain necessary. Physical REQ grouping and
+wire identity belong to Relays. Separate query derivation from acquisition
+admission/release; do not preserve the current bundle simply because it exists.
+
+`QueryValue<T>` and `EventRecord` hold `Arc` payloads. Equal structural query
+descriptions share a logical execution, so two observations do not inherently
+copy the full event. But `Events::current` currently calls the store's `read`,
+and Redb decodes the full snapshot into fresh event allocations on every read.
+Distinct overlapping queries can therefore retain separate Alice payloads.
+
+The target is one Events-owned immutable read/payload layer. Query results retain
+shared event references plus their own membership and source metadata, not a
+second event cache. Choose its concrete bounded residency/read mechanism through
+[milestone 5](resource-demand-plan.md#milestone-ladder); prove it through the real
+Redb-backed query path, including old retained snapshots and event replacement.
 
 ## Relationship to the implementation
 
@@ -213,7 +362,7 @@ The [resource ownership issue inventory](issues/README.md) records the current
 gaps, source evidence, and observable criteria for resolving them. It separates
 reproduced defects from structural gaps and unresolved admission concerns.
 
-The working tree inspected on 2026-09-09 has retained operation handles and query
+The working tree inspected on 2026-09-10 at `bdc0d1e` has retained operation handles and query
 execution sharing, but does not yet implement this complete resource model:
 
 | Current mechanism | Required architectural distinction |
@@ -222,6 +371,7 @@ execution sharing, but does not yet implement this complete resource model:
 | `Subscriptions` shares query nodes by `QueryId`; relay-read demand IDs incorporate the originating query. | Equivalent compatible relay REQs from independent queries must be shareable below query execution. |
 | `DestinationProposal` carries a relay and reason; `Node::read_demand` expands the request's filters over selected destinations. | Routing composition must retain the association between each relay and its assigned filter fragments. |
 | `PublicationsSnapshot::send_demand` exposes accepted events with waiting deliveries; the Fava attachment observes it. | Preserve this committed-demand boundary while separating operation retention, result retention, and pooled connection lifetime. |
+| `Node` retains derived results and acquisition; Redb `read` fully decodes each snapshot. | Separate logical derivation from acquisition and share immutable Events payloads across overlapping results. |
 
 The per-operation connection model documented in [Relays](relays.md) describes
 the implemented stage. This document specifies the resource model it must evolve
@@ -234,19 +384,26 @@ not establish shared-resource correctness.
 
 The implementation must demonstrate these relationships through public operations:
 
-1. Two independent compatible consumers share the same relay REQ. Removing one
-   leaves the other working; removing the last ends that REQ.
+1. Independent consumers share equivalent or author-covering REQs. Compatible
+   pending author filters group on the original deadline; sent filters never
+   rewrite. Removing one consumer preserves the group; removing the last ends it.
 2. Multiple compatible REQs and sends share a connection. Completing one send or
-   closing one REQ leaves the others working; removing all demand permits release.
+   closing one REQ leaves the others working. Generic demand starts connecting
+   immediately, independently of grouping; final demand and cleanup release it.
 3. The Alice/Bob query creates the correct filter at each selected relay. A route
-   change replaces only the obsolete claims, with attribution preserved.
+   hit adds its selected fragment before EOSE. Bob fallback waits for his relevant
+   initial discovery; a later ordinary Bob route keeps fallback. Final logical
+   request release removes all acquisitions, with attribution preserved.
 4. Repeated readiness or change notifications do not duplicate a completed send
    or create another claim for an already-retained operation.
 5. Incompatible authentication or response requirements do not share an operation
    in a way that changes either consumer's observable behavior.
-6. Late results after withdrawal, route replacement, reconnect, or shutdown cannot
+6. Late results after withdrawal, logical-request replacement, reconnect, or shutdown cannot
    resurrect obsolete work. Completed outcomes remain attributable and readable
    according to their owner contracts.
 7. Reentrant observation does not block an owner transition, concurrent admission
    cannot overwrite a newer level, and shutdown completion proves the documented
    resource release even while final snapshots remain held.
+8. Local cached results arrive independently of route/network progress. The real
+   Redb-backed overlapping-query path demonstrates shared event reads/payloads,
+   without broadening narrow results or source/occurrence qualification.

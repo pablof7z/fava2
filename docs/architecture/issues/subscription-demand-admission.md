@@ -57,16 +57,31 @@ Pure routing remains calculation. A route level is not permission to execute
 after its owning request has closed or been replaced. Reconciliation must not
 reconstruct demand from an obsolete owner generation.
 
+The target is an accumulated acquisition set per logical request. Router updates
+add selected relay/filter assignments; omission from a later preference level
+does not withdraw an earlier claim, including fallback. Ending or explicitly
+replacing the logical request releases its set. Separate this admission/lifetime
+state from result derivation; the current private `Node` need not survive intact.
+Keep one executor for app and supporting queries, and no physical grouping here.
+
+Execution: [milestone 3](../resource-demand-plan.md#milestone-ladder). This is an
+open implementation item, not a claim that the current ordering was corrected.
+
 ## Closure criteria
 
 - A controlled input change between calculation and admission demonstrates
   that an invalid candidate demand is rejected before acquiring resources.
 - If demand is independently admitted before result publication, a test shows
   its owner, validity conditions, and withdrawal even when that result is discarded.
-- Closing a query or replacing a route during evaluation cannot leave an
+- Closing a query or replacing its logical request during evaluation cannot leave an
   unowned REQ or resurrect a released registration.
+- A later ordinary route adds acquisition without releasing an already-acquired
+  fallback; repeated proposals do not duplicate claims. Final logical release
+  releases the whole set. Route preference and acquired work remain distinguishable.
 - Initial acquisition can progress without waiting for global quiescence;
   self-generated relay changes do not cause endless evaluation churn.
 - Resource effects follow accepted demand, while coalesced wakes reread
   complete current levels. No imperative callback may secretly install
   another owner's private desired state.
+- Derived result changes do not rewrite physical REQs; logical-query sharing and
+  independent observer lifetimes still work after reducing the current `Node`.

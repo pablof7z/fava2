@@ -47,11 +47,24 @@ operation management within `fava-relays` owns compatible wire REQ sharing and
 its wire identity. Keep consumer identity distinct from resource compatibility.
 No literal counter or particular map key is prescribed.
 
-Start with a defined compatibility contract for equivalent requirements.
-Arbitrary overlapping-filter merging is not necessary to solve this issue.
-Conversely, textual filter equality alone does not prove equivalent acquisition:
+The settled target includes equivalent filters, active author-set containment,
+and pending author union when other native fields match, with no response limit.
+An active Alice/Carol REQ can cover Alice. Pending Alice and Bob fragments can
+compile into one Alice/Bob REQ. Arbitrary overlapping-filter optimization is not
+required. Textual filter equality alone does not prove equivalent acquisition:
 authentication, source/occurrence semantics, limits, and initial-response
 requirements can affect whether an existing operation satisfies a new consumer.
+
+The first pending arrival fixes its grouping deadline; later arrivals never
+extend it. Generic connection demand starts immediately and independently.
+At deadline send immediately if ready, otherwise on later readiness without
+another window. Sent filters never rewrite to absorb new authors or shrink after
+partial release. Last-consumer release cancels pending work or CLOSEs the whole
+sent REQ, without waiting for EOSE. Consumer identity remains distinct from the
+shared operation ID and connection/wire attempt identities.
+
+Remove the query-derived key as the physical sharing boundary; keep attribution
+and logical identity. Execution: [milestone 2](../resource-demand-plan.md#milestone-ladder).
 
 ## Closure criteria
 
@@ -59,13 +72,21 @@ requirements can affect whether an existing operation satisfies a new consumer.
   relay/filter requirements produce one observable wire REQ.
 - Dropping one consumer leaves the other's events and observation working;
   dropping the last closes the REQ and releases its connection claim.
+- With a controlled illustrative 20-ms window, Alice at 0 and Bob at 5 ms produce
+  one Alice/Bob REQ at 20 ms when connected. Connection establishment starts at 0
+  if disconnected; overdue work sends on readiness with no restarted deadline.
+- Bob at 5 seconds gets another REQ on the shared connection; Alice's sent REQ
+  is not rewritten. A late Alice claim joins active Alice/Carol coverage without
+  wire work, preserving narrow results and the broad provider's lifetime.
 - Attaching after EOSE satisfies the new consumer's declared initial-response
   contract; an old EOSE is not blindly reused as proof of its acquisition.
-- Route replacement removes only the obsolete consumer claim, preserving
-  other consumers and their attribution.
+- Logical-request replacement removes only that request's claims, preserving
+  other consumers and attribution. Router preference changes alone remove none.
 - Incompatible requirements do not share in a way that alters either result.
 - Connection reuse and REQ reuse are tested separately: different REQs may
   share a connection without being merged into the same REQ.
+- Terminal read observations keep their identity and do not reopen on ordinary
+  wakes or unchanged demand. A fresh acquisition has a new resource identity.
 
 Related: [OWN-05](connection-demand-ownership.md) owns connection aggregation;
 [OWN-07](routing-filter-fragments.md) supplies correctly assigned fragments.

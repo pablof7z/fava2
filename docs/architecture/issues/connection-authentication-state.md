@@ -52,6 +52,17 @@ must state when claims may use the same authenticated session.
 This is a responsibility separation inside Relays, not a proposal for another
 app-facing authentication manager or a second copy of account state.
 
+An arbitrary injected `AuthenticationPolicy` must not become shareable by relay
+URL or `required_account: None`. Start sharing only where non-authentication or
+compatible consent is explicitly known; otherwise isolate the session while still
+using the one connection-owner implementation. General authenticated pooling
+requires a concrete pre-sharing consent contract. This is a safety boundary,
+not permission to retain duplicate operation-local AUTH authorities indefinitely.
+
+Execution: [milestone 1](../resource-demand-plan.md#first-executable-slice).
+Preserve operation-specific eligibility and terminal outcomes when session
+readiness wakes several dependents; connection readiness is never a global replay.
+
 ## Closure criteria
 
 - Read and send claims on a shared compatible connection observe one
@@ -63,5 +74,7 @@ app-facing authentication manager or a second copy of account state.
   only eligible waiting work resumes under its own operation policy.
 - Incompatible identity requirements do not silently share or switch a session
   in a way that changes another consumer's behavior.
+- An opaque/custom policy is not treated as a non-authenticating one. Read/send
+  compatibility is determined before one consumer's identity can affect another.
 - Existing isolated read/send authentication tests remain valid, and shared
   connection tests exercise their interaction rather than only a common helper.

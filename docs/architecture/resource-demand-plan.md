@@ -1,0 +1,120 @@
+# Resource demand implementation plan
+
+Status: implementation authorized; milestones below are not completion claims.
+Contract: [resource demand and ownership](resource-demand.md). Tracker:
+[OWN-04–OWN-10](issues/README.md). Settled input: routed-REQ Pad revision 14,
+`fava2/2026-09-routed-req-resource-ownership`. This repository plan and its linked
+issues are the execution/evidence tracker; the Pad remains the design discussion.
+
+## Baseline and direction
+
+Inspected 2026-09-10 at `bdc0d1ee490329a53a1af043223d5340cfe4a379`.
+Runtime sources are unchanged from `2a39a75`; OWN-01–OWN-03 remain closed with
+their existing evidence. No new runtime tests were run for this planning pass.
+
+| Current source | Required change / removal |
+| --- | --- |
+| `fava-relays::run_read`, `run_send` each connect and retain AUTH state | One compatible-session owner; remove operation-local socket authorities, not hide pooling inside Transport. |
+| `fava-subscriptions::read_id`, `RelayLevels::reconcile` use query identity for wire retention | Keep logical consumer attribution, move physical compatibility/grouping/identity to Relays. |
+| `DestinationProposal`, `SelectedDestination`, `Node::read_demand` lose filter assignments | Carry attributed relay/filter fragments; remove relay-by-original-filter expansion. |
+| `Node::recompute` mixes derivation and demand admission | Separate result evaluation from generation-safe retained acquisition; reduce/replace the bundled private `Node`, not rename it. |
+| `fava::start_delivery_attachment` only starts sends | Reconcile disappearing demand and separate active claims from terminal outcome retention. |
+| `Events::current` -> `RedbEventStore::read` fully decodes every read | Shared immutable Events-owned payload reads; remove repeated per-query full materialization. |
+| `Fava::shutdown`, `Relays::shutdown` request cancellation only | Explicit completion witnesses for owned tasks and resources. |
+
+No second query executor, app-facing pool, router pipeline DSL, generic demand
+framework, compatibility alias, or duplicate accepted-event cache is required.
+Crate splitting is justified by a real ownership/dependency boundary, not file
+size. Execution flows registry/pool -> single-relay owner -> transport I/O;
+the pool never becomes another owner of that relay's socket state. Rust dependency
+direction differs: the concrete WebSocket adapter depends on the relay-owned
+`Transport` contract, while assembly injects that adapter into the relay owner.
+
+## Milestone ladder
+
+Each row is an independently reviewable outcome; implementation can use smaller
+PRs only if each removes its superseded path. Preserve existing public semantics
+except the intentional sharing, grouping and additive-routing changes stated here.
+
+```text
+1 Shared connection ownership -> 2 Relay REQ aggregation -> 3 Routed acquisition
+          |                             |                         |
+          +-----------------------------+-------------------------+-> 6 Release proof
+4 Publication withdrawal (parallel) -------------------------------+
+5 Shared Events reads (parallel; coordinate Subscriptions edits) ---+
+```
+
+| Milestone | Scope and ownership | Public behavior that proves it | Stop point / exclusions |
+| --- | --- | --- | --- |
+| **1. Shared connection ownership** — OWN-05/09 | `fava-relays` and transport boundary: register generic demand before effects, one compatible pending/ready session, independent operation state, connection-scoped AUTH and dispatch. Remove duplicated read/send connect/retry authorities. | Two independent REQs and a different-event send share one compatible connection. First demand starts connect immediately. Completing/releasing one leaves others live. Final demand cancels connect/backoff or releases the session; late success does not revive work. | Ship without REQ merging if operation isolation, AUTH and reply attribution remain correct. Do not claim OWN-05/09 closed until their full criteria pass. |
+| **2. Per-relay REQ aggregation** — OWN-06 | Relays owns independent registrations, active coverage, pending author union, original deadline, immutable sent filters and ordered CLOSE. Subscriptions retains claims, not physical keys. | Connected Alice at 0 and Bob at 5 ms -> one REQ at the illustrative 20-ms deadline. Disconnected -> connect starts at 0, send when due and ready. Bob at 5 s -> a second REQ on the same socket. Alice joins Alice/Carol without new wire work. First release preserves group; final release CLOSEs it. | Preserve narrow results, source qualification and provider-attributed history. No general overlap solver or active-filter rewriting. |
+| **3. Additive routed acquisition and logical separation** — OWN-04/07 | `fava-routing`, built-in routers and `fava-subscriptions`: per-portion assignments/discovery, bounded selection, generation-safe accumulated claims, local result derivation separate from acquisition. Remove request-wide fragment reconstruction and preference-driven withdrawal. | One app Alice/Bob query: cached Alice results while offline; Alice route can start before EOSE; Bob fallback only after relevant ordinary initial checks; later Bob route adds a REQ while fallback stays. Final logical release cleans all claims. Controlled stale input/close rejects unadmitted work. | Same executor for app/support queries, explicit-relay bypass and publication routing preserved. Keep native limited filters indivisible. No app-side fragmentation. |
+| **4. Publication demand withdrawal** — OWN-10, parallel | `fava` attachment follows current `PublicationsSnapshot::send_demand`; retain terminal facts separately from active `RelaySend` claims. Remove one-way start-only lifetime. | Actual Publications store failure removes demand while a controlled send is held; active claim releases. Withdrawal/terminal race preserves exact event/relay/publication outcome and does not restart work. An unrelated read survives. | No new publication cancellation API or pool-owned abandonment policy. Durable intent survives a dropped UI view. |
+| **5. Shared Events reads** — foundation companion | `fava-events`, Redb store and query read boundary: choose one coherent immutable read/payload mechanism under Events. Logical results retain membership and source metadata, not duplicate event caches. | Through real Redb-backed public queries, equal observers and distinct overlapping Alice/Alice-Bob queries reuse the selected payload/read layer. Count decoding/allocation separately from metadata; retained old snapshots remain valid through replacement/deletion/expiry. | No change to accepted truth, occurrence semantics or durable failure outcomes. State bounded residency and old-snapshot lifetime; no unbounded interning table. |
+| **6. Composed release and acceptance** — OWN-08 plus cross-milestone proof | Every owner and `fava` assembly: admission stop, demand withdrawal, ordered cleanup, task completion and dependency release. Delete obsolete shutdown assumptions and update implemented-stage docs. | Bounded public completion proves tasks/resources released; real Redb reopens immediately with no external backend owner, sleep/yield workaround or lost durable intent. Retained final snapshots remain readable. Full Alice/Bob wire trace and shared publication/auth interactions pass. | Whole objective remains open until all contract rows and OWN criteria have adequate evidence; green isolated-operation tests are insufficient. |
+
+### First executable slice
+
+Start milestone 1 now inside the existing Relays boundary. Retained read/send
+operations acquire generic connection claims; a single relay-session owner
+alone performs physical connect, receive dispatch, retry and teardown. Keep
+operation outcomes and cancellation separate. Introduce only the internal seam
+needed to remove the old connection authorities, not a second public runtime.
+
+Compatibility must be explicit before sharing. Arbitrary `AuthenticationPolicy`
+must not become shareable merely because URL or `required_account` matches.
+An explicitly non-authenticating profile can pool; unknown consent stays isolated
+until the boundary represents it. Every physical session, including isolated
+ones, uses the same connection owner path. Install expected AUTH identity before
+write; old challenges/signatures/ACKs cannot affect a replacement session.
+`Fava::new` must explicitly construct the default non-authenticating path; preserve
+the custom constructor's opaque-policy isolation without downcasts or a public
+pooling flag.
+
+Independent delivery episodes for the same event cannot share a connection's
+ambiguous event-ID-only OK correlation, including sequential reuse after an old
+episode. Isolate those sessions unless a separate shared-delivery contract is
+explicitly designed. Timer-based zero-demand retention and pending-only lookup
+do not fulfill retained lifetime and active coverage.
+Per-session send-ID history is finite. At capacity the session stops accepting
+new sends while its existing reads/work continue; later sends acquire another
+compatible session. Never evict a used ID or disconnect retained work merely to
+reset that history.
+
+## Proof and ratchets
+
+Use real public methods with controlled transport/store/signing witnesses,
+explicit barriers, write acknowledgements and drop/completion witnesses. Advance
+a controlled clock for grouping/retry; elapsed sleeps are not ordering proof.
+Integrate regressions into the ordinary Cargo/Nextest and Bazel targets.
+
+| Ratchet | Baseline | Required evidence |
+| --- | --- | --- |
+| Connection policy locations | Separate `run_read` / `run_send` authorities | One production connection owner path, including isolated compatibility classes. |
+| Physical REQ identity | Query-derived `read_id` governs retained operations | Different logical IDs share compatible physical work with independent release. |
+| Route fragment fidelity | Destination × original-filter expansion | Exact selected author fragment on each wire; no alternate expansion path. |
+| Demand lifetime | Router preference replacement; start-only publication attachment | Additive query acquisitions and two-way publication demand reconciliation. |
+| Payload/read duplication | Redb full decode per `read`; no allocation benchmark yet | Real backend measurement and public overlapping-query sharing witness. |
+| Release | Cancellation request, no composed completion guarantee | Joined task/resource witnesses and immediate real-backend reopen. |
+
+Record source revision, exact command, exercised scenario and result. Run focused
+tests, formatting, Clippy and build parity for each slice; run the documented
+workspace Nextest, doctest and uncached Bazel gates on a stable source interval
+before broad closure. Never weaken old acceptance tests to make sharing pass.
+Metrics above are architectural counts; LOC totals alone cannot prove improvement.
+
+## Bounded implementation decisions still required
+
+- Numerical grouping interval, finite queue limits, and whether a due but unsent
+  group seals at its original deadline. None may delay starting connection demand
+  or extend that deadline; sent filters are never rewritten.
+- Explicit discovery failure/deadline fallback policy. A failed/unfinished source
+  is not successfully empty, and `SupportingWork::Observed` alone is not proof.
+- General authenticated sharing consent and concrete registry/relay packaging.
+  Unknown compatibility cannot silently gain sharing.
+- Exact immutable Events read/cache shape and private logical-query decomposition.
+  Do not preserve `Node` or add a cache merely to avoid changing the real owner.
+
+These choices do not block starting the first slice or the independent withdrawal
+slice. Resolve each at its owning boundary with a source-backed contract and
+tests; update this plan and the relevant issue instead of creating another tracker.
