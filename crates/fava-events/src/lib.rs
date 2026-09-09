@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, Timestamp};
 pub use nostr::types::RelayUrl;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 /// A monotonically increasing committed Events revision.
@@ -19,8 +20,10 @@ use tokio::sync::watch;
 pub struct Revision(u64);
 
 impl Revision {
+    /// The revision of an empty Events level.
     pub const INITIAL: Self = Self(0);
 
+    /// Returns this revision's monotonically increasing integer value.
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -46,14 +49,17 @@ pub struct EventRecord {
 }
 
 impl EventRecord {
+    /// Returns the accepted event itself.
     pub fn event(&self) -> &Event {
         &self.event
     }
 
+    /// Clones the shared accepted event handle.
     pub fn event_arc(&self) -> Arc<Event> {
         Arc::clone(&self.event)
     }
 
+    /// Returns relays where this exact event was factually observed.
     pub fn occurrences(&self) -> &BTreeSet<RelayUrl> {
         &self.occurrences
     }
@@ -108,32 +114,51 @@ impl Default for EventsSnapshot {
 }
 
 impl EventsSnapshot {
+    /// Returns the revision of this complete Events level.
     pub fn revision(&self) -> Revision {
         self.revision
     }
 
+    /// Returns the number of accepted events, including hidden or expired facts.
     pub fn accepted_len(&self) -> usize {
         self.events.len()
     }
 
+    /// Returns the number of events currently visible to queries.
     pub fn visible_len(&self) -> usize {
         self.visible.len()
     }
 
+    /// Returns one accepted record by event id.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - exact Nostr event identifier to retrieve
     pub fn record(&self, id: &EventId) -> Option<EventRecord> {
         self.events.get(id).map(|stored| stored.record.clone())
     }
 
+    /// Returns the current winning event id for a replaceable coordinate.
+    ///
+    /// # Arguments
+    ///
+    /// * `coordinate` - author, kind, and identifier whose winner is requested
     pub fn winner(&self, coordinate: &EventCoordinate) -> Option<EventId> {
         self.winners.get(coordinate).copied()
     }
 
+    /// Returns the next visible event expiration, if any.
     pub fn earliest_expiration(&self) -> Option<Timestamp> {
         self.expiration_index
             .first()
             .map(|(expiration, _)| *expiration)
     }
 
+    /// Returns bounded changes after a previously observed revision.
+    ///
+    /// # Arguments
+    ///
+    /// * `revision` - last complete revision the caller successfully read
     pub fn changes_since(&self, revision: Revision) -> ChangesSince {
         if revision < self.change_floor {
             return ChangesSince::SnapshotRequired;
@@ -264,6 +289,7 @@ impl EventsSnapshot {
     }
 
     #[doc(hidden)]
+    /// Bounds retained transition descriptions without evicting canonical events.
     pub fn retain_changes(&mut self, limit: usize) {
         while self.changes.len() > limit {
             if let Some(change) = self.changes.pop_front() {
@@ -281,6 +307,7 @@ pub struct EventChange {
     pub affected_coordinates: BTreeSet<EventCoordinate>,
 }
 
+/// Bounded answer to a request for changes after a prior revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangesSince {
     Changes(Vec<EventChange>),
@@ -298,6 +325,7 @@ impl EventStoreMutation {
     }
 
     #[doc(hidden)]
+    /// Reveals the complete replacement level selected by Events.
     pub fn into_snapshot(self) -> EventsSnapshot {
         self.next
     }
@@ -312,34 +340,291 @@ pub enum EventStoreDecision<T> {
     NoChange(T),
 }
 
+/// What a fallible EventStore knows about a failed transaction.
+///
+/// `NotCommitted` proves the complete Events mutation is absent. An
+/// `Indeterminate` result preserves all-or-nothing atomicity, but the caller
+/// must reread durable state before deciding whether the mutation survived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventStoreTransactionError<E> {
+    NotCommitted(E),
+    Indeterminate(E),
+}
+
 /// Required two-door storage boundary beneath Events.
+///
+/// Events serializes calls to this synchronous boundary with its native
+/// transition lock. Implementations must not synchronously reenter the same
+/// Events owner or invoke its observers from `read` or `transact`.
 pub trait EventStore: Clone + Send + Sync + 'static {
+    /// Backend-specific failure type for reading one complete Events level.
     type Error: Send + Sync + 'static;
 
+    /// Reads one complete coherent Events level.
     fn read(&self) -> Result<EventsSnapshot, Self::Error>;
 
+    /// Decides and conditionally commits one complete Events transition.
+    ///
+    /// # Arguments
+    ///
+    /// * `decide` - callback selecting a no-op or opaque replacement from the snapshot
     fn transact<T>(
         &self,
         decide: impl FnOnce(&EventsSnapshot) -> EventStoreDecision<T>,
-    ) -> Result<T, Self::Error>;
+    ) -> Result<T, EventStoreTransactionError<Self::Error>>;
+}
+
+/// The durable representation of a complete Events level is deliberately
+/// opaque to stores.  Stores persist these bytes atomically and hand them back
+/// to Events, which remains the only place that assigns semantic meaning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventStoreCodecError(String);
+
+impl EventStoreCodecError {
+    fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl std::fmt::Display for EventStoreCodecError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EventStoreCodecError {}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedSnapshot {
+    revision: u64,
+    events: Vec<PersistedEvent>,
+    deleted_ids: Vec<(String, Vec<String>)>,
+    deleted_coordinates: Vec<(PersistedCoordinate, u64)>,
+    changes: Vec<PersistedChange>,
+    change_floor: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedEvent {
+    event: String,
+    occurrences: Vec<String>,
+    expired: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedCoordinate {
+    author: String,
+    kind: u16,
+    identifier: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedChange {
+    revision: u64,
+    affected_ids: Vec<String>,
+    affected_coordinates: Vec<PersistedCoordinate>,
+}
+
+impl From<&EventCoordinate> for PersistedCoordinate {
+    fn from(coordinate: &EventCoordinate) -> Self {
+        Self {
+            author: coordinate.author.to_string(),
+            kind: coordinate.kind.as_u16(),
+            identifier: coordinate.identifier.clone(),
+        }
+    }
+}
+
+impl TryFrom<PersistedCoordinate> for EventCoordinate {
+    type Error = EventStoreCodecError;
+
+    fn try_from(coordinate: PersistedCoordinate) -> Result<Self, Self::Error> {
+        Ok(Self {
+            author: PublicKey::from_str(&coordinate.author)
+                .map_err(|error| EventStoreCodecError::new(error.to_string()))?,
+            kind: Kind::from(coordinate.kind),
+            identifier: coordinate.identifier,
+        })
+    }
+}
+
+/// Encode a complete coherent Events level for durable storage.
+pub fn encode_events_snapshot(snapshot: &EventsSnapshot) -> Result<Vec<u8>, EventStoreCodecError> {
+    let persisted = PersistedSnapshot {
+        revision: snapshot.revision.get(),
+        events: snapshot
+            .events
+            .values()
+            .map(|stored| PersistedEvent {
+                event: stored.record.event().as_json(),
+                occurrences: stored
+                    .record
+                    .occurrences()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                expired: stored.expired,
+            })
+            .collect(),
+        deleted_ids: snapshot
+            .deleted_ids
+            .iter()
+            .map(|(id, authors)| {
+                (
+                    id.to_string(),
+                    authors.iter().map(ToString::to_string).collect(),
+                )
+            })
+            .collect(),
+        deleted_coordinates: snapshot
+            .deleted_coordinates
+            .iter()
+            .map(|(coordinate, timestamp)| (coordinate.into(), timestamp.as_secs()))
+            .collect(),
+        changes: snapshot
+            .changes
+            .iter()
+            .map(|change| PersistedChange {
+                revision: change.revision.get(),
+                affected_ids: change
+                    .affected_ids
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                affected_coordinates: change
+                    .affected_coordinates
+                    .iter()
+                    .map(PersistedCoordinate::from)
+                    .collect(),
+            })
+            .collect(),
+        change_floor: snapshot.change_floor.get(),
+    };
+    serde_json::to_vec(&persisted).map_err(|error| EventStoreCodecError::new(error.to_string()))
+}
+
+/// Decode one complete Events level persisted by [`encode_events_snapshot`].
+/// All query indexes are rebuilt from canonical facts before the level is made
+/// available to a caller.
+pub fn decode_events_snapshot(bytes: &[u8]) -> Result<EventsSnapshot, EventStoreCodecError> {
+    let persisted: PersistedSnapshot = serde_json::from_slice(bytes)
+        .map_err(|error| EventStoreCodecError::new(error.to_string()))?;
+    let mut snapshot = EventsSnapshot {
+        revision: Revision(persisted.revision),
+        change_floor: Revision(persisted.change_floor),
+        ..EventsSnapshot::default()
+    };
+    for persisted_event in persisted.events {
+        let event = Event::from_json(&persisted_event.event)
+            .map_err(|error| EventStoreCodecError::new(error.to_string()))?;
+        let occurrences = persisted_event
+            .occurrences
+            .into_iter()
+            .map(|relay| {
+                RelayUrl::parse(&relay)
+                    .map_err(|error| EventStoreCodecError::new(error.to_string()))
+            })
+            .collect::<Result<_, _>>()?;
+        let id = event.id;
+        snapshot.events.insert(
+            id,
+            StoredEvent {
+                coordinate: coordinate_for(&event),
+                record: EventRecord {
+                    event: Arc::new(event),
+                    occurrences,
+                },
+                expired: persisted_event.expired,
+            },
+        );
+    }
+    for (id, authors) in persisted.deleted_ids {
+        let id =
+            EventId::from_str(&id).map_err(|error| EventStoreCodecError::new(error.to_string()))?;
+        let authors = authors
+            .into_iter()
+            .map(|author| {
+                PublicKey::from_str(&author)
+                    .map_err(|error| EventStoreCodecError::new(error.to_string()))
+            })
+            .collect::<Result<_, _>>()?;
+        snapshot.deleted_ids.insert(id, authors);
+    }
+    for (coordinate, timestamp) in persisted.deleted_coordinates {
+        snapshot
+            .deleted_coordinates
+            .insert(coordinate.try_into()?, Timestamp::from_secs(timestamp));
+    }
+    snapshot.changes = persisted
+        .changes
+        .into_iter()
+        .map(|change| {
+            Ok(EventChange {
+                revision: Revision(change.revision),
+                affected_ids: change
+                    .affected_ids
+                    .into_iter()
+                    .map(|id| {
+                        EventId::from_str(&id)
+                            .map_err(|error| EventStoreCodecError::new(error.to_string()))
+                    })
+                    .collect::<Result<_, _>>()?,
+                affected_coordinates: change
+                    .affected_coordinates
+                    .into_iter()
+                    .map(TryInto::try_into)
+                    .collect::<Result<_, _>>()?,
+            })
+        })
+        .collect::<Result<_, EventStoreCodecError>>()?;
+    for (id, stored) in &snapshot.events {
+        if let Some(coordinate) = &stored.coordinate {
+            match snapshot
+                .winners
+                .get(coordinate)
+                .and_then(|winner| snapshot.events.get(winner))
+            {
+                Some(current) if !wins_over(stored.record.event(), current.record.event()) => {}
+                _ => {
+                    snapshot.winners.insert(coordinate.clone(), *id);
+                }
+            }
+        }
+        if !stored.expired
+            && let Some(expiration) = expiration_for(stored.record.event())
+        {
+            snapshot.expiration_index.insert((expiration, *id));
+        }
+    }
+    rebuild_indexes(&mut snapshot);
+    Ok(snapshot)
 }
 
 /// Absolute wall clock and wait boundary owned by Events, never EventStore.
 pub trait Clock: Clone + Send + Sync + 'static {
+    /// Returns the current absolute timestamp.
     fn now(&self) -> Timestamp;
 
+    /// Resolves after the given absolute deadline is reached.
+    ///
+    /// # Arguments
+    ///
+    /// * `deadline` - absolute timestamp at which the wait completes
     fn wait_until(&self, deadline: Timestamp)
     -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 }
 
+/// Clock backed by the system wall clock and Tokio sleep.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    /// Returns the current system timestamp.
     fn now(&self) -> Timestamp {
         Timestamp::now()
     }
 
+    /// Waits using Tokio until the supplied system-time deadline.
     fn wait_until(
         &self,
         deadline: Timestamp,
@@ -363,21 +648,33 @@ pub struct ManualClock {
 }
 
 impl ManualClock {
+    /// Creates a deterministic clock beginning at `initial`.
+    ///
+    /// # Arguments
+    ///
+    /// * `initial` - initial absolute timestamp returned by [`Clock::now`]
     pub fn new(initial: Timestamp) -> Self {
         let (sender, _) = watch::channel(initial);
         Self { sender }
     }
 
+    /// Moves the clock forward or backward and wakes pending waits.
+    ///
+    /// # Arguments
+    ///
+    /// * `now` - timestamp the clock should report after this call
     pub fn set(&self, now: Timestamp) {
         self.sender.send_replace(now);
     }
 }
 
 impl Clock for ManualClock {
+    /// Returns the manually controlled current timestamp.
     fn now(&self) -> Timestamp {
         *self.sender.borrow()
     }
 
+    /// Waits until [`Self::set`] advances the clock to this deadline.
     fn wait_until(
         &self,
         deadline: Timestamp,
@@ -393,11 +690,33 @@ impl Clock for ManualClock {
     }
 }
 
+/// Failure while verifying or durably accepting an event.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AcceptanceError<E> {
     BadId,
     BadSignature,
+    ExpiryBlocked,
     Store(E),
+    Indeterminate(E),
+}
+
+/// Failure while resuming expiry scheduling after a storage interruption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExpiryRecoveryError<E> {
+    Store(E),
+    Indeterminate(E),
+}
+
+/// The Events owner's process condition.
+///
+/// `ExpiryBlocked` means an autonomous expiry read or transaction failed. The
+/// owner performs no retry by itself; the application must explicitly call
+/// [`Events::recover_expiry`] after restoring storage availability.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EventsCondition {
+    #[default]
+    Running,
+    ExpiryBlocked,
 }
 
 struct EventsInner<S: EventStore, C: Clock> {
@@ -405,6 +724,8 @@ struct EventsInner<S: EventStore, C: Clock> {
     clock: C,
     transition: Mutex<()>,
     signal: watch::Sender<Revision>,
+    condition: Mutex<EventsCondition>,
+    condition_signal: watch::Sender<EventsCondition>,
     expiry: Mutex<ExpiryWait>,
     #[cfg(test)]
     verification_attempts: AtomicU64,
@@ -414,6 +735,28 @@ struct EventsInner<S: EventStore, C: Clock> {
 struct ExpiryWait {
     generation: u64,
     deadline: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ExpiryRegistration {
+    generation: u64,
+    deadline: Timestamp,
+}
+
+struct Installed<T> {
+    output: T,
+    revision: Revision,
+    next_expiry: Option<Timestamp>,
+}
+
+impl<T> Installed<T> {
+    fn from_snapshot(output: T, snapshot: &EventsSnapshot) -> Self {
+        Self {
+            output,
+            revision: snapshot.revision(),
+            next_expiry: snapshot.earliest_expiration(),
+        }
+    }
 }
 
 /// The sole owner of accepted Nostr event truth.
@@ -437,104 +780,268 @@ impl<S: EventStore, C: Clock> Clone for Events<S, C> {
 }
 
 impl<S: EventStore> Events<S, SystemClock> {
+    /// Creates an Events owner using the system clock.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - storage backend that persists complete Events levels
     pub fn new(store: S) -> Result<Self, S::Error> {
         Self::with_clock(store, SystemClock)
     }
 }
 
 impl<S: EventStore, C: Clock> Events<S, C> {
+    /// Creates an Events owner with an explicit clock implementation.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - storage backend that persists complete Events levels
+    /// * `clock` - source of time and expiry wakeups for this owner
     pub fn with_clock(store: S, clock: C) -> Result<Self, S::Error> {
         let initial = store.read()?;
         let (signal, _) = watch::channel(initial.revision());
+        let (condition_signal, _) = watch::channel(EventsCondition::Running);
         let events = Self {
             inner: Arc::new(EventsInner {
                 store,
                 clock,
                 transition: Mutex::new(()),
                 signal,
+                condition: Mutex::new(EventsCondition::Running),
+                condition_signal,
                 expiry: Mutex::new(ExpiryWait::default()),
                 #[cfg(test)]
                 verification_attempts: AtomicU64::new(0),
             }),
         };
-        events.refresh_expiry(false)?;
+        let registration = events.prepare_expiry(initial.earliest_expiration(), false);
+        events.register_expiry(registration);
         Ok(events)
     }
 
+    /// Reads the complete current Events level from storage.
     pub fn current(&self) -> Result<EventsSnapshot, S::Error> {
         self.inner.store.read()
     }
 
+    /// Subscribes to wake notifications for committed Events revisions.
+    ///
+    /// Reread [`Self::current`] after a wake; revisions are not incremental
+    /// change payloads.
     pub fn subscribe_changes(&self) -> watch::Receiver<Revision> {
         self.inner.signal.subscribe()
     }
 
+    /// Returns whether automatic expiry processing is currently running.
+    pub fn condition(&self) -> EventsCondition {
+        *self
+            .inner
+            .condition
+            .lock()
+            .expect("Events condition lock poisoned")
+    }
+
+    /// Subscribes to wake notifications for expiry-condition changes.
+    pub fn subscribe_condition(&self) -> watch::Receiver<EventsCondition> {
+        self.inner.condition_signal.subscribe()
+    }
+
+    /// Reads the bounded transition history after a prior revision.
+    ///
+    /// # Arguments
+    ///
+    /// * `revision` - last complete Events revision observed by the caller
     pub fn changes_since(&self, revision: Revision) -> Result<ChangesSince, S::Error> {
         Ok(self.inner.store.read()?.changes_since(revision))
     }
 
+    /// Verifies and accepts an event, recording an optional factual relay occurrence.
+    ///
+    /// # Arguments
+    ///
+    /// * `event` - signed Nostr event to validate and merge into canonical truth
+    /// * `source` - relay where the event was observed, or `None` for local acceptance
     pub fn accept(
         &self,
         event: Event,
         source: Option<RelayUrl>,
     ) -> Result<EventRecord, AcceptanceError<S::Error>> {
-        let _transition = self.inner.transition.lock().expect("Events lock poisoned");
-        let before = self.inner.store.read().map_err(AcceptanceError::Store)?;
-        if let Some(existing) = before.record(&event.id) {
-            if existing.event() != &event {
-                return Err(AcceptanceError::BadId);
+        let (result, notification, condition_changed, registration) = {
+            let _transition = self.inner.transition.lock().expect("Events lock poisoned");
+            if self.condition() == EventsCondition::ExpiryBlocked {
+                return Err(AcceptanceError::ExpiryBlocked);
             }
-            let source_is_new = source
-                .as_ref()
-                .is_some_and(|relay| !existing.occurrences().contains(relay));
-            if !source_is_new {
-                return Ok(existing);
+            let before = self.inner.store.read().map_err(AcceptanceError::Store)?;
+            if let Some(existing) = before.record(&event.id) {
+                if existing.event() != &event {
+                    if !event.verify_id() {
+                        return Err(AcceptanceError::BadId);
+                    }
+                    if !event.verify_signature() {
+                        return Err(AcceptanceError::BadSignature);
+                    }
+                }
+                let source_is_new = source
+                    .as_ref()
+                    .is_some_and(|relay| !existing.occurrences().contains(relay));
+                if !source_is_new {
+                    return Ok(existing);
+                }
+            } else {
+                #[cfg(test)]
+                self.inner
+                    .verification_attempts
+                    .fetch_add(1, Ordering::Relaxed);
+                if !event.verify_id() {
+                    return Err(AcceptanceError::BadId);
+                }
+                if !event.verify_signature() {
+                    return Err(AcceptanceError::BadSignature);
+                }
             }
-        } else {
-            #[cfg(test)]
-            self.inner
-                .verification_attempts
-                .fetch_add(1, Ordering::Relaxed);
-            if !event.verify_id() {
-                return Err(AcceptanceError::BadId);
-            }
-            if !event.verify_signature() {
-                return Err(AcceptanceError::BadSignature);
-            }
-        }
 
-        let now = self.inner.clock.now();
-        let accepted = self
-            .inner
-            .store
-            .transact(|current| decide_accept(current, event, source, now))
-            .map_err(AcceptanceError::Store)?;
-        let revision = self
-            .inner
-            .store
-            .read()
-            .map_err(AcceptanceError::Store)?
-            .revision();
-        if revision > before.revision() {
-            self.inner.signal.send_replace(revision);
-            self.refresh_expiry(false).map_err(AcceptanceError::Store)?;
-        }
-        Ok(accepted)
+            let now = self.inner.clock.now();
+            match self
+                .inner
+                .store
+                .transact(|current| decide_accept(current, event, source, now))
+            {
+                Ok(installed) => {
+                    let notification = self.notification_for(installed.revision);
+                    let registration = self.prepare_expiry(installed.next_expiry, false);
+                    (Ok(installed.output), notification, false, registration)
+                }
+                Err(EventStoreTransactionError::NotCommitted(error)) => {
+                    return Err(AcceptanceError::Store(error));
+                }
+                Err(EventStoreTransactionError::Indeterminate(error)) => {
+                    let (notification, condition_changed, registration) =
+                        match self.reconcile_indeterminate() {
+                            Some((revision, next_expiry)) => {
+                                let notification = self.notification_for(revision);
+                                let registration = self.prepare_expiry(next_expiry, false);
+                                (notification, self.restore_expiry(), registration)
+                            }
+                            None => (None, self.block_expiry(), None),
+                        };
+                    (
+                        Err(AcceptanceError::Indeterminate(error)),
+                        notification,
+                        condition_changed,
+                        registration,
+                    )
+                }
+            }
+        };
+        self.dispatch(notification, condition_changed, registration);
+        result
     }
 
-    fn refresh_expiry(&self, force: bool) -> Result<(), S::Error> {
-        let deadline = self.inner.store.read()?.earliest_expiration();
+    /// Retry one expiry reconciliation after the application has restored the
+    /// store. This is the only recovery input; Events never polls or retries an
+    /// autonomous failure on its own.
+    pub fn recover_expiry(&self) -> Result<(), ExpiryRecoveryError<S::Error>> {
+        let (result, notification, condition_changed, registration) = {
+            let _transition = self.inner.transition.lock().expect("Events lock poisoned");
+            if self.condition() == EventsCondition::Running {
+                return Ok(());
+            }
+            let now = self.inner.clock.now();
+            match self
+                .inner
+                .store
+                .transact(|current| decide_expire(current, now))
+            {
+                Ok(installed) => {
+                    let notification = self.notification_for(installed.revision);
+                    let registration = self.prepare_expiry(installed.next_expiry, true);
+                    (Ok(()), notification, self.restore_expiry(), registration)
+                }
+                Err(EventStoreTransactionError::NotCommitted(error)) => {
+                    return Err(ExpiryRecoveryError::Store(error));
+                }
+                Err(EventStoreTransactionError::Indeterminate(error)) => {
+                    let notification = self
+                        .reconcile_indeterminate()
+                        .and_then(|(revision, _)| self.notification_for(revision));
+                    (
+                        Err(ExpiryRecoveryError::Indeterminate(error)),
+                        notification,
+                        self.block_expiry(),
+                        None,
+                    )
+                }
+            }
+        };
+        self.dispatch(notification, condition_changed, registration);
+        result
+    }
+
+    fn block_expiry(&self) -> bool {
+        let mut condition = self
+            .inner
+            .condition
+            .lock()
+            .expect("Events condition lock poisoned");
+        if *condition != EventsCondition::ExpiryBlocked {
+            *condition = EventsCondition::ExpiryBlocked;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn restore_expiry(&self) -> bool {
+        let mut condition = self
+            .inner
+            .condition
+            .lock()
+            .expect("Events condition lock poisoned");
+        if *condition != EventsCondition::Running {
+            *condition = EventsCondition::Running;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn reconcile_indeterminate(&self) -> Option<(Revision, Option<Timestamp>)> {
+        let after = self.inner.store.read().ok()?;
+        Some((after.revision(), after.earliest_expiration()))
+    }
+
+    fn notification_for(&self, revision: Revision) -> Option<Revision> {
+        (revision > *self.inner.signal.borrow()).then_some(revision)
+    }
+
+    fn prepare_expiry(
+        &self,
+        deadline: Option<Timestamp>,
+        force: bool,
+    ) -> Option<ExpiryRegistration> {
         let generation = {
             let mut expiry = self.inner.expiry.lock().expect("expiry lock poisoned");
             if !force && expiry.deadline == deadline {
-                return Ok(());
+                return None;
             }
             expiry.generation += 1;
             expiry.deadline = deadline;
             expiry.generation
         };
-        let Some(deadline) = deadline else {
-            return Ok(());
+        let deadline = deadline?;
+        Some(ExpiryRegistration {
+            generation,
+            deadline,
+        })
+    }
+
+    fn register_expiry(&self, registration: Option<ExpiryRegistration>) {
+        let Some(ExpiryRegistration {
+            generation,
+            deadline,
+        }) = registration
+        else {
+            return;
         };
         let weak = Arc::downgrade(&self.inner);
         let wait = self.inner.clock.wait_until(deadline);
@@ -545,39 +1052,75 @@ impl<S: EventStore, C: Clock> Events<S, C> {
                 events.complete_expiry(generation, deadline);
             }
         });
-        Ok(())
+    }
+
+    fn dispatch(
+        &self,
+        notification: Option<Revision>,
+        condition_changed: bool,
+        registration: Option<ExpiryRegistration>,
+    ) {
+        if let Some(revision) = notification {
+            self.inner.signal.send_modify(|published| {
+                *published = (*published).max(revision);
+            });
+        }
+        if condition_changed {
+            self.inner.condition_signal.send_modify(|published| {
+                let condition = self
+                    .inner
+                    .condition
+                    .lock()
+                    .expect("Events condition lock poisoned");
+                *published = *condition;
+                drop(condition);
+            });
+        }
+        self.register_expiry(registration);
     }
 
     fn complete_expiry(&self, generation: u64, deadline: Timestamp) {
-        let _transition = self.inner.transition.lock().expect("Events lock poisoned");
+        let (notification, condition_changed, registration) = {
+            let _transition = self.inner.transition.lock().expect("Events lock poisoned");
+            self.complete_expiry_locked(generation, deadline)
+        };
+        self.dispatch(notification, condition_changed, registration);
+    }
+
+    fn complete_expiry_locked(
+        &self,
+        generation: u64,
+        deadline: Timestamp,
+    ) -> (Option<Revision>, bool, Option<ExpiryRegistration>) {
         {
             let mut expiry = self.inner.expiry.lock().expect("expiry lock poisoned");
             if expiry.generation != generation || expiry.deadline != Some(deadline) {
-                return;
+                return (None, false, None);
             }
             expiry.deadline = None;
         }
-        let before = match self.inner.store.read() {
-            Ok(snapshot) => snapshot,
-            Err(_) => return,
-        };
+        if self.condition() == EventsCondition::ExpiryBlocked {
+            return (None, false, None);
+        }
         let now = self.inner.clock.now();
-        if self
+        match self
             .inner
             .store
             .transact(|current| decide_expire(current, now))
-            .is_err()
         {
-            return;
+            Ok(installed) => {
+                let notification = self.notification_for(installed.revision);
+                let registration = self.prepare_expiry(installed.next_expiry, true);
+                (notification, false, registration)
+            }
+            Err(EventStoreTransactionError::NotCommitted(_)) => (None, self.block_expiry(), None),
+            Err(EventStoreTransactionError::Indeterminate(_)) => {
+                let notification = self
+                    .reconcile_indeterminate()
+                    .and_then(|(revision, _)| self.notification_for(revision));
+                (notification, self.block_expiry(), None)
+            }
         }
-        let after = match self.inner.store.read() {
-            Ok(snapshot) => snapshot,
-            Err(_) => return,
-        };
-        if after.revision() > before.revision() {
-            self.inner.signal.send_replace(after.revision());
-        }
-        let _ = self.refresh_expiry(true);
     }
 }
 
@@ -586,7 +1129,7 @@ fn decide_accept(
     event: Event,
     source: Option<RelayUrl>,
     now: Timestamp,
-) -> EventStoreDecision<EventRecord> {
+) -> EventStoreDecision<Installed<EventRecord>> {
     let mut next = current.clone();
     let old_visible = next.visible.clone();
     let mut affected_ids = BTreeSet::from([event.id]);
@@ -648,7 +1191,7 @@ fn decide_accept(
     commit_snapshot(next, affected_ids, affected_coordinates, event.id)
 }
 
-fn decide_expire(current: &EventsSnapshot, now: Timestamp) -> EventStoreDecision<()> {
+fn decide_expire(current: &EventsSnapshot, now: Timestamp) -> EventStoreDecision<Installed<()>> {
     let mut next = current.clone();
     let old_visible = next.visible.clone();
     let mut affected_ids = BTreeSet::new();
@@ -671,7 +1214,7 @@ fn decide_expire(current: &EventsSnapshot, now: Timestamp) -> EventStoreDecision
         }
     }
     if due.is_empty() {
-        return EventStoreDecision::NoChange(());
+        return EventStoreDecision::NoChange(Installed::from_snapshot((), current));
     }
     for key in due {
         next.expiration_index.remove(&key);
@@ -679,9 +1222,10 @@ fn decide_expire(current: &EventsSnapshot, now: Timestamp) -> EventStoreDecision
     rebuild_indexes(&mut next);
     affected_ids.extend(old_visible.symmetric_difference(&next.visible).copied());
     finish_commit(&mut next, affected_ids, affected_coordinates);
+    let output = Installed::from_snapshot((), &next);
     EventStoreDecision::Commit {
         mutation: Box::new(EventStoreMutation::new(next)),
-        output: (),
+        output,
     }
 }
 
@@ -690,9 +1234,9 @@ fn commit_snapshot(
     affected_ids: BTreeSet<EventId>,
     affected_coordinates: BTreeSet<EventCoordinate>,
     output_id: EventId,
-) -> EventStoreDecision<EventRecord> {
+) -> EventStoreDecision<Installed<EventRecord>> {
     finish_commit(&mut next, affected_ids, affected_coordinates);
-    let output = next.events[&output_id].record.clone();
+    let output = Installed::from_snapshot(next.events[&output_id].record.clone(), &next);
     EventStoreDecision::Commit {
         mutation: Box::new(EventStoreMutation::new(next)),
         output,
@@ -883,11 +1427,22 @@ pub const fn memory_error_is_uninhabited(_: Infallible) -> ! {
 #[cfg(test)]
 mod tests {
     use std::convert::Infallible;
+    use std::sync::atomic::{AtomicBool, AtomicU8};
     use std::sync::{Arc, RwLock};
+    use std::time::Duration;
 
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 
     use super::*;
+
+    const OBSERVATION_BOUND: Duration = Duration::from_secs(2);
+
+    async fn expect_observed_change<T>(receiver: &mut watch::Receiver<T>) {
+        tokio::time::timeout(OBSERVATION_BOUND, receiver.changed())
+            .await
+            .expect("timed out waiting for Events observation")
+            .expect("Events observation closed before the expected change");
+    }
 
     #[derive(Clone, Default)]
     struct TestStore(Arc<RwLock<EventsSnapshot>>);
@@ -902,12 +1457,138 @@ mod tests {
         fn transact<T>(
             &self,
             decide: impl FnOnce(&EventsSnapshot) -> EventStoreDecision<T>,
-        ) -> Result<T, Self::Error> {
+        ) -> Result<T, EventStoreTransactionError<Self::Error>> {
             let mut state = self.0.write().unwrap();
             match decide(&state) {
                 EventStoreDecision::Commit { mutation, output } => {
                     *state = (*mutation).into_snapshot();
                     Ok(output)
+                }
+                EventStoreDecision::NoChange(output) => Ok(output),
+            }
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct ExpiryFailingStore {
+        state: Arc<RwLock<EventsSnapshot>>,
+        fail_next_transaction: Arc<AtomicBool>,
+    }
+
+    impl EventStore for ExpiryFailingStore {
+        type Error = &'static str;
+
+        fn read(&self) -> Result<EventsSnapshot, Self::Error> {
+            Ok(self.state.read().unwrap().clone())
+        }
+
+        fn transact<T>(
+            &self,
+            decide: impl FnOnce(&EventsSnapshot) -> EventStoreDecision<T>,
+        ) -> Result<T, EventStoreTransactionError<Self::Error>> {
+            if self.fail_next_transaction.swap(false, Ordering::Relaxed) {
+                return Err(EventStoreTransactionError::NotCommitted(
+                    "injected expiry failure",
+                ));
+            }
+            let mut state = self.state.write().unwrap();
+            match decide(&state) {
+                EventStoreDecision::Commit { mutation, output } => {
+                    *state = (*mutation).into_snapshot();
+                    Ok(output)
+                }
+                EventStoreDecision::NoChange(output) => Ok(output),
+            }
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct FaultStore {
+        state: Arc<RwLock<EventsSnapshot>>,
+        fail_next_read: Arc<AtomicBool>,
+        fail_read_after_next_commit: Arc<AtomicBool>,
+        next_transaction: Arc<AtomicU8>,
+    }
+
+    impl FaultStore {
+        const COMMIT: u8 = 0;
+        const NOT_COMMITTED: u8 = 1;
+        const COMMIT_THEN_INDETERMINATE: u8 = 2;
+        const INDETERMINATE_WITHOUT_COMMIT: u8 = 3;
+
+        fn fail_next_read(&self) {
+            self.fail_next_read.store(true, Ordering::Relaxed);
+        }
+
+        fn fail_read_after_next_commit(&self) {
+            self.fail_read_after_next_commit
+                .store(true, Ordering::Relaxed);
+        }
+
+        fn reject_next_transaction(&self) {
+            self.next_transaction
+                .store(Self::NOT_COMMITTED, Ordering::Relaxed);
+        }
+
+        fn lose_next_commit_acknowledgement(&self) {
+            self.next_transaction
+                .store(Self::COMMIT_THEN_INDETERMINATE, Ordering::Relaxed);
+        }
+
+        fn make_next_transaction_indeterminate_without_commit(&self) {
+            self.next_transaction
+                .store(Self::INDETERMINATE_WITHOUT_COMMIT, Ordering::Relaxed);
+        }
+    }
+
+    impl EventStore for FaultStore {
+        type Error = &'static str;
+
+        fn read(&self) -> Result<EventsSnapshot, Self::Error> {
+            if self.fail_next_read.swap(false, Ordering::Relaxed) {
+                return Err("injected read failure");
+            }
+            Ok(self.state.read().unwrap().clone())
+        }
+
+        fn transact<T>(
+            &self,
+            decide: impl FnOnce(&EventsSnapshot) -> EventStoreDecision<T>,
+        ) -> Result<T, EventStoreTransactionError<Self::Error>> {
+            let outcome = self.next_transaction.swap(Self::COMMIT, Ordering::Relaxed);
+            match outcome {
+                Self::NOT_COMMITTED => {
+                    return Err(EventStoreTransactionError::NotCommitted(
+                        "injected known noncommit",
+                    ));
+                }
+                Self::COMMIT
+                | Self::COMMIT_THEN_INDETERMINATE
+                | Self::INDETERMINATE_WITHOUT_COMMIT => {}
+                _ => unreachable!("invalid fault outcome"),
+            }
+            let mut state = self.state.write().unwrap();
+            match decide(&state) {
+                EventStoreDecision::Commit { mutation, output } => {
+                    if outcome == Self::INDETERMINATE_WITHOUT_COMMIT {
+                        return Err(EventStoreTransactionError::Indeterminate(
+                            "injected indeterminate noncommit",
+                        ));
+                    }
+                    *state = (*mutation).into_snapshot();
+                    if self
+                        .fail_read_after_next_commit
+                        .swap(false, Ordering::Relaxed)
+                    {
+                        self.fail_next_read.store(true, Ordering::Relaxed);
+                    }
+                    if outcome == Self::COMMIT_THEN_INDETERMINATE {
+                        Err(EventStoreTransactionError::Indeterminate(
+                            "injected lost commit acknowledgement",
+                        ))
+                    } else {
+                        Ok(output)
+                    }
                 }
                 EventStoreDecision::NoChange(output) => Ok(output),
             }
@@ -1010,5 +1691,320 @@ mod tests {
             events.inner.verification_attempts.load(Ordering::Relaxed),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn same_event_id_with_a_fresh_valid_signature_is_an_idempotent_accept() {
+        let events = Events::with_clock(
+            TestStore::default(),
+            ManualClock::new(Timestamp::from_secs(100)),
+        )
+        .unwrap();
+        let keys = Keys::generate();
+        let builder =
+            EventBuilder::new(Kind::TextNote, "once").custom_created_at(Timestamp::from_secs(10));
+        let first = builder.clone().finalize(&keys).unwrap();
+        let retry = builder.finalize(&keys).unwrap();
+
+        assert_eq!(first.id, retry.id);
+        assert_ne!(first.sig, retry.sig);
+        events.accept(first, None).unwrap();
+        events.accept(retry, None).unwrap();
+        assert_eq!(events.current().unwrap().accepted_len(), 1);
+    }
+
+    #[test]
+    fn read_and_known_noncommit_failures_leave_events_without_a_new_level() {
+        let store = FaultStore::default();
+        let events =
+            Events::with_clock(store.clone(), ManualClock::new(Timestamp::from_secs(100))).unwrap();
+        let changes = events.subscribe_changes();
+
+        store.fail_next_read();
+        assert!(matches!(events.current(), Err("injected read failure")));
+
+        store.reject_next_transaction();
+        let event = EventBuilder::new(Kind::TextNote, "known noncommit")
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&Keys::generate())
+            .unwrap();
+        assert!(matches!(
+            events.accept(event, None),
+            Err(AcceptanceError::Store("injected known noncommit"))
+        ));
+        assert_eq!(events.current().unwrap().revision(), Revision::INITIAL);
+        assert!(!changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn successful_accept_uses_installed_effects_without_a_post_commit_read() {
+        let store = FaultStore::default();
+        let clock = ManualClock::new(Timestamp::from_secs(100));
+        let events = Events::with_clock(store.clone(), clock.clone()).unwrap();
+        let mut changes = events.subscribe_changes();
+        let event = EventBuilder::new(Kind::TextNote, "post-commit effects")
+            .tag(Tag::parse(["expiration", "101"]).unwrap())
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&Keys::generate())
+            .unwrap();
+
+        store.fail_read_after_next_commit();
+        let accepted = events.accept(event.clone(), None).unwrap();
+
+        assert_eq!(accepted.event().id, event.id);
+        assert!(changes.has_changed().unwrap());
+        assert!(matches!(events.current(), Err("injected read failure")));
+        assert!(events.current().unwrap().record(&event.id).is_some());
+        assert_eq!(changes.borrow_and_update().get(), 1);
+
+        clock.set(Timestamp::from_secs(101));
+        expect_observed_change(&mut changes).await;
+        assert_eq!(changes.borrow_and_update().get(), 2);
+        assert_eq!(events.current().unwrap().visible_len(), 0);
+    }
+
+    #[test]
+    fn indeterminate_commit_reconciles_the_durable_level_without_claiming_acceptance() {
+        let store = FaultStore::default();
+        let events =
+            Events::with_clock(store.clone(), ManualClock::new(Timestamp::from_secs(100))).unwrap();
+        let changes = events.subscribe_changes();
+        let event = EventBuilder::new(Kind::TextNote, "lost acknowledgement")
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&Keys::generate())
+            .unwrap();
+
+        store.lose_next_commit_acknowledgement();
+        assert!(matches!(
+            events.accept(event.clone(), None),
+            Err(AcceptanceError::Indeterminate(
+                "injected lost commit acknowledgement"
+            ))
+        ));
+        assert!(events.current().unwrap().record(&event.id).is_some());
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(events.condition(), EventsCondition::Running);
+    }
+
+    #[tokio::test]
+    async fn autonomous_indeterminate_expiry_reconciles_the_committed_revision() {
+        let store = FaultStore::default();
+        let clock = ManualClock::new(Timestamp::from_secs(100));
+        let events = Events::with_clock(store.clone(), clock.clone()).unwrap();
+        let event = EventBuilder::new(Kind::TextNote, "autonomous indeterminate expiry")
+            .tag(Tag::parse(["expiration", "101"]).unwrap())
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&Keys::generate())
+            .unwrap();
+        events.accept(event, None).unwrap();
+        let changes = events.subscribe_changes();
+        let mut conditions = events.subscribe_condition();
+
+        store.lose_next_commit_acknowledgement();
+        clock.set(Timestamp::from_secs(101));
+        expect_observed_change(&mut conditions).await;
+
+        assert_eq!(
+            *conditions.borrow_and_update(),
+            EventsCondition::ExpiryBlocked
+        );
+        assert_eq!(events.current().unwrap().visible_len(), 0);
+        assert!(changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn recovery_error_reports_an_older_unpublished_revision_without_restarting_expiry() {
+        let store = FaultStore::default();
+        let clock = ManualClock::new(Timestamp::from_secs(100));
+        let events = Events::with_clock(store.clone(), clock.clone()).unwrap();
+        let changes = events.subscribe_changes();
+        let event = EventBuilder::new(Kind::TextNote, "missed acceptance revision")
+            .tag(Tag::parse(["expiration", "101"]).unwrap())
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&Keys::generate())
+            .unwrap();
+
+        store.lose_next_commit_acknowledgement();
+        store.fail_read_after_next_commit();
+        assert!(matches!(
+            events.accept(event, None),
+            Err(AcceptanceError::Indeterminate(
+                "injected lost commit acknowledgement"
+            ))
+        ));
+        assert_eq!(events.condition(), EventsCondition::ExpiryBlocked);
+        assert!(!changes.has_changed().unwrap());
+
+        clock.set(Timestamp::from_secs(101));
+        store.make_next_transaction_indeterminate_without_commit();
+        assert!(matches!(
+            events.recover_expiry(),
+            Err(ExpiryRecoveryError::Indeterminate(
+                "injected indeterminate noncommit"
+            ))
+        ));
+
+        assert!(changes.has_changed().unwrap());
+        let current = events.current().unwrap();
+        assert_eq!(current.revision().get(), 1);
+        assert_eq!(current.visible_len(), 1);
+        assert_eq!(events.condition(), EventsCondition::ExpiryBlocked);
+    }
+
+    #[tokio::test]
+    async fn recovery_reconciles_its_indeterminate_expiry_commit() {
+        let store = FaultStore::default();
+        let clock = ManualClock::new(Timestamp::from_secs(100));
+        let events = Events::with_clock(store.clone(), clock.clone()).unwrap();
+        let event = EventBuilder::new(Kind::TextNote, "recovery indeterminate expiry")
+            .tag(Tag::parse(["expiration", "101"]).unwrap())
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&Keys::generate())
+            .unwrap();
+        events.accept(event, None).unwrap();
+        let changes = events.subscribe_changes();
+        let mut conditions = events.subscribe_condition();
+        store.reject_next_transaction();
+        clock.set(Timestamp::from_secs(101));
+        expect_observed_change(&mut conditions).await;
+        assert_eq!(
+            *conditions.borrow_and_update(),
+            EventsCondition::ExpiryBlocked
+        );
+
+        store.lose_next_commit_acknowledgement();
+        assert!(matches!(
+            events.recover_expiry(),
+            Err(ExpiryRecoveryError::Indeterminate(
+                "injected lost commit acknowledgement"
+            ))
+        ));
+
+        assert_eq!(events.condition(), EventsCondition::ExpiryBlocked);
+        assert_eq!(events.current().unwrap().visible_len(), 0);
+        assert!(changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn noop_recovery_publishes_a_revision_missed_when_reconciliation_read_failed() {
+        let store = FaultStore::default();
+        let clock = ManualClock::new(Timestamp::from_secs(100));
+        let events = Events::with_clock(store.clone(), clock.clone()).unwrap();
+        let event = EventBuilder::new(Kind::TextNote, "missed expiry revision")
+            .tag(Tag::parse(["expiration", "101"]).unwrap())
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&Keys::generate())
+            .unwrap();
+        events.accept(event, None).unwrap();
+        let changes = events.subscribe_changes();
+        let mut conditions = events.subscribe_condition();
+
+        store.lose_next_commit_acknowledgement();
+        store.fail_read_after_next_commit();
+        clock.set(Timestamp::from_secs(101));
+        expect_observed_change(&mut conditions).await;
+
+        assert_eq!(
+            *conditions.borrow_and_update(),
+            EventsCondition::ExpiryBlocked
+        );
+        assert_eq!(events.current().unwrap().visible_len(), 0);
+        assert!(!changes.has_changed().unwrap());
+
+        events.recover_expiry().unwrap();
+
+        assert_eq!(events.condition(), EventsCondition::Running);
+        assert!(changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn expiry_failure_blocks_without_retry_until_explicit_recovery() {
+        let store = ExpiryFailingStore::default();
+        let clock = ManualClock::new(Timestamp::from_secs(100));
+        let events = Events::with_clock(store.clone(), clock.clone()).unwrap();
+        let keys = Keys::generate();
+        let expiring = EventBuilder::new(Kind::TextNote, "expires")
+            .tag(Tag::parse(["expiration", "101"]).unwrap())
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&keys)
+            .unwrap();
+        events.accept(expiring.clone(), None).unwrap();
+        store.fail_next_transaction.store(true, Ordering::Relaxed);
+        tokio::task::yield_now().await;
+        clock.set(Timestamp::from_secs(101));
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        assert_eq!(events.condition(), EventsCondition::ExpiryBlocked);
+        assert_eq!(events.current().unwrap().visible_len(), 1);
+        assert!(matches!(
+            events.accept(expiring.clone(), None),
+            Err(AcceptanceError::ExpiryBlocked)
+        ));
+        events.recover_expiry().unwrap();
+        assert_eq!(events.condition(), EventsCondition::Running);
+        assert_eq!(events.current().unwrap().visible_len(), 0);
+    }
+
+    type WaitCallback = Arc<dyn Fn() + Send + Sync>;
+
+    #[derive(Clone)]
+    struct ReenteringWaitClock {
+        callback: Arc<Mutex<Option<WaitCallback>>>,
+        armed: Arc<AtomicBool>,
+    }
+
+    impl Clock for ReenteringWaitClock {
+        fn now(&self) -> Timestamp {
+            Timestamp::from_secs(100)
+        }
+
+        fn wait_until(
+            &self,
+            _deadline: Timestamp,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                let callback = self.callback.lock().unwrap().clone().unwrap();
+                callback();
+            }
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn clock_wait_registration_can_reenter_events_after_transition_installation() {
+        let callback = Arc::new(Mutex::new(None));
+        let clock = ReenteringWaitClock {
+            callback: Arc::clone(&callback),
+            armed: Arc::new(AtomicBool::new(true)),
+        };
+        let events = Events::with_clock(TestStore::default(), clock).unwrap();
+        let holder = Arc::new(Mutex::new(Some(events.clone())));
+        let weak_holder = Arc::downgrade(&holder);
+        let nested = EventBuilder::new(Kind::TextNote, "nested during wait registration")
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&Keys::generate())
+            .unwrap();
+        *callback.lock().unwrap() = Some(Arc::new(move || {
+            let events = weak_holder
+                .upgrade()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .clone();
+            events.accept(nested.clone(), None).unwrap();
+        }));
+        let expiring = EventBuilder::new(Kind::TextNote, "register expiry")
+            .tag(Tag::parse(["expiration", "101"]).unwrap())
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&Keys::generate())
+            .unwrap();
+
+        events.accept(expiring, None).unwrap();
+
+        assert_eq!(events.current().unwrap().accepted_len(), 2);
+        holder.lock().unwrap().take();
     }
 }
