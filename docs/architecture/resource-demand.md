@@ -315,6 +315,16 @@ replacement connection.
   termination and resource release. Retained final observations must not
   silently keep the closed execution graph alive.
 
+The selected shutdown surface is one verb:
+`shutdown(&self) -> impl Future<Output = ()> + Send + 'static`. Calling stops
+admission synchronously; awaiting proves owned work and its destructors finished,
+including actual blocking jobs. The caller can obtain that future, drop owner
+handles, then await it before reopening stores. Immutable final values remain
+readable. Independent Events/Publications/Publication/store owners may still
+retain a backend; completion does not revoke their ownership. The
+[plan](resource-demand-plan.md#composed-shutdown-selected-contract-implementation-in-progress)
+tracks implementation and real-backend proof separately.
+
 Arbitrary authentication policies are not compatible merely because the relay URL
 or currently required account matches. An explicitly non-authenticating profile
 can share; unknown consent stays isolated until compatibility is represented.
