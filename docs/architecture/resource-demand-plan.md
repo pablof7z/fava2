@@ -5,12 +5,16 @@ Contract: [resource demand and ownership](resource-demand.md). Tracker:
 [OWN-04–OWN-10](issues/README.md). Settled input: routed-REQ Pad revision 14,
 `fava2/2026-09-routed-req-resource-ownership`. This repository plan and its linked
 issues are the execution/evidence tracker; the Pad remains the design discussion.
+Pad revisions 16–17 also reconcile baseline wording, consumer/provider identity,
+bounded selection and the initial shared-read mechanism; they do not mark
+implementation complete.
 
 ## Baseline and direction
 
 Inspected 2026-09-10 at `bdc0d1ee490329a53a1af043223d5340cfe4a379`.
-Runtime sources are unchanged from `2a39a75`; OWN-01–OWN-03 remain closed with
-their existing evidence. No new runtime tests were run for this planning pass.
+At that baseline, runtime sources were unchanged from `2a39a75`; OWN-01–OWN-03
+remain closed with their existing evidence. The initial planning pass ran no
+runtime tests; candidate evidence is recorded separately below.
 
 | Current source | Required change / removal |
 | --- | --- |
@@ -29,6 +33,11 @@ size. Execution flows registry/pool -> single-relay owner -> transport I/O;
 the pool never becomes another owner of that relay's socket state. Rust dependency
 direction differs: the concrete WebSocket adapter depends on the relay-owned
 `Transport` contract, while assembly injects that adapter into the relay owner.
+
+Current implementation checkpoint: shared connection ownership and attributed
+routing are in progress. Publication withdrawal has a regression-backed candidate
+([OWN-10 evidence](issues/publication-demand-withdrawal.md#candidate-and-focused-evidence)),
+not closure. Shared Events reads is in progress as the independent storage slice.
 
 ## Milestone ladder
 
@@ -81,6 +90,24 @@ new sends while its existing reads/work continue; later sends acquire another
 compatible session. Never evict a used ID or disconnect retained work merely to
 reset that history.
 
+### Initial routing and shared-read policies
+
+Routed reads select up to two deterministic candidates per exact portion, with
+separate lifetime budgets of two ordinary and two fallback acquisitions. Retain
+acquired mode and reuse identical claims. Fallback cannot exhaust the capacity
+needed by later ordinary discovery. Once its mode's budget fills, later preference
+churn does not acquire more; explicit logical-request replacement starts a new
+scope. These are engineering defaults, not user-selected numerical requirements.
+Publication selection remains unchanged.
+
+The Redb store clone family retains one current committed decoded Events level.
+Successful transactions install the Events-produced next level and preserve
+unchanged payload references; NoChange and proven NotCommitted preserve the
+current proven level. Indeterminate invalidates it before a durable reread.
+Old immutable snapshots do not retain the store. There is no second Events cache
+or global intern table. One retained current level does not bound persisted event
+history; metadata/index copying remains separately measurable.
+
 ## Proof and ratchets
 
 Use real public methods with controlled transport/store/signing witnesses,
@@ -112,8 +139,8 @@ Metrics above are architectural counts; LOC totals alone cannot prove improvemen
   is not successfully empty, and `SupportingWork::Observed` alone is not proof.
 - General authenticated sharing consent and concrete registry/relay packaging.
   Unknown compatibility cannot silently gain sharing.
-- Exact immutable Events read/cache shape and private logical-query decomposition.
-  Do not preserve `Node` or add a cache merely to avoid changing the real owner.
+- Private logical-query decomposition and any remaining index/metadata-copy cost.
+  Do not preserve `Node` merely to avoid changing the real owner.
 
 These choices do not block starting the first slice or the independent withdrawal
 slice. Resolve each at its owning boundary with a source-backed contract and

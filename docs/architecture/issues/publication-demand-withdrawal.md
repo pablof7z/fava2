@@ -1,13 +1,15 @@
 # OWN-10: delivery attachment admits demand but does not reconcile withdrawal
 
-Status: open. Source-confirmed one-way demand attachment; the failure/withdrawal
-interleaving below has not been reproduced with a controlled transport. This is
-a lifetime mismatch at the Publications-to-Relays boundary, independent of
-whether connections are pooled.
+Status: open; implementation candidate has focused regression evidence, pending
+independent review and composed release proof. The failure/withdrawal interleaving
+was reproduced before the candidate and passes afterward. This is a lifetime
+mismatch at the Publications-to-Relays boundary, independent of pooling.
 
 Contract: [publication demand lifetime](../resource-demand.md#example-a-publication-to-relay-a).
 
-## Current flow and evidence
+## Reviewed baseline flow and evidence
+
+The following describes `bdc0d1e`, before the implementation candidate.
 
 In `fava-publications`, [PublicationsSnapshot::send_demand](../../../crates/fava-publications/src/lib.rs#L919)
 returns no demand when the owner is not `Running`. While running, it includes
@@ -84,3 +86,30 @@ recording is settled, without retaining active socket demand.
   any future explicit cancellation originates in Publications policy.
 - Shared-resource implementations release only this claim, leaving unrelated
   operations and their connection requirements intact.
+
+## Candidate and focused evidence
+
+The candidate replaces the start-only ID map and owner-holding send workers with
+one attachment reconciler. It retains exact `(publication, relay, event)` claims,
+withdraws absent demand, and captures terminal facts separately. Wake-only send
+observers do not retain operations. Permanent Publications failure terminates
+those observers and releases domain-owner clones instead of retrying forever.
+
+Worker verification on 2026-09-10, based on `1447c6c` plus the candidate and
+concurrent shared-connection changes (not a stable whole-workspace gate):
+
+- Before the fix, `tools/cargow test -p fava tests::publication_failure_withdraws_a_held_send_without_stopping_unrelated_read -- --exact --nocapture`
+  failed at the physical connection-release witness. Afterward it passes.
+- `tools/cargow nextest run -p fava`: 9/9 passed, run
+  `fd839094-2e09-4753-a309-6ac7d9fcd085`.
+- `tools/cargow clippy -p fava --all-targets --no-deps -- -D warnings`,
+  formatting/diff checks and `tools/check-build-parity.sh` passed. Fava has no
+  doctests. Full-dependency Clippy was not claimed green during concurrent edits.
+- Controlled tests cover withdrawal before held write completion and terminal
+  ACK before failed durable recording, including exact rejected-commit identity.
+
+Still required: independent review, deterministic observer/dependency teardown,
+withdrawal with an unrelated operation on the same physical connection, and broad
+stable-source verification. The current custom-auth fixture deliberately isolates
+connections; it is not proof of shared-socket interaction. An ACK arriving after
+withdrawal is not claimed to have been observed or retained.
