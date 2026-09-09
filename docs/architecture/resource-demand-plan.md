@@ -5,7 +5,7 @@ Contract: [resource demand and ownership](resource-demand.md). Tracker:
 [OWN-04–OWN-10](issues/README.md). Settled input: routed-REQ Pad revision 14,
 `fava2/2026-09-routed-req-resource-ownership`. This repository plan and its linked
 issues are the execution/evidence tracker; the Pad remains the design discussion.
-Pad revisions 16–22 also reconcile baseline wording, consumer/provider identity,
+Pad revisions 16–23 also reconcile baseline wording, consumer/provider identity,
 bounded selection, shared reads, fixed grouping deadlines and release/AUTH/shutdown contracts; they do
 not mark the whole implementation complete.
 
@@ -217,11 +217,11 @@ provider identity/filters; processed query response facts carry that provider.
 Connectivity no longer infers read CLOSE policy.
 
 - `tools/cargow nextest run -p fava-relays -p fava-queries -p fava-transport-websocket --no-fail-fast`:
-  57/57, run `02f09e0e-bc2a-455d-a760-5cf7e52c0e4e`.
+  57/57, final run `00deb08b-b7db-4d06-8a48-0704d2d1dac7`.
 - `tools/cargow clippy -p fava-relays -p fava-queries -p fava-transport-websocket --all-targets -- -D warnings`: passed.
 - Doctests, formatting and diff checks passed.
 - `tools/bazelw test //crates/fava-relays:tests //crates/fava-queries:tests //crates/fava-transport-websocket:tests --nocache_test_results`:
-  3/3, invocation `df683275-53d8-4452-b93f-e46484ca5e15`.
+  3/3, final invocation `754de9ce-7412-488f-a10f-7cc227ae5258`.
 
 Controlled cases include 5-ms union/original deadline, offline sealing, uncovered
 5-second arrival, late covering attachment with old provider EOSE, native limits,
@@ -230,6 +230,11 @@ is held pending by a transport close barrier, then witnesses writer/destructor
 and injected dependency release with final views retained. Unpolled stop,
 concurrent admission, and real WebSocket/TCP release also pass. Whole-Fava Redb
 reopen and Subscriptions stale-admission/reentry correction remain separate work.
+
+The final rerun includes an exported-API regression: an external caller obtains
+shutdown completion, drops Relays, then awaits. Rust 2024 implicit return-type
+capture initially rejected that use despite the `'static` bound; precise capture
+now makes the promised owned future usable across the actual crate boundary.
 
 ## Bounded implementation decisions still required
 
