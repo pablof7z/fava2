@@ -1,4 +1,8 @@
 # Fava architecture
+
+[Resource demand and ownership](resource-demand.md) defines how retained query
+and publication demand drives shared relay operations and connection lifetimes.
+
 Fava is assembled from independently complete state machines. Each owns one mutable truth, exposes its current state and a change signal, and depends only on the public state of other owners.
 These long-lived owners form a graph of public level-state handles. Ephemeral effects are async calls, not owners or graph nodes.
 The `fava` crate is assembly, not ownership. It creates the chosen parts, wires their public signals together, keeps them alive and presents one convenient app entry point. It contains no domain state machine and makes no cross-domain decision.
