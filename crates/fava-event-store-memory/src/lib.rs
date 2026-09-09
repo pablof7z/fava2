@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::sync::{Arc, RwLock};
 
-use fava_events::{EventStore, EventStoreDecision, EventsSnapshot};
+use fava_events::{EventStore, EventStoreDecision, EventStoreTransactionError, EventsSnapshot};
 
 /// A fresh in-memory EventStore. Canonical facts are never evicted; only
 /// retained change descriptions are bounded.
@@ -20,10 +20,26 @@ impl Default for MemoryEventStore {
 }
 
 impl MemoryEventStore {
+    /// Creates an empty store retaining the latest 256 change descriptions.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fava_event_store_memory::MemoryEventStore;
+    /// use fava_events::EventStore;
+    ///
+    /// let store = MemoryEventStore::new();
+    /// assert_eq!(store.read().expect("infallible store").revision().get(), 0);
+    /// ```
     pub fn new() -> Self {
         Self::with_change_limit(256)
     }
 
+    /// Creates an empty store with a bounded retained-change history.
+    ///
+    /// # Arguments
+    ///
+    /// * `change_limit` - maximum transition descriptions retained after commits
     pub fn with_change_limit(change_limit: usize) -> Self {
         Self {
             state: Arc::new(RwLock::new(EventsSnapshot::default())),
@@ -35,6 +51,7 @@ impl MemoryEventStore {
 impl EventStore for MemoryEventStore {
     type Error = Infallible;
 
+    /// Returns a clone of the complete current Events level.
     fn read(&self) -> Result<EventsSnapshot, Self::Error> {
         Ok(self
             .state
@@ -43,10 +60,15 @@ impl EventStore for MemoryEventStore {
             .clone())
     }
 
+    /// Applies a semantic Events decision while holding the in-memory level.
+    ///
+    /// # Arguments
+    ///
+    /// * `decide` - callback that returns either a no-op result or the next level
     fn transact<T>(
         &self,
         decide: impl FnOnce(&EventsSnapshot) -> EventStoreDecision<T>,
-    ) -> Result<T, Self::Error> {
+    ) -> Result<T, EventStoreTransactionError<Self::Error>> {
         let mut state = self.state.write().expect("memory event store poisoned");
         match decide(&state) {
             EventStoreDecision::Commit { mutation, output } => {

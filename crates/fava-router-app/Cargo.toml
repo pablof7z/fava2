@@ -1,0 +1,12 @@
+[package]
+name = "fava-router-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "App-configured relay routing policy for Fava"
+[dependencies]
+fava-events.workspace = true
+fava-queries.workspace = true
+fava-routing.workspace = true
+nostr.workspace = true

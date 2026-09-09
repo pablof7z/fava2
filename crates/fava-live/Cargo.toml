@@ -1,0 +1,10 @@
+[package]
+name = "fava-live"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared immutable live-value observation for Fava"
+
+[dependencies]
+tokio.workspace = true

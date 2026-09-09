@@ -1,0 +1,71 @@
+# fava-publications
+
+`fava-publications` owns durable local publication intent. A publication starts
+as an application-supplied builder or signed event, progresses through signing
+and Events acceptance, and retains the destinations and delivery outcomes that
+belong to that one intention.
+
+## Responsibilities and owned state
+
+The owner retains stable `PublicationId` values, the exact input event,
+selected author, materialization state, pending local projection, acquired
+destinations, deliveries, and a revisioned complete level. `PublicationStore`
+backends persist that level atomically. Explicit destinations are closed;
+routed destinations come only from an installed `PublicationRoutes` factory, which returns the same read-only `fava_routing::Route` used by routed reads.
+
+## Publish a signed event to an explicit relay
+
+```rust,ignore
+use fava_accounts::Accounts;
+use fava_event_store_memory::MemoryEventStore;
+use fava_events::{Events, RelayUrl};
+use fava_publications::{
+    MemoryPublicationStore, PublicationInput, Publications, WriteRelays,
+};
+use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+
+let events = Events::new(MemoryEventStore::new())?;
+let publications = Publications::new(MemoryPublicationStore::new(), Accounts::new(), events)?;
+let relay = RelayUrl::parse("wss://relay.example")?;
+let event = EventBuilder::new(Kind::TextNote, "durable intent")
+    .finalize(&Keys::generate())?;
+
+let publication = publications
+    .publish(PublicationInput::signed(event, WriteRelays::to([relay])))
+    .expect("a signed publication is durably accepted");
+publications.advance_event_acceptance();
+
+assert!(publication
+    .current()
+    .unwrap()
+    .materialization()
+    .event_id()
+    .is_some());
+```
+
+For an `EventBuilder`, attach and select an Accounts signer, then call
+`advance_signing()` before `advance_event_acceptance()`. An unsigned input for
+an account with no attached signer returns `PublishError::NoSigner` before any
+durable publication is admitted. An attached signer that is temporarily
+unavailable is instead admitted and remains waiting.
+
+## Build a reply from an accepted Events record
+
+```rust,ignore
+use fava_publications::{reply, AcceptedEventReference};
+
+let target = AcceptedEventReference::from_record(&accepted_record);
+let mut builder = reply(&target).expect("the target has a valid reply form");
+builder.content = "I agree".into();
+
+// `builder` is an ordinary EventBuilder: pass it to Publications to sign and publish.
+```
+
+The constructor carries the target's NIP-10 thread facts; it does not choose a
+relay or publish by itself.
+
+## Boundary
+
+Publications does not own signer keys, event truth, implicit route policy, or
+wire state. It hands semantic send demand to the assembly, and durably records
+only terminal delivery results returned for that demand.

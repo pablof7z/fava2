@@ -1,696 +1,731 @@
 use std::collections::BTreeSet;
+use std::convert::Infallible;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Condvar, Mutex, mpsc};
+use std::thread;
 use std::time::Duration;
 
-use fava_accounts::Accounts;
+use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
 use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, ManualClock, RelayUrl};
-use fava_publications::{MemoryPublicationStore, PublicationInput, Publications, WriteRelays};
-use fava_subscriptions::{
-    BoundMatch, ClosedQuery, EventSelectionTemplate, LocalFirstSubscriptions, Query, ScalarKind,
-    Subscriptions, ValueField, ValueSet,
+use fava_events::{
+    EventStore, EventStoreDecision, EventStoreTransactionError, Events, EventsSnapshot,
+    ManualClock, RelayUrl,
 };
-use nostr::prelude::{Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+use fava_publications::{MemoryPublicationStore, PublicationInput, Publications, WriteRelays};
+use fava_queries::{
+    InitialResponse, InitialResponseOutcome, Query, SourceFailure, SourceKind, ValueAssociation,
+};
+use fava_relays::{
+    BoxFuture, EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, Relays,
+    channel_transport::ChannelTransport,
+};
+use fava_subscriptions::Subscriptions;
+use nostr::prelude::{
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+    UnsignedEvent,
+};
 
-fn signed(keys: &Keys, kind: Kind, at: u64, content: &str) -> Event {
-    EventBuilder::new(kind, content)
-        .custom_created_at(Timestamp::from_secs(at))
-        .finalize(keys)
-        .unwrap()
+fn signed(keys: &Keys, builder: EventBuilder) -> Event {
+    builder.finalize(keys).unwrap()
 }
 
-fn ids(
-    handle: &fava_subscriptions::Subscription<MemoryEventStore, ManualClock>,
-) -> BTreeSet<String> {
-    handle
-        .current()
-        .events()
+struct UnavailableSigner {
+    public_key: PublicKey,
+}
+
+impl Signer for UnavailableSigner {
+    fn public_key(&self) -> PublicKey {
+        self.public_key
+    }
+
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Unavailable
+    }
+
+    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
+        Err(SignerError::new("unavailable signer must not be invoked"))
+    }
+}
+
+#[derive(Clone)]
+struct TrackedStore {
+    inner: MemoryEventStore,
+    lifetime: Arc<()>,
+}
+
+impl TrackedStore {
+    fn new() -> Self {
+        Self {
+            inner: MemoryEventStore::new(),
+            lifetime: Arc::new(()),
+        }
+    }
+}
+
+impl EventStore for TrackedStore {
+    type Error = Infallible;
+
+    fn read(&self) -> Result<EventsSnapshot, Self::Error> {
+        self.inner.read()
+    }
+
+    fn transact<T>(
+        &self,
+        decide: impl FnOnce(&EventsSnapshot) -> EventStoreDecision<T>,
+    ) -> Result<T, EventStoreTransactionError<Self::Error>> {
+        self.inner.transact(decide)
+    }
+}
+
+fn ids(state: &fava_subscriptions::SubscriptionState<Event>) -> BTreeSet<EventId> {
+    state
+        .accepted()
         .iter()
-        .map(|record| record.event().id.to_hex())
+        .map(|value| value.value().id)
         .collect()
 }
 
 #[tokio::test]
-async fn explicit_source_modes_and_empty_sets_remain_distinct() {
+async fn fixed_direct_and_projected_follows_react_to_replaceable_winner() {
+    let relay: RelayUrl = "wss://owned.example".parse().unwrap();
+    let clock = ManualClock::new(Timestamp::from_secs(100));
+    let events = Events::with_clock(MemoryEventStore::new(), clock).unwrap();
+    let subscriptions = Subscriptions::new(events.clone());
+    let viewer = Keys::generate();
+    let direct = Keys::generate();
+    let old_follow = Keys::generate();
+    let new_follow = Keys::generate();
+
+    let direct_note = signed(
+        &direct,
+        EventBuilder::new(Kind::TextNote, "direct").custom_created_at(Timestamp::from_secs(1)),
+    );
+    let old_note = signed(
+        &old_follow,
+        EventBuilder::new(Kind::TextNote, "old").custom_created_at(Timestamp::from_secs(2)),
+    );
+    let new_note = signed(
+        &new_follow,
+        EventBuilder::new(Kind::TextNote, "new").custom_created_at(Timestamp::from_secs(3)),
+    );
+    for event in [&direct_note, &old_note, &new_note] {
+        events.accept(event.clone(), Some(relay.clone())).unwrap();
+    }
+    let old_list = signed(
+        &viewer,
+        EventBuilder::new(Kind::ContactList, "")
+            .tag(Tag::public_key(old_follow.public_key()))
+            .custom_created_at(Timestamp::from_secs(10)),
+    );
+    events.accept(old_list, Some(relay.clone())).unwrap();
+
+    let follows = Query::only_from(
+        [Filter::new()
+            .kind(Kind::ContactList)
+            .author(viewer.public_key())],
+        [relay.clone()],
+    )
+    .flat_map(|event| {
+        event
+            .tags
+            .iter()
+            .filter_map(|tag| {
+                let row = tag.as_slice();
+                (row.first().is_some_and(|name| name == "p"))
+                    .then(|| row.get(1))
+                    .flatten()
+                    .and_then(|key| PublicKey::from_str(key).ok())
+            })
+            .collect::<Vec<_>>()
+    });
+    let notes = Query::only_from([Filter::new().kind(Kind::TextNote)], [relay.clone()])
+        .authors([Query::fixed(direct.public_key()), follows]);
+    let handle = subscriptions.subscribe(notes).unwrap();
+    assert_eq!(
+        ids(&handle.snapshot()),
+        BTreeSet::from([direct_note.id, old_note.id])
+    );
+
+    let mut live = handle.live();
+    let new_list = signed(
+        &viewer,
+        EventBuilder::new(Kind::ContactList, "")
+            .tag(Tag::public_key(new_follow.public_key()))
+            .custom_created_at(Timestamp::from_secs(11)),
+    );
+    events.accept(new_list, Some(relay)).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            live.changed().await.unwrap();
+            if ids(&live.snapshot()) == BTreeSet::from([direct_note.id, new_note.id]) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!ids(&live.snapshot()).contains(&old_note.id));
+}
+
+#[tokio::test]
+async fn replacement_deletion_and_zero_output_are_evaluated_from_events() {
     let events = Events::with_clock(
         MemoryEventStore::new(),
         ManualClock::new(Timestamp::from_secs(100)),
     )
     .unwrap();
     let subscriptions = Subscriptions::new(events.clone());
-    let r1 = RelayUrl::parse("wss://r1.example").unwrap();
-    let r2 = RelayUrl::parse("wss://r2.example").unwrap();
-    let keys = Keys::generate();
-    let local = signed(&keys, Kind::TextNote, 10, "local");
-    events.accept(local.clone(), None).unwrap();
-
-    let from_empty = subscriptions
-        .subscribe(Query::from([Filter::new()], []).unwrap())
-        .unwrap();
-    let routed = subscriptions
-        .subscribe(Query::routed([Filter::new()]).unwrap())
-        .unwrap();
-    let only_empty = subscriptions
-        .subscribe(Query::only_from([Filter::new()], []).unwrap())
-        .unwrap();
-    let from_r1 = subscriptions
-        .subscribe(Query::from([Filter::new()], [r1.clone()]).unwrap())
-        .unwrap();
-    let only_r1 = subscriptions
-        .subscribe(Query::only_from([Filter::new()], [r1.clone()]).unwrap())
-        .unwrap();
-    assert_eq!(ids(&from_empty), BTreeSet::from([local.id.to_hex()]));
-    assert_eq!(ids(&routed), BTreeSet::from([local.id.to_hex()]));
-    assert!(ids(&only_empty).is_empty());
-    assert_eq!(ids(&from_r1), BTreeSet::from([local.id.to_hex()]));
-    assert!(ids(&only_r1).is_empty());
-    assert_eq!(
-        from_r1.query().selections()[0].acquisition_key(),
-        only_r1.query().selections()[0].acquisition_key()
+    let author = Keys::generate();
+    let first = signed(
+        &author,
+        EventBuilder::new(Kind::Metadata, "first").custom_created_at(Timestamp::from_secs(1)),
     );
-    assert_ne!(from_r1.query(), only_r1.query());
-    assert_ne!(routed.query(), from_empty.query());
+    let second = signed(
+        &author,
+        EventBuilder::new(Kind::Metadata, "second").custom_created_at(Timestamp::from_secs(2)),
+    );
+    events.accept(first.clone(), None).unwrap();
+    let query = Query::from([Filter::new().kind(Kind::Metadata)], [])
+        .filter_map(|event| (event.content == "second").then_some(event.id));
+    let handle = subscriptions.subscribe(query).unwrap();
+    assert!(handle.snapshot().accepted().values().is_empty());
+    let mut live = handle.live();
+    events.accept(second.clone(), None).unwrap();
+    live.changed().await.unwrap();
+    assert_eq!(handle.snapshot().accepted().values()[0].value(), &second.id);
+    assert!(matches!(
+        handle.snapshot().accepted().values()[0].associations()[0],
+        ValueAssociation::Accepted { .. }
+    ));
 
-    events.accept(local.clone(), Some(r2)).unwrap();
-    tokio::task::yield_now().await;
-    assert!(ids(&only_r1).is_empty());
-    events.accept(local.clone(), Some(r1)).unwrap();
-    assert!(only_r1.changed().await);
-    assert_eq!(ids(&only_r1), BTreeSet::from([local.id.to_hex()]));
+    let deletion = signed(
+        &author,
+        EventBuilder::new(Kind::EventDeletion, "")
+            .tag(Tag::event(second.id))
+            .custom_created_at(Timestamp::from_secs(3)),
+    );
+    events.accept(deletion, None).unwrap();
+    live.changed().await.unwrap();
+    assert!(handle.snapshot().accepted().values().is_empty());
 }
 
 #[tokio::test]
-async fn local_first_overlap_prefers_the_events_owned_match_without_a_gap_or_duplicate() {
+async fn unsigned_pending_remains_public_without_entering_typed_callbacks() {
     let events = Events::with_clock(
         MemoryEventStore::new(),
         ManualClock::new(Timestamp::from_secs(100)),
     )
     .unwrap();
     let accounts = Accounts::new();
+    let author = Keys::generate();
+    accounts
+        .add_signer(Arc::new(UnavailableSigner {
+            public_key: author.public_key(),
+        }))
+        .unwrap();
+    accounts.select_account(author.public_key()).unwrap();
     let publications = Publications::with_clock(
         MemoryPublicationStore::new(),
         accounts.clone(),
         events.clone(),
     )
     .unwrap();
-    let local_first = LocalFirstSubscriptions::new(
-        Subscriptions::with_accounts(events.clone(), accounts),
-        publications.clone(),
-    );
-    let query = Query::routed([Filter::new().kind(Kind::TextNote)]).unwrap();
-    let handle = local_first.subscribe(query.clone()).unwrap();
-    let only_from = local_first
-        .subscribe(
-            Query::only_from(
-                [Filter::new().kind(Kind::TextNote)],
-                [RelayUrl::parse("wss://one.example").unwrap()],
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    let event = signed(&Keys::generate(), Kind::TextNote, 10, "local first");
-    let publication = publications
-        .publish(PublicationInput::signed(event.clone(), WriteRelays::to([])))
-        .unwrap();
-    assert!(handle.changed().await);
-    assert!(handle.current().events().is_empty());
-    assert_eq!(handle.current().pending().len(), 1);
-    assert!(only_from.current().pending().is_empty());
-
-    // This is the intentional cross-owner overlap: Events has committed while
-    // Publications has not yet retired its pending projection.
-    events.accept(event.clone(), None).unwrap();
-    assert!(handle.changed().await);
-    assert_eq!(handle.current().events().len(), 1);
-    assert!(handle.current().pending().is_empty());
-    assert!(publication.current().unwrap().pending_projection());
-
-    publications.advance_event_acceptance();
-    assert!(handle.changed().await);
-    assert_eq!(handle.current().events().len(), 1);
-    assert!(handle.current().pending().is_empty());
-}
-
-#[tokio::test]
-async fn correlated_values_keep_one_bound_match_per_complete_pair() {
-    let events = Events::with_clock(
-        MemoryEventStore::new(),
-        ManualClock::new(Timestamp::from_secs(100)),
-    )
-    .unwrap();
-    let accounts = Accounts::new();
-    let subscriptions = Subscriptions::with_accounts(events.clone(), accounts.clone());
-    let alice = Keys::generate();
-    accounts.add_account(alice.public_key()).unwrap();
-    accounts.select_account(alice.public_key()).unwrap();
-    let relay = "wss://groups.example";
-    for (at, group) in [(10, "photos"), (11, "notes")] {
-        events
-            .accept(
-                EventBuilder::new(Kind::TextNote, "source")
-                    .tag(Tag::parse(["g", group, relay]).unwrap())
-                    .custom_created_at(Timestamp::from_secs(at))
-                    .finalize(&alice)
-                    .unwrap(),
-                None,
-            )
-            .unwrap();
-    }
-    let state = EventBuilder::new(Kind::TextNote, "state")
-        .tag(Tag::parse(["d", "photos"]).unwrap())
-        .tag(Tag::parse(["d", "notes"]).unwrap())
-        .custom_created_at(Timestamp::from_secs(12))
-        .finalize(&Keys::generate())
-        .unwrap();
-    events
-        .accept(
-            state.clone(),
-            Some(fava_events::RelayUrl::parse(relay).unwrap()),
-        )
-        .unwrap();
-
-    let source = ValueSet::current_account()
-        .select(
-            EventSelectionTemplate::new([Filter::new().kind(Kind::TextNote)])
-                .unwrap()
-                .author(ValueField::scalar(ScalarKind::PublicKey)),
-        )
-        .unwrap();
-    let groups = source
-        .tag_row(
-            "g",
-            [
-                (ValueField::new("id", ScalarKind::Text), 1),
-                (ValueField::new("relay", ScalarKind::Relay), 2),
-            ],
-        )
-        .unwrap();
-    let states = groups
-        .select(
-            EventSelectionTemplate::new([Filter::new().kind(Kind::TextNote)])
-                .unwrap()
-                .tag_value('d', ValueField::new("id", ScalarKind::Text))
-                .only_from(ValueField::new("relay", ScalarKind::Relay)),
-        )
-        .unwrap();
-    let handle = subscriptions
-        .subscribe_closed::<String, _>(
-            ClosedQuery::new([], [states]).unwrap(),
-            |bounds: &[BoundMatch]| {
-                bounds
-                    .iter()
-                    .map(|bound| bound.record().event().id.to_hex())
-                    .collect()
-            },
-        )
-        .unwrap();
-    assert_eq!(handle.current().matches().len(), 3);
-    assert_eq!(handle.current().bound_matches().len(), 2);
-    assert_eq!(
-        handle.current().result(),
-        &[state.id.to_hex(), state.id.to_hex()]
-    );
-}
-
-#[tokio::test]
-async fn equivalent_handles_share_a_node_and_last_drop_cleans_it_up() {
-    let events = Events::with_clock(
-        MemoryEventStore::new(),
-        ManualClock::new(Timestamp::from_secs(100)),
-    )
-    .unwrap();
-    let subscriptions = Subscriptions::new(events);
-    let query = Query::from([Filter::new()], []).unwrap();
-    let first = subscriptions.subscribe(query.clone()).unwrap();
-    let second = subscriptions.subscribe(query).unwrap();
-    assert_eq!(subscriptions.active_nodes(), 1);
-    drop(first);
-    assert_eq!(subscriptions.active_nodes(), 1);
-    drop(second);
-    assert_eq!(subscriptions.active_nodes(), 0);
-}
-
-#[tokio::test]
-async fn irrelevant_changes_do_not_advance_or_wake() {
-    let events = Events::with_clock(
-        MemoryEventStore::new(),
-        ManualClock::new(Timestamp::from_secs(100)),
-    )
-    .unwrap();
-    let subscriptions = Subscriptions::new(events.clone());
-    let keys = Keys::generate();
+    let subscriptions =
+        Subscriptions::with_accounts_and_publications(events, accounts, publications.clone());
     let handle = subscriptions
         .subscribe(
-            Query::from(
-                [Filter::new().author(keys.public_key()).kind(Kind::TextNote)],
-                [],
-            )
-            .unwrap(),
+            Query::from([Filter::new().kind(Kind::TextNote)], [])
+                .filter_map(|event| Some(event.id)),
         )
         .unwrap();
-    let processing_barrier = subscriptions
-        .subscribe(
-            Query::from(
-                [Filter::new().author(keys.public_key()).kind(Kind::Metadata)],
-                [],
-            )
-            .unwrap(),
-        )
+    let mut live = handle.live();
+    publications
+        .publish(PublicationInput::builder(
+            EventBuilder::new(Kind::TextNote, "unsigned"),
+            WriteRelays::to([]),
+        ))
         .unwrap();
-    let before = handle.current();
-    events
-        .accept(signed(&keys, Kind::Metadata, 10, "unrelated"), None)
-        .unwrap();
-    assert!(processing_barrier.changed().await);
-
-    assert_eq!(handle.current(), before);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(10), handle.changed())
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn coalesced_wake_and_snapshot_fallback_rebuild_latest_complete_level() {
-    let events = Events::with_clock(
-        MemoryEventStore::with_change_limit(1),
-        ManualClock::new(Timestamp::from_secs(100)),
-    )
-    .unwrap();
-    let subscriptions = Subscriptions::new(events.clone());
-    let handle = subscriptions
-        .subscribe(Query::from([Filter::new().kind(Kind::TextNote)], []).unwrap())
-        .unwrap();
-    let keys = Keys::generate();
-    let mut expected = BTreeSet::new();
-    for index in 0..4 {
-        let event = signed(&keys, Kind::TextNote, 10 + index, &format!("{index}"));
-        expected.insert(event.id.to_hex());
-        events.accept(event, None).unwrap();
-    }
-    assert!(handle.changed().await);
-    let current = handle.current();
-    assert_eq!(current.events_revision().get(), 4);
-    assert_eq!(current.revision().get(), 1);
-    assert_eq!(ids(&handle), expected);
-    let rebuilt_owner = Subscriptions::new(events);
-    let rebuilt = rebuilt_owner
-        .subscribe(Query::from([Filter::new().kind(Kind::TextNote)], []).unwrap())
-        .unwrap();
-    assert_eq!(ids(&handle), ids(&rebuilt));
-}
-
-#[tokio::test]
-async fn attach_before_snapshot_prevents_a_concurrent_opening_miss() {
-    for round in 0..64 {
-        let events = Events::with_clock(
-            MemoryEventStore::new(),
-            ManualClock::new(Timestamp::from_secs(100)),
-        )
-        .unwrap();
-        let subscriptions = Subscriptions::new(events.clone());
-        let event = signed(&Keys::generate(), Kind::TextNote, 10 + round, "race");
-        let expected = event.id.to_hex();
-        let writer = std::thread::spawn(move || events.accept(event, None).unwrap());
-        let handle = subscriptions
-            .subscribe(Query::from([Filter::new().kind(Kind::TextNote)], []).unwrap())
-            .unwrap();
-        writer.join().unwrap();
-        if !ids(&handle).contains(&expected) {
-            assert!(handle.changed().await);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            live.changed().await.unwrap();
+            if live.snapshot().pending().len() == 1 {
+                break;
+            }
         }
-        assert!(ids(&handle).contains(&expected));
-    }
+    })
+    .await
+    .unwrap();
+    assert_eq!(live.snapshot().pending().len(), 1);
+    assert!(live.snapshot().accepted().values().is_empty());
 }
 
 #[tokio::test]
-async fn current_account_follow_winner_reacts_through_one_closed_handle() {
-    let events = Events::with_clock(
-        MemoryEventStore::new(),
-        ManualClock::new(Timestamp::from_secs(100)),
-    )
+async fn independent_live_views_retain_one_node_and_latest_live_revision_wins() {
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let subscriptions = Subscriptions::new(events);
+    let input = fava_live::Value::new(1_u64);
+    let query = Query::live(input.live()).flat_map(|value| [*value]);
+    let handle = subscriptions.subscribe(query).unwrap();
+    let mut first = handle.live();
+    let mut second = handle.live();
+    assert_eq!(subscriptions.active_nodes(), 1);
+    drop(handle);
+    input.set(2).unwrap();
+    input.set(3).unwrap();
+    first.changed().await.unwrap();
+    second.changed().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while *first.snapshot().accepted().values()[0].value() != 3 {
+            first.changed().await.unwrap();
+        }
+    })
+    .await
     .unwrap();
-    let accounts = Accounts::new();
-    let subscriptions = Subscriptions::with_accounts(events.clone(), accounts.clone());
-    let alice = Keys::generate();
-    let bob = Keys::generate();
-    let carol = Keys::generate();
-    for key in [&alice, &bob, &carol] {
-        accounts.add_account(key.public_key()).unwrap();
-    }
-
-    let alice_follows_bob = EventBuilder::new(Kind::ContactList, "")
-        .tag(Tag::parse(["p", &bob.public_key().to_hex()]).unwrap())
-        .custom_created_at(Timestamp::from_secs(10))
-        .finalize(&alice)
-        .unwrap();
-    let carol_follows_alice = EventBuilder::new(Kind::ContactList, "")
-        .tag(Tag::parse(["p", &alice.public_key().to_hex()]).unwrap())
-        .custom_created_at(Timestamp::from_secs(11))
-        .finalize(&carol)
-        .unwrap();
-    let bob_note = signed(&bob, Kind::TextNote, 12, "bob");
-    let alice_note = signed(&alice, Kind::TextNote, 13, "alice");
-    for event in [
-        alice_follows_bob,
-        carol_follows_alice,
-        bob_note.clone(),
-        alice_note.clone(),
-    ] {
-        events.accept(event, None).unwrap();
-    }
-    accounts.select_account(alice.public_key()).unwrap();
-
-    let current = ValueSet::current_account();
-    let follows = current
-        .select(
-            EventSelectionTemplate::new([Filter::new().kind(Kind::ContactList)])
-                .unwrap()
-                .author(ValueField::scalar(ScalarKind::PublicKey)),
-        )
-        .unwrap()
-        .tag_scalar("p", 1, ScalarKind::PublicKey);
-    let notes = follows
-        .select(
-            EventSelectionTemplate::new([Filter::new().kind(Kind::TextNote)])
-                .unwrap()
-                .author(ValueField::scalar(ScalarKind::PublicKey)),
-        )
-        .unwrap();
-    let handle = subscriptions
-        .subscribe_closed::<String, _>(
-            ClosedQuery::new([], [notes]).unwrap(),
-            |bounds: &[BoundMatch]| {
-                bounds
-                    .iter()
-                    .map(|bound| bound.record().event().id.to_hex())
-                    .collect()
-            },
-        )
-        .unwrap();
-    assert_eq!(handle.current().result(), &[bob_note.id.to_hex()]);
-
-    accounts.select_account(carol.public_key()).unwrap();
-    assert!(handle.changed().await);
-    let current = handle.current();
-    assert_eq!(current.result(), &[alice_note.id.to_hex()]);
-    assert!(current.accounts_revision().get() > 0);
-
-    events
-        .accept(signed(&bob, Kind::Metadata, 14, "unrelated"), None)
-        .unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), handle.changed())
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn no_current_account_materializes_no_selection_until_an_account_is_selected() {
-    let events = Events::with_clock(
-        MemoryEventStore::new(),
-        ManualClock::new(Timestamp::from_secs(100)),
-    )
-    .unwrap();
-    let accounts = Accounts::new();
-    let subscriptions = Subscriptions::with_accounts(events.clone(), accounts.clone());
-    let alice = Keys::generate();
-    accounts.add_account(alice.public_key()).unwrap();
-    let note = signed(&alice, Kind::TextNote, 10, "alice");
-    events.accept(note.clone(), None).unwrap();
-
-    let notes = ValueSet::current_account()
-        .select(
-            EventSelectionTemplate::new([Filter::new().kind(Kind::TextNote)])
-                .unwrap()
-                .author(ValueField::scalar(ScalarKind::PublicKey)),
-        )
-        .unwrap();
-    let handle = subscriptions
-        .subscribe_closed::<String, _>(
-            ClosedQuery::new([], [notes]).unwrap(),
-            |bounds: &[BoundMatch]| {
-                bounds
-                    .iter()
-                    .map(|bound| bound.record().event().id.to_hex())
-                    .collect()
-            },
-        )
-        .unwrap();
-
-    // Unlike the three concrete empty ReadRelays modes, an empty reactive
-    // input materializes neither a selection nor a corresponding raw match.
-    let current = handle.current();
-    assert!(current.matches().is_empty());
-    assert!(current.bound_matches().is_empty());
-    assert!(current.result().is_empty());
-
-    accounts.select_account(alice.public_key()).unwrap();
-    assert!(handle.changed().await);
-    let current = handle.current();
-    assert_eq!(current.matches().len(), 1);
-    assert_eq!(current.bound_matches().len(), 1);
-    assert_eq!(current.result(), &[note.id.to_hex()]);
-}
-
-#[tokio::test]
-async fn equivalent_closed_queries_share_one_node_and_last_drop_stops_it() {
-    let events = Events::with_clock(
-        MemoryEventStore::new(),
-        ManualClock::new(Timestamp::from_secs(100)),
-    )
-    .unwrap();
-    let accounts = Accounts::new();
-    let subscriptions = Subscriptions::with_accounts(events.clone(), accounts.clone());
-    let alice = Keys::generate();
-    accounts.add_account(alice.public_key()).unwrap();
-    events
-        .accept(signed(&alice, Kind::TextNote, 10, "alice"), None)
-        .unwrap();
-
-    let notes = ValueSet::current_account()
-        .select(
-            EventSelectionTemplate::new([Filter::new().kind(Kind::TextNote)])
-                .unwrap()
-                .author(ValueField::scalar(ScalarKind::PublicKey)),
-        )
-        .unwrap();
-    let query = ClosedQuery::new([], [notes]).unwrap();
-    let first = subscriptions
-        .subscribe_closed::<usize, _>(query.clone(), |bounds: &[BoundMatch]| vec![bounds.len()])
-        .unwrap();
-    let second = subscriptions
-        .subscribe_closed::<usize, _>(query, |bounds: &[BoundMatch]| vec![bounds.len() * 2])
-        .unwrap();
-    assert_eq!(subscriptions.active_closed_nodes(), 1);
-
-    accounts.select_account(alice.public_key()).unwrap();
-    assert!(first.changed().await);
-    assert!(second.changed().await);
-    assert_eq!(first.current().result(), &[1]);
-    assert_eq!(second.current().result(), &[2]);
-
+    assert_eq!(*second.snapshot().accepted().values()[0].value(), 3);
+    let retained = first.snapshot();
     drop(first);
-    assert_eq!(subscriptions.active_closed_nodes(), 1);
     drop(second);
-    assert_eq!(subscriptions.active_closed_nodes(), 0);
+    tokio::task::yield_now().await;
+    assert_eq!(subscriptions.active_nodes(), 0);
+    assert_eq!(*retained.accepted().values()[0].value(), 3);
 }
 
 #[tokio::test]
-async fn correlated_rows_preserve_multiplicity_and_retract_after_last_contributor() {
-    let events = Events::with_clock(
-        MemoryEventStore::new(),
-        ManualClock::new(Timestamp::from_secs(100)),
-    )
-    .unwrap();
-    let accounts = Accounts::new();
-    let subscriptions = Subscriptions::with_accounts(events.clone(), accounts.clone());
-    let alice = Keys::generate();
-    accounts.add_account(alice.public_key()).unwrap();
-    accounts.select_account(alice.public_key()).unwrap();
-    let relay = "wss://groups.example";
-    let source_one = EventBuilder::new(Kind::TextNote, "source one")
-        .tag(Tag::parse(["g", "photos", relay]).unwrap())
-        .custom_created_at(Timestamp::from_secs(10))
-        .finalize(&alice)
-        .unwrap();
-    let source_two = EventBuilder::new(Kind::TextNote, "source two")
-        .tag(Tag::parse(["g", "photos", relay]).unwrap())
-        .custom_created_at(Timestamp::from_secs(11))
-        .finalize(&alice)
-        .unwrap();
-    let target = EventBuilder::new(Kind::TextNote, "state")
-        .tag(Tag::parse(["d", "photos"]).unwrap())
-        .tag(Tag::parse(["d", "other"]).unwrap())
-        .custom_created_at(Timestamp::from_secs(12))
-        .finalize(&Keys::generate())
-        .unwrap();
-    events.accept(source_one.clone(), None).unwrap();
-    events.accept(source_two.clone(), None).unwrap();
-    events
-        .accept(
-            target.clone(),
-            Some(fava_events::RelayUrl::parse(relay).unwrap()),
-        )
-        .unwrap();
-
-    let current = ValueSet::current_account();
-    let source = current
-        .select(
-            EventSelectionTemplate::new([Filter::new().kind(Kind::TextNote)])
-                .unwrap()
-                .author(ValueField::scalar(ScalarKind::PublicKey)),
-        )
-        .unwrap();
-    let group = source
-        .tag_row(
-            "g",
-            [
-                (ValueField::new("id", ScalarKind::Text), 1),
-                (ValueField::new("relay", ScalarKind::Relay), 2),
-            ],
-        )
-        .unwrap();
-    let states = group
-        .select(
-            EventSelectionTemplate::new([Filter::new().kind(Kind::TextNote)])
-                .unwrap()
-                .tag_value('d', ValueField::new("id", ScalarKind::Text))
-                .only_from(ValueField::new("relay", ScalarKind::Relay)),
-        )
-        .unwrap();
-    let handle = subscriptions
-        .subscribe_closed::<usize, _>(
-            ClosedQuery::new([], [states]).unwrap(),
-            |bounds: &[BoundMatch]| vec![bounds.len()],
-        )
-        .unwrap();
-    assert_eq!(handle.current().bound_matches().len(), 1);
-    assert_eq!(handle.current().result(), &[1]);
-
-    let delete_one = EventBuilder::new(Kind::EventDeletion, "")
-        .tag(Tag::event(source_one.id))
-        .custom_created_at(Timestamp::from_secs(20))
-        .finalize(&alice)
-        .unwrap();
-    events.accept(delete_one, None).unwrap();
-    assert!(handle.changed().await);
-    assert_eq!(handle.current().result(), &[1]);
-    assert_eq!(handle.current().bound_matches().len(), 1);
-
-    let delete_two = EventBuilder::new(Kind::EventDeletion, "")
-        .tag(Tag::event(source_two.id))
-        .custom_created_at(Timestamp::from_secs(21))
-        .finalize(&alice)
-        .unwrap();
-    events.accept(delete_two, None).unwrap();
-    assert!(handle.changed().await);
-    assert!(handle.current().matches().is_empty());
-    assert!(handle.current().bound_matches().is_empty());
-}
-
-#[tokio::test]
-async fn tolerant_scalar_extraction_and_set_algebra_are_closed_plan_operations() {
-    let events = Events::with_clock(
-        MemoryEventStore::new(),
-        ManualClock::new(Timestamp::from_secs(100)),
-    )
-    .unwrap();
-    let accounts = Accounts::new();
-    let subscriptions = Subscriptions::with_accounts(events.clone(), accounts.clone());
-    let alice = Keys::generate();
-    let bob = Keys::generate();
-    let carol = Keys::generate();
-    accounts.add_account(alice.public_key()).unwrap();
-    accounts.select_account(alice.public_key()).unwrap();
-
-    let text_source = EventBuilder::new(Kind::TextNote, "source")
-        .tag(Tag::parse(["p", "not-a-public-key"]).unwrap())
-        .tag(Tag::parse(["p", &bob.public_key().to_hex()]).unwrap())
-        .tag(Tag::parse(["p", &carol.public_key().to_hex()]).unwrap())
-        .custom_created_at(Timestamp::from_secs(10))
-        .finalize(&alice)
-        .unwrap();
-    let metadata_source = EventBuilder::new(Kind::Metadata, "source")
-        .tag(Tag::parse(["p", &bob.public_key().to_hex()]).unwrap())
-        .custom_created_at(Timestamp::from_secs(11))
-        .finalize(&alice)
-        .unwrap();
-    let bob_note = signed(&bob, Kind::TextNote, 12, "bob");
-    let carol_note = signed(&carol, Kind::TextNote, 13, "carol");
-    for event in [
-        text_source.clone(),
-        metadata_source,
-        bob_note.clone(),
-        carol_note.clone(),
-    ] {
-        events.accept(event, None).unwrap();
-    }
-
-    let root = ValueSet::current_account();
-    let by_current = |kind| {
-        root.select(
-            EventSelectionTemplate::new([Filter::new().kind(kind)])
-                .unwrap()
-                .author(ValueField::scalar(ScalarKind::PublicKey)),
-        )
-        .unwrap()
-        .tag_scalar("p", 1, ScalarKind::PublicKey)
-    };
-    let text = by_current(Kind::TextNote);
-    let metadata = by_current(Kind::Metadata);
-    let author_selection = |values: ValueSet| {
-        values
-            .select(
-                EventSelectionTemplate::new([Filter::new().kind(Kind::TextNote)])
-                    .unwrap()
-                    .author(ValueField::scalar(ScalarKind::PublicKey)),
-            )
-            .unwrap()
-    };
-    let ids = |query| {
-        subscriptions
-            .subscribe_closed::<String, _>(query, |bounds: &[BoundMatch]| {
-                bounds
-                    .iter()
-                    .map(|bound| bound.record().event().id.to_hex())
-                    .collect()
+async fn concurrent_identical_subscribes_register_and_evaluate_once_without_registry_locking() {
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let subscriptions = Subscriptions::new(events);
+    let inspections = subscriptions.execution_clone();
+    let evaluations = Arc::new(AtomicUsize::new(0));
+    let evaluations_for_query = Arc::clone(&evaluations);
+    let query = Query::fixed(7_u64).filter_map(move |value| {
+        assert_eq!(inspections.active_nodes(), 1);
+        evaluations_for_query.fetch_add(1, Ordering::SeqCst);
+        Some(*value)
+    });
+    let start = Arc::new(Barrier::new(5));
+    let retained = Arc::new(Barrier::new(5));
+    let runtime = tokio::runtime::Handle::current();
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let subscriptions = subscriptions.clone();
+            let query = query.clone();
+            let start = Arc::clone(&start);
+            let retained = Arc::clone(&retained);
+            let runtime = runtime.clone();
+            thread::spawn(move || {
+                let _runtime = runtime.enter();
+                start.wait();
+                let handle = subscriptions.subscribe(query).unwrap();
+                retained.wait();
+                handle
             })
-            .unwrap()
-    };
-    let union = ids(ClosedQuery::new(
-        [],
-        [author_selection(
-            text.clone().union(metadata.clone()).unwrap(),
-        )],
-    )
-    .unwrap());
-    let intersection = ids(ClosedQuery::new(
-        [],
-        [author_selection(
-            text.clone().intersection(metadata.clone()).unwrap(),
-        )],
-    )
-    .unwrap());
-    let difference =
-        ids(ClosedQuery::new([], [author_selection(text.difference(metadata).unwrap())]).unwrap());
-    assert_eq!(
-        union
-            .current()
-            .result()
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from([carol_note.id.to_hex(), bob_note.id.to_hex()])
-    );
-    assert_eq!(intersection.current().result(), &[bob_note.id.to_hex()]);
-    assert_eq!(difference.current().result(), &[carol_note.id.to_hex()]);
+        })
+        .collect();
+    start.wait();
+    retained.wait();
+    let handles: Vec<_> = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert_eq!(evaluations.load(Ordering::SeqCst), 1);
+    assert_eq!(subscriptions.active_nodes(), 1);
     assert!(
-        union
-            .current()
-            .matches()
+        handles
             .iter()
-            .any(|record| record.event().id == text_source.id)
+            .all(|handle| *handle.snapshot().accepted().values()[0].value() == 7)
     );
+}
+
+#[tokio::test]
+async fn advanced_live_input_rejects_the_captured_stale_evaluation() {
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let subscriptions = Subscriptions::new(events);
+    let input = fava_live::Value::new(2_u64);
+    let (entered_sender, entered_receiver) = mpsc::sync_channel(1);
+    let entered_sender = Arc::new(Mutex::new(Some(entered_sender)));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let callback_sender = Arc::clone(&entered_sender);
+    let callback_release = Arc::clone(&release);
+    let query = Query::live(input.live()).filter_map(move |value| {
+        if *value == 2 {
+            callback_sender
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .send(())
+                .unwrap();
+            let (released, signal) = &*callback_release;
+            let mut released = released.lock().unwrap();
+            while !*released {
+                released = signal.wait(released).unwrap();
+            }
+        }
+        Some(*value)
+    });
+    let runtime = tokio::runtime::Handle::current();
+    let subscriptions_for_thread = subscriptions.clone();
+    let (handle_sender, handle_receiver) = mpsc::sync_channel(1);
+    let subscriber = thread::spawn(move || {
+        let _runtime = runtime.enter();
+        handle_sender
+            .send(subscriptions_for_thread.subscribe(query).unwrap())
+            .unwrap();
+    });
+    entered_receiver
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    input.set(3).unwrap();
+    {
+        let (released, signal) = &*release;
+        *released.lock().unwrap() = true;
+        signal.notify_all();
+    }
+    let handle = handle_receiver
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    subscriber.join().unwrap();
+    let observed = *handle.snapshot().accepted().values()[0].value();
+    assert_eq!(observed, 3);
+    assert_ne!(observed, 2, "stale captured input was published");
+}
+
+#[tokio::test]
+async fn final_owner_shutdown_closes_retained_unrouted_views_and_releases_store() {
+    let store = TrackedStore::new();
+    let store_lifetime = Arc::downgrade(&store.lifetime);
+    let events = Events::new(store.clone()).unwrap();
+    let subscriptions = Subscriptions::new(events.clone());
+    let handle = subscriptions.subscribe(Query::fixed(11_u64)).unwrap();
+    let mut live = handle.live();
+    let retained_before_shutdown = live.snapshot();
+    drop(handle);
+    drop(store);
+    drop(events);
+    drop(subscriptions);
+    tokio::time::timeout(Duration::from_secs(1), live.changed())
+        .await
+        .unwrap()
+        .expect_err("final owner drop closes retained views");
+    let final_snapshot = live.snapshot();
+    assert_eq!(*retained_before_shutdown.accepted().values()[0].value(), 11);
+    assert_eq!(*final_snapshot.accepted().values()[0].value(), 11);
+    assert!(store_lifetime.upgrade().is_none());
+}
+
+#[test]
+fn final_owner_drop_closes_typed_view_after_runtime_has_stopped() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (subscriptions, live) = {
+        let _entered = runtime.enter();
+        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let subscriptions = Subscriptions::new(events);
+        let handle = subscriptions.subscribe(Query::fixed(7_u64)).unwrap();
+        let live = handle.live();
+        assert_eq!(*live.snapshot().accepted().values()[0].value(), 7);
+        (subscriptions, live)
+    };
+
+    drop(runtime);
+    drop(subscriptions);
+
+    assert!(live.is_closed());
+    assert_eq!(*live.snapshot().accepted().values()[0].value(), 7);
+}
+
+#[test]
+fn owner_drop_inside_running_query_does_not_deadlock_projection_release() {
+    let (entered_sender, entered_receiver) = mpsc::channel();
+    let (done_sender, done_receiver) = mpsc::channel();
+    let (stop_sender, stop_receiver) = tokio::sync::oneshot::channel::<()>();
+    let worker = thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let events = Events::new(MemoryEventStore::new()).unwrap();
+            let owner = Arc::new(Mutex::new(Some(Subscriptions::new(events))));
+            let captured = Arc::clone(&owner);
+            let input = fava_live::Value::new(0_u64);
+            let query = Query::live(input.live()).filter_map(move |value| {
+                if *value == 1 {
+                    entered_sender.send(()).unwrap();
+                    let final_owner = captured.lock().unwrap().take();
+                    drop(final_owner);
+                    done_sender.send(()).unwrap();
+                }
+                Some(*value)
+            });
+            let app = owner
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .subscribe(query)
+                .unwrap();
+            input.set(1).unwrap();
+            let _ = stop_receiver.await;
+            assert!(app.live().is_closed());
+        });
+    });
+
+    entered_receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("live recompute began");
+    done_receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("final-owner drop released the typed projection");
+    stop_sender.send(()).unwrap();
+    worker.join().unwrap();
+}
+
+#[tokio::test]
+async fn search_and_empty_dynamic_authors_open_no_unrestricted_read() {
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let subscriptions = Subscriptions::new(events);
+    let search = subscriptions
+        .subscribe(Query::events([Filter::new().search("needle")]))
+        .unwrap();
+    assert!(search.snapshot().accepted().values().is_empty());
+    assert!(matches!(
+        search.snapshot().accepted().sources()[0].failure(),
+        Some(SourceFailure::UnsupportedNativeConstraint { field: "search" })
+    ));
+    let empty = Query::events([Filter::new()])
+        .authors([Query::fixed(None::<PublicKey>).filter_map(|key| *key)]);
+    let empty = subscriptions.subscribe(empty).unwrap();
+    assert!(empty.snapshot().accepted().values().is_empty());
+    assert!(subscriptions.read_demand().is_empty());
+}
+
+struct AcceptAll;
+impl EventAcceptor for AcceptAll {
+    fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
+        Box::pin(async { EventAcceptance::Accepted })
+    }
+}
+
+struct RejectAll;
+impl EventAcceptor for RejectAll {
+    fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
+        Box::pin(async { EventAcceptance::Failed("store offline".into()) })
+    }
+}
+
+#[tokio::test]
+async fn immediate_relay_snapshot_contains_an_honest_pending_source_level() {
+    let relay: RelayUrl = "wss://pending.example".parse().unwrap();
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let (transport, _fixture) = ChannelTransport::new();
+    let subscriptions = Subscriptions::with_accounts_and_relays(
+        events,
+        Accounts::new(),
+        Relays::new(transport, Arc::new(AcceptAll)),
+    );
+    let handle = subscriptions
+        .subscribe(Query::only_from(
+            [Filter::new().kind(Kind::TextNote)],
+            [relay.clone()],
+        ))
+        .unwrap();
+    let snapshot = handle.snapshot();
+    assert!(snapshot.revision().get() > 0);
+    assert!(snapshot.accepted().values().is_empty());
+    let source = snapshot
+        .accepted()
+        .sources()
+        .iter()
+        .find(|source| {
+            matches!(source.kind(), SourceKind::Relay { relay: source } if source == &relay)
+        })
+        .expect("initial relay source fact");
+    assert!(matches!(
+        source.initial_response(),
+        InitialResponse::Pending
+    ));
+    assert!(source.is_unfinished());
+    assert!(source.failure().is_none());
+}
+
+#[tokio::test]
+async fn refusal_and_local_acceptance_failure_are_distinct_from_empty_success() {
+    let relay: RelayUrl = "wss://relay.example".parse().unwrap();
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let (transport, mut fixture) = ChannelTransport::new();
+    let subscriptions = Subscriptions::with_accounts_and_relays(
+        events,
+        Accounts::new(),
+        Relays::new(transport, Arc::new(RejectAll)),
+    );
+    let handle = subscriptions
+        .subscribe(Query::only_from(
+            [Filter::new().kind(Kind::TextNote)],
+            [relay],
+        ))
+        .unwrap();
+    let mut live = handle.live();
+    let mut connection = fixture.connects.recv().await.unwrap().succeed();
+    let write = connection.writes.recv().await.unwrap();
+    let subscription_id = match &write.frame {
+        OutboundFrame::Req {
+            subscription_id, ..
+        } => subscription_id.clone(),
+        other => panic!("expected REQ, got {other:?}"),
+    };
+    write.complete();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Event {
+            subscription_id: subscription_id.clone(),
+            event: signed(
+                &Keys::generate(),
+                EventBuilder::new(Kind::TextNote, "rejected"),
+            ),
+        }))
+        .await
+        .unwrap();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose { subscription_id }))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            live.changed().await.unwrap();
+            if live.snapshot().accepted().sources().iter().any(|source| {
+                matches!(
+                    source.failure(),
+                    Some(SourceFailure::LocalAcceptance { .. })
+                ) && matches!(
+                    source.initial_response(),
+                    InitialResponse::Processed {
+                        outcome: InitialResponseOutcome::AcceptanceFailed { .. },
+                        ..
+                    }
+                )
+            }) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let (transport, mut fixture) = ChannelTransport::new();
+    let subscriptions = Subscriptions::with_accounts_and_relays(
+        events,
+        Accounts::new(),
+        Relays::new(transport, Arc::new(AcceptAll)),
+    );
+    let relay: RelayUrl = "wss://refusal.example".parse().unwrap();
+    let handle = subscriptions
+        .subscribe(Query::only_from([Filter::new()], [relay]))
+        .unwrap();
+    let mut live = handle.live();
+    let mut connection = fixture.connects.recv().await.unwrap().succeed();
+    let write = connection.writes.recv().await.unwrap();
+    let subscription_id = match &write.frame {
+        OutboundFrame::Req {
+            subscription_id, ..
+        } => subscription_id.clone(),
+        other => panic!("expected REQ, got {other:?}"),
+    };
+    write.complete();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Closed {
+            subscription_id,
+            message: "blocked: policy".into(),
+        }))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            live.changed().await.unwrap();
+            if live.snapshot().accepted().sources().iter().any(|source| {
+                matches!(source.failure(), Some(SourceFailure::Refused { .. }))
+                    && matches!(source.initial_response(), InitialResponse::Pending)
+                    && !source.is_unfinished()
+            }) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn processed_eose_and_later_disconnect_remain_independent_source_facts() {
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let accounts = Accounts::new();
+    let (transport, mut fixture) = ChannelTransport::new();
+    let relays = Relays::new(transport, Arc::new(AcceptAll));
+    let subscriptions = Subscriptions::with_accounts_and_relays(events, accounts, relays);
+    let relay: RelayUrl = "wss://relay.example".parse().unwrap();
+    let handle = subscriptions
+        .subscribe(Query::only_from(
+            [Filter::new().kind(Kind::TextNote)],
+            [relay],
+        ))
+        .unwrap();
+    let mut live = handle.live();
+    let mut connection = tokio::time::timeout(Duration::from_secs(1), fixture.connects.recv())
+        .await
+        .expect("subscription did not connect")
+        .unwrap()
+        .succeed();
+    let write = tokio::time::timeout(Duration::from_secs(1), connection.writes.recv())
+        .await
+        .expect("subscription did not write REQ")
+        .unwrap();
+    let subscription_id = match &write.frame {
+        OutboundFrame::Req {
+            subscription_id, ..
+        } => subscription_id.clone(),
+        other => panic!("expected REQ, got {other:?}"),
+    };
+    write.complete();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose { subscription_id }))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            live.changed().await.unwrap();
+            if live.snapshot().accepted().sources().iter().any(|source| {
+                matches!(source.kind(), SourceKind::Relay { .. })
+                    && matches!(source.initial_response(), InitialResponse::Processed { .. })
+            }) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    connection
+        .incoming
+        .send(Err(fava_relays::TransportError::new("disconnected")))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            live.changed().await.unwrap();
+            if live.snapshot().accepted().sources().iter().any(|source| {
+                matches!(source.initial_response(), InitialResponse::Processed { .. })
+                    && source.interruption().is_some()
+            }) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
 }

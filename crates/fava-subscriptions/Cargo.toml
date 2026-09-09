@@ -4,11 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Ordinary retained execution of Fava query descriptions"
 
 [dependencies]
 fava-accounts.workspace = true
 fava-events.workspace = true
 fava-publications.workspace = true
+fava-queries.workspace = true
+fava-relays.workspace = true
+fava-live.workspace = true
+fava-routing.workspace = true
 nostr.workspace = true
 tokio.workspace = true
 

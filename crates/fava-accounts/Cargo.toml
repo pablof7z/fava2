@@ -4,12 +4,14 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Account selection and signer ownership for Fava"
 
 [dependencies]
+fava-live.workspace = true
 nostr.workspace = true
-tokio.workspace = true
 
 [dev-dependencies]
 fava-events.workspace = true
 fava-event-store-memory.workspace = true
 fava-signer-local.workspace = true
+tokio.workspace = true

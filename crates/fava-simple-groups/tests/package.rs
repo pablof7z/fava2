@@ -5,43 +5,58 @@ use std::time::Duration;
 use fava_accounts::Accounts;
 use fava_event_store_memory::MemoryEventStore;
 use fava_events::{Events, ManualClock, RelayUrl};
+use fava_queries::Query;
+use fava_relays::{
+    BoxFuture, DocumentResult, EventAcceptance, EventAcceptor, Relays, Transport, TransportError,
+    TransportSession,
+};
 use fava_simple_groups::{
     GroupId, GroupPin, GroupReference, GroupUser, METADATA, MetadataEdit, SimpleGroup, apply,
-    create_group, create_invite, delete_event, delete_group, edit_metadata, events_in,
-    join_request, leave_request, put_users, remove_users, saved_by, state_of, update_pin_list,
+    create_group, create_invite, delete_event, delete_group, edit_metadata, join_request,
+    leave_request, put_users, remove_users, saved_by, state_of, update_pin_list,
 };
-use fava_subscriptions::{BoundMatch, RelayAuthorSource, Subscriptions, ValueSet};
-use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp};
-use tokio::sync::watch;
+use fava_subscriptions::Subscriptions;
+use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+use serde_json::json;
 
 #[derive(Clone)]
 struct RelayAuthors {
     keys: Arc<RwLock<BTreeMap<RelayUrl, nostr::prelude::PublicKey>>>,
-    signal: watch::Sender<u64>,
+    subscriptions: Subscriptions<MemoryEventStore, ManualClock>,
 }
 
 impl RelayAuthors {
-    fn new() -> Self {
-        let (signal, _) = watch::channel(0);
-        Self {
-            keys: Arc::new(RwLock::new(BTreeMap::new())),
-            signal,
-        }
-    }
-
     fn set(&self, relay: RelayUrl, key: nostr::prelude::PublicKey) {
-        self.keys.write().unwrap().insert(relay, key);
-        self.signal.send_modify(|revision| *revision += 1);
+        self.keys.write().unwrap().insert(relay.clone(), key);
+        self.subscriptions.refresh_relay_document(&relay);
     }
 }
 
-impl RelayAuthorSource for RelayAuthors {
-    fn author(&self, relay: &RelayUrl) -> Option<nostr::prelude::PublicKey> {
-        self.keys.read().unwrap().get(relay).copied()
+struct RelayDocuments {
+    keys: Arc<RwLock<BTreeMap<RelayUrl, nostr::prelude::PublicKey>>>,
+}
+
+impl Transport for RelayDocuments {
+    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+        Box::pin(std::future::pending())
     }
 
-    fn subscribe_changes(&self) -> watch::Receiver<u64> {
-        self.signal.subscribe()
+    fn document(&self, relay: RelayUrl) -> BoxFuture<Result<DocumentResult, TransportError>> {
+        let key = self.keys.read().unwrap().get(&relay).copied();
+        Box::pin(async move {
+            Ok(match key {
+                Some(key) => DocumentResult::Present(json!({ "self": key.to_hex() })),
+                None => DocumentResult::Missing,
+            })
+        })
+    }
+}
+
+struct AcceptEvents;
+
+impl EventAcceptor for AcceptEvents {
+    fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
+        Box::pin(async { EventAcceptance::Accepted })
     }
 }
 
@@ -54,10 +69,6 @@ fn group(id: &str, host: RelayUrl) -> SimpleGroup {
 fn signed(keys: &Keys, builder: EventBuilder) -> nostr::prelude::Event {
     builder.finalize(keys).unwrap()
 }
-fn no_results(_: &[BoundMatch]) -> Vec<()> {
-    Vec::new()
-}
-
 fn fixture() -> (
     Events<MemoryEventStore, ManualClock>,
     Accounts,
@@ -74,12 +85,19 @@ fn fixture() -> (
     let me = Keys::generate();
     accounts.add_account(me.public_key()).unwrap();
     accounts.select_account(me.public_key()).unwrap();
-    let authorities = RelayAuthors::new();
-    let subscriptions = Subscriptions::with_accounts_and_relay_authors(
-        events.clone(),
-        accounts.clone(),
-        Arc::new(authorities.clone()),
+    let keys = Arc::new(RwLock::new(BTreeMap::new()));
+    let relays = Relays::new(
+        Arc::new(RelayDocuments {
+            keys: Arc::clone(&keys),
+        }),
+        Arc::new(AcceptEvents),
     );
+    let subscriptions =
+        Subscriptions::with_accounts_and_relays(events.clone(), accounts.clone(), relays);
+    let authorities = RelayAuthors {
+        keys,
+        subscriptions: subscriptions.clone(),
+    };
     (events, accounts, subscriptions, authorities, me)
 }
 
@@ -87,7 +105,7 @@ fn saved_groups(
     events: &Events<MemoryEventStore, ManualClock>,
     me: &Keys,
     groups: &[SimpleGroup],
-) -> ValueSet {
+) -> Query<SimpleGroup> {
     let builder = groups.iter().fold(
         EventBuilder::new(Kind::Custom(10009), ""),
         |builder, group| {
@@ -95,7 +113,7 @@ fn saved_groups(
         },
     );
     events.accept(signed(me, builder), None).unwrap();
-    saved_by(ValueSet::current_account()).unwrap()
+    saved_by(Query::fixed(me.public_key()))
 }
 
 #[tokio::test]
@@ -121,65 +139,37 @@ async fn equal_ids_at_different_relays_remain_two_groups() {
             )
             .unwrap();
     }
-    let state = subscriptions
-        .subscribe_projected(state_of(values).unwrap())
-        .unwrap();
-    assert_eq!(state.current().result().len(), 2);
+    let state = subscriptions.subscribe(state_of(values)).unwrap();
+    let mut live = state.live();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while live.snapshot().accepted().values().len() != 2 {
+            live.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(state.snapshot().accepted().values().len(), 2);
     assert_ne!(
-        state.current().result()[0].group.relay,
-        state.current().result()[1].group.relay
+        state.snapshot().accepted().values()[0].value().group.relay,
+        state.snapshot().accepted().values()[1].value().group.relay
     );
 }
 
 #[tokio::test]
-async fn group_content_from_host_keeps_cached_local_events_visible() {
-    let (events, _, subscriptions, _, me) = fixture();
-    let host = relay("wss://host.example");
-    let group = group("local", host);
-    let values = saved_groups(&events, &me, &[group]);
-    let content = signed(
-        &me,
-        EventBuilder::new(Kind::TextNote, "cached").tag(Tag::parse(["h", "local"]).unwrap()),
-    );
-    let content_id = content.id;
-    events.accept(content, None).unwrap();
-    let subscription = subscriptions
-        .subscribe_closed(
-            events_in(values, Filter::new().kind(Kind::TextNote)).unwrap(),
-            no_results,
-        )
-        .unwrap();
-    assert!(
-        subscription
-            .current()
-            .matches()
-            .iter()
-            .any(|record| record.event().id == content_id)
-    );
-}
-
-#[tokio::test]
-async fn foreign_state_stays_raw_but_never_becomes_authoritative() {
+async fn foreign_state_never_becomes_authoritative() {
     let (events, _, subscriptions, authorities, me) = fixture();
     let host = relay("wss://host.example");
     let group = group("raw", host.clone());
     let values = saved_groups(&events, &me, &[group]);
     authorities.set(host.clone(), Keys::generate().public_key());
     let foreign = Keys::generate();
-    events
-        .accept(
-            signed(
-                &foreign,
-                EventBuilder::new(METADATA, "").tag(Tag::parse(["d", "raw"]).unwrap()),
-            ),
-            Some(host),
-        )
-        .unwrap();
-    let state = subscriptions
-        .subscribe_projected(state_of(values).unwrap())
-        .unwrap();
-    assert_eq!(state.current().matches().len(), 1);
-    assert!(state.current().result().is_empty());
+    let foreign = signed(
+        &foreign,
+        EventBuilder::new(METADATA, "").tag(Tag::parse(["d", "raw"]).unwrap()),
+    );
+    events.accept(foreign, Some(host)).unwrap();
+    let state = subscriptions.subscribe(state_of(values)).unwrap();
+    assert!(state.snapshot().accepted().values().is_empty());
 }
 
 #[tokio::test]
@@ -199,24 +189,25 @@ async fn late_or_changed_nip11_key_reevaluates_accepted_events() {
             Some(host.clone()),
         )
         .unwrap();
-    let state = subscriptions
-        .subscribe_projected(state_of(values).unwrap())
-        .unwrap();
-    assert!(state.current().result().is_empty());
+    let state = subscriptions.subscribe(state_of(values)).unwrap();
+    assert!(state.snapshot().accepted().values().is_empty());
+    let mut live = state.live();
     authorities.set(host.clone(), first.public_key());
     assert!(
-        tokio::time::timeout(Duration::from_secs(1), state.changed())
+        tokio::time::timeout(Duration::from_secs(1), live.changed())
             .await
             .unwrap()
+            .is_ok()
     );
-    assert_eq!(state.current().result().len(), 1);
+    assert_eq!(state.snapshot().accepted().values().len(), 1);
     authorities.set(host, second.public_key());
     assert!(
-        tokio::time::timeout(Duration::from_secs(1), state.changed())
+        tokio::time::timeout(Duration::from_secs(1), live.changed())
             .await
             .unwrap()
+            .is_ok()
     );
-    assert!(state.current().result().is_empty());
+    assert!(state.snapshot().accepted().values().is_empty());
 }
 
 #[test]

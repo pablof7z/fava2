@@ -9,34 +9,47 @@ use fava_publications::{
 };
 use redb::{Database, Durability, ReadableDatabase, TableDefinition};
 
+/// redb table containing the complete durable Publications level.
 const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("publication-state");
+/// Key of the current Publications level in [`STATE`].
 const KEY: &str = "current";
 
+/// Durable redb implementation of the Publications storage contract.
 #[derive(Clone)]
 pub struct RedbPublicationStore {
     database: Arc<Database>,
 }
 
 impl RedbPublicationStore {
+    /// Creates an initialized durable Publications store at `path`.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - database file to create
     pub fn create(path: impl AsRef<Path>) -> Result<Self, StoreFailure> {
         let database = Database::create(path).map_err(error)?;
         let store = Self {
             database: Arc::new(database),
         };
-        store.ensure_table()?;
+        store.create_table()?;
         Ok(store)
     }
 
+    /// Opens an existing initialized durable Publications store.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - database file previously created by [`Self::create`]
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreFailure> {
         let database = Database::open(path).map_err(error)?;
         let store = Self {
             database: Arc::new(database),
         };
-        store.ensure_table()?;
+        store.require_table()?;
         Ok(store)
     }
 
-    fn ensure_table(&self) -> Result<(), StoreFailure> {
+    fn create_table(&self) -> Result<(), StoreFailure> {
         let mut write = self.database.begin_write().map_err(error)?;
         write.set_durability(Durability::Immediate).map_err(error)?;
         {
@@ -44,9 +57,16 @@ impl RedbPublicationStore {
         }
         write.commit().map_err(error)
     }
+
+    fn require_table(&self) -> Result<(), StoreFailure> {
+        let read = self.database.begin_read().map_err(error)?;
+        let _ = read.open_table(STATE).map_err(error)?;
+        Ok(())
+    }
 }
 
 impl PublicationStore for RedbPublicationStore {
+    /// Reads the complete durable Publications level.
     fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
         let read = self.database.begin_read().map_err(error)?;
         let table = read.open_table(STATE).map_err(error)?;
@@ -56,6 +76,11 @@ impl PublicationStore for RedbPublicationStore {
         }
     }
 
+    /// Commits one complete Publications level with immediate redb durability.
+    ///
+    /// # Arguments
+    ///
+    /// * `next` - complete replacement level chosen by Publications
     fn commit(&self, next: PublicationStoreState) -> StoreCommit {
         let bytes = match encode_store_state(&next) {
             Ok(bytes) => bytes,
@@ -89,16 +114,94 @@ fn error(error: impl std::fmt::Display) -> StoreFailure {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use fava_accounts::Accounts;
     use fava_event_store_memory::MemoryEventStore;
     use fava_events::{Events, RelayUrl};
-    use fava_publications::{DestinationReason, PublicationInput, Publications, WriteRelays};
+    use fava_live::Value;
+    use fava_publications::{
+        AcquiredDestination, PublicationInput, PublicationRoutes, Publications,
+        RoutedPublicationDescription, WriteRelays,
+    };
+    use fava_routing::{
+        DestinationProposal, DestinationReason, Route, RouteContribution, RouteId, RouteRevision,
+        RouteState, RouterId, RouterState, SupportingWork, compose,
+    };
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
 
+    use redb::Database;
+
     use super::RedbPublicationStore;
+
+    #[derive(Clone)]
+    struct TestRoute {
+        value: Value<RouteState>,
+    }
+
+    impl TestRoute {
+        fn new(destinations: impl IntoIterator<Item = AcquiredDestination>) -> Self {
+            Self {
+                value: Value::new(route_state(RouteRevision::initial(), destinations)),
+            }
+        }
+
+        fn route(&self) -> Route {
+            Route::from_live(self.value.live())
+        }
+    }
+
+    struct TestRouter(TestRoute);
+
+    impl PublicationRoutes for TestRouter {
+        fn route(&self, _: &RoutedPublicationDescription) -> Route {
+            self.0.route()
+        }
+    }
+
+    fn route_state(
+        revision: RouteRevision,
+        destinations: impl IntoIterator<Item = AcquiredDestination>,
+    ) -> RouteState {
+        let proposals = destinations.into_iter().flat_map(|destination| {
+            let relay = destination.relay().clone();
+            destination
+                .reasons()
+                .iter()
+                .copied()
+                .map(move |reason| DestinationProposal::new(relay.clone(), reason))
+                .collect::<Vec<_>>()
+        });
+        RouteState::new(
+            RouteId::new(0),
+            compose([RouterState::new(
+                RouterId::new(0),
+                [],
+                RouteContribution::ordinary(proposals),
+            )]),
+            SupportingWork::Observed,
+        )
+        .with_revision(revision)
+    }
+
+    #[test]
+    fn opening_an_uninitialized_database_never_creates_a_table() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-uninitialized-{}.redb",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        drop(Database::create(&path).unwrap());
+
+        assert!(RedbPublicationStore::open(&path).is_err());
+        assert!(RedbPublicationStore::open(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn committed_acceptance_reopens_with_the_same_publication_and_signed_bytes() {
@@ -298,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn routed_destination_acquisition_reopens_with_its_routed_reason() {
+    fn routed_destination_acquisition_reopens_with_complete_reasons() {
         let path = std::env::temp_dir().join(format!(
             "fava-publications-routed-{}.redb",
             SystemTime::now()
@@ -317,12 +420,17 @@ mod tests {
             Events::new(MemoryEventStore::new()).unwrap(),
         )
         .unwrap();
+        owner.install_routing(Arc::new(TestRouter(TestRoute::new([
+            AcquiredDestination::new(
+                relay.clone(),
+                [DestinationReason::Outbox, DestinationReason::Hint],
+            ),
+        ]))));
         let publication = owner
             .publish(PublicationInput::signed(event, WriteRelays::Routed))
             .unwrap();
         let id = publication.id();
         owner.advance_event_acceptance();
-        owner.acquire_routed_destination(id, relay.clone()).unwrap();
         assert!(!publication.current().unwrap().is_terminal());
         drop(publication);
         drop(owner);
@@ -334,14 +442,17 @@ mod tests {
         )
         .unwrap();
         let snapshot = recovered.current();
-        let delivery = snapshot
+        let destination = snapshot
             .publication(id)
             .unwrap()
-            .deliveries()
+            .destinations()
             .next()
             .unwrap();
-        assert_eq!(delivery.relay(), &relay);
-        assert_eq!(delivery.reason(), DestinationReason::Routed);
+        assert_eq!(destination.relay(), &relay);
+        assert_eq!(
+            destination.reasons(),
+            &BTreeSet::from([DestinationReason::Outbox, DestinationReason::Hint])
+        );
         assert!(!snapshot.publication(id).unwrap().is_terminal());
         drop(recovered);
         std::fs::remove_file(path).unwrap();

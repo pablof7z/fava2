@@ -1,0 +1,38 @@
+# fava-publications-redb
+
+`fava-publications-redb` is the redb persistence backend for the complete
+`fava-publications` owner level. It persists accepted local intent without
+reimplementing signing, routing, or delivery policy.
+
+## Responsibilities and owned state
+
+The crate owns one redb table holding the opaque encoded
+`PublicationStoreState` and commits its replacement value with immediate
+durability. It has no independent publication projection, retry loop, or
+event interpretation.
+
+## Assemble Publications with a durable store
+
+```rust,ignore
+use fava_accounts::Accounts;
+use fava_event_store_memory::MemoryEventStore;
+use fava_events::Events;
+use fava_publications::Publications;
+use fava_publications_redb::RedbPublicationStore;
+
+let store = RedbPublicationStore::create("publications.redb")?;
+let events = Events::new(MemoryEventStore::new())?;
+let publications = Publications::new(store, Accounts::new(), events)?;
+
+assert_eq!(publications.current().revision(), 0);
+```
+
+After publishing through this owner, reopen the same path with
+`RedbPublicationStore::open` and construct `Publications` again to recover its
+durable publication identities and exact input state.
+
+## Boundary
+
+The backend stores complete owner state supplied by Publications. It does not
+turn an indeterminate redb write into an aborted publication, and it does not
+contact relays.

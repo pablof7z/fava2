@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "Nostr relay lifecycle, authentication, and wire-demand ownership"
 
 [dependencies]
 fava-events.workspace = true
-fava-transport-websocket.workspace = true
+fava-live.workspace = true
 nostr.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

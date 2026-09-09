@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+description = "In-memory EventStore implementation for Fava tests and examples"
 
 [dependencies]
 fava-events.workspace = true

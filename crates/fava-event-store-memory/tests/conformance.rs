@@ -129,8 +129,10 @@ impl EventStore for RejectingStore {
     fn transact<T>(
         &self,
         _decide: impl FnOnce(&EventsSnapshot) -> EventStoreDecision<T>,
-    ) -> Result<T, Self::Error> {
-        Err("controlled refusal")
+    ) -> Result<T, fava_events::EventStoreTransactionError<Self::Error>> {
+        Err(fava_events::EventStoreTransactionError::NotCommitted(
+            "controlled refusal",
+        ))
     }
 }
 

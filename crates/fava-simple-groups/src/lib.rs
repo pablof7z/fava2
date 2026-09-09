@@ -4,31 +4,51 @@
 //! query, Accounts signs its builders, Publications persists its input and
 //! Relays supplies delivery and NIP-11 identity state.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
 use fava_events::{EventRecord, RelayUrl};
-use fava_publications::{EventInput, PublicationInput, WriteRelays};
-use fava_subscriptions::{
-    BoundMatch, ClosedQuery, EventSelectionTemplate, ProjectedQuery, QueryError, QueryValue,
-    ScalarKind, ValueField, ValueSet,
+use fava_publications::{
+    ConstructionError, EventBuilderExt, EventInput, PublicationInput, TagValue, WriteRelays,
 };
+use fava_queries::{Query, QueryValue};
 use nostr::nips::nip01::Coordinate;
 use nostr::nips::nip19::{FromBech32, Nip19Coordinate, ToBech32};
-use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, Tag};
+use nostr::prelude::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, SingleLetterTag, Tag};
 
+/// NIP-29 replaceable event kind containing group metadata.
 pub const METADATA: Kind = Kind::Custom(39000);
+/// NIP-29 replaceable event kind containing group administrators.
 pub const ADMINS: Kind = Kind::Custom(39001);
+/// NIP-29 replaceable event kind containing group members.
 pub const MEMBERS: Kind = Kind::Custom(39002);
+/// NIP-29 replaceable event kind containing group roles.
 pub const ROLES: Kind = Kind::Custom(39003);
+/// NIP-29 replaceable event kind containing active participants.
 pub const PARTICIPANTS: Kind = Kind::Custom(39004);
+/// NIP-29 replaceable event kind containing pinned references.
 pub const PINS: Kind = Kind::Custom(39005);
 
+/// Non-empty NIP-29 group identifier scoped by a [`SimpleGroup`] relay.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GroupId(String);
 
 impl GroupId {
+    /// Validates and stores a non-empty NIP-29 group identifier.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fava_simple_groups::GroupId;
+    ///
+    /// let id = GroupId::new("book-club").expect("non-empty id");
+    /// assert_eq!(id.as_str(), "book-club");
+    /// ```
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - non-empty group identifier assigned by the host relay
     pub fn new(id: impl Into<String>) -> Result<Self, GroupIdError> {
         let id = id.into();
         if id.is_empty() {
@@ -37,6 +57,7 @@ impl GroupId {
         Ok(Self(id))
     }
 
+    /// Returns the identifier exactly as used in NIP-29 `h` and `d` tags.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -48,6 +69,7 @@ impl fmt::Display for GroupId {
     }
 }
 
+/// Failure while validating a [`GroupId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupIdError {
     Empty,
@@ -61,13 +83,32 @@ pub struct SimpleGroup {
 }
 
 impl SimpleGroup {
+    /// Combines a group identifier with the relay that authoritatively hosts it.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - host-scoped NIP-29 group identifier
+    /// * `relay` - relay that owns the group's current authoritative state
     pub fn new(id: GroupId, relay: RelayUrl) -> Self {
         Self { id, relay }
     }
 }
 
+/// NIP-29's typed group value participates in the same ordinary builder tag
+/// operation as core Fava references. Other NIP-29 rows remain explicit raw
+/// tags because their vocabulary is intentionally open.
+impl TagValue for SimpleGroup {
+    /// Converts this group into its NIP-29 `h` tag.
+    fn tags(self) -> Result<Vec<Tag>, ConstructionError> {
+        Ok(vec![
+            Tag::parse(["h", self.id.as_str()]).expect("valid group tag"),
+        ])
+    }
+}
+
 /// A shareable NIP-29 address. The relay key is a hint in the reference, not
 /// authoritative state; NIP-11 supplies that current fact.
+/// Shareable NIP-19 address and optional invite code for a NIP-29 group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupReference {
     pub group: SimpleGroup,
@@ -75,6 +116,7 @@ pub struct GroupReference {
     pub invite_code: Option<String>,
 }
 
+/// Failure while decoding or encoding a [`GroupReference`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReferenceError {
     InvalidAddress,
@@ -85,6 +127,7 @@ pub enum ReferenceError {
 }
 
 impl GroupReference {
+    /// Encodes this reference as an `naddr` string with an optional invite suffix.
     pub fn encode(&self) -> Result<String, ReferenceError> {
         let coordinate = Coordinate {
             kind: METADATA,
@@ -100,6 +143,11 @@ impl GroupReference {
         })
     }
 
+    /// Decodes an `naddr` reference, optionally prefixed with `nostr:`.
+    ///
+    /// # Arguments
+    ///
+    /// * `reference` - NIP-19 group address with an optional `?invite=` suffix
     pub fn decode(reference: &str) -> Result<Self, ReferenceError> {
         let reference = reference.strip_prefix("nostr:").unwrap_or(reference);
         let (address, invite_code) = match reference.split_once('?') {
@@ -172,66 +220,71 @@ fn percent_decode(value: &str) -> Result<String, ReferenceError> {
     String::from_utf8(bytes).map_err(|_| ReferenceError::InvalidInviteSuffix)
 }
 
-const ID: &str = "id";
-const RELAY: &str = "relay";
-
-fn group_fields() -> (ValueField, ValueField) {
-    (
-        ValueField::new(ID, ScalarKind::Text),
-        ValueField::new(RELAY, ScalarKind::Relay),
-    )
-}
-
 /// Tolerantly decode kind-10009 `group` rows into complete `(id, relay)`
 /// values. Malformed rows are left in the raw query result.
-pub fn saved_by(authors: ValueSet) -> Result<ValueSet, QueryError> {
-    let author = ValueField::scalar(ScalarKind::PublicKey);
-    let saved = authors.select(
-        EventSelectionTemplate::new([Filter::new().kind(Kind::Custom(10009))])?.author(author),
-    )?;
-    let (id, relay) = group_fields();
-    saved.tag_row("group", [(id, 1), (relay, 2)])
+pub fn saved_by(authors: Query<PublicKey>) -> Query<SimpleGroup> {
+    Query::events([Filter::new().kind(Kind::Custom(10009))])
+        .authors([authors])
+        .flat_map(|event| {
+            event
+                .tags
+                .iter()
+                .filter_map(|tag| {
+                    let row = tag.as_slice();
+                    if row.first().is_none_or(|name| name != "group") {
+                        return None;
+                    }
+                    Some(SimpleGroup::new(
+                        GroupId::new(row.get(1)?.clone()).ok()?,
+                        RelayUrl::parse(row.get(2)?).ok()?,
+                    ))
+                })
+                .collect::<Vec<_>>()
+        })
 }
 
 /// Group content is acquired from the host but includes matching accepted local
 /// events regardless of where they were originally observed.
-pub fn events_in(groups: ValueSet, filter: Filter) -> Result<ClosedQuery, QueryError> {
-    let (id, relay) = group_fields();
-    let family = groups.select(
-        EventSelectionTemplate::new([filter])?
-            .tag_value('h', id)
-            .from(relay),
-    )?;
-    ClosedQuery::new([], [family])
+pub fn events_in(groups: Query<SimpleGroup>, filter: Filter) -> Query<Event> {
+    groups.query_map(move |group| {
+        Query::from(
+            [filter.clone().custom_tag(
+                SingleLetterTag::from_char('h').expect("valid h tag"),
+                group.id.as_str(),
+            )],
+            [group.relay.clone()],
+        )
+    })
 }
 
 /// Relay-authoritative NIP-29 state. The generic query plan binds `d` and the
 /// paired host, requires `OnlyFrom(host)`, and has Subscriptions qualify the
 /// event author against the injected Relay-owned current NIP-11 key.
-pub fn state_of(groups: ValueSet) -> Result<ProjectedQuery<SimpleGroupState>, QueryError> {
-    let (id, relay) = group_fields();
-    let family = groups.select(
-        EventSelectionTemplate::new([Filter::new().kinds([
-            METADATA,
-            ADMINS,
-            MEMBERS,
-            ROLES,
-            PARTICIPANTS,
-            PINS,
-        ])])?
-        .tag_value('d', id)
-        .only_from(relay.clone())
-        .authored_by_relay(relay),
-    )?;
-    Ok(ClosedQuery::new([], [family])?.project(project_states))
+pub fn state_of(groups: Query<SimpleGroup>) -> Query<SimpleGroupState> {
+    groups.query_map(|group| {
+        let group = group.clone();
+        Query::only_from(
+            [Filter::new()
+                .kinds([METADATA, ADMINS, MEMBERS, ROLES, PARTICIPANTS, PINS])
+                .custom_tag(
+                    SingleLetterTag::from_char('d').expect("valid d tag"),
+                    group.id.as_str(),
+                )],
+            [group.relay.clone()],
+        )
+        .authored_by_relay_document(group.relay.clone())
+        .collect_map(move |events| project_state(group.clone(), events))
+    })
 }
 
+/// Accepted NIP-29 state value together with its authoritative event record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateEvent<T> {
     pub value: T,
     pub record: EventRecord,
 }
 
+/// Decoded NIP-29 metadata fields for a group.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GroupMetadata {
     pub name: Option<String>,
@@ -248,6 +301,7 @@ pub struct GroupMetadata {
     pub children: Vec<GroupId>,
 }
 
+/// One group public key and the roles assigned to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupUser {
     pub public_key: PublicKey,
@@ -255,6 +309,12 @@ pub struct GroupUser {
 }
 
 impl GroupUser {
+    /// Creates a group user with its role names in iteration order.
+    ///
+    /// # Arguments
+    ///
+    /// * `public_key` - Nostr identity assigned to the group
+    /// * `roles` - role names emitted in the NIP-29 `p` tag
     pub fn new(public_key: PublicKey, roles: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             public_key,
@@ -263,18 +323,21 @@ impl GroupUser {
     }
 }
 
+/// One NIP-29 role definition with an optional human description.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupRole {
     pub name: String,
     pub description: Option<String>,
 }
 
+/// A NIP-29 pinned event id or address coordinate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupPin {
     Event(EventId),
     Address(String),
 }
 
+/// Decoded authoritative NIP-29 state currently observed for one group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimpleGroupState {
     pub group: SimpleGroup,
@@ -287,24 +350,26 @@ pub struct SimpleGroupState {
     pub pins: Option<StateEvent<Vec<GroupPin>>>,
 }
 
-fn project_states(matches: &[BoundMatch]) -> Vec<SimpleGroupState> {
-    let mut states = BTreeMap::<SimpleGroup, SimpleGroupState>::new();
-    for bound in matches {
-        let Some(group) = group_from_value(bound.value()) else {
-            continue;
-        };
-        let state = states
-            .entry(group.clone())
-            .or_insert_with(|| SimpleGroupState {
-                group,
-                metadata: None,
-                admins: None,
-                members: None,
-                roles: None,
-                participants: None,
-                pins: None,
-            });
-        let record = bound.record().clone();
+fn project_state(group: SimpleGroup, events: &[QueryValue<Event>]) -> Option<SimpleGroupState> {
+    if events.is_empty() {
+        return None;
+    }
+    let mut state = SimpleGroupState {
+        group,
+        metadata: None,
+        admins: None,
+        members: None,
+        roles: None,
+        participants: None,
+        pins: None,
+    };
+    for event in events {
+        let record = event
+            .associations()
+            .iter()
+            .filter_map(|association| association.accepted_record())
+            .find(|record| record.event().id == event.value().id)?
+            .clone();
         if record.event().kind == METADATA {
             state.metadata = Some(StateEvent {
                 value: decode_metadata(&record),
@@ -340,23 +405,7 @@ fn project_states(matches: &[BoundMatch]) -> Vec<SimpleGroupState> {
             });
         }
     }
-    states.into_values().collect()
-}
-
-fn group_from_value(value: &QueryValue) -> Option<SimpleGroup> {
-    let QueryValue::Row(fields) = value else {
-        return None;
-    };
-    let QueryValue::Text(id) = fields.get(ID)? else {
-        return None;
-    };
-    let QueryValue::Relay(relay) = fields.get(RELAY)? else {
-        return None;
-    };
-    Some(SimpleGroup::new(
-        GroupId::new(id.clone()).ok()?,
-        relay.clone(),
-    ))
+    Some(state)
 }
 
 fn tag_values<'a>(record: &'a EventRecord, name: &str) -> impl Iterator<Item = &'a [String]> {
@@ -406,9 +455,11 @@ fn decode_users(record: &EventRecord, roles: bool) -> Vec<GroupUser> {
             let public_key = tag.get(1)?.parse().ok()?;
             Some(GroupUser {
                 public_key,
-                roles: roles
-                    .then(|| tag.iter().skip(2).cloned().collect())
-                    .unwrap_or_default(),
+                roles: if roles {
+                    tag.iter().skip(2).cloned().collect()
+                } else {
+                    Vec::new()
+                },
             })
         })
         .collect()
@@ -449,9 +500,16 @@ fn decode_pins(record: &EventRecord) -> Vec<GroupPin> {
 
 fn management(group: &SimpleGroup, kind: u16, content: impl Into<String>) -> EventBuilder {
     EventBuilder::new(Kind::Custom(kind), content)
-        .tag(Tag::parse(["h", group.id.as_str()]).expect("valid h tag"))
+        .tag_value(group.clone())
+        .expect("valid group tag")
 }
 
+/// Builds a kind-9000 event that adds or updates group users and their roles.
+///
+/// # Arguments
+///
+/// * `group` - group that receives the user assignments
+/// * `users` - public keys and role names to place in `p` tags
 pub fn put_users(group: &SimpleGroup, users: impl IntoIterator<Item = GroupUser>) -> EventBuilder {
     management(group, 9000, "").tags(users.into_iter().map(|user| {
         let mut tag = vec!["p".to_owned(), user.public_key.to_hex()];
@@ -459,6 +517,12 @@ pub fn put_users(group: &SimpleGroup, users: impl IntoIterator<Item = GroupUser>
         Tag::parse(tag).expect("valid p tag")
     }))
 }
+/// Builds a kind-9001 event that removes group users.
+///
+/// # Arguments
+///
+/// * `group` - group that loses the users
+/// * `users` - public keys to emit in removal `p` tags
 pub fn remove_users(
     group: &SimpleGroup,
     users: impl IntoIterator<Item = PublicKey>,
@@ -469,18 +533,47 @@ pub fn remove_users(
             .map(|key| Tag::parse(["p", &key.to_hex()]).expect("valid p tag")),
     )
 }
+/// Builds a kind-9005 event that deletes one group event.
+///
+/// # Arguments
+///
+/// * `group` - group that owns the event
+/// * `event` - id of the group event to delete
 pub fn delete_event(group: &SimpleGroup, event: EventId) -> EventBuilder {
     management(group, 9005, "").tag(Tag::event(event))
 }
+/// Builds a kind-9007 event that creates a group at its host relay.
+///
+/// # Arguments
+///
+/// * `group` - identifier and host of the group to create
 pub fn create_group(group: &SimpleGroup) -> EventBuilder {
     management(group, 9007, "")
 }
+/// Builds a kind-9008 event that deletes a group at its host relay.
+///
+/// # Arguments
+///
+/// * `group` - identifier and host of the group to delete
 pub fn delete_group(group: &SimpleGroup) -> EventBuilder {
     management(group, 9008, "")
 }
+/// Builds a kind-9009 event that creates a group invite code.
+///
+/// # Arguments
+///
+/// * `group` - group for which the invite is created
+/// * `code` - host-defined invite-code text
 pub fn create_invite(group: &SimpleGroup, code: impl AsRef<str>) -> EventBuilder {
     management(group, 9009, "").tag(Tag::parse(["code", code.as_ref()]).expect("valid code tag"))
 }
+/// Builds a kind-9021 event that asks to join a group.
+///
+/// # Arguments
+///
+/// * `group` - group the author wishes to join
+/// * `reason` - author-supplied request text
+/// * `invite_code` - optional invite code accepted by the host
 pub fn join_request(
     group: &SimpleGroup,
     reason: impl Into<String>,
@@ -489,9 +582,21 @@ pub fn join_request(
     management(group, 9021, reason)
         .tag_maybe(invite_code.map(|code| Tag::parse(["code", code]).expect("valid code tag")))
 }
+/// Builds a kind-9022 event that asks to leave a group.
+///
+/// # Arguments
+///
+/// * `group` - group the author wishes to leave
+/// * `reason` - author-supplied request text
 pub fn leave_request(group: &SimpleGroup, reason: impl Into<String>) -> EventBuilder {
     management(group, 9022, reason)
 }
+/// Builds a kind-9010 event that replaces the group's pin list.
+///
+/// # Arguments
+///
+/// * `group` - group whose pins are replaced
+/// * `pins` - event and address references to pin
 pub fn update_pin_list(
     group: &SimpleGroup,
     pins: impl IntoIterator<Item = GroupPin>,
@@ -502,6 +607,7 @@ pub fn update_pin_list(
     }))
 }
 
+/// Desired NIP-29 metadata fields for a kind-9002 edit event.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MetadataEdit {
     pub name: Option<String>,
@@ -518,6 +624,12 @@ pub struct MetadataEdit {
     pub children: Vec<GroupId>,
 }
 
+/// Builds a kind-9002 event that applies a complete metadata edit.
+///
+/// # Arguments
+///
+/// * `group` - group whose metadata is updated
+/// * `edit` - metadata fields and flags to encode into the edit event
 pub fn edit_metadata(group: &SimpleGroup, edit: MetadataEdit) -> EventBuilder {
     let mut builder = management(group, 9002, "");
     for (name, value) in [
@@ -556,6 +668,7 @@ pub fn edit_metadata(group: &SimpleGroup, edit: MetadataEdit) -> EventBuilder {
     )
 }
 
+/// Failure while applying group context to a publication input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplyGroupError {
     SignedEvent,
@@ -563,6 +676,11 @@ pub enum ApplyGroupError {
 
 /// Add one `h` tag and the group's exact host destination to an ordinary,
 /// authorless publication input. Applying several groups composes by union.
+///
+/// # Arguments
+///
+/// * `group` - group whose `h` tag and host destination are added
+/// * `input` - unsigned publication input to constrain to that group
 pub fn apply(
     group: &SimpleGroup,
     input: PublicationInput,
@@ -573,12 +691,15 @@ pub fn apply(
     // `apply` is composable: an app may apply the same group through two
     // product paths, but that must preserve one event body rather than append
     // duplicate group context tags.
-    let has_group_tag = builder.tags.iter().any(|tag| {
-        tag.as_slice() == ["h", group.id.as_str()]
-    });
-    let builder = (!has_group_tag)
-        .then(|| Tag::parse(["h", group.id.as_str()]).expect("valid h tag"))
-        .map_or(builder.clone(), |tag| builder.tag(tag));
+    let has_group_tag = builder
+        .tags
+        .iter()
+        .any(|tag| tag.as_slice() == ["h", group.id.as_str()]);
+    let builder = if has_group_tag {
+        builder
+    } else {
+        builder.tag_value(group.clone()).expect("valid group tag")
+    };
     let mut relays = match input.write_relays() {
         WriteRelays::To(relays) => relays.clone(),
         WriteRelays::Routed => BTreeSet::new(),

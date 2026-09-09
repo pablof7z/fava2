@@ -1,0 +1,16 @@
+[package]
+name = "fava-queries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Inert typed query descriptions and accepted results for Fava"
+
+[dependencies]
+fava-events.workspace = true
+fava-live.workspace = true
+nostr.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
