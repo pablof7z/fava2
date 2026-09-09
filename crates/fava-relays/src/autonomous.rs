@@ -13,6 +13,10 @@ use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey};
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
+#[path = "connection.rs"]
+mod connection;
+use connection::{ConnectionClaim, ConnectionNotice, ConnectionRegistration, ConnectionRegistry};
+
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -399,9 +403,13 @@ pub enum RelayDocumentState {
 
 struct Cancellation {
     sender: watch::Sender<bool>,
+    connection: Option<Arc<ConnectionRegistration>>,
 }
 impl Drop for Cancellation {
     fn drop(&mut self) {
+        if let Some(connection) = &self.connection {
+            connection.release();
+        }
         self.sender.send_replace(true);
     }
 }
@@ -437,6 +445,7 @@ impl RelayRead {
 pub struct RelaySend {
     id: OperationId,
     view: Live<RelaySendState>,
+    observation: Live<RelaySendState>,
 }
 impl RelaySend {
     pub fn id(&self) -> OperationId {
@@ -447,6 +456,17 @@ impl RelaySend {
     }
     pub fn live(&self) -> Live<RelaySendState> {
         self.view.clone()
+    }
+
+    /// Releases this handle's work retention and observes the same operation's
+    /// final state without retaining its demand. Other retained handles or
+    /// views still keep their own claim; this is not publication cancellation.
+    pub fn release(self) -> Live<RelaySendState> {
+        let Self {
+            view, observation, ..
+        } = self;
+        drop(view);
+        observation
     }
 }
 
@@ -494,6 +514,7 @@ struct Runtime {
     shutdown: AtomicBool,
     controls: Mutex<BTreeMap<OperationId, Weak<dyn Stoppable>>>,
     send_reply_timeout: Duration,
+    connections: ConnectionRegistry,
 }
 
 struct Owner {
@@ -507,7 +528,14 @@ pub struct Relays {
 
 impl Relays {
     pub fn new(transport: Arc<dyn Transport>, events: Arc<dyn EventAcceptor>) -> Self {
-        Self::with_authentication(transport, events, Arc::new(Decline), Arc::new(NoSigner))
+        Self::construct(
+            transport,
+            events,
+            Arc::new(Decline),
+            Arc::new(NoSigner),
+            Duration::from_secs(30),
+            true,
+        )
     }
 
     pub fn with_authentication(
@@ -516,7 +544,16 @@ impl Relays {
         policy: Arc<dyn AuthenticationPolicy>,
         signer: Arc<dyn AuthenticationSigner>,
     ) -> Self {
-        Self::construct(transport, events, policy, signer, Duration::from_secs(30))
+        // An arbitrary policy does not grant consent to share authentication
+        // identity with another operation, even when both use the same URL.
+        Self::construct(
+            transport,
+            events,
+            policy,
+            signer,
+            Duration::from_secs(30),
+            false,
+        )
     }
 
     fn construct(
@@ -525,6 +562,7 @@ impl Relays {
         policy: Arc<dyn AuthenticationPolicy>,
         signer: Arc<dyn AuthenticationSigner>,
         send_reply_timeout: Duration,
+        share_non_authenticating: bool,
     ) -> Self {
         Self {
             owner: Arc::new(Owner {
@@ -537,6 +575,7 @@ impl Relays {
                     shutdown: AtomicBool::new(false),
                     controls: Mutex::new(BTreeMap::new()),
                     send_reply_timeout,
+                    connections: ConnectionRegistry::new(share_non_authenticating),
                 }),
             }),
         }
@@ -560,24 +599,32 @@ impl Relays {
             }),
             cancel,
         });
+        self.register(id, &control);
+        let claim = (!self.is_shutdown()).then(|| {
+            self.owner
+                .runtime
+                .connections
+                .read(Arc::clone(&self.owner.runtime), relay.clone(), id)
+        });
         let view = control
             .value
             .live()
             .retain_registration(Arc::new(Cancellation {
                 sender: control.cancel.clone(),
+                connection: claim.as_ref().map(ConnectionClaim::registration),
             }));
-        self.register(id, &control);
-        if self.is_shutdown() {
-            finish_read(&control.value, RelayReadEnd::OwnerShutdown);
-            control.value.close();
-        } else {
+        if let Some(claim) = claim {
             tokio::spawn(run_read(
                 Arc::clone(&self.owner.runtime),
                 control,
                 receiver,
                 relay,
                 filters,
+                claim,
             ));
+        } else {
+            finish_read(&control.value, RelayReadEnd::OwnerShutdown);
+            control.value.close();
         }
         RelayRead { id, view }
     }
@@ -596,26 +643,42 @@ impl Relays {
             }),
             cancel,
         });
+        self.register(id, &control);
+        let claim = (!self.is_shutdown()).then(|| {
+            self.owner.runtime.connections.send(
+                Arc::clone(&self.owner.runtime),
+                relay.clone(),
+                id,
+                event.id,
+                event.pubkey,
+            )
+        });
+        let observation = control.value.live();
         let view = control
             .value
             .live()
             .retain_registration(Arc::new(Cancellation {
                 sender: control.cancel.clone(),
+                connection: claim.as_ref().map(ConnectionClaim::registration),
             }));
-        self.register(id, &control);
-        if self.is_shutdown() {
-            finish_send(&control.value, RelaySendEnd::OwnerShutdown);
-            control.value.close();
-        } else {
+        if let Some(claim) = claim {
             tokio::spawn(run_send(
                 Arc::clone(&self.owner.runtime),
                 control,
                 receiver,
                 relay,
                 event,
+                claim,
             ));
+        } else {
+            finish_send(&control.value, RelaySendEnd::OwnerShutdown);
+            control.value.close();
         }
-        RelaySend { id, view }
+        RelaySend {
+            id,
+            view,
+            observation,
+        }
     }
 
     pub fn document(&self, relay: RelayUrl) -> RelayDocumentRead {
@@ -631,6 +694,7 @@ impl Relays {
             .live()
             .retain_registration(Arc::new(Cancellation {
                 sender: control.cancel.clone(),
+                connection: None,
             }));
         self.register(id, &control);
         if self.is_shutdown() {
@@ -692,6 +756,7 @@ impl Relays {
             Arc::new(Decline),
             Arc::new(NoSigner),
             timeout,
+            true,
         )
     }
 }
@@ -826,12 +891,6 @@ fn interrupt_send(
     });
 }
 
-async fn retry_or_cancel(cancelled: &mut watch::Receiver<bool>, attempt: u64) -> bool {
-    let factor = 1_u64 << attempt.min(5);
-    let delay = Duration::from_millis((100 * factor).min(5_000));
-    tokio::select! { _ = wait_cancel(cancelled) => false, _ = tokio::time::sleep(delay) => true }
-}
-
 async fn prepare_authentication(
     runtime: Arc<Runtime>,
     relay: RelayUrl,
@@ -920,285 +979,193 @@ async fn run_document(
     operation.value.close();
 }
 
+struct OperationWrite {
+    future: BoxFuture<Result<(), TransportError>>,
+    // Completion settles only the rejection generation this write answered.
+    // An original or older replay cannot erase a newer auth-required response.
+    suspension: u64,
+}
+
+impl OperationWrite {
+    fn new(
+        connection: &ConnectionClaim,
+        attempt: u64,
+        frame: OutboundFrame,
+        suspension: u64,
+    ) -> Self {
+        Self {
+            future: connection.write(attempt, frame),
+            suspension,
+        }
+    }
+}
+
 async fn run_read(
     runtime: Arc<Runtime>,
     operation: Arc<Control<RelayReadState>>,
     mut cancelled: watch::Receiver<bool>,
     relay: RelayUrl,
     filters: Arc<[Filter]>,
+    mut connection: ConnectionClaim,
 ) {
     enum ResponseItem {
-        Event(Event),
+        Event(Event, Option<connection::EventBuffer>),
         Eose,
     }
 
     let subscription_id = format!("fava-{}", operation.value.snapshot().id.get());
+    let request = OutboundFrame::Req {
+        subscription_id,
+        filters: filters.to_vec(),
+    };
     let mut attempt = 0;
-    'attempts: loop {
-        attempt += 1;
-        publish_read(&operation.value, |state| begin_read_attempt(state, attempt));
-        let connected = tokio::select! {
-            _ = wait_cancel(&mut cancelled) => None,
-            result = runtime.transport.connect(relay.clone()) => Some(result),
-        };
-        let mut session = match connected {
-            None => {
+    let mut writing: Option<OperationWrite> = None;
+    let mut pending: Option<BoxFuture<EventAcceptance>> = None;
+    let mut queued = VecDeque::new();
+    let mut authenticating = false;
+    let mut authenticated = false;
+    let mut suspension = 0;
+    let mut resolved_suspension = 0;
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_cancel(&mut cancelled) => {
                 finish_read(&operation.value, cancelled_read_end(&runtime));
                 break;
             }
-            Some(Ok(session)) => session,
-            Some(Err(error)) => {
-                interrupt_read(
-                    &operation.value,
-                    attempt,
-                    RelayOperationStage::Connecting,
-                    error.to_string(),
-                );
-                if retry_or_cancel(&mut cancelled, attempt).await {
-                    continue;
-                }
-                finish_read(&operation.value, cancelled_read_end(&runtime));
+            _ = connection::wait_overflow(&mut connection.overflowed) => {
+                finish_read(&operation.value, RelayReadEnd::Transport { reason: connection::OVERFLOW_REASON.into() });
                 break;
             }
-        };
-        publish_read(&operation.value, |state| {
-            state.phase = RelayReadPhase::Writing
-        });
-        let written = tokio::select! {
-            _ = wait_cancel(&mut cancelled) => None,
-            result = session.writer.write(OutboundFrame::Req { subscription_id: subscription_id.clone(), filters: filters.to_vec() }) => Some(result),
-        };
-        match written {
-            None => {
-                session.writer.close().await;
-                finish_read(&operation.value, cancelled_read_end(&runtime));
-                break;
-            }
-            Some(Err(error)) => {
-                interrupt_read(
-                    &operation.value,
-                    attempt,
-                    RelayOperationStage::Writing,
-                    error.to_string(),
-                );
-                session.writer.close().await;
-                if retry_or_cancel(&mut cancelled, attempt).await {
-                    continue;
-                }
-                finish_read(&operation.value, cancelled_read_end(&runtime));
-                break;
-            }
-            Some(Ok(())) => publish_read(&operation.value, |state| {
-                state.phase = RelayReadPhase::Receiving
-            }),
-        }
-
-        let mut pending: Option<BoxFuture<EventAcceptance>> = None;
-        let mut authentication: Option<BoxFuture<Result<Event, String>>> = None;
-        let mut authentication_write: Option<BoxFuture<Result<(), TransportError>>> = None;
-        let mut awaiting_auth_ok: Option<EventId> = None;
-        let mut authenticated = false;
-        let mut request_suspended = false;
-        let mut resumed_request: Option<BoxFuture<Result<(), TransportError>>> = None;
-        let mut queued = VecDeque::new();
-        loop {
-            tokio::select! {
-                _ = wait_cancel(&mut cancelled) => {
-                    drop(authentication.take());
-                    drop(authentication_write.take());
-                    drop(resumed_request.take());
-                    session.writer.close().await;
-                    finish_read(&operation.value, cancelled_read_end(&runtime));
-                    break 'attempts;
-                }
-                result = async { authentication.as_mut().expect("guarded authentication").await }, if authentication.is_some() => {
-                    authentication = None;
-                    match result {
-                        Ok(event) => {
-                            // Publish the current AUTH identity before its write
-                            // future can transmit bytes and receive a reply.
-                            awaiting_auth_ok = Some(event.id);
-                            authentication_write = Some(
-                                session.writer.write(OutboundFrame::Auth { event })
-                            );
-                        }
-                        Err(reason) => {
-                            finish_read(&operation.value, RelayReadEnd::Authentication { reason });
-                            session.writer.close().await;
-                            break 'attempts;
-                        }
-                    }
-                }
-                result = async { authentication_write.as_mut().expect("guarded authentication write").await }, if authentication_write.is_some() => {
-                    authentication_write = None;
-                    if let Err(error) = result {
-                        let reason = error.to_string();
-                            interrupt_read(
-                                &operation.value,
-                                attempt,
-                                RelayOperationStage::Writing,
-                                reason,
-                            );
-                            session.writer.close().await;
-                            if retry_or_cancel(&mut cancelled, attempt).await { continue 'attempts; }
-                            finish_read(&operation.value, cancelled_read_end(&runtime));
-                            break 'attempts;
-                    }
-                }
-                result = async { resumed_request.as_mut().expect("guarded resumed request").await }, if resumed_request.is_some() => {
-                    resumed_request = None;
-                    match result {
-                        Ok(()) => {
-                            request_suspended = false;
-                            publish_read(&operation.value, |state| state.phase = RelayReadPhase::Receiving);
-                        }
-                        Err(error) => {
-                            interrupt_read(
-                                &operation.value,
-                                attempt,
-                                RelayOperationStage::Writing,
-                                error.to_string(),
-                            );
-                            drop(authentication.take());
-                            drop(authentication_write.take());
-                            session.writer.close().await;
-                            if retry_or_cancel(&mut cancelled, attempt).await { continue 'attempts; }
-                            finish_read(&operation.value, cancelled_read_end(&runtime));
-                            break 'attempts;
-                        }
-                    }
-                }
-                acceptance = async { pending.as_mut().expect("guarded acceptance").await }, if pending.is_some() => {
-                    publish_read(&operation.value, |state| record_read_acceptance(state, acceptance));
-                    pending = None;
-                    while let Some(item) = queued.pop_front() {
-                        match item {
-                            ResponseItem::Event(event) => {
-                                pending = Some(runtime.events.accept(relay.clone(), event));
-                                break;
-                            }
-                            ResponseItem::Eose => process_initial_response(&operation.value, attempt),
-                        }
-                    }
-                }
-                incoming = session.incoming.recv() => match incoming {
-                    Some(Ok(InboundFrame::Event { subscription_id: current, event })) if current == subscription_id => {
-                        if pending.is_some() || !queued.is_empty() {
-                            queued.push_back(ResponseItem::Event(event));
-                        }
-                        else { pending = Some(runtime.events.accept(relay.clone(), event)); }
-                    }
-                    Some(Ok(InboundFrame::Eose { subscription_id: current })) if current == subscription_id => {
-                        let first_eose = !operation.value.snapshot().current_response.eose_received;
-                        if first_eose {
-                            publish_read(&operation.value, |state| {
-                                state.current_response.eose_received = true;
-                            });
-                            if pending.is_some() || !queued.is_empty() {
-                                queued.push_back(ResponseItem::Eose);
-                            } else {
-                                process_initial_response(&operation.value, attempt);
-                            }
-                        }
-                    }
-                    Some(Ok(InboundFrame::Closed { subscription_id: current, message })) if current == subscription_id => {
-                        if auth_required(&message)
-                            && (authentication.is_some()
-                                || authentication_write.is_some()
-                                || awaiting_auth_ok.is_some()
-                                || authenticated)
-                        {
-                            request_suspended = true;
-                            publish_read(&operation.value, |state| state.phase = RelayReadPhase::Authenticating);
-                            if authenticated && resumed_request.is_none() {
-                                publish_read(&operation.value, |state| state.phase = RelayReadPhase::Writing);
-                                resumed_request = Some(session.writer.write(OutboundFrame::Req {
-                                    subscription_id: subscription_id.clone(),
-                                    filters: filters.to_vec(),
-                                }));
-                            }
-                        } else {
-                            drop(authentication.take());
-                            drop(authentication_write.take());
-                            drop(resumed_request.take());
-                            finish_read(&operation.value, RelayReadEnd::Closed { message });
-                            session.writer.close().await;
-                            break 'attempts;
-                        }
-                    }
-                    Some(Ok(InboundFrame::Auth { challenge })) => {
-                        drop(authentication_write.take());
-                        awaiting_auth_ok = None;
-                        authenticated = false;
-                        authentication = Some(Box::pin(prepare_authentication(
-                            Arc::clone(&runtime),
-                            relay.clone(),
-                            attempt,
-                            challenge,
-                            None,
-                        )));
-                    }
-                    Some(Ok(InboundFrame::Ok { event_id, accepted, message }))
-                        if awaiting_auth_ok.as_ref() == Some(&event_id) =>
-                    {
-                        awaiting_auth_ok = None;
-                        drop(authentication_write.take());
-                        if !accepted {
-                            drop(authentication.take());
-                            drop(resumed_request.take());
-                            finish_read(
-                                &operation.value,
-                                RelayReadEnd::AuthenticationRefused { message },
-                            );
-                            session.writer.close().await;
-                            break 'attempts;
-                        }
-                        authenticated = true;
-                        if request_suspended && resumed_request.is_none() {
+            (completed_suspension, result) = async {
+                let write = writing.as_mut().expect("guarded REQ write");
+                (write.suspension, write.future.as_mut().await)
+            }, if writing.is_some() => {
+                writing = None;
+                // The connection owner publishes attributed failures and
+                // alone decides whether another attempt is needed.
+                if result.is_ok() {
+                    resolved_suspension = completed_suspension;
+                    if suspension != resolved_suspension {
+                        if authenticated {
+                            writing = Some(OperationWrite::new(&connection, attempt, request.clone(), suspension));
                             publish_read(&operation.value, |state| state.phase = RelayReadPhase::Writing);
-                            resumed_request = Some(session.writer.write(OutboundFrame::Req {
-                                subscription_id: subscription_id.clone(),
-                                filters: filters.to_vec(),
-                            }));
+                        } else {
+                            publish_read(&operation.value, |state| state.phase = RelayReadPhase::Authenticating);
                         }
+                    } else {
+                        publish_read(&operation.value, |state| state.phase = RelayReadPhase::Receiving);
                     }
-                    Some(Ok(_)) => {}
-                    Some(Err(error)) => {
-                        let reason = error.to_string();
-                        drop(authentication.take());
-                        drop(authentication_write.take());
-                        drop(resumed_request.take());
-                        interrupt_read(
-                            &operation.value,
-                            attempt,
-                            RelayOperationStage::Receiving,
-                            reason,
-                        );
-                        session.writer.close().await;
-                        if retry_or_cancel(&mut cancelled, attempt).await { continue 'attempts; }
-                        finish_read(&operation.value, cancelled_read_end(&runtime));
-                        break 'attempts;
+                }
+            }
+            acceptance = async { pending.as_mut().expect("guarded acceptance").await }, if pending.is_some() => {
+                publish_read(&operation.value, |state| record_read_acceptance(state, acceptance));
+                pending = None;
+                while let Some(item) = queued.pop_front() {
+                    match item {
+                        ResponseItem::Event(event, buffer) => {
+                            pending = Some(accept_buffered(&runtime, relay.clone(), event, buffer));
+                            break;
+                        }
+                        ResponseItem::Eose => process_initial_response(&operation.value, attempt),
                     }
-                    None => {
-                        drop(authentication.take());
-                        drop(authentication_write.take());
-                        drop(resumed_request.take());
-                        interrupt_read(
-                            &operation.value,
-                            attempt,
-                            RelayOperationStage::Receiving,
-                            "connection ended",
-                        );
-                        session.writer.close().await;
-                        if retry_or_cancel(&mut cancelled, attempt).await { continue 'attempts; }
-                        finish_read(&operation.value, cancelled_read_end(&runtime));
-                        break 'attempts;
+                }
+            }
+            notice = connection.incoming.recv() => match notice {
+                Some(ConnectionNotice::Connecting(current)) => {
+                    attempt = current;
+                    publish_read(&operation.value, |state| begin_read_attempt(state, attempt));
+                }
+                Some(ConnectionNotice::Ready { attempt: current }) => {
+                    if attempt != current {
+                        attempt = current;
+                        publish_read(&operation.value, |state| begin_read_attempt(state, attempt));
                     }
+                    writing = Some(OperationWrite::new(&connection, attempt, request.clone(), suspension));
+                    publish_read(&operation.value, |state| state.phase = RelayReadPhase::Writing);
+                }
+                Some(ConnectionNotice::Interrupted { attempt: current, stage, reason }) => {
+                    let stage = if writing.is_some() { RelayOperationStage::Writing } else { stage };
+                    drop(writing.take());
+                    drop(pending.take());
+                    queued.clear();
+                    authenticating = false;
+                    authenticated = false;
+                    suspension = 0;
+                    resolved_suspension = 0;
+                    interrupt_read(&operation.value, current, stage, reason);
+                }
+                Some(ConnectionNotice::AuthenticationPending) => {
+                    authenticating = true;
+                    authenticated = false;
+                }
+                Some(ConnectionNotice::Authenticated) => {
+                    authenticating = false;
+                    authenticated = true;
+                    if suspension != resolved_suspension && writing.is_none() {
+                        writing = Some(OperationWrite::new(&connection, attempt, request.clone(), suspension));
+                        publish_read(&operation.value, |state| state.phase = RelayReadPhase::Writing);
+                    }
+                }
+                Some(ConnectionNotice::AuthenticationFailed(reason)) => {
+                    finish_read(&operation.value, RelayReadEnd::Authentication { reason });
+                    break;
+                }
+                Some(ConnectionNotice::AuthenticationRefused(message)) => {
+                    finish_read(&operation.value, RelayReadEnd::AuthenticationRefused { message });
+                    break;
+                }
+                Some(ConnectionNotice::Frame { frame: InboundFrame::Event { event, .. }, buffer }) => {
+                    if pending.is_some() || !queued.is_empty() { queued.push_back(ResponseItem::Event(event, buffer)); }
+                    else { pending = Some(accept_buffered(&runtime, relay.clone(), event, buffer)); }
+                }
+                Some(ConnectionNotice::Frame { frame: InboundFrame::Eose { .. }, .. }) => {
+                    if !operation.value.snapshot().current_response.eose_received {
+                        publish_read(&operation.value, |state| state.current_response.eose_received = true);
+                        if pending.is_some() || !queued.is_empty() { queued.push_back(ResponseItem::Eose); }
+                        else { process_initial_response(&operation.value, attempt); }
+                    }
+                }
+                Some(ConnectionNotice::Frame { frame: InboundFrame::Closed { message, .. }, .. }) => {
+                    if auth_required(&message) && (authenticating || authenticated) {
+                        suspension += 1;
+                        publish_read(&operation.value, |state| state.phase = RelayReadPhase::Authenticating);
+                        if authenticated && writing.is_none() {
+                            writing = Some(OperationWrite::new(&connection, attempt, request.clone(), suspension));
+                            publish_read(&operation.value, |state| state.phase = RelayReadPhase::Writing);
+                        }
+                    } else {
+                        finish_read(&operation.value, RelayReadEnd::Closed { message });
+                        break;
+                    }
+                }
+                Some(ConnectionNotice::Frame { .. }) => {}
+                None => {
+                    finish_read(&operation.value, cancelled_read_end(&runtime));
+                    break;
                 }
             }
         }
     }
+    // Drop attempt-bound futures before releasing the generic connection claim.
+    drop(writing);
+    drop(pending);
+    drop(connection);
     operation.value.close();
+}
+
+fn accept_buffered(
+    runtime: &Runtime,
+    relay: RelayUrl,
+    event: Event,
+    buffer: Option<connection::EventBuffer>,
+) -> BoxFuture<EventAcceptance> {
+    let acceptance = runtime.events.accept(relay, event);
+    Box::pin(async move {
+        let result = acceptance.await;
+        drop(buffer);
+        result
+    })
 }
 
 fn cancelled_read_end(runtime: &Runtime) -> RelayReadEnd {
@@ -1213,284 +1180,136 @@ async fn run_send(
     runtime: Arc<Runtime>,
     operation: Arc<Control<RelaySendState>>,
     mut cancelled: watch::Receiver<bool>,
-    relay: RelayUrl,
+    _relay: RelayUrl,
     event: Event,
+    mut connection: ConnectionClaim,
 ) {
+    let frame = OutboundFrame::Event { event };
     let mut attempt = 0;
+    let mut writing: Option<OperationWrite> = None;
+    let mut written = false;
+    let mut write_attempted = false;
+    let mut reply_deadline = None;
+    let mut authenticating = false;
+    let mut authenticated = false;
+    let mut suspension = 0;
+    let mut resolved_suspension = 0;
     loop {
-        attempt += 1;
-        publish_send(&operation.value, |state| {
-            state.attempt = attempt;
-            state.phase = RelaySendPhase::Connecting;
-        });
-        let connected = tokio::select! {
-            _ = wait_cancel(&mut cancelled) => None,
-            result = runtime.transport.connect(relay.clone()) => Some(result),
-        };
-        let mut session = match connected {
-            None => {
+        tokio::select! {
+            biased;
+            _ = wait_cancel(&mut cancelled) => {
                 finish_send(&operation.value, cancelled_send_end(&runtime));
                 break;
             }
-            Some(Ok(session)) => session,
-            Some(Err(error)) => {
-                interrupt_send(
-                    &operation.value,
-                    attempt,
-                    RelayOperationStage::Connecting,
-                    error.to_string(),
-                );
-                if retry_or_cancel(&mut cancelled, attempt).await {
-                    continue;
+            _ = connection::wait_overflow(&mut connection.overflowed) => {
+                finish_send(&operation.value, RelaySendEnd::Unconfirmed { reason: connection::OVERFLOW_REASON.into() });
+                break;
+            }
+            _ = async { tokio::time::sleep_until(reply_deadline.expect("guarded deadline")).await }, if reply_deadline.is_some() => {
+                finish_send(&operation.value, RelaySendEnd::Unconfirmed { reason: "relay reply deadline elapsed".into() });
+                break;
+            }
+            (completed_suspension, result) = async {
+                let write = writing.as_mut().expect("guarded EVENT write");
+                (write.suspension, write.future.as_mut().await)
+            }, if writing.is_some() => {
+                writing = None;
+                if result.is_ok() {
+                    written = true;
+                    resolved_suspension = completed_suspension;
+                    reply_deadline.get_or_insert_with(|| tokio::time::Instant::now() + runtime.send_reply_timeout);
+                    if suspension != resolved_suspension {
+                        if authenticated {
+                            writing = Some(OperationWrite::new(&connection, attempt, frame.clone(), suspension));
+                            publish_send(&operation.value, |state| state.phase = RelaySendPhase::Writing);
+                        } else {
+                            publish_send(&operation.value, |state| state.phase = RelaySendPhase::Authenticating);
+                        }
+                    } else {
+                        publish_send(&operation.value, |state| state.phase = RelaySendPhase::AwaitingReply);
+                    }
                 }
-                finish_send(&operation.value, cancelled_send_end(&runtime));
-                break;
             }
-        };
-        publish_send(&operation.value, |state| {
-            state.phase = RelaySendPhase::Writing
-        });
-        let written = tokio::select! {
-            _ = wait_cancel(&mut cancelled) => None,
-            result = session.writer.write(OutboundFrame::Event { event: event.clone() }) => Some(result),
-        };
-        match written {
-            None => {
-                session.writer.close().await;
-                finish_send(&operation.value, cancelled_send_end(&runtime));
-                break;
-            }
-            Some(Err(error)) => {
-                interrupt_send(
-                    &operation.value,
-                    attempt,
-                    RelayOperationStage::Writing,
-                    error.to_string(),
-                );
-                session.writer.close().await;
-                if retry_or_cancel(&mut cancelled, attempt).await {
-                    continue;
+            notice = connection.incoming.recv() => match notice {
+                Some(ConnectionNotice::Connecting(current)) => {
+                    attempt = current;
+                    publish_send(&operation.value, |state| {
+                        state.attempt = current;
+                        state.phase = RelaySendPhase::Connecting;
+                    });
                 }
-                finish_send(&operation.value, cancelled_send_end(&runtime));
-                break;
-            }
-            Some(Ok(())) => publish_send(&operation.value, |state| {
-                state.phase = RelaySendPhase::AwaitingReply
-            }),
-        }
-        let reply_deadline = tokio::time::Instant::now() + runtime.send_reply_timeout;
-        let mut authentication: Option<BoxFuture<Result<Event, String>>> = None;
-        let mut authentication_write: Option<BoxFuture<Result<(), TransportError>>> = None;
-        let mut awaiting_auth_ok: Option<EventId> = None;
-        let mut authenticated = false;
-        let mut event_suspended = false;
-        let mut resumed_event: Option<BoxFuture<Result<(), TransportError>>> = None;
-        loop {
-            tokio::select! {
-                _ = wait_cancel(&mut cancelled) => {
-                    drop(authentication.take());
-                    drop(authentication_write.take());
-                    drop(resumed_event.take());
-                    session.writer.close().await;
+                Some(ConnectionNotice::Ready { attempt: current }) => {
+                    attempt = current;
+                    // Submission can already transmit bytes. Neither a failed
+                    // completion nor loss before its notification proves zero
+                    // delivery, so a later interruption never replays it.
+                    write_attempted = true;
+                    writing = Some(OperationWrite::new(&connection, attempt, frame.clone(), suspension));
+                    publish_send(&operation.value, |state| {
+                        state.attempt = current;
+                        state.phase = RelaySendPhase::Writing;
+                    });
+                }
+                Some(ConnectionNotice::Interrupted { attempt: current, stage, reason }) => {
+                    let stage = if writing.is_some() { RelayOperationStage::Writing }
+                        else if written && stage == RelayOperationStage::Receiving { RelayOperationStage::AwaitingReply }
+                        else { stage };
+                    drop(writing.take());
+                    authenticating = false;
+                    authenticated = false;
+                    suspension = 0;
+                    resolved_suspension = 0;
+                    interrupt_send(&operation.value, current, stage, reason.clone());
+                    if write_attempted {
+                        finish_send(&operation.value, RelaySendEnd::Unconfirmed { reason });
+                        break;
+                    }
+                }
+                Some(ConnectionNotice::AuthenticationPending) => {
+                    authenticating = true;
+                    authenticated = false;
+                }
+                Some(ConnectionNotice::Authenticated) => {
+                    authenticating = false;
+                    authenticated = true;
+                    if suspension != resolved_suspension && writing.is_none() {
+                        writing = Some(OperationWrite::new(&connection, attempt, frame.clone(), suspension));
+                        publish_send(&operation.value, |state| state.phase = RelaySendPhase::Writing);
+                    }
+                }
+                Some(ConnectionNotice::AuthenticationFailed(reason)) => {
+                    finish_send(&operation.value, RelaySendEnd::Authentication { reason });
+                    break;
+                }
+                Some(ConnectionNotice::AuthenticationRefused(message)) => {
+                    finish_send(&operation.value, RelaySendEnd::AuthenticationRefused { message });
+                    break;
+                }
+                Some(ConnectionNotice::Frame { frame: InboundFrame::Ok { accepted, message, .. }, .. }) => {
+                    if !accepted && message.as_deref().is_some_and(auth_required) && (authenticating || authenticated) {
+                        suspension += 1;
+                        publish_send(&operation.value, |state| state.phase = RelaySendPhase::Authenticating);
+                        if authenticated && writing.is_none() {
+                            writing = Some(OperationWrite::new(&connection, attempt, frame.clone(), suspension));
+                            publish_send(&operation.value, |state| state.phase = RelaySendPhase::Writing);
+                        }
+                    } else {
+                        publish_send(&operation.value, |state| state.phase = if accepted {
+                            RelaySendPhase::Accepted { message }
+                        } else { RelaySendPhase::Refused { message } });
+                        break;
+                    }
+                }
+                Some(ConnectionNotice::Frame { .. }) => {}
+                None => {
                     finish_send(&operation.value, cancelled_send_end(&runtime));
                     break;
                 }
-                _ = tokio::time::sleep_until(reply_deadline) => {
-                    drop(authentication.take());
-                    drop(authentication_write.take());
-                    drop(resumed_event.take());
-                    finish_send(
-                        &operation.value,
-                        RelaySendEnd::Unconfirmed {
-                            reason: "relay reply deadline elapsed".into(),
-                        },
-                    );
-                    session.writer.close().await;
-                    operation.value.close();
-                    return;
-                }
-                result = async { authentication.as_mut().expect("guarded authentication").await }, if authentication.is_some() => {
-                    authentication = None;
-                    match result {
-                        Ok(auth_event) => {
-                            // Record the identity before the transport is
-                            // allowed to transmit the AUTH frame.
-                            awaiting_auth_ok = Some(auth_event.id);
-                            authentication_write = Some(
-                                session.writer.write(OutboundFrame::Auth { event: auth_event })
-                            );
-                        }
-                        Err(reason) => {
-                            finish_send(&operation.value, RelaySendEnd::Authentication { reason });
-                            session.writer.close().await;
-                            operation.value.close();
-                            return;
-                        }
-                    }
-                }
-                result = async { authentication_write.as_mut().expect("guarded authentication write").await }, if authentication_write.is_some() => {
-                    authentication_write = None;
-                    if let Err(error) = result {
-                        let reason = error.to_string();
-                            interrupt_send(
-                                &operation.value,
-                                attempt,
-                                RelayOperationStage::Writing,
-                                reason.clone(),
-                            );
-                            finish_send(
-                                &operation.value,
-                                RelaySendEnd::Unconfirmed { reason },
-                            );
-                            session.writer.close().await;
-                            operation.value.close();
-                            return;
-                    }
-                }
-                result = async { resumed_event.as_mut().expect("guarded resumed event").await }, if resumed_event.is_some() => {
-                    resumed_event = None;
-                    match result {
-                        Ok(()) => {
-                            event_suspended = false;
-                            publish_send(&operation.value, |state| state.phase = RelaySendPhase::AwaitingReply);
-                        }
-                        Err(error) => {
-                            interrupt_send(
-                                &operation.value,
-                                attempt,
-                                RelayOperationStage::Writing,
-                                error.to_string(),
-                            );
-                            finish_send(
-                                &operation.value,
-                                RelaySendEnd::Unconfirmed { reason: error.to_string() },
-                            );
-                            session.writer.close().await;
-                            operation.value.close();
-                            return;
-                        }
-                    }
-                }
-                incoming = session.incoming.recv() => match incoming {
-                Some(Ok(InboundFrame::Ok {
-                    event_id,
-                    accepted,
-                    message,
-                })) if event_id == event.id => {
-                    if !accepted
-                        && message.as_deref().is_some_and(auth_required)
-                        && (authentication.is_some()
-                            || authentication_write.is_some()
-                            || awaiting_auth_ok.is_some()
-                            || authenticated)
-                    {
-                        event_suspended = true;
-                        publish_send(&operation.value, |state| state.phase = RelaySendPhase::Authenticating);
-                        if authenticated && resumed_event.is_none() {
-                            publish_send(&operation.value, |state| state.phase = RelaySendPhase::Writing);
-                            resumed_event = Some(session.writer.write(OutboundFrame::Event {
-                                event: event.clone(),
-                            }));
-                        }
-                    } else {
-                        drop(authentication.take());
-                        drop(authentication_write.take());
-                        drop(resumed_event.take());
-                        publish_send(&operation.value, |state| {
-                            state.phase = if accepted {
-                                RelaySendPhase::Accepted { message }
-                            } else {
-                                RelaySendPhase::Refused { message }
-                            }
-                        });
-                        session.writer.close().await;
-                        operation.value.close();
-                        return;
-                    }
-                }
-                Some(Ok(InboundFrame::Auth { challenge })) => {
-                    drop(authentication_write.take());
-                    awaiting_auth_ok = None;
-                    authenticated = false;
-                    authentication = Some(Box::pin(prepare_authentication(
-                        Arc::clone(&runtime),
-                        relay.clone(),
-                        attempt,
-                        challenge,
-                        Some(event.pubkey),
-                    )));
-                }
-                Some(Ok(InboundFrame::Ok { event_id, accepted, message }))
-                    if awaiting_auth_ok.as_ref() == Some(&event_id) =>
-                {
-                    awaiting_auth_ok = None;
-                    drop(authentication_write.take());
-                    if !accepted {
-                        drop(authentication.take());
-                        drop(resumed_event.take());
-                        finish_send(
-                            &operation.value,
-                            RelaySendEnd::AuthenticationRefused { message },
-                        );
-                        session.writer.close().await;
-                        operation.value.close();
-                        return;
-                    }
-                    authenticated = true;
-                    if event_suspended && resumed_event.is_none() {
-                        publish_send(&operation.value, |state| state.phase = RelaySendPhase::Writing);
-                        resumed_event = Some(session.writer.write(OutboundFrame::Event {
-                            event: event.clone(),
-                        }));
-                    }
-                }
-                Some(Ok(_)) => {}
-                Some(Err(error)) => {
-                    drop(authentication.take());
-                    drop(authentication_write.take());
-                    drop(resumed_event.take());
-                    // A completed socket write followed by loss is factual but unconfirmed.
-                    interrupt_send(
-                        &operation.value,
-                        attempt,
-                        RelayOperationStage::AwaitingReply,
-                        error.to_string(),
-                    );
-                    finish_send(
-                        &operation.value,
-                        RelaySendEnd::Unconfirmed {
-                            reason: error.to_string(),
-                        },
-                    );
-                    session.writer.close().await;
-                    operation.value.close();
-                    return;
-                }
-                None => {
-                    drop(authentication.take());
-                    drop(authentication_write.take());
-                    drop(resumed_event.take());
-                    interrupt_send(
-                        &operation.value,
-                        attempt,
-                        RelayOperationStage::AwaitingReply,
-                        "connection ended",
-                    );
-                    finish_send(
-                        &operation.value,
-                        RelaySendEnd::Unconfirmed {
-                            reason: "connection ended".into(),
-                        },
-                    );
-                    session.writer.close().await;
-                    operation.value.close();
-                    return;
-                }
-                }
             }
         }
-        break;
     }
+    drop(writing);
+    drop(connection);
     operation.value.close();
 }
 
@@ -1511,6 +1330,11 @@ pub mod channel_transport {
         completion: oneshot::Sender<Result<TransportSession, TransportError>>,
     }
     impl ConnectRequest {
+        /// Witnesses cancellation of the actual outstanding connect future.
+        pub async fn cancelled(&mut self) {
+            self.completion.closed().await;
+        }
+
         pub fn succeed(self) -> ChannelConnection {
             let (writes, write_requests) = mpsc::channel(16);
             let (incoming, incoming_rx) = mpsc::channel(16);
@@ -1784,6 +1608,730 @@ mod tests {
                 subscription_id: "r1".into()
             }
         );
+    }
+
+    async fn await_read_receiving(read: &RelayRead) {
+        let mut live = read.live();
+        while read.snapshot().phase != RelayReadPhase::Receiving {
+            live.changed().await.unwrap();
+        }
+    }
+
+    async fn await_send_closed(send: &RelaySend) {
+        let mut live = send.live();
+        while !live.is_closed() {
+            let _ = live.changed().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn independent_reads_and_send_share_connection_with_independent_release() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::new(transport, Arc::new(Accept));
+            let alice = relays.read(relay(), [Filter::new().kind(Kind::Metadata)]);
+            // The first demand has already begun connecting, before another
+            // operation exists or the transport can become ready.
+            let connect = fixture.connects.recv().await.unwrap();
+            let bob = relays.read(relay(), [Filter::new().kind(Kind::TextNote)]);
+            let published = event();
+            let send = relays.send(relay(), published.clone());
+            let mut connection = connect.succeed();
+            let mut requests = BTreeMap::new();
+            for _ in 0..3 {
+                let write = connection.writes.recv().await.unwrap();
+                match &write.frame {
+                    OutboundFrame::Req {
+                        subscription_id,
+                        filters,
+                    } => {
+                        requests.insert(subscription_id.clone(), filters.clone());
+                    }
+                    OutboundFrame::Event { event } => assert_eq!(event.id, published.id),
+                    other => panic!("unexpected frame {other:?}"),
+                }
+                write.complete();
+            }
+            assert_eq!(requests.len(), 2);
+            await_read_receiving(&alice).await;
+            await_read_receiving(&bob).await;
+            assert!(fixture.connects.try_recv().is_err());
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: published.id,
+                    accepted: true,
+                    message: None,
+                }))
+                .await
+                .unwrap();
+            await_send_closed(&send).await;
+            assert!(matches!(
+                send.snapshot().phase,
+                RelaySendPhase::Accepted { .. }
+            ));
+            assert!(matches!(
+                connection.closed.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+
+            let alice_id = format!("fava-{}", alice.id().get());
+            drop(alice);
+            let close = connection.writes.recv().await.unwrap();
+            assert_eq!(
+                close.frame,
+                OutboundFrame::Close {
+                    subscription_id: alice_id
+                }
+            );
+            close.complete();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Eose {
+                    subscription_id: format!("fava-{}", bob.id().get()),
+                }))
+                .await
+                .unwrap();
+            let mut bob_live = bob.live();
+            while bob.snapshot().processed_initial_response.is_none() {
+                bob_live.changed().await.unwrap();
+            }
+            assert!(matches!(
+                connection.closed.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            drop(bob_live);
+            drop(bob);
+            connection.closed.await.unwrap();
+            // Retaining a terminal send outcome does not retain connection work.
+            assert!(matches!(
+                send.snapshot().phase,
+                RelaySendPhase::Accepted { .. }
+            ));
+        })
+        .await
+        .expect("shared connection release did not complete");
+    }
+
+    #[tokio::test]
+    async fn released_send_observation_keeps_final_outcome_without_retaining_work() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::new(transport, Arc::new(Accept));
+            let send = relays.send(relay(), event());
+            let id = send.id();
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            let held_write = connection.writes.recv().await.unwrap();
+            let mut observation = send.release();
+            while !observation.is_closed() {
+                let _ = observation.changed().await;
+            }
+            connection.closed.await.unwrap();
+            held_write.complete();
+            drop(relays);
+            assert_eq!(observation.snapshot().id, id);
+            assert_eq!(
+                observation.snapshot().phase,
+                RelaySendPhase::Ended(RelaySendEnd::Released)
+            );
+        })
+        .await
+        .expect("nonretaining final observation kept wire work alive");
+    }
+
+    #[tokio::test]
+    async fn releasing_one_send_handle_preserves_other_claims_and_observes_their_terminal_fact() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::new(transport, Arc::new(Accept));
+            let published = event();
+            let first = relays.send(relay(), published.clone());
+            let retained = first.clone();
+            let mut observation = first.release();
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            connection.writes.recv().await.unwrap().complete();
+            while retained.snapshot().phase != RelaySendPhase::AwaitingReply {
+                observation.changed().await.unwrap();
+            }
+            assert!(matches!(
+                connection.closed.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: published.id,
+                    accepted: true,
+                    message: Some("saved".into()),
+                }))
+                .await
+                .unwrap();
+            while !observation.is_closed() {
+                let _ = observation.changed().await;
+            }
+            assert_eq!(
+                observation.snapshot().phase,
+                RelaySendPhase::Accepted {
+                    message: Some("saved".into())
+                }
+            );
+            assert!(Arc::ptr_eq(&observation.snapshot(), &retained.snapshot()));
+            connection.closed.await.unwrap();
+            drop(retained);
+            drop(relays);
+            assert_eq!(observation.snapshot().event_id, published.id);
+        })
+        .await
+        .expect("releasing one view changed another retained claim or lost its final outcome");
+    }
+
+    #[tokio::test]
+    async fn final_demand_cancels_connect_and_late_success_cannot_revive_it() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::new(transport, Arc::new(Accept));
+            let read = relays.read(relay(), [Filter::new()]);
+            let mut stale = fixture.connects.recv().await.unwrap();
+            drop(read);
+            stale.cancelled().await;
+            let mut obsolete = stale.succeed();
+            obsolete.closed.await.unwrap();
+            assert!(obsolete.writes.try_recv().is_err());
+
+            let replacement = relays.read(relay(), [Filter::new()]);
+            let mut current = fixture.connects.recv().await.unwrap().succeed();
+            current.writes.recv().await.unwrap().complete();
+            await_read_receiving(&replacement).await;
+            assert_eq!(replacement.snapshot().attempt, 1);
+            drop(replacement);
+            current.closed.await.unwrap();
+        })
+        .await
+        .expect("cancelled connect retained or revived work");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn final_demand_cancels_backoff_before_its_next_attempt() {
+        let (transport, mut fixture) = ChannelTransport::new();
+        let relays = Relays::new(transport, Arc::new(Accept));
+        let read = relays.read(relay(), [Filter::new()]);
+        fixture.connects.recv().await.unwrap().fail("offline");
+        let mut live = read.live();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(read.snapshot().phase, RelayReadPhase::Interrupted(_)) {
+                live.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        drop(live);
+        drop(read);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let other: RelayUrl = "wss://backoff-witness.example".parse().unwrap();
+        let probe = relays.read(other.clone(), [Filter::new()]);
+        let mut request = tokio::time::timeout(Duration::from_secs(2), fixture.connects.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            request.relay, other,
+            "retired relay backoff started another physical attempt"
+        );
+        assert!(fixture.connects.try_recv().is_err());
+        drop(probe);
+        tokio::time::timeout(Duration::from_secs(2), request.cancelled())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn shared_connection_loss_keeps_read_demand_but_does_not_resend_completed_event() {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::new(transport, Arc::new(Accept));
+            let read = relays.read(relay(), [Filter::new()]);
+            let send = relays.send(relay(), event());
+            let mut first = fixture.connects.recv().await.unwrap().succeed();
+            for _ in 0..2 {
+                first.writes.recv().await.unwrap().complete();
+            }
+            let mut send_live = send.live();
+            while send.snapshot().phase != RelaySendPhase::AwaitingReply {
+                send_live.changed().await.unwrap();
+            }
+            first
+                .incoming
+                .send(Err(TransportError::new("shared socket lost")))
+                .await
+                .unwrap();
+            first.closed.await.unwrap();
+            await_send_closed(&send).await;
+            assert!(matches!(
+                send.snapshot().phase,
+                RelaySendPhase::Ended(RelaySendEnd::Unconfirmed { .. })
+            ));
+            let mut second = fixture.connects.recv().await.unwrap().succeed();
+            let write = second.writes.recv().await.unwrap();
+            assert_eq!(
+                write.frame,
+                OutboundFrame::Req {
+                    subscription_id: format!("fava-{}", read.id().get()),
+                    filters: vec![Filter::new()],
+                }
+            );
+            write.complete();
+            await_read_receiving(&read).await;
+            assert_eq!(read.snapshot().attempt, 2);
+            assert!(second.writes.try_recv().is_err());
+            drop(read);
+            second.closed.await.unwrap();
+        })
+        .await
+        .expect("shared loss retried a terminal send or abandoned a retained read");
+    }
+
+    #[tokio::test]
+    async fn ambiguous_send_write_never_replays_in_either_failure_notification_order() {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for write_error_first in [true, false] {
+                let (transport, mut fixture) = ChannelTransport::new();
+                let relays = Relays::new(transport, Arc::new(Accept));
+                let read = relays.read(relay(), [Filter::new()]);
+                let send = relays.send(relay(), event());
+                let mut first = fixture.connects.recv().await.unwrap().succeed();
+                let mut held = None;
+                for _ in 0..2 {
+                    let write = first.writes.recv().await.unwrap();
+                    if matches!(write.frame, OutboundFrame::Event { .. }) {
+                        held = Some(write);
+                    } else {
+                        write.complete();
+                    }
+                }
+                await_read_receiving(&read).await;
+                let reason = if write_error_first {
+                    "ambiguous write error"
+                } else {
+                    "loss before write completion"
+                };
+                if write_error_first {
+                    held.take().unwrap().fail(reason);
+                } else {
+                    first
+                        .incoming
+                        .send(Err(TransportError::new(reason)))
+                        .await
+                        .unwrap();
+                }
+                await_send_closed(&send).await;
+                assert_eq!(
+                    send.snapshot().phase,
+                    RelaySendPhase::Ended(RelaySendEnd::Unconfirmed {
+                        reason: reason.into()
+                    })
+                );
+                if let Some(late) = held {
+                    late.fail("obsolete write result");
+                }
+                assert_eq!(
+                    send.snapshot()
+                        .last_interruption
+                        .as_ref()
+                        .map(|loss| loss.attempt),
+                    Some(1)
+                );
+                let mut next = fixture.connects.recv().await.unwrap().succeed();
+                let req = next.writes.recv().await.unwrap();
+                assert!(
+                    matches!(req.frame, OutboundFrame::Req { .. }),
+                    "ambiguous EVENT was retried"
+                );
+                req.complete();
+                await_read_receiving(&read).await;
+                assert!(next.writes.try_recv().is_err());
+                assert_eq!(
+                    send.snapshot().phase,
+                    RelaySendPhase::Ended(RelaySendEnd::Unconfirmed {
+                        reason: reason.into()
+                    })
+                );
+                drop(read);
+                next.closed.await.unwrap();
+            }
+        })
+        .await
+        .expect("write notification order changed delivery policy");
+    }
+
+    #[tokio::test]
+    async fn independent_same_event_episodes_never_reuse_ambiguous_ok_connection() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::new(transport, Arc::new(Accept));
+            let read = relays.read(relay(), [Filter::new()]);
+            let published = event();
+            let first = relays.send(relay(), published.clone());
+            let simultaneous = relays.send(relay(), published.clone());
+            let mut shared = fixture.connects.recv().await.unwrap().succeed();
+            for _ in 0..2 {
+                shared.writes.recv().await.unwrap().complete();
+            }
+            let mut isolated = fixture.connects.recv().await.unwrap().succeed();
+            isolated.writes.recv().await.unwrap().complete();
+            let ok = InboundFrame::Ok {
+                event_id: published.id,
+                accepted: true,
+                message: None,
+            };
+            shared.incoming.send(Ok(ok.clone())).await.unwrap();
+            await_send_closed(&first).await;
+            assert!(!matches!(
+                simultaneous.snapshot().phase,
+                RelaySendPhase::Accepted { .. }
+            ));
+            isolated.incoming.send(Ok(ok.clone())).await.unwrap();
+            await_send_closed(&simultaneous).await;
+            isolated.closed.await.unwrap();
+
+            let later = relays.send(relay(), published);
+            let mut fresh = fixture.connects.recv().await.unwrap().succeed();
+            fresh.writes.recv().await.unwrap().complete();
+            // An old episode's duplicate OK reaches the still-live read socket.
+            shared.incoming.send(Ok(ok.clone())).await.unwrap();
+            shared
+                .incoming
+                .send(Ok(InboundFrame::Eose {
+                    subscription_id: format!("fava-{}", read.id().get()),
+                }))
+                .await
+                .unwrap();
+            let mut read_live = read.live();
+            while read.snapshot().processed_initial_response.is_none() {
+                read_live.changed().await.unwrap();
+            }
+            assert!(!matches!(
+                later.snapshot().phase,
+                RelaySendPhase::Accepted { .. }
+            ));
+            fresh.incoming.send(Ok(ok)).await.unwrap();
+            await_send_closed(&later).await;
+            assert!(matches!(
+                later.snapshot().phase,
+                RelaySendPhase::Accepted { .. }
+            ));
+            fresh.closed.await.unwrap();
+            drop(read_live);
+            drop(read);
+            shared.closed.await.unwrap();
+        })
+        .await
+        .expect("independent delivery episodes were conflated");
+    }
+
+    #[tokio::test]
+    async fn released_started_req_settles_before_close_while_neighbor_remains_live() {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::new(transport, Arc::new(Accept));
+            let neighbor = relays.read(relay(), [Filter::new().kind(Kind::Metadata)]);
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            connection.writes.recv().await.unwrap().complete();
+            await_read_receiving(&neighbor).await;
+            let released = relays.read(relay(), [Filter::new().kind(Kind::TextNote)]);
+            let released_id = format!("fava-{}", released.id().get());
+            let held_req = connection.writes.recv().await.unwrap();
+            assert!(matches!(&held_req.frame, OutboundFrame::Req { subscription_id, .. } if subscription_id == &released_id));
+            drop(released);
+            // The connection owner processes this later response while the
+            // old write is still held; release must neither close the socket
+            // nor allow CLOSE to race ahead of that write's completion.
+            connection.incoming.send(Ok(InboundFrame::Eose {
+                subscription_id: format!("fava-{}", neighbor.id().get()),
+            })).await.unwrap();
+            let mut live = neighbor.live();
+            while neighbor.snapshot().processed_initial_response.is_none() { live.changed().await.unwrap(); }
+            assert!(connection.writes.try_recv().is_err(), "CLOSE overtook an unsettled REQ write");
+            assert!(matches!(connection.closed.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+            held_req.complete();
+            let close = connection.writes.recv().await.unwrap();
+            assert_eq!(close.frame, OutboundFrame::Close { subscription_id: released_id });
+            close.complete();
+            // A new independent operation is an acknowledged wire barrier.
+            let barrier = relays.read(relay(), [Filter::new().kind(Kind::ContactList)]);
+            let req = connection.writes.recv().await.unwrap();
+            assert!(matches!(&req.frame, OutboundFrame::Req { subscription_id, .. } if subscription_id == &format!("fava-{}", barrier.id().get())));
+            req.complete();
+            await_read_receiving(&barrier).await;
+            assert!(connection.writes.try_recv().is_err(), "released REQ resumed after CLOSE");
+            drop(barrier);
+            drop(live);
+            drop(neighbor);
+            connection.closed.await.unwrap();
+        }).await.expect("released REQ or its cleanup broke shared connection ordering");
+    }
+
+    #[tokio::test]
+    async fn bounded_send_history_stops_admission_without_disrupting_reads() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::new(transport, Arc::new(Accept));
+            let read = relays.read(relay(), [Filter::new()]);
+            let mut shared = fixture.connects.recv().await.unwrap().succeed();
+            shared.writes.recv().await.unwrap().complete();
+            for _ in 0..connection::SEND_EPISODE_CAPACITY {
+                let published = event();
+                let send = relays.send(relay(), published.clone());
+                let write = shared.writes.recv().await.unwrap();
+                assert_eq!(
+                    write.frame,
+                    OutboundFrame::Event {
+                        event: published.clone()
+                    }
+                );
+                write.complete();
+                shared
+                    .incoming
+                    .send(Ok(InboundFrame::Ok {
+                        event_id: published.id,
+                        accepted: true,
+                        message: None,
+                    }))
+                    .await
+                    .unwrap();
+                await_send_closed(&send).await;
+            }
+            assert!(fixture.connects.try_recv().is_err());
+            let overflow = relays.send(relay(), event());
+            let mut additional = fixture.connects.recv().await.unwrap().succeed();
+            additional.writes.recv().await.unwrap().complete();
+            // Read demand remains compatible after send capacity is exhausted.
+            let later_read = relays.read(relay(), [Filter::new().kind(Kind::Metadata)]);
+            let req = shared.writes.recv().await.unwrap();
+            assert!(matches!(req.frame, OutboundFrame::Req { .. }));
+            req.complete();
+            await_read_receiving(&later_read).await;
+            assert!(matches!(
+                shared.closed.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            drop(overflow);
+            additional.closed.await.unwrap();
+            drop(later_read);
+            drop(read);
+            shared.closed.await.unwrap();
+        })
+        .await
+        .expect("capacity exhausted or disrupted retained work");
+    }
+
+    #[tokio::test]
+    async fn arbitrary_authentication_policies_use_isolated_connection_owners() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::with_authentication(
+                transport,
+                Arc::new(Accept),
+                Arc::new(Decline),
+                Arc::new(NoSigner),
+            );
+            let first = relays.read(relay(), [Filter::new()]);
+            let second = relays.read(relay(), [Filter::new()]);
+            let send = relays.send(relay(), event());
+            let mut connections = Vec::new();
+            for _ in 0..3 {
+                let mut connection = fixture.connects.recv().await.unwrap().succeed();
+                connection.writes.recv().await.unwrap().complete();
+                connections.push(connection);
+            }
+            relays.shutdown();
+            for connection in connections {
+                connection.closed.await.unwrap();
+            }
+            let mut live = first.live();
+            while !live.is_closed() {
+                let _ = live.changed().await;
+            }
+            assert_eq!(
+                first.snapshot().phase,
+                RelayReadPhase::Ended(RelayReadEnd::OwnerShutdown)
+            );
+            drop(second);
+            drop(send);
+        })
+        .await
+        .expect("custom policy gained implicit sharing");
+    }
+
+    #[tokio::test]
+    async fn blocked_acceptance_overflow_releases_only_that_operation() {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (requests, mut acceptances) = mpsc::channel(4);
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::new(transport, Arc::new(ControlledAccept { requests }));
+            let blocked = relays.read(relay(), [Filter::new()]);
+            let healthy = relays.read(relay(), [Filter::new().kind(Kind::Metadata)]);
+            let published = event();
+            let send = relays.send(relay(), published.clone());
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            for _ in 0..3 {
+                connection.writes.recv().await.unwrap().complete();
+            }
+            await_read_receiving(&blocked).await;
+            await_read_receiving(&healthy).await;
+            let incoming = InboundFrame::Event {
+                subscription_id: format!("fava-{}", blocked.id().get()),
+                event: event(),
+            };
+            connection
+                .incoming
+                .send(Ok(incoming.clone()))
+                .await
+                .unwrap();
+            let acceptance = acceptances.recv().await.unwrap();
+            for _ in 0..connection::OPERATION_EVENT_CAPACITY {
+                connection
+                    .incoming
+                    .send(Ok(incoming.clone()))
+                    .await
+                    .unwrap();
+            }
+            let mut blocked_live = blocked.live();
+            while !blocked_live.is_closed() {
+                let _ = blocked_live.changed().await;
+            }
+            assert_eq!(
+                blocked.snapshot().phase,
+                RelayReadPhase::Ended(RelayReadEnd::Transport {
+                    reason: connection::OVERFLOW_REASON.into(),
+                })
+            );
+            assert!(
+                acceptance
+                    .completion
+                    .send(EventAcceptance::Accepted)
+                    .is_err()
+            );
+            let close = connection.writes.recv().await.unwrap();
+            assert_eq!(
+                close.frame,
+                OutboundFrame::Close {
+                    subscription_id: format!("fava-{}", blocked.id().get())
+                }
+            );
+            close.complete();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Eose {
+                    subscription_id: format!("fava-{}", healthy.id().get()),
+                }))
+                .await
+                .unwrap();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: published.id,
+                    accepted: true,
+                    message: None,
+                }))
+                .await
+                .unwrap();
+            await_send_closed(&send).await;
+            let mut healthy_live = healthy.live();
+            while healthy.snapshot().processed_initial_response.is_none() {
+                healthy_live.changed().await.unwrap();
+            }
+            assert!(matches!(
+                send.snapshot().phase,
+                RelaySendPhase::Accepted { .. }
+            ));
+            assert!(fixture.connects.try_recv().is_err());
+            assert!(matches!(
+                connection.closed.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            drop(healthy_live);
+            drop(healthy);
+            connection.closed.await.unwrap();
+        })
+        .await
+        .expect("overflow stalled unrelated connection work");
+    }
+
+    #[tokio::test]
+    async fn connection_event_budget_spans_operation_inboxes_and_pending_acceptance() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (requests, mut acceptances) = mpsc::channel(16);
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::new(transport, Arc::new(ControlledAccept { requests }));
+            let count =
+                connection::CONNECTION_EVENT_CAPACITY / connection::OPERATION_EVENT_CAPACITY;
+            let reads = (0..count)
+                .map(|_| relays.read(relay(), [Filter::new()]))
+                .collect::<Vec<_>>();
+            let overflow = relays.read(relay(), [Filter::new()]);
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            for _ in 0..=count {
+                connection.writes.recv().await.unwrap().complete();
+            }
+            let mut held = Vec::new();
+            for read in &reads {
+                await_read_receiving(read).await;
+                let frame = InboundFrame::Event {
+                    subscription_id: format!("fava-{}", read.id().get()),
+                    event: event(),
+                };
+                connection.incoming.send(Ok(frame.clone())).await.unwrap();
+                held.push(acceptances.recv().await.unwrap());
+                for _ in 1..connection::OPERATION_EVENT_CAPACITY {
+                    connection.incoming.send(Ok(frame.clone())).await.unwrap();
+                }
+            }
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Event {
+                    subscription_id: format!("fava-{}", overflow.id().get()),
+                    event: event(),
+                }))
+                .await
+                .unwrap();
+            let mut overflow_live = overflow.live();
+            while !overflow_live.is_closed() {
+                let _ = overflow_live.changed().await;
+            }
+            assert_eq!(
+                overflow.snapshot().phase,
+                RelayReadPhase::Ended(RelayReadEnd::Transport {
+                    reason: connection::OVERFLOW_REASON.into(),
+                })
+            );
+            for read in &reads {
+                assert_eq!(read.snapshot().phase, RelayReadPhase::Receiving);
+            }
+            let close = connection.writes.recv().await.unwrap();
+            assert!(matches!(close.frame, OutboundFrame::Close { .. }));
+            close.complete();
+            let control = relays.read(relay(), [Filter::new().kind(Kind::Metadata)]);
+            connection.writes.recv().await.unwrap().complete();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Eose {
+                    subscription_id: format!("fava-{}", control.id().get()),
+                }))
+                .await
+                .unwrap();
+            let mut control_live = control.live();
+            while control.snapshot().processed_initial_response.is_none() {
+                control_live.changed().await.unwrap();
+            }
+            assert!(fixture.connects.try_recv().is_err());
+            drop(control_live);
+            drop(control);
+            drop(reads);
+            connection.closed.await.unwrap();
+            drop(held);
+        })
+        .await
+        .expect("aggregate event budget did not bound or isolate overflow");
     }
 
     #[tokio::test]
@@ -2558,8 +3106,8 @@ mod tests {
             .unwrap()
             .fail("write failed");
         tokio::time::timeout(Duration::from_secs(1), async {
-            while !matches!(send_write.snapshot().phase, RelaySendPhase::Interrupted(_)) {
-                send_live.changed().await.unwrap();
+            while !send_live.is_closed() {
+                let _ = send_live.changed().await;
             }
         })
         .await
@@ -2569,6 +3117,12 @@ mod tests {
             Some(RelayInterruption {
                 attempt: 1,
                 stage: RelayOperationStage::Writing,
+                reason: "write failed".into(),
+            })
+        );
+        assert_eq!(
+            send_write.snapshot().phase,
+            RelaySendPhase::Ended(RelaySendEnd::Unconfirmed {
                 reason: "write failed".into(),
             })
         );
@@ -2719,6 +3273,180 @@ mod tests {
         while read.snapshot().phase != RelayReadPhase::Receiving {
             live.changed().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn read_auth_success_before_original_write_completion_preserves_newer_suspensions() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let keys = Keys::generate();
+            let (signing, mut signatures) = mpsc::channel(1);
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::with_authentication(
+                transport,
+                Arc::new(Accept),
+                Arc::new(Allow(keys.public_key())),
+                Arc::new(ControlledSigner { requests: signing }),
+            );
+            let read = relays.read(relay(), [Filter::new()]);
+            let mut live = read.live();
+            let subscription_id = format!("fava-{}", read.id().get());
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            let original = connection.writes.recv().await.unwrap();
+            let expected = original.frame.clone();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Auth {
+                    challenge: "held-original-read".into(),
+                }))
+                .await
+                .unwrap();
+            let signature = signatures.recv().await.unwrap();
+            let closed = InboundFrame::Closed {
+                subscription_id,
+                message: "auth-required: sign in".into(),
+            };
+            connection.incoming.send(Ok(closed.clone())).await.unwrap();
+            while read.snapshot().phase != RelayReadPhase::Authenticating {
+                live.changed().await.unwrap();
+            }
+            signature
+                .completion
+                .send(Ok(auth_event(
+                    &keys,
+                    &signature.relay,
+                    &signature.challenge,
+                )))
+                .unwrap();
+            let auth = connection.writes.recv().await.unwrap();
+            let auth_id = match &auth.frame {
+                OutboundFrame::Auth { event } => event.id,
+                other => panic!("expected AUTH, got {other:?}"),
+            };
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: auth_id,
+                    accepted: true,
+                    message: None,
+                }))
+                .await
+                .unwrap();
+            witness_incoming_drained(&connection.incoming).await;
+            auth.complete();
+            original.complete();
+            let resumed = connection.writes.recv().await.unwrap();
+            assert_eq!(resumed.frame, expected);
+            // A second rejection belongs to a newer suspension than this
+            // in-flight replay, so its completion cannot clear that rejection.
+            connection.incoming.send(Ok(closed)).await.unwrap();
+            while read.snapshot().phase != RelayReadPhase::Authenticating {
+                live.changed().await.unwrap();
+            }
+            resumed.complete();
+            let newer = connection.writes.recv().await.unwrap();
+            assert_eq!(newer.frame, expected);
+            newer.complete();
+            await_read_receiving(&read).await;
+            drop(live);
+            drop(read);
+            connection.closed.await.unwrap();
+        })
+        .await
+        .expect("an older REQ write completion erased a newer AUTH suspension");
+    }
+
+    #[tokio::test]
+    async fn send_auth_success_before_original_write_completion_preserves_newer_suspensions() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let keys = Keys::generate();
+            let (signing, mut signatures) = mpsc::channel(1);
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::with_authentication(
+                transport,
+                Arc::new(Accept),
+                Arc::new(Allow(keys.public_key())),
+                Arc::new(ControlledSigner { requests: signing }),
+            );
+            let published = EventBuilder::new(Kind::TextNote, "held-original-send")
+                .finalize(&keys)
+                .unwrap();
+            let send = relays.send(relay(), published.clone());
+            let mut live = send.live();
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            let original = connection.writes.recv().await.unwrap();
+            let expected = original.frame.clone();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Auth {
+                    challenge: "held-original-send".into(),
+                }))
+                .await
+                .unwrap();
+            let signature = signatures.recv().await.unwrap();
+            let refused = InboundFrame::Ok {
+                event_id: published.id,
+                accepted: false,
+                message: Some("auth-required: sign in".into()),
+            };
+            connection.incoming.send(Ok(refused.clone())).await.unwrap();
+            while send.snapshot().phase != RelaySendPhase::Authenticating {
+                live.changed().await.unwrap();
+            }
+            signature
+                .completion
+                .send(Ok(auth_event(
+                    &keys,
+                    &signature.relay,
+                    &signature.challenge,
+                )))
+                .unwrap();
+            let auth = connection.writes.recv().await.unwrap();
+            let auth_id = match &auth.frame {
+                OutboundFrame::Auth { event } => event.id,
+                other => panic!("expected AUTH, got {other:?}"),
+            };
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: auth_id,
+                    accepted: true,
+                    message: None,
+                }))
+                .await
+                .unwrap();
+            witness_incoming_drained(&connection.incoming).await;
+            auth.complete();
+            original.complete();
+            let resumed = connection.writes.recv().await.unwrap();
+            assert_eq!(resumed.frame, expected);
+            connection.incoming.send(Ok(refused)).await.unwrap();
+            while send.snapshot().phase != RelaySendPhase::Authenticating {
+                live.changed().await.unwrap();
+            }
+            resumed.complete();
+            let newer = connection.writes.recv().await.unwrap();
+            assert_eq!(newer.frame, expected);
+            newer.complete();
+            while send.snapshot().phase != RelaySendPhase::AwaitingReply {
+                live.changed().await.unwrap();
+            }
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: published.id,
+                    accepted: true,
+                    message: None,
+                }))
+                .await
+                .unwrap();
+            await_send_closed(&send).await;
+            assert!(matches!(
+                send.snapshot().phase,
+                RelaySendPhase::Accepted { .. }
+            ));
+        })
+        .await
+        .expect("an older EVENT write completion erased a newer AUTH suspension");
     }
 
     #[tokio::test]
