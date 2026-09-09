@@ -1,0 +1,12 @@
+[workspace]
+members = []
+
+[package]
+name = "fava-api-contract-assembly-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+futures = "0.3.31"
+nostr = { version = "=0.45.3", features = ["rand", "os-rng"] }

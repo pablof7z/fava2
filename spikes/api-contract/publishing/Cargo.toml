@@ -1,0 +1,12 @@
+[package]
+name = "fava-api-contract-publishing-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# This manifest is intentionally its own workspace root. It must not join the
+# repository workspace or depend on Fava production crates.
+[workspace]
+
+[dependencies]
+nostr = { version = "=0.45.3", default-features = false, features = ["std", "os-rng"] }
