@@ -1,12 +1,29 @@
 # OWN-02: publication admission unlocks before installing committed state
 
-Status: open — implementation corrected in `5eb8bfb`; original closure
-verification incomplete. commit, installation and failure freeze are serialized.
-the passing freeze regression has an observed before/after failure but uses a
-large payload to widen the old scheduling window; its rendezvous does not prove
-entry into that window. controlled concurrent successful admissions and
-admission-versus-delivery preservation remain to be verified. the flow below
-records the original defect.
+Status: closed. commit, installation and failure freeze are serialized.
+`7d2b51d` adds controlled successful-admission and admission-versus-delivery
+regressions, asserting exact current and reconstructed durable identities and
+Accepted delivery. parent ordinary workspace checks and 35/35 uncached Bazel
+targets passed. the flow below records the original defect.
+
+## controlled before proof
+
+one `cfg(test)` pause sits after a successful admission commit and before state
+installation. in corrected code serialization remains held. identical tests on
+the preserved historical Publications source let a competing public call finish
+while that first admission is still paused; both fail the ownership witness.
+these are actual test failures, not compilation failures or native timeouts.
+the downstream identity assertions are not reached on that before version.
+
+`4368393` on `proof/own02-before` preserves the source and exact reproduction
+command. independent comparison confirmed unchanged historical production code
+plus identical test instrumentation, using current build/test infrastructure.
+this is not a claim to reproduce the entire historical working tree.
+
+the earlier freeze regression and its observed before failure remain valid;
+its large-payload scheduling limitation is not reclassified as deterministic
+entry proof. aborted admission, reentrant observation and failure freeze retain
+their existing ordinary coverage.
 
 Contract: [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
 

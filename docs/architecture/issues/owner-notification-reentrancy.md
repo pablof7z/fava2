@@ -1,11 +1,26 @@
 # OWN-01: owner transitions wake observers while locked
 
-Status: open — implementation corrected in `5eb8bfb`; original closure
-verification incomplete. normal regressions cover all three owners' success-path
-reentry, signer destruction, delayed notifications and coalescing. focused
-Events/Publications failure-path synchronous reentry and applicable closure
-checks remain. the flow below records the original defect, not the current
-corrected implementation.
+Status: closed. the original correction (`5eb8bfb`) and normal regressions now
+include Events/Publications failure reentry, distinct Events closure wakes,
+signer retirement, and delayed/coalesced notification behavior. routing-policy
+retirement (`4b1936a`) and concurrent retained-route retirement (`2a39a75`) were
+also reproduced before correction and verified afterward. parent ordinary
+workspace checks and 35/35 uncached Bazel targets passed; independent review
+checked the full retirement paths. the flow below records the original defect.
+
+## closure boundaries
+
+runtime tests witness direct routing-policy destruction, losing retained-route
+registration destruction, preserved route identity and winner-only send demand.
+source inspection confirms that the losing branch returns before observation
+can start; the no-policy branch creates no route to retire. final-owner teardown
+holds no owner transition lock, and async route observers hold a weak owner
+reference. this establishes the lock boundary, not completion of asynchronous
+resource release: that remains [OWN-08](shutdown-resource-release.md).
+
+the retained-route before proof is preserved in `83e41b8`; Events failure and
+closure tests are in `3d23594` and `446086e`. ordinary tests are the maintained
+verification path, not the historical private probes described below.
 
 Contract: [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
 

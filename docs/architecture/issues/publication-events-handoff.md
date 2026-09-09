@@ -1,11 +1,18 @@
 # OWN-03: Publications invokes Events inside its own transition
 
-Status: open — implementation corrected in `5eb8bfb`; original closure
-verification incomplete. ordinary tests cover cross-owner reentry, delayed
-handoff, obsolete completion after owner failure, and failed progress after
-Events acceptance without uncommitted send demand. repeated-wakeup acceptance
-still needs focused verification. the flow below records the original coupling;
-Events execution now occurs outside Publications serialization.
+Status: closed. Events execution occurs outside Publications serialization;
+returning results are checked against owner condition, publication/event identity
+and eligible materialization state. ordinary tests cover cross-owner reentry,
+delayed handoff, obsolete completion after owner failure, and failed progress
+after Events acceptance without uncommitted demand.
+
+the repeated-acceptance regression committed in `4b1936a` verifies a reentrant
+advance returns, the exact event advances Events by one revision without a
+synthetic occurrence, and one exact publication demand remains. it does not
+require duplicate reads or forbid valid coalescing. independent review and
+parent ordinary workspace checks passed, including 35/35 uncached Bazel targets.
+the flow below records the original coupling. this does not add a publication
+cancellation API or the whole-owner shutdown guarantee tracked in OWN-08.
 
 Contract: [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
 

@@ -12,25 +12,39 @@ snapshot. Recheck the named methods before using line links after further edits.
 
 ## current disposition
 
-OWN-01 through OWN-03 have production corrections in `5eb8bfb` and ordinary
-regressions in `7cc72f2`. the documented workspace checks and 35/35 uncached
-Bazel targets passed. that does not finish this audit's closure criteria:
+**OWN-01 through OWN-03 are closed; OWN-04 through OWN-10 remain open.**
 
-- OWN-01 still needs focused synchronous reentry checks on Events/Publications
-  failure notifications and applicable closure/destruction paths.
-- OWN-02 still needs controlled concurrent successful admissions and concurrent
-  admission versus delivery progress, checking current and durable state.
-  the existing freeze regression's large payload helps expose the old window;
-  its rendezvous does not prove the competitor entered that window.
-- OWN-03 still needs focused repeated-wakeup/nonconflicting-acceptance checks.
-  delayed handoff, obsolete results after failure, and failed progress after
-  Events acceptance already have passing tests.
+the final corrected tree passed the documented default workspace nextest run,
+Cargo doctests, formatting, Clippy, build parity and 35/35 uncached Bazel targets,
+including all nine apps. independent reviews checked the original closure
+criteria, not only the selected regression count.
 
-OWN-04 through OWN-10 have no implementation correction from this work.
-the three implementation tasks were closed against narrower verification than
-this audit required; their verification steps have been reopened. the findings
-below describe the original audit, not an assertion that the corrected lock
-boundaries remain unchanged.
+- OWN-01: success/failure reentry, signer destruction, delayed/coalesced
+  notification behavior and Events observer closure are covered. additional
+  routing-policy and retained-route retirement deadlocks were reproduced and
+  corrected in `4b1936a` and `2a39a75`. losing route work retires unlocked without
+  replacing the installed identity or contributing demand.
+- OWN-02: `7d2b51d` adds one test-only admission pause and controlled concurrent
+  admission/admission-versus-delivery cases. exact current and durable state
+  checks pass. identical tests on preserved historical Publications source
+  fail after competing public calls actually return inside the unprotected
+  commit/install interval; source parity was independently checked. this is
+  stronger than the earlier large-payload freeze regression, whose scheduling
+  limitation remains recorded.
+- OWN-03: ordinary tests cover reentry, delayed handoff, repeated nonconflicting
+  acceptance, obsolete results after failure and failed progress after Events
+  acceptance without uncommitted demand. returning results are validated.
+
+historical before proofs are retained in Git: `4368393` on
+`proof/own02-before` and `83e41b8` on `proof/own01-route-before`. these branches
+are deliberately failing records, not production work to merge. their notes
+state the exact source and failure boundaries.
+
+the earlier closure was premature: verification steps were reopened, missing
+checks added, and the additional retirement defects fixed before this closure.
+the findings below describe the original audit. no connection/REQ sharing,
+filter-fragment routing, demand-withdrawal or shutdown-completion guarantee is
+added; those remain OWN-04 through OWN-10.
 
 ## Original finding
 
@@ -47,15 +61,16 @@ signals alone does not resolve those problems.
 
 ## Inventory
 
-All entries are open. Evidence strength and kind are deliberately separate.
+OWN-01 through OWN-03 are closed; the other seven entries remain open.
+Evidence strength and kind are deliberately separate.
 “Structural gap” means a mismatch with the intended architecture, not necessarily
 a broken promise of the currently documented per-operation implementation.
 
 | ID | Issue | Kind and evidence |
 | --- | --- | --- |
-| [OWN-01](owner-notification-reentrancy.md) | Owner transitions synchronously wake reentrant observers while locked | implementation corrected; success-path reentry, destructor and notification tests pass; failure/closure verification remains. |
-| [OWN-02](publication-admission-serialization.md) | Publication admission unlocks before installing committed state | implementation corrected; an observed before/after freeze regression exists, with a timing limitation; controlled success/admission-versus-delivery verification remains. |
-| [OWN-03](publication-events-handoff.md) | Publications calls Events while holding its own transition lock | implementation corrected; cross-owner reentry/delay, obsolete-result and failed-progress tests pass; repeated-wakeup verification remains. |
+| [OWN-01](owner-notification-reentrancy.md) | Owner transitions synchronously wake reentrant observers while locked | closed; success/failure reentry, closure, monotonicity and both routing-retirement corrections verified. |
+| [OWN-02](publication-admission-serialization.md) | Publication admission unlocks before installing committed state | closed; controlled before/after admission ordering and exact current/durable preservation verified; earlier freeze-test timing limitation retained. |
+| [OWN-03](publication-events-handoff.md) | Publications calls Events while holding its own transition lock | closed; cross-owner reentry/delay, repeated acceptance, obsolete-result and failed-progress behavior verified. |
 | [OWN-04](subscription-demand-admission.md) | Query evaluation changes execution demand before its final consistency check | Admission-contract concern; source-confirmed ordering, harmful stale network trace not demonstrated. |
 | [OWN-05](connection-demand-ownership.md) | Each relay operation owns a separate connection lifecycle | Structural gap; source-confirmed independent connection paths. |
 | [OWN-06](relay-request-sharing.md) | Read sharing follows originating query identity, not compatible relay work | Structural gap; source-confirmed registration keys and operation creation. |
@@ -66,10 +81,10 @@ a broken promise of the currently documented per-operation implementation.
 
 ## Suggested resolution order
 
-1. Establish sound local transitions: resolve OWN-01 and OWN-02 together so
+1. Completed: establish sound local transitions with OWN-01 and OWN-02 so
    moving notifications out of locks does not introduce stale state publication.
 2. Make effect admission and completion explicit at the existing owner
-   boundaries: OWN-03, OWN-04, and OWN-10. Separate valid local demand transitions
+   boundaries: OWN-03 is complete; OWN-04 and OWN-10 remain. Separate valid local demand transitions
    from discarded calculations, and withdraw execution when its requirement
    ends; do not require global graph quiescence.
 3. Design the shared relay resource boundary as one coherent change:
