@@ -1,98 +1,103 @@
-//! Relay hints plus factual occurrences of explicitly referenced events.
+//! Relay hints and accepted occurrences owned by each router request.
+mod support;
+use fava_events::{Clock, EventStore, RelayUrl, SystemClock};
+use fava_live::{Live, Value};
+use fava_queries::Query;
+use fava_routing::{InitialCheck, RoutePortion, Router, RouterOutput};
+use fava_subscriptions::Subscriptions;
+use nostr::prelude::{EventId, Filter};
 use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
 
-use fava_events::RelayUrl;
-use fava_queries::{Query, QueryResult};
-use fava_routing::{
-    ContributionMode, DestinationProposal, DestinationReason, RouteContribution, RouteRequest,
-    Router,
-};
-use nostr::prelude::{Event, EventId, Filter};
-
-/// Router that combines configured relay hints with event-reference evidence.
-pub struct RelayHints(BTreeSet<RelayUrl>);
-impl RelayHints {
-    /// Normalizes configured relay hints.
-    ///
-    /// # Arguments
-    ///
-    /// * `relays` - application-supplied hints to combine with factual hints
-    pub fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self {
-        Self(relays.into_iter().collect())
+pub struct RelayHints<S: EventStore, C: Clock = SystemClock> {
+    subscriptions: Subscriptions<S, C>,
+    relays: BTreeSet<RelayUrl>,
+    runtime: support::Runtime,
+}
+impl<S: EventStore, C: Clock> RelayHints<S, C> {
+    pub fn new(
+        subscriptions: &Subscriptions<S, C>,
+        relays: impl IntoIterator<Item = RelayUrl>,
+    ) -> Self {
+        Self {
+            subscriptions: subscriptions.execution_clone(),
+            relays: relays.into_iter().collect(),
+            runtime: support::Runtime::new(),
+        }
     }
 }
-impl Router for RelayHints {
-    type Input = Event;
-
-    /// Declares local occurrence reads for explicitly referenced event ids.
-    fn reads(&self, request: &RouteRequest) -> Vec<Query<Event>> {
-        match request {
-            RouteRequest::Read(read) => read
-                .filters()
-                .iter()
-                .filter_map(|filter| filter.ids.as_ref())
-                .map(|ids| Query::from([Filter::new().ids(ids.clone())], []))
-                .collect(),
-            RouteRequest::Publication(publication) => publication
+impl<S: EventStore, C: Clock> Router for RelayHints<S, C> {
+    fn request(&self, portion: &RoutePortion) -> Live<RouterOutput> {
+        let Some(_reservation) = self.runtime.reserve() else {
+            return Value::new(RouterOutput::new([], InitialCheck::Failed)).live();
+        };
+        let mut hints = self.relays.clone();
+        let ids: BTreeSet<_> = match portion {
+            RoutePortion::Read(read) => {
+                hints.extend(
+                    read.event_references()
+                        .iter()
+                        .flat_map(|reference| reference.relays.iter().cloned()),
+                );
+                read.filters()
+                    .iter()
+                    .flat_map(|filter| filter.ids.iter().flatten().copied())
+                    .collect()
+            }
+            RoutePortion::Publication { request, .. } => request
                 .tags()
                 .iter()
                 .filter_map(|tag| {
                     let values = tag.as_slice();
-                    (values.first().is_some_and(|name| name == "e"))
-                        .then(|| values.get(1))
+                    if matches!(values.first().map(String::as_str), Some("e" | "a"))
+                        && let Some(relay) =
+                            values.get(2).and_then(|relay| RelayUrl::parse(relay).ok())
+                    {
+                        hints.insert(relay);
+                    }
+                    (values.first().map(String::as_str) == Some("e"))
+                        .then(|| values.get(1).and_then(|id| EventId::parse(id).ok()))
                         .flatten()
-                        .and_then(|id| EventId::parse(id).ok())
                 })
-                .map(|id| Query::from([Filter::new().id(id)], []))
                 .collect(),
+        };
+        if ids.is_empty() {
+            return RouterOutput::fixed(hints);
         }
+        let support = self
+            .subscriptions
+            .support(Query::from([Filter::new().ids(ids)], []));
+        let Ok(support) = support else {
+            return Value::new(RouterOutput::new(hints, InitialCheck::Failed)).live();
+        };
+        self.runtime.request(vec![support], move |states| {
+            let mut candidates = hints.clone();
+            let mut check = InitialCheck::Succeeded;
+            for state in states {
+                candidates.extend(
+                    state
+                        .result()
+                        .values()
+                        .iter()
+                        .flat_map(|value| value.associations())
+                        .filter_map(|association| association.accepted_record())
+                        .flat_map(|record| record.occurrences().iter().cloned()),
+                );
+                if state.failed()
+                    || state
+                        .result()
+                        .sources()
+                        .iter()
+                        .any(|source| source.failure().is_some())
+                {
+                    check = InitialCheck::Failed;
+                }
+            }
+            RouterOutput::new(candidates, check)
+        })
     }
-    /// Combines configured, tag, and observed-occurrence relay hints for reads.
-    fn choose(&self, request: &RouteRequest, reads: &[QueryResult<Event>]) -> RouteContribution {
-        let destinations: BTreeSet<_> = self
-            .0
-            .iter()
-            .cloned()
-            .chain(
-                request
-                    .as_read()
-                    .into_iter()
-                    .flat_map(|read| read.event_references())
-                    .flat_map(|reference| reference.relays.iter().cloned()),
-            )
-            .chain(
-                reads
-                    .iter()
-                    .flat_map(QueryResult::values)
-                    .flat_map(|value| value.associations())
-                    .filter_map(|association| association.accepted_record())
-                    .flat_map(|record| record.occurrences().iter().cloned()),
-            )
-            .map(|relay| DestinationProposal::new(relay, DestinationReason::Hint))
-            .collect();
-        let publication_hints = request
-            .as_publication()
-            .into_iter()
-            .flat_map(|publication| {
-                publication.tags().iter().filter_map(|tag| {
-                    let values = tag.as_slice();
-                    matches!(values.first().map(String::as_str), Some("e" | "a"))
-                        .then(|| values.get(2))
-                        .flatten()
-                        .and_then(|relay| RelayUrl::parse(relay).ok())
-                })
-            });
-        let proposals: Vec<_> = destinations
-            .into_iter()
-            .chain(
-                publication_hints
-                    .map(|relay| DestinationProposal::new(relay, DestinationReason::Hint)),
-            )
-            .collect();
-        if proposals.is_empty() {
-            RouteContribution::no_applicable_relay(ContributionMode::Ordinary)
-        } else {
-            RouteContribution::ordinary(proposals)
-        }
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        self.runtime.shutdown()
     }
 }

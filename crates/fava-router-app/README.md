@@ -1,10 +1,10 @@
 # fava-router-app
 
-`AppRelays` is a pure `fava_routing::Router` that contributes a fixed ordinary relay set to routed reads and implicit publications. It declares no supporting queries and owns no execution.
+`AppRelays` is a static `fava_routing::Router` that returns a fixed ordinary relay set for routed reads and implicit publications.
 
 ```rust,ignore
 let routers = fava_routing::Routers::new()
     .with(fava_router_app::AppRelays::new([primary]));
 ```
 
-Every proposal uses `DestinationReason::App`. Explicit read or publication destinations bypass the router.
+Explicit read or publication destinations bypass the router.

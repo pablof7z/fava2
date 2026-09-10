@@ -7,6 +7,7 @@ license.workspace = true
 description = "Nostr relay lifecycle, authentication, and wire-demand ownership"
 
 [dependencies]
+fava-accounts.workspace = true
 fava-events.workspace = true
 fava-live.workspace = true
 nostr.workspace = true
@@ -15,4 +16,5 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+fava-event-store-memory.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

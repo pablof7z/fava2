@@ -44,9 +44,9 @@ Network and signing work remain concurrent. Each owner serializes only its own t
 | Accounts | Live known accounts, current selection, signer attachment and signer availability | [accounts](accounts.md) |
 | Events | Verified events, relay occurrences, replaceable winners, deletions and expiry | [events](events.md) |
 | Publications | Durable app intentions, one produced or supplied event id, pending-projection eligibility and event-qualified delivery outcomes | [publications](publications.md) |
-| Routing | Pure request, Router contribution, attribution, selection, Route-state and read-only Route vocabulary | [routing](routing.md) |
+| Routing | Installed routers, live per-portion composition, fallback gates, Route state and lifetime | [routing](routing.md) |
 | Relays | Retained read/send/document operations, protocol attempts, authentication and autonomous transport work | [relays](relays.md) |
-| Subscriptions | Open app queries, retained route execution, routing-support handles, revisions and current derived results | [subscriptions](subscriptions.md) |
+| Subscriptions | Query evaluation, compatible-filter grouping, concrete read demand, revisions and current derived results | [subscriptions](subscriptions.md) |
 [Authentication](authentication.md) defines the NIP-42 state owned by Relays, the one app policy that decides each challenge, and how exact reads and sends wait without learning that protocol.
 Storage belongs behind its owner boundary. Events requires one app-supplied `EventStore`; Publications requires one `PublicationStore`. The MVP supplies memory for Events and redb for Publications. The cross-cutting rules are described in [persistence](persistence.md).
 [Queries](queries.md) describes the closed reactive plan, complete correlated values, typed selection-family projection and contribution semantics evaluated by Subscriptions.
@@ -65,9 +65,9 @@ Owners compose through narrow, typed relationships:
 - effect results returned as inputs.
 There is no global event bus, shared mutable state or private inspection of another owner.
 An internal component uses the same public operation and complete current state an app could use when the semantics are the same; it gets no alternate internal door. Retaining a related public handle does not transfer ownership. Only long-lived mutable state earns a handle: a transient signature call is an effect owned by the caller's state machine, not another state owner.
-A publication reads account state through the same account view available elsewhere. Once Events has accepted its signed event and Publications has a committed destination, Publications exposes semantic send demand. Fava's delivery attachment turns that already-committed item into one retained relay send and holds its factual outcome until Publications records it.
+A Publication retains an Accounts signing request, one Routing Route, and eligible RelaySend handles directly. It rereads their complete public levels and performs only Publications-local durable transitions. Fava carries no delivery messages and runs no attachment.
 A subscription reads owner levels to derive its current answer. A pending publication is not copied into event state merely to make the subscription see it. One final `Query<T>` contains nested fixed, live, event, document, and typed-transform branches; the app never opens or coordinates intermediate reads. Every event leaf captures one `EventSource`—routed, exact acquisition, or exact acquisition plus occurrence qualification—so no outer override changes its relay behavior. Each routed `SubscriptionSource` exposes the exact Route already retained for that leaf; no second root call creates one merely for inspection.
-A Router declares ordinary typed Queries and calculates only from the ordered `QueryResult<T>` values supplied to it. Subscriptions validates those declarations, opens them through the same synchronous `subscribe` operation used by apps, retains their handles, and publishes complete `RouteState` revisions. `fava-routing` defines the pure projection and composition vocabulary but owns no executor. Every supporting event selection is explicit or local-only, so this reuse cannot recurse through routing.
+A Router owns a live request result and any discovery it needs. Built-in discovery routers use weak Subscriptions access and its accepted-only fixed-source support entry point, so they reuse the one evaluator without routing their own lookup. Routing composes those live values and owns Route lifetime.
 
 
 ## Local consistency
@@ -102,9 +102,9 @@ A cached projection records the source revisions from which it was built. `curre
 Each owner performs only effects intrinsic to its responsibility:
 - Accounts attaches signers, tracks their availability and performs every signing request through one operation;
 - Events stores accepted event state;
-- Publications asks Accounts to sign, acquires routed destinations and exposes semantic send demand only after Events acceptance;
+- Publications retains Accounts signing, Routing Route, and RelaySend resources after its own durable eligibility transitions;
 - Subscriptions turns its semantic read demand into retained concrete relay operations;
-- Subscriptions retains ordinary supporting queries and uses pure routing calculation to publish attributed relay choices;
+- Routing retains router requests and publishes selected relay/filter assignments;
 - Relays autonomously loads retained NIP-11 documents, connects retained reads and sends, authenticates them through one app policy, and reports public operation state.
 Effect results return through the public state of the owner that performed them. They do not mutate another owner's state from the outside.
 Timers are allowed for deadlines, protocol timeouts and backoff. A timer never exists merely to reread another owner's state.

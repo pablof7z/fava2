@@ -5,11 +5,6 @@ use super::*;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
 
-// A relay's OK identifies only an event, not a delivery episode. Retain a
-// bounded history until the physical owner is retired; never recycle an ID on
-// that owner. At capacity existing demands remain live, but sends choose a new
-// owner. This is bookkeeping, not a relay lifetime timer.
-pub(super) const SEND_EPISODE_CAPACITY: usize = 64;
 pub(super) const OPERATION_EVENT_CAPACITY: usize = 128;
 pub(super) const CONNECTION_EVENT_CAPACITY: usize = 1024;
 const HANDOFF_CAPACITY: usize = 128;
@@ -127,7 +122,6 @@ struct Demand {
 
 struct ConnectionState {
     demands: BTreeMap<OperationId, Demand>,
-    send_episodes: BTreeSet<EventId>,
     current: ConnectionNotice,
     authentication: Option<ConnectionNotice>,
     cleanup: VecDeque<(OperationId, OutboundFrame)>,
@@ -233,7 +227,6 @@ impl ConnectionRegistry {
             },
             state: Mutex::new(ConnectionState {
                 demands: BTreeMap::new(),
-                send_episodes: BTreeSet::new(),
                 current: ConnectionNotice::Connecting(1),
                 authentication: None,
                 cleanup: VecDeque::new(),
@@ -268,14 +261,6 @@ impl Connection {
         let mut state = self.state.lock().expect("connection state poisoned");
         if !state.accepting {
             return false;
-        }
-        if let DispatchKey::Send(event) = &key {
-            if state.send_episodes.len() == SEND_EPISODE_CAPACITY
-                || state.send_episodes.contains(event)
-            {
-                return false;
-            }
-            state.send_episodes.insert(*event);
         }
         // The inbox is private and unpolled until this function returns. Install
         // the demand before exposing the connection's current state to it.

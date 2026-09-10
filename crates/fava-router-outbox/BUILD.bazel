@@ -9,6 +9,8 @@ rust_library(
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
         "//crates/fava-events:lib",
+        "//crates/fava-live:lib",
+        "//crates/fava-subscriptions:lib",
         "//crates/fava-queries:lib",
         "//crates/fava-routing:lib",
     ],

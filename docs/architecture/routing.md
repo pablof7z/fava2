@@ -1,131 +1,120 @@
 # Routing
 
-Routing is pure calculation plus the read-only vocabulary for observing its retained result. A router receives one immutable read or publication request, declares ordinary typed queries, and calculates an attributed relay proposal from the ordered results supplied by its caller. The `fava-routing` crate owns this vocabulary, composition logic, `RouteState`, and `Route`; it owns no subscriptions, stores, tasks, timers, relay I/O, or writable route state.
+`fava-routing` owns one live routing engine. It does not know which routers the
+application installed and does not import Subscriptions, Publications, or any
+router crate.
 
-This page describes attributed routing implemented in `04df027`. See the
-[milestone plan](resource-demand-plan.md#final-integrated-acceptance) for verification.
+```text
+App installs routers once
+          |
+          v
+       Routing  <---- Publications: route this event
+          ^      <---- Subscriptions: route these filters
+          |
+   Router::request(portion) -> Live<RouterOutput>
+          |
+          +---- static app/fallback policy
+          +---- Outbox/RelayHints fixed-source lookups through Subscriptions
+```
 
-## Public boundary
+## Contract
 
 ```rust
-pub enum RouteRequest {
-    Read(ReadRouteRequest),
-    Publication(PublicationRouteRequest),
+pub trait Router: Send + Sync + 'static {
+    fn request(&self, portion: &RoutePortion) -> Live<RouterOutput>;
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }
 
-pub trait Router: Send + Sync + 'static {
-    type Input: Send + Sync + 'static;
-
-    fn reads(&self, request: &RouteRequest) -> Vec<Query<Self::Input>> {
-        Vec::new()
-    }
-    fn choose(
-        &self,
-        request: &RouteRequest,
-        results: &[QueryResult<Self::Input>],
-    ) -> RouteContribution;
+pub struct RouterOutput {
+    pub candidates: BTreeSet<RelayUrl>,
+    pub check: InitialCheck, // Checking | Succeeded | Failed
 }
 ```
 
-`RouteRequest::read` preserves the exact native filters and captured `nevent` relay hints. `RouteRequest::publication` preserves the fixed author, kind, complete tags, and normalized recipients. The same `reads` and `choose` operations handle both purposes.
+A router owns its discovery work and the value it publishes. It may perform I/O;
+purity is an internal implementation choice, not a trait constraint. Outbox and
+RelayHints use weak access to Subscriptions and fixed indexer/hint relays. Their
+support queries are never routed, so discovery cannot recurse.
 
-Before declaring read support, routing splits unlimited multi-author filters
-into exact single-author portions; all other fields remain unchanged. Limited
-filters stay indivisible, and publications stay one request. Each declaration
-retains its exact request, so its later calculation cannot use a mismatched one.
+The engine treats router values as levels, not commands. A router updates its own
+value; that wakes the engine; the engine rereads the complete value and publishes
+a complete `RouteState`. No owner calls another owner while holding its lock.
 
-The associated input type is not restricted to events. A router may declare a `Query<Event>`, `Query<String>`, or another ordinary typed projection. `choose` receives exactly one result for every declared query, in declaration order. The default `reads` implementation declares zero queries for both request variants. Failed, interrupted, pending, processed-empty, and accepted results remain in their declared slots.
+## Portions, fallback, and streaming
 
-`Routers::new().with(first).with(second)` forms a heterogeneous ordered configuration without requiring app-side type erasure or owner wiring. Type erasure exists only behind that configuration and the retained executor; router implementations remain fully typed.
+Unlimited multi-author read filters are split by author. Thus
+`kinds:[0], authors:[alice,bob]` has independent Alice and Bob portions. Limited
+filters remain indivisible. Publications have an author portion and one portion
+per recipient.
 
-## Contributions and selection
+Ordinary and fallback roles are assigned when routers are installed:
 
-Each `RouterState` keeps these facts together:
+```rust
+Routers::new()
+    .with(outbox)
+    .with(hints)
+    .fallback(Fallback::new(relays))
+```
 
-- its stable `RouterId`;
-- its exact read portion or publication request;
-- the factual `RouteInputState` values for its ordered declared slots;
-- its current `RouteContribution`.
+For each portion:
 
-A contribution is classified as `Ordinary` or `Fallback`. Its public outcome distinguishes a proposal, an accepted list with no applicable relay, no accepted list in processed responses, and unresolved discovery. An empty ordinary or fallback proposal set is `Unresolved`, never `Proposed`, while retaining its priority class. The `no_applicable_relay`, `not_seen_in_responses`, and `unresolved` constructors require that mode explicitly; none silently changes fallback to ordinary. Proposed destinations retain their relay and the canonical routing-owned `DestinationReason`; Publications durably stores that same enum with unchanged encoding.
+```text
+ordinary candidate arrives             -> select it now
+all ordinary checks Succeeded, no hit   -> fallback may start
+any ordinary check still Checking       -> fallback waits
+ordinary check Failed, no hit           -> fallback waits
+fallback already selected, ordinary hit -> keep fallback; add ordinary
+```
 
-`compose` selects independently per read portion. An ordinary hit is immediately
-usable even while other discovery remains pending. With no ordinary hit, fallback
-waits until the applicable ordinary inputs are neither unresolved nor failed.
-Successful empty discovery permits fallback; failure is not empty success.
-Alice's route does not suppress Bob's fallback.
+Candidates accumulate for the lifetime of the route. Selection is bounded to two
+ordinary and two fallback relays per read portion. Alice can progress while Bob
+is still unresolved; later Bob routes add exact Bob filter fragments without
+rewriting Alice's already acquired or sent work.
 
-`SelectedDestination` carries relay, exact filters, contribution modes and merged
-attributions. Initial read policy chooses up to two deterministic relays per
-portion. Subscriptions retains separate lifetime budgets of two ordinary and two
-fallback acquisitions: later ordinary discovery adds work without withdrawing an
-acquired fallback. Equal assignments reuse their claim; preference changes do
-not continually acquire relays after the budget fills. Explicit request
-replacement starts a new acquisition scope. These are engineering defaults.
+`SelectedDestination` exposes only a relay and its applicable filters. Router
+identity, order, reason, and supporting-query attribution are not consumer state.
 
-Publication selection retains its request-wide semantics: ordinary proposals
-suppress fallback preference, otherwise fallback can be selected while discovery
-is pending. Publications separately retains its durably acquired destinations.
+## Ownership and cleanup
 
-Selection has no aggregate completion, settlement, success, or publication-retirement verdict. `SupportingWork::{Pending, Observed}` reports only whether current retained support still has unfinished initial work. A useful destination may coexist with pending or failed discovery.
+`Routing::route(RouteRequest)` returns a retained `Route`. Routing owns route
+composition and router-request lifetime. Dropping the final Route releases every
+router request and its support subscriptions. `Routing::shutdown()` stops
+admission, closes routes, asks routers to shut down, and waits for their actual
+tasks/resources to be destroyed.
 
-## Factual support inspection
+Subscriptions owns the one query evaluator, query-result cache projection,
+relay-level REQ aggregation, and read handles. Router support uses that evaluator
+through an accepted-only fixed-source entry point: pending Publications are not
+discovery facts, and static or dynamically produced routed sources are rejected
+before I/O.
 
-`RouteInputState` exposes the supporting query identity, ordered `SourceRecord` facts, and `ValueAssociation` values from accepted results. This is enough to inspect:
+The startup order breaks the potential object cycle:
 
-- each source kind and revision;
-- pending versus processed initial response;
-- acceptance failure, interruption, refusal, or unsupported input;
-- accepted-record associations and their factual relay occurrences.
+```text
+1. construct Routing (unconfigured)
+2. construct Subscriptions with that Routing
+3. construct routers with weak Subscriptions access
+4. install Routers into Routing once
+5. waiting Routes activate
+```
 
-It deliberately does not expose or render arbitrary custom `T` values. The typed value is supplied only to the router that declared it. Accepted event associations remain public because they establish the factual records used by the built-in routers and by attribution-oriented applications.
-
-EOSE means that one real initial response was processed. It is not proof of a relay's complete contents or global absence. An accepted NIP-65 list with no directionally applicable relay is `NoApplicableRelay`; no accepted list in successfully processed responses is `NotSeenInResponses`; unfinished or failed acquisition remains `Unresolved` with the exact source facts intact.
-
-## Retained execution
-
-Subscriptions owns retained route execution. For each route it:
-
-1. asks every configured router for typed queries for each exact request portion;
-2. uses `declared_event_sources` / `declares_routed_source` to inspect only statically declared leaves and rejects their `EventSource::Routed` support before opening anything;
-3. executes explicit or local-only support through the same query executor used by ordinary `Subscriptions::subscribe`;
-4. separately checks every concrete event request produced during evaluation, including `query_map` branches and later live changes, and prevents routed support from acquiring demand;
-5. retains the handles, captures complete result levels, invokes pure `choose`, and discards the calculation if any captured level advanced;
-6. composes attributed fragments, retains bounded read acquisitions, and publishes
-   one complete revision through the common `fava_live::Live<RouteState>` primitive.
-
-`RouteTransition` is the single local gate for replacement reservation, commit
-and close. Preparation and router calculation happen outside it. Superseded or
-closed preparations cannot reinstall work; failed current preparation resumes
-the surviving route so wakes ignored during replacement do not strand it.
-Captured support validation is optimistic across owners, not globally atomic.
-
-The original query identity survives private value erasure, so an app subscription and router support for the same `Query<T>` share one executor; either attachment order projects the executor's already-published complete level without reevaluating its callback or rereading the store. App attachment or final detachment changes routed demand and its public source level from those retained request facts, never by reevaluating the query. Dropping a view does not cancel work retained elsewhere. Replacement invalidates in-flight work before declaring the next request, prepares the complete new generation before publishing it, and observations from obsolete generations or advanced captured inputs cannot overwrite the current route. Shutting down the Subscriptions owner synchronously closes route and typed subscription views even if an app still retains them; those views do not keep execution alive, closure does not wait for an observation task or runtime, and closed-node projection release does not reacquire query evaluation. Input and owner observer tasks use the same close-aware registration rule as routes: close drains an already-registered handle, while a handle created after close wins is rejected and aborted outside its slot lock. A route that finishes construction after shutdown began is closed instead of being appended to the already-drained registry, and extracted router/work/task values are destroyed only after their owner locks are released.
-
-`SubscriptionSource::route()` returns the retained public view for the exact routed event leaf. `fava_routing::Route::snapshot()` reads its current complete state and `Route::live()` creates an independent observation cursor. Subscriptions alone constructs, replaces, and closes that view. Direct publication routing returns the same `Route` to Publications, which consumes only selected relay/reason facts into its existing durable acquisition boundary.
+`Fava::install_routers` provides step 4 after callers construct routers with
+`fava.subscriptions()`. Static-only configurations may use `Fava::with_routing`.
 
 ## Explicit selection
 
-`EventSource::From` and `EventSource::OnlyFrom` never create a route. Explicit publication destinations likewise bypass router invocation. This bypass does not loosen Fava's app validation: explicitly publishing to an empty relay set returns `PublishError::EmptyDestinations` before Publications accepts the intent.
+`EventSource::From`/`OnlyFrom` and explicit publication destinations bypass
+routing. An explicit empty publication destination set is rejected at the Fava
+boundary.
 
-## Built-in routers
+## Crate ownership
 
-- `AppRelays` contributes configured ordinary destinations and declares no support.
-- `RelayHints` combines configured hints, read reference hints, publication tag hints, and accepted-record occurrences from local support.
-- `Outbox` declares explicit/local-only kind-10002 queries and applies NIP-65 write direction to authors and read direction to publication recipients.
-- `Fallback` supplies fallback candidates; pure composition decides eligibility
-  per read portion or under the existing publication rule. It runs no other router.
-
-Indexer relays are support sources, not destinations merely because they were queried. Publications keeps every destination it durably acquired: if fallback is selected while support is pending and an ordinary choice appears later, the current route suppresses fallback while the publication ledger retains both acquired destinations and their existing delivery history.
-
-## Ownership summary
-
-| Home | Defined truth |
+| Crate | Owns |
 |---|---|
-| `fava-queries` | `Query<T>`, `QueryResult<T>`, values, source records, associations |
-| `fava-routing` | requests, router contract, contributions, attribution, pure composition, `RouteState`, read-only `Route` |
-| `fava-subscriptions` | supporting handles, shared query nodes, retained recomputation, route mutation, revisions and closure |
-| `fava-publications` | durable accepted intent, acquired destinations, materialization and delivery policy |
-| `fava-relays` | connections, protocol attempts and wire work |
+| `fava-routing` | Router contract, installed router set, live composition, fallback gates, Route lifetime |
+| `fava-router-*` | Policy and any discovery subscriptions needed to produce candidates |
+| `fava-subscriptions` | Query evaluator, accepted/cache projection, relay REQ aggregation and read demand |
+| `fava-publications` | Durable publication destinations and per-relay sends |
+| `fava-relays` | Connections, grouped REQs, EVENT attempts, AUTH, documents and wire outcomes |
 
-There is no compatibility routing vocabulary in Subscriptions and no executable `Routing` owner.
+This supersedes the former pure-router, Subscriptions-owned route executor.

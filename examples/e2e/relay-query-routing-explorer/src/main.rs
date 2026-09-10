@@ -17,10 +17,7 @@ use fava_queries::{
 use fava_relays::RelayDocumentState;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
-use fava_routing::{
-    ContributionMode, ContributionOutcome, DestinationReason, Route, RouteState, Routers,
-    SupportingWork,
-};
+use fava_routing::{Route, RouteState, Routers};
 use fava_subscriptions::{Subscription, SubscriptionState};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
@@ -37,7 +34,6 @@ struct Options {
     fixture: RelayUrl,
     indexer: RelayUrl,
     fallback: RelayUrl,
-    failure_indexer: RelayUrl,
     message: String,
     relays: Vec<RelayUrl>,
 }
@@ -62,7 +58,6 @@ fn options() -> Result<Options, Box<dyn Error>> {
     let fixture = loopback_env("FAVA_E2E_RELAY_URL")?;
     let indexer = loopback_env("FAVA_E2E_INDEXER_URL")?;
     let fallback = loopback_env("FAVA_E2E_FALLBACK_URL")?;
-    let failure_indexer = loopback_env("FAVA_E2E_FAILURE_INDEXER_URL")?;
     let mut message = format!("fava2 disposable relay round trip {}", std::process::id());
     let mut relays = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -93,7 +88,6 @@ fn options() -> Result<Options, Box<dyn Error>> {
         fixture,
         indexer,
         fallback,
-        failure_indexer,
         message,
         relays,
     })
@@ -118,14 +112,13 @@ fn routed_assembly(indexer: RelayUrl, fallback: RelayUrl) -> Result<App, Box<dyn
         accounts.clone(),
         events.clone(),
     )?;
-    Ok(Fava::with_routing(
-        accounts,
-        events,
-        publications,
-        Routers::new()
-            .with(Outbox::new([indexer]))
-            .with(Fallback::new([fallback])),
-    ))
+    let fava = Fava::new(accounts, events, publications);
+    let routers = Routers::new()
+        .with(Outbox::new(fava.subscriptions(), [indexer]))
+        .fallback(Fallback::new([fallback]));
+    fava.install_routers(routers)
+        .map_err(|error| io::Error::other(format!("routing installation failed: {error:?}")))?;
+    Ok(fava)
 }
 
 async fn observe_document(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn Error>> {
@@ -438,8 +431,6 @@ struct RoutingData {
     ordinary_note: Event,
     empty_author: PublicKey,
     empty_note: Event,
-    failed_author: PublicKey,
-    failed_note: Event,
 }
 
 async fn seed_routing_data(
@@ -449,7 +440,6 @@ async fn seed_routing_data(
 ) -> Result<RoutingData, Box<dyn Error>> {
     let ordinary_author = Keys::generate();
     let empty_author = Keys::generate();
-    let failed_author = Keys::generate();
     let base = Timestamp::now().as_secs().saturating_sub(1);
     let ordinary_note = EventBuilder::new(Kind::TextNote, "routing ordinary")
         .custom_created_at(Timestamp::from_secs(base.saturating_sub(3)))
@@ -457,9 +447,6 @@ async fn seed_routing_data(
     let empty_note = EventBuilder::new(Kind::TextNote, "routing empty discovery")
         .custom_created_at(Timestamp::from_secs(base.saturating_sub(2)))
         .finalize(&empty_author)?;
-    let failed_note = EventBuilder::new(Kind::TextNote, "routing failed discovery")
-        .custom_created_at(Timestamp::from_secs(base.saturating_sub(1)))
-        .finalize(&failed_author)?;
     let ordinary_url = ordinary.to_string();
     let relay_list = EventBuilder::new(Kind::RelayList, "")
         .tag(Tag::parse(["r", ordinary_url.as_str(), "write"])?)
@@ -470,7 +457,6 @@ async fn seed_routing_data(
     publish_owned(&seeder, ordinary, ordinary_note.clone()).await?;
     publish_owned(&seeder, indexer, relay_list).await?;
     publish_owned(&seeder, fallback, empty_note.clone()).await?;
-    publish_owned(&seeder, fallback, failed_note.clone()).await?;
     seeder.shutdown().await;
 
     Ok(RoutingData {
@@ -478,8 +464,6 @@ async fn seed_routing_data(
         ordinary_note,
         empty_author: empty_author.public_key(),
         empty_note,
-        failed_author: failed_author.public_key(),
-        failed_note,
     })
 }
 
@@ -487,7 +471,6 @@ async fn seed_routing_data(
 enum RoutingExpectation {
     Ordinary,
     EmptyResponse,
-    FailedDiscovery,
 }
 
 impl RoutingExpectation {
@@ -495,15 +478,6 @@ impl RoutingExpectation {
         match self {
             Self::Ordinary => "ordinary",
             Self::EmptyResponse => "successful-empty-response",
-            Self::FailedDiscovery => "failed-discovery",
-        }
-    }
-
-    fn outcome(self) -> ContributionOutcome {
-        match self {
-            Self::Ordinary => ContributionOutcome::Proposed,
-            Self::EmptyResponse => ContributionOutcome::NotSeenInResponses,
-            Self::FailedDiscovery => ContributionOutcome::Unresolved,
         }
     }
 }
@@ -526,87 +500,26 @@ fn source_failed_before_eose(source: &fava_queries::SourceRecord) -> bool {
 fn route_matches(
     route: &RouteState,
     subscription: &SubscriptionState<Event>,
-    expectation: RoutingExpectation,
     selected: Option<&RelayUrl>,
-    fallback_relay: &RelayUrl,
-    occurrence: &RelayUrl,
+    author: PublicKey,
     event_id: EventId,
 ) -> bool {
-    if route.failure().is_some()
-        || route.routers().len() != 2
-        || route.destinations().len() != usize::from(selected.is_some())
-        || matches!(expectation, RoutingExpectation::FailedDiscovery) != selected.is_none()
-    {
-        return false;
-    }
-    let outbox = &route.routers()[0];
-    let fallback = &route.routers()[1];
-    if outbox.inputs().len() != 1
-        || !fallback.inputs().is_empty()
-        || outbox.contribution().mode() != ContributionMode::Ordinary
-        || outbox.contribution().outcome() != expectation.outcome()
-        || fallback.contribution().mode() != ContributionMode::Fallback
-        || fallback.contribution().outcome() != ContributionOutcome::Proposed
-        || fallback.contribution().proposals().len() != 1
-        || fallback.contribution().proposals()[0].relay() != fallback_relay
-        || fallback.contribution().proposals()[0].reason() != DestinationReason::Fallback
-    {
+    if route.destinations().len() != usize::from(selected.is_some()) {
         return false;
     }
     if let Some(selected) = selected {
-        let (expected_reason, expected_router) = match expectation {
-            RoutingExpectation::Ordinary => (DestinationReason::Outbox, outbox.id()),
-            RoutingExpectation::EmptyResponse => (DestinationReason::Fallback, fallback.id()),
-            RoutingExpectation::FailedDiscovery => return false,
-        };
-        if route.destinations()[0].relay() != selected
-            || route.destinations()[0].reasons() != BTreeSet::from([expected_reason])
-            || route.destinations()[0].attributions().len() != 1
-            || route.destinations()[0]
-                .attributions()
-                .iter()
-                .next()
-                .is_none_or(|attribution| attribution.router() != expected_router)
+        let destination = &route.destinations()[0];
+        if destination.relay() != selected || destination.filters().len() != 1 {
+            return false;
+        }
+        let filter = &destination.filters()[0];
+        if filter.kinds.as_ref() != Some(&BTreeSet::from([Kind::TextNote]))
+            || filter.authors.as_ref() != Some(&BTreeSet::from([author]))
         {
             return false;
         }
     }
-    let input = &outbox.inputs()[0];
-    let support_ready = match expectation {
-        RoutingExpectation::Ordinary => {
-            let Some(selected) = selected else {
-                return false;
-            };
-            route.supporting_work() == SupportingWork::Observed
-                && input.sources().iter().any(source_processed_eose)
-                && input
-                    .associations()
-                    .iter()
-                    .filter_map(ValueAssociation::accepted_record)
-                    .any(|record| record.occurrences() == &BTreeSet::from([occurrence.clone()]))
-                && outbox.contribution().proposals().len() == 1
-                && outbox.contribution().proposals()[0].relay() == selected
-                && outbox.contribution().proposals()[0].reason() == DestinationReason::Outbox
-        }
-        RoutingExpectation::EmptyResponse => {
-            route.supporting_work() == SupportingWork::Observed
-                && input.sources().iter().any(source_processed_eose)
-                && input.associations().is_empty()
-                && outbox.contribution().proposals().is_empty()
-        }
-        RoutingExpectation::FailedDiscovery => {
-            input.sources().iter().any(source_failed_before_eose)
-                && input.associations().is_empty()
-                && outbox.contribution().proposals().is_empty()
-        }
-    };
-    if !support_ready {
-        return false;
-    }
     let values = subscription.accepted().values();
-    if matches!(expectation, RoutingExpectation::FailedDiscovery) {
-        return values.is_empty();
-    }
     let Some(selected) = selected else {
         return false;
     };
@@ -621,8 +534,7 @@ async fn wait_for_routing_case(
     subscription: &Subscription<Event>,
     expectation: RoutingExpectation,
     selected: Option<&RelayUrl>,
-    fallback_relay: &RelayUrl,
-    support_occurrence: &RelayUrl,
+    author: PublicKey,
     event_id: EventId,
 ) -> Result<(Arc<RouteState>, Arc<SubscriptionState<Event>>), Box<dyn Error>> {
     let mut route_live = route.live();
@@ -634,10 +546,8 @@ async fn wait_for_routing_case(
             if route_matches(
                 &route_state,
                 &subscription_state,
-                expectation,
                 selected,
-                fallback_relay,
-                support_occurrence,
+                author,
                 event_id,
             ) {
                 return Ok::<_, io::Error>((route_state, subscription_state));
@@ -675,85 +585,49 @@ fn print_routing_case(
     subscription: &SubscriptionState<Event>,
     event_role: &str,
 ) -> Result<(), Box<dyn Error>> {
-    for router in route.routers() {
-        let contribution = router.contribution();
-        if contribution.proposals().is_empty() {
-            println!(
-                "routing proposal case={} router={} mode={:?} outcome={:?} relay=- reason=-",
-                expectation.name(),
-                router.id().get(),
-                contribution.mode(),
-                contribution.outcome()
-            );
-        }
-        for proposal in contribution.proposals() {
-            println!(
-                "routing proposal case={} router={} mode={:?} outcome={:?} relay={} reason={:?}",
-                expectation.name(),
-                router.id().get(),
-                contribution.mode(),
-                contribution.outcome(),
-                proposal.relay(),
-                proposal.reason()
-            );
-        }
-        for input in router.inputs() {
-            for source in input.sources() {
-                println!(
-                    "routing support case={} router={} query={} revision={} outcome={} failure={} interruption={}",
-                    expectation.name(),
-                    router.id().get(),
-                    input.query().get(),
-                    source.revision(),
-                    initial_response_name(source),
-                    source.failure().is_some(),
-                    source.interruption().is_some()
-                );
-            }
-            for association in input.associations() {
-                if let Some(record) = association.accepted_record() {
-                    let occurrences = record
-                        .occurrences()
-                        .iter()
-                        .map(|relay| relay.as_str())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    println!(
-                        "routing support association case={} router={} query={} occurrences=[{}]",
-                        expectation.name(),
-                        router.id().get(),
-                        input.query().get(),
-                        occurrences
-                    );
-                }
-            }
-        }
-    }
     for destination in route.destinations() {
-        let attributions = destination
-            .attributions()
+        let filters = destination
+            .filters()
             .iter()
-            .map(|attribution| format!("{}:{:?}", attribution.router().get(), attribution.reason()))
+            .map(|filter| {
+                format!(
+                    "kinds={} authors={} limit={}",
+                    filter.kinds.as_ref().map_or(0, BTreeSet::len),
+                    filter.authors.as_ref().map_or(0, BTreeSet::len),
+                    filter
+                        .limit
+                        .map_or_else(|| "-".into(), |limit| limit.to_string())
+                )
+            })
             .collect::<Vec<_>>()
-            .join(",");
+            .join(";");
         println!(
-            "routing selected case={} relay={} reasons={:?} attributions=[{}] supporting_work={:?}",
+            "routing assignment case={} revision={} relay={} filters=[{}]",
             expectation.name(),
+            route.revision().get(),
             destination.relay(),
-            destination.reasons(),
-            attributions,
-            route.supporting_work()
+            filters
+        );
+    }
+    for source in subscription.accepted().sources() {
+        let relay = match source.kind() {
+            SourceKind::Relay { relay } => relay.as_str(),
+            SourceKind::Store => "cache",
+            SourceKind::Fixed => "fixed",
+            SourceKind::Live => "live",
+            SourceKind::Document { relay } => relay.as_str(),
+        };
+        println!(
+            "routing query-source case={} relay={} revision={} outcome={} failure={} interruption={}",
+            expectation.name(),
+            relay,
+            source.revision(),
+            initial_response_name(source),
+            source.failure().is_some(),
+            source.interruption().is_some()
         );
     }
     let Some(value) = subscription.accepted().values().first() else {
-        if matches!(expectation, RoutingExpectation::FailedDiscovery) {
-            println!(
-                "routing event case={} role={} absent=true",
-                expectation.name(),
-                event_role
-            );
-            return Ok(());
-        }
         return Err(io::Error::other("routed event is absent").into());
     };
     let record = accepted_record(value)?;
@@ -778,7 +652,6 @@ struct RoutedReadCase<'a> {
     indexer: RelayUrl,
     fallback: RelayUrl,
     selected: Option<RelayUrl>,
-    support_occurrence: RelayUrl,
     author: PublicKey,
     event: &'a Event,
     expectation: RoutingExpectation,
@@ -801,8 +674,7 @@ async fn routed_read_case(case: RoutedReadCase<'_>) -> Result<(), Box<dyn Error>
         &subscription,
         case.expectation,
         case.selected.as_ref(),
-        &case.fallback,
-        &case.support_occurrence,
+        case.author,
         case.event.id,
     )
     .await?;
@@ -820,14 +692,12 @@ async fn routing_scenarios(
     indexer: RelayUrl,
     ordinary: RelayUrl,
     fallback: RelayUrl,
-    failure_indexer: RelayUrl,
 ) -> Result<(), Box<dyn Error>> {
     let data = seed_routing_data(&indexer, &ordinary, &fallback).await?;
     routed_read_case(RoutedReadCase {
         indexer: indexer.clone(),
         fallback: fallback.clone(),
         selected: Some(ordinary),
-        support_occurrence: indexer.clone(),
         author: data.ordinary_author,
         event: &data.ordinary_note,
         expectation: RoutingExpectation::Ordinary,
@@ -838,22 +708,10 @@ async fn routing_scenarios(
         indexer,
         fallback: fallback.clone(),
         selected: Some(fallback.clone()),
-        support_occurrence: fallback.clone(),
         author: data.empty_author,
         event: &data.empty_note,
         expectation: RoutingExpectation::EmptyResponse,
         role: "fallback-after-empty-response",
-    })
-    .await?;
-    routed_read_case(RoutedReadCase {
-        indexer: failure_indexer,
-        fallback: fallback.clone(),
-        selected: None,
-        support_occurrence: fallback,
-        author: data.failed_author,
-        event: &data.failed_note,
-        expectation: RoutingExpectation::FailedDiscovery,
-        role: "blocked-after-failed-discovery",
     })
     .await?;
     Ok(())
@@ -925,13 +783,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     fava.shutdown().await;
     drop(fava);
-    routing_scenarios(
-        options.indexer,
-        options.fixture,
-        options.fallback,
-        options.failure_indexer,
-    )
-    .await?;
+    routing_scenarios(options.indexer, options.fixture, options.fallback).await?;
     Ok(())
 }
 

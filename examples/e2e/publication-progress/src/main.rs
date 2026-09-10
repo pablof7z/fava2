@@ -1,28 +1,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use std::future::Future;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use fava::Fava;
 use fava_accounts::Accounts;
 use fava_event_store_memory::MemoryEventStore;
 use fava_events::{Events, RelayUrl};
+use fava_live::{Live, Value};
 use fava_publications::{
     DeliveryState, MemoryPublicationStore, Publication, PublicationState, PublicationStore,
     PublicationStoreState, Publications, PublicationsCondition, PublishError, StoreCommit,
     StoreFailure,
 };
 use fava_publications_redb::RedbPublicationStore;
-use fava_queries::{Query, QueryResult};
-use fava_routing::{
-    DestinationProposal, DestinationReason, Route, RouteContribution, RouteRequest, Router,
-    Routers, SupportingWork,
-};
+use fava_queries::{InitialResponse, InitialResponseOutcome, Query, SourceKind};
+use fava_routing::{InitialCheck, Route, RoutePortion, Router, RouterOutput, Routers};
+use fava_subscriptions::{Subscriptions, SupportingState, SupportingSubscription};
 use nostr::prelude::{Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio_util::task::TaskTracker;
 
 const OPERATION_DEADLINE: Duration = Duration::from_secs(10);
 const SILENCE_OBSERVATION_DEADLINE: Duration = Duration::from_millis(750);
@@ -345,52 +347,217 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[derive(Clone)]
 struct ExpandingRouter {
+    subscriptions: Subscriptions<MemoryEventStore>,
     indexer: RelayUrl,
     controller: PublicKey,
     initial: [RelayUrl; 2],
+    runtime: ExpandingRouterRuntime,
+}
+
+impl ExpandingRouter {
+    fn new(
+        subscriptions: &Subscriptions<MemoryEventStore>,
+        indexer: RelayUrl,
+        controller: PublicKey,
+        initial: [RelayUrl; 2],
+    ) -> Self {
+        Self {
+            subscriptions: subscriptions.execution_clone(),
+            indexer,
+            controller,
+            initial,
+            runtime: ExpandingRouterRuntime::new(),
+        }
+    }
 }
 
 impl Router for ExpandingRouter {
-    type Input = Event;
-
-    fn reads(&self, request: &RouteRequest) -> Vec<Query<Self::Input>> {
-        if request.as_publication().is_none() {
-            return Vec::new();
+    fn request(&self, portion: &RoutePortion) -> Live<RouterOutput> {
+        if portion.as_publication().is_none() {
+            return RouterOutput::fixed([]);
         }
-        vec![Query::only_from(
+        let support = self.subscriptions.support(Query::only_from(
             [Filter::new()
                 .kind(ROUTE_CONTROL_KIND)
                 .author(self.controller)],
             [self.indexer.clone()],
-        )]
+        ));
+        let Ok(support) = support else {
+            return Value::new(RouterOutput::new([], InitialCheck::Failed)).live();
+        };
+        self.runtime.request(support, self.initial.clone())
     }
 
-    fn choose(
-        &self,
-        request: &RouteRequest,
-        results: &[QueryResult<Self::Input>],
-    ) -> RouteContribution {
-        if request.as_publication().is_none() {
-            return RouteContribution::no_applicable_relay(
-                fava_routing::ContributionMode::Ordinary,
-            );
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        self.runtime.shutdown()
+    }
+}
+
+struct ExpandingRouterRuntime {
+    gate: Mutex<Option<Vec<Weak<ExpandingLookup>>>>,
+    tasks: TaskTracker,
+}
+
+impl ExpandingRouterRuntime {
+    fn new() -> Self {
+        Self {
+            gate: Mutex::new(Some(Vec::new())),
+            tasks: TaskTracker::new(),
         }
-        let mut relays = self.initial.iter().cloned().collect::<BTreeSet<_>>();
-        if let Some(result) = results.first() {
-            for value in result.values() {
-                if let Ok(relay) = value.value().content.parse::<RelayUrl>() {
-                    relays.insert(relay);
+    }
+
+    fn request(
+        &self,
+        support: SupportingSubscription<Event>,
+        initial: [RelayUrl; 2],
+    ) -> Live<RouterOutput> {
+        let mut changes = support.changes();
+        let lookup = Arc::new(ExpandingLookup {
+            support: Mutex::new(Some(Arc::new(support))),
+            value: Value::new(RouterOutput::new(
+                initial.iter().cloned(),
+                InitialCheck::Checking,
+            )),
+            initial,
+            task: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&lookup);
+        let future = async move {
+            loop {
+                let changed = changes.changed().await;
+                let Some(lookup) = weak.upgrade() else {
+                    return;
+                };
+                lookup.refresh();
+                if changed.is_err() {
+                    return;
                 }
             }
-        }
-        RouteContribution::ordinary(
-            relays
-                .into_iter()
-                .map(|relay| DestinationProposal::new(relay, DestinationReason::App)),
-        )
+        };
+        let tracked = {
+            let mut gate = self.gate.lock().expect("expanding router gate poisoned");
+            let Some(lookups) = gate.as_mut() else {
+                lookup.close();
+                return lookup.value.live().retain_registration(lookup.clone());
+            };
+            lookups.retain(|lookup| lookup.strong_count() != 0);
+            lookups.push(Arc::downgrade(&lookup));
+            self.tasks.track_future(future)
+        };
+        lookup.refresh();
+        let task = tokio::spawn(tracked).abort_handle();
+        *lookup.task.lock().expect("expanding router task poisoned") = Some(task);
+        lookup.value.live().retain_registration(lookup)
     }
+
+    fn begin_shutdown(&self) {
+        let lookups = self
+            .gate
+            .lock()
+            .expect("expanding router gate poisoned")
+            .take()
+            .unwrap_or_default();
+        self.tasks.close();
+        for lookup in lookups.into_iter().filter_map(|lookup| lookup.upgrade()) {
+            lookup.close();
+        }
+    }
+
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        self.begin_shutdown();
+        let tasks = self.tasks.clone();
+        Box::pin(async move { tasks.wait().await })
+    }
+}
+
+impl Drop for ExpandingRouterRuntime {
+    fn drop(&mut self) {
+        self.begin_shutdown();
+    }
+}
+
+struct ExpandingLookup {
+    support: Mutex<Option<Arc<SupportingSubscription<Event>>>>,
+    value: Value<RouterOutput>,
+    initial: [RelayUrl; 2],
+    task: Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+impl ExpandingLookup {
+    fn refresh(&self) {
+        let support = self
+            .support
+            .lock()
+            .expect("expanding lookup poisoned")
+            .clone();
+        let Some(support) = support else {
+            return;
+        };
+        let next = expanding_output(&self.initial, &support.snapshot());
+        if next != *self.value.snapshot() {
+            let _ = self.value.set(next);
+        }
+    }
+
+    fn close(&self) {
+        self.support
+            .lock()
+            .expect("expanding lookup poisoned")
+            .take();
+        if let Some(task) = self
+            .task
+            .lock()
+            .expect("expanding router task poisoned")
+            .take()
+        {
+            task.abort();
+        }
+        self.value.close();
+    }
+}
+
+impl Drop for ExpandingLookup {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn expanding_output(initial: &[RelayUrl; 2], state: &SupportingState<Event>) -> RouterOutput {
+    let mut candidates = initial.iter().cloned().collect::<BTreeSet<_>>();
+    for value in state.result().values() {
+        if let Ok(relay) = value.value().content.parse::<RelayUrl>() {
+            candidates.insert(relay);
+        }
+    }
+    let relay_sources: Vec<_> = state
+        .result()
+        .sources()
+        .iter()
+        .filter(|source| matches!(source.kind(), SourceKind::Relay { .. }))
+        .collect();
+    let check = if state.failed()
+        || relay_sources
+            .iter()
+            .any(|source| source.failure().is_some())
+    {
+        InitialCheck::Failed
+    } else if !relay_sources.is_empty()
+        && relay_sources.iter().all(|source| {
+            matches!(
+                source.initial_response(),
+                InitialResponse::Processed {
+                    outcome: InitialResponseOutcome::Succeeded,
+                    ..
+                }
+            )
+        })
+    {
+        InitialCheck::Succeeded
+    } else {
+        InitialCheck::Checking
+    };
+    RouterOutput::new(candidates, check)
 }
 
 async fn wait_for_route(
@@ -423,16 +590,14 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
         accounts.clone(),
         events.clone(),
     )?;
-    let app = Fava::with_routing(
-        accounts,
-        events,
-        publications,
-        Routers::new().with(ExpandingRouter {
-            indexer: options.indexer.clone(),
-            controller: controller.public_key(),
-            initial: [options.accept.clone(), options.refuse.clone()],
-        }),
-    );
+    let app = Fava::new(accounts, events, publications);
+    app.install_routers(Routers::new().with(ExpandingRouter::new(
+        app.subscriptions(),
+        options.indexer.clone(),
+        controller.public_key(),
+        [options.accept.clone(), options.refuse.clone()],
+    )))
+    .map_err(|error| io::Error::other(format!("routing installation failed: {error:?}")))?;
 
     let event = signed(&Keys::generate(), "routed exact event")?;
     let event_id = event.id;
@@ -445,13 +610,12 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     let initial_route = wait_for_route(
         &route,
         |state| {
-            state.supporting_work() == SupportingWork::Observed
-                && state
-                    .destinations()
-                    .iter()
-                    .map(|destination| destination.relay().clone())
-                    .collect::<BTreeSet<_>>()
-                    == initial_relays
+            state
+                .destinations()
+                .iter()
+                .map(|destination| destination.relay().clone())
+                .collect::<BTreeSet<_>>()
+                == initial_relays
         },
         "initial routed selection",
     )

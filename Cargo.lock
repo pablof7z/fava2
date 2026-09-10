@@ -1199,6 +1199,7 @@ dependencies = [
  "fava-event-store-memory",
  "fava-events",
  "fava-live",
+ "fava-relays",
  "fava-routing",
  "fava-signer-local",
  "nostr 0.45.3",
@@ -1239,6 +1240,8 @@ dependencies = [
 name = "fava-relays"
 version = "0.1.0"
 dependencies = [
+ "fava-accounts",
+ "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "nostr 0.45.3",
@@ -1252,9 +1255,8 @@ name = "fava-router-app"
 version = "0.1.0"
 dependencies = [
  "fava-events",
- "fava-queries",
+ "fava-live",
  "fava-routing",
- "nostr 0.45.3",
 ]
 
 [[package]]
@@ -1262,9 +1264,8 @@ name = "fava-router-fallback"
 version = "0.1.0"
 dependencies = [
  "fava-events",
- "fava-queries",
+ "fava-live",
  "fava-routing",
- "nostr 0.45.3",
 ]
 
 [[package]]
@@ -1284,6 +1285,7 @@ dependencies = [
  "fava-subscriptions",
  "nostr 0.45.3",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1291,9 +1293,13 @@ name = "fava-router-outbox"
 version = "0.1.0"
 dependencies = [
  "fava-events",
+ "fava-live",
  "fava-queries",
  "fava-routing",
+ "fava-subscriptions",
  "nostr 0.45.3",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1304,6 +1310,8 @@ dependencies = [
  "fava-live",
  "fava-queries",
  "nostr 0.45.3",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1396,12 +1404,15 @@ dependencies = [
  "fava-accounts",
  "fava-event-store-memory",
  "fava-events",
+ "fava-live",
  "fava-publications",
  "fava-publications-redb",
  "fava-queries",
  "fava-routing",
+ "fava-subscriptions",
  "nostr 0.45.3",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

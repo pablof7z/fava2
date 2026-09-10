@@ -141,7 +141,10 @@ fn relay_list(keys: &Keys, time: u64, relay: &RelayUrl) -> Event {
         .unwrap()
 }
 
-fn app(events: Events<MemoryEventStore>, routers: Routers) -> App {
+fn app(
+    events: Events<MemoryEventStore>,
+    routers: impl FnOnce(&fava_subscriptions::Subscriptions<MemoryEventStore>) -> Routers,
+) -> App {
     let accounts = Accounts::new();
     let publications = Publications::new(
         MemoryPublicationStore::new(),
@@ -149,7 +152,9 @@ fn app(events: Events<MemoryEventStore>, routers: Routers) -> App {
         events.clone(),
     )
     .unwrap();
-    Fava::with_routing(accounts, events, publications, routers)
+    let fava = Fava::new(accounts, events, publications);
+    fava.install_routers(routers(fava.subscriptions())).unwrap();
+    fava
 }
 
 async fn has_event(subscription: &Subscription<Event>, id: EventId) {
@@ -200,12 +205,11 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
         events
             .accept(relay_list(&alice, 100, &r1.url), None)
             .unwrap();
-        let fava = app(
-            events,
+        let fava = app(events, |subscriptions| {
             Routers::new()
-                .with(Outbox::new([r1.url.clone()]))
-                .with(Fallback::new([fallback.url.clone()])),
-        );
+                .with(Outbox::new(subscriptions, [r1.url.clone()]))
+                .fallback(Fallback::new([fallback.url.clone()]))
+        });
 
         // Hold all WebSocket handshakes. Virtual time keeps initial compatible
         // admissions inside the same window even on a slow test host.
@@ -307,10 +311,9 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
 async fn connected_five_ms_queries_share_pending_req_but_late_queries_never_rewrite_it() {
     tokio::time::timeout(Duration::from_secs(15), async {
         let relay = Relay::bind().await;
-        let fava = app(
-            Events::new(MemoryEventStore::new()).unwrap(),
-            Routers::new().with(AppRelays::new([relay.url.clone()])),
-        );
+        let fava = app(Events::new(MemoryEventStore::new()).unwrap(), |_| {
+            Routers::new().with(AppRelays::new([relay.url.clone()]))
+        });
         let warm = fava
             .subscribe(Query::events([Filter::new().kind(Kind::TextNote)]))
             .unwrap();
@@ -398,10 +401,9 @@ async fn connected_five_ms_queries_share_pending_req_but_late_queries_never_rewr
 async fn replacing_one_logical_query_preserves_another_consumers_shared_wire_req() {
     tokio::time::timeout(Duration::from_secs(8), async {
         let relay = Relay::bind().await;
-        let fava = app(
-            Events::new(MemoryEventStore::new()).unwrap(),
-            Routers::new().with(AppRelays::new([relay.url.clone()])),
-        );
+        let fava = app(Events::new(MemoryEventStore::new()).unwrap(), |_| {
+            Routers::new().with(AppRelays::new([relay.url.clone()]))
+        });
         // Keep connection lifetime separate from each metadata REQ's lifetime.
         let keeper = fava.relay_read(relay.url.clone(), [Filter::new().kind(Kind::TextNote)]);
         let mut wire = relay.accept().await;
@@ -449,7 +451,7 @@ async fn replacing_one_logical_query_preserves_another_consumers_shared_wire_req
         wire.eose(&replacement.0).await;
         has_event(&changing, bob_event.id).await;
         assert_eq!(changing.snapshot().accepted().values().len(), 1);
-        assert_eq!(
+        assert_ne!(
             changing
                 .snapshot()
                 .sources()
@@ -459,7 +461,7 @@ async fn replacing_one_logical_query_preserves_another_consumers_shared_wire_req
                 .snapshot()
                 .id(),
             route_id,
-            "logical replacement changed retained route identity"
+            "a replacement request must not relabel the old immutable route"
         );
         let after_replace = profile(&alice, 300, "Alice survives the other query's replacement");
         wire.event(&original.0, &after_replace).await;

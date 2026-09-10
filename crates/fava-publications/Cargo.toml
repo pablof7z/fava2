@@ -9,6 +9,8 @@ description = "Durable local-first Nostr publication intent and delivery ownersh
 [dependencies]
 fava-accounts.workspace = true
 fava-events.workspace = true
+fava-live.workspace = true
+fava-relays.workspace = true
 fava-routing.workspace = true
 nostr.workspace = true
 serde.workspace = true
@@ -18,5 +20,4 @@ tokio-util.workspace = true
 
 [dev-dependencies]
 fava-event-store-memory.workspace = true
-fava-live.workspace = true
 fava-signer-local.workspace = true

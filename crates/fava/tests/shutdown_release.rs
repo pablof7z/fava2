@@ -317,8 +317,8 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_ret
             transport,
             Arc::new(Allow(keys.public_key())),
         );
-        fava.subscriptions()
-            .install_routing(Routers::new().with(AppRelays::new([])));
+        fava.install_routers(Routers::new().with(AppRelays::new([])))
+            .unwrap();
         let subscription = fava
             .subscribe(Query::events([Filter::new()
                 .kind(Kind::Metadata)

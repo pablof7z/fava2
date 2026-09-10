@@ -24,11 +24,7 @@ use fava_relays::{
     RelayDocumentRead, RelayDocumentState, RelayEventAcceptanceFailure,
     RelayInitialResponseOutcome, RelayRead, RelayReadEnd, RelayReadPhase, RelayReadState, Relays,
 };
-use fava_routing::{
-    DestinationReason, MAX_SELECTED_RELAYS_PER_READ_PORTION, Route, RouteFailure, RouteId,
-    RouteRequest, RouteState, RouterDeclaration, Routers, SelectedDestination, SupportingWork,
-    compose,
-};
+use fava_routing::{Route, RouteRequest, Routing, WeakRoute};
 use nostr::prelude::{Event, EventId, Filter};
 use tokio::sync::watch;
 use tokio_util::task::TaskTracker;
@@ -380,8 +376,6 @@ pub struct ReadDemand {
     pub relay: RelayUrl,
     pub filter: Filter,
     pub contributors: BTreeSet<u64>,
-    pub relay_author_qualified: bool,
-    pub reasons: BTreeSet<DestinationReason>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelaySetState {
@@ -412,17 +406,10 @@ impl SubscriptionRelay {
         &self.state
     }
 }
-trait RetainedRouteView: Send + Sync {
-    fn acquired_destinations(&self) -> Vec<SelectedDestination>;
-    fn handle(self: Arc<Self>) -> Route;
-    fn replace(self: Arc<Self>, request: RouteRequest) -> Result<(), RouteFailure>;
-    fn close(&self);
-}
-
 #[derive(Clone)]
 pub struct SubscriptionSource {
     request: EventRequest,
-    route: Option<Weak<dyn RetainedRouteView>>,
+    route: Option<WeakRoute>,
     relay_set: RelaySetState,
     relays: Arc<[SubscriptionRelay]>,
 }
@@ -432,10 +419,7 @@ impl SubscriptionSource {
     }
     /// Returns a retained public view of this exact route registration.
     pub fn route(&self) -> Option<Route> {
-        self.route
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .map(|route| route.handle())
+        self.route.as_ref().and_then(WeakRoute::upgrade)
     }
     pub fn relay_set(&self) -> RelaySetState {
         self.relay_set
@@ -531,12 +515,21 @@ impl SubscriptionState<ErasedValue> {
 #[derive(Clone)]
 struct DemandEntry {
     request: EventRequest,
-    route: Option<Arc<dyn RetainedRouteView>>,
+    route: Option<Arc<RoutedDemand>>,
 }
+struct RoutedDemand {
+    route: Route,
+    watcher: tokio::task::AbortHandle,
+}
+impl Drop for RoutedDemand {
+    fn drop(&mut self) {
+        self.watcher.abort();
+    }
+}
+
 trait ErasedNode: Send + Sync {
     fn read_demand(&self) -> Vec<ReadDemand>;
     fn capture(&self) -> SupportCapture;
-    fn is_current(&self, revision: u64, closed: bool) -> bool;
     fn changes(&self) -> Changes;
     fn close(&self);
 }
@@ -547,7 +540,6 @@ trait ErasedProjection: Send + Sync {
 
 struct SupportCapture {
     result: QueryResult<ErasedValue>,
-    revision: u64,
     closed: bool,
     has_routed_request: bool,
 }
@@ -561,36 +553,10 @@ struct Owner<S: EventStore, C: Clock> {
     tasks: Arc<OwnedTasks>,
     pending_source: Arc<dyn PendingProjectionSource>,
     registry: Mutex<BTreeMap<QueryId, RegistryEntry>>,
-    routing: Mutex<Option<Routers>>,
-    routes: Mutex<Vec<Weak<dyn RetainedRouteView>>>,
-    next_route: AtomicU64,
+    routing: Routing,
     shutdown: AtomicBool,
 }
 impl<S: EventStore, C: Clock> Owner<S, C> {
-    fn route(
-        self: &Arc<Self>,
-        routers: Routers,
-        request: RouteRequest,
-    ) -> Arc<dyn RetainedRouteView> {
-        let id = RouteId::new(self.next_route.fetch_add(1, Ordering::Relaxed));
-        let route = RouteRegistration::new(self, routers, request, id);
-        let erased: Arc<dyn RetainedRouteView> = route;
-        let registered = {
-            let mut routes = self.routes.lock().expect("routes lock poisoned");
-            if self.shutdown.load(Ordering::Acquire) {
-                false
-            } else {
-                routes.retain(|route| route.strong_count() > 0);
-                routes.push(Arc::downgrade(&erased));
-                true
-            }
-        };
-        if !registered {
-            erased.close();
-        }
-        erased
-    }
-
     fn cleanup(&self) {
         self.registry
             .lock()
@@ -633,18 +599,6 @@ impl<S: EventStore, C: Clock> Owner<S, C> {
             registry.clear();
             nodes
         };
-        let routing = {
-            let mut routing = self.routing.lock().expect("routing lock poisoned");
-            routing.take()
-        };
-        drop(routing);
-        let routes = {
-            let mut routes = self.routes.lock().expect("routes lock poisoned");
-            std::mem::take(&mut *routes)
-        };
-        for route in routes.into_iter().filter_map(|route| route.upgrade()) {
-            route.close();
-        }
         for node in nodes {
             node.close();
         }
@@ -662,491 +616,44 @@ impl<S: EventStore, C: Clock> Drop for OwnerLifetime<S, C> {
     }
 }
 
-struct RouteSupport {
-    declaration: RouterDeclaration,
-    handles: Arc<[SupportingSubscription]>,
-}
-
-struct SupportingSubscription {
+/// A router's accepted-only lookup through the ordinary shared evaluator.
+/// Neither this handle nor its node retains the Subscriptions owner lifetime.
+pub struct SupportingSubscription<T> {
     node: Arc<dyn ErasedNode>,
+    marker: std::marker::PhantomData<fn() -> T>,
 }
-
-impl SupportingSubscription {
-    fn capture(&self) -> SupportCapture {
-        self.node.capture()
+pub struct SupportingState<T> {
+    result: QueryResult<T>,
+    failed: bool,
+}
+impl<T> SupportingState<T> {
+    pub fn result(&self) -> &QueryResult<T> {
+        &self.result
     }
-
-    fn changes(&self) -> Changes {
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+}
+impl<T: Send + Sync + 'static> SupportingSubscription<T> {
+    pub fn snapshot(&self) -> SupportingState<T> {
+        let capture = self.node.capture();
+        SupportingState {
+            result: capture
+                .result
+                .downcast()
+                .expect("support query output type"),
+            failed: capture.closed || capture.has_routed_request,
+        }
+    }
+    pub fn changes(&self) -> Changes {
         self.node.changes()
     }
-
-    fn is_current(&self, capture: &SupportCapture) -> bool {
-        self.node.is_current(capture.revision, capture.closed)
-    }
 }
-
-struct RouteWork {
-    generation: u64,
-    supports: Arc<[RouteSupport]>,
-}
-
-struct PreparedRoute {
-    work: Arc<RouteWork>,
-    observers: Vec<Changes>,
-}
-
-struct RouteCalculation {
-    state: RouteState,
-    captures: Vec<Vec<SupportCapture>>,
-}
-
-impl RouteCalculation {
-    fn is_current(&self, work: &RouteWork) -> bool {
-        work.supports
-            .iter()
-            .zip(self.captures.iter())
-            .all(|(support, captures)| {
-                support
-                    .handles
-                    .iter()
-                    .zip(captures.iter())
-                    .all(|(handle, capture)| handle.is_current(capture))
-            })
-    }
-}
-
-struct RouteRegistration<S: EventStore, C: Clock> {
-    id: RouteId,
-    owner: Weak<Owner<S, C>>,
-    routers: Routers,
-    value: Value<RouteState>,
-    transition: Mutex<RouteTransition>,
-}
-
-/// One authority for route reservations, installations and closure. Foreign
-/// preparation and calculation never run while this transition is held.
-struct RouteTransition {
-    epoch: u64,
-    pending: Option<u64>,
-    work: Option<Arc<RouteWork>>,
-    acquired: Vec<SelectedDestination>,
-    observers: Vec<tokio::task::AbortHandle>,
-    closed: bool,
-}
-
-#[cfg(test)]
-mod route_transition_tests;
-
-impl<S: EventStore, C: Clock> RouteRegistration<S, C> {
-    fn prepare(
-        owner: &Arc<Owner<S, C>>,
-        routers: &Routers,
-        request: RouteRequest,
-        generation: u64,
-    ) -> Result<PreparedRoute, RouteFailure> {
-        let declarations = routers.declare(&request);
-        if let Some((router, query)) = declarations.iter().find_map(|declaration| {
-            declaration
-                .queries()
-                .iter()
-                .find(|query| query.declares_routed_source())
-                .map(|query| (declaration.id(), query.id()))
-        }) {
-            return Err(RouteFailure::RoutedSupport { router, query });
-        }
-        let subscriptions = Subscriptions {
-            owner: Arc::downgrade(owner),
-            lifetime: None,
-        };
-        let mut supports = Vec::with_capacity(declarations.len());
-        let mut observers = Vec::new();
-        for declaration in declarations {
-            let mut handles = Vec::with_capacity(declaration.queries().len());
-            for query in declaration.queries() {
-                let handle = subscriptions
-                    .subscribe_support(query.query().clone())
-                    .map_err(|_| RouteFailure::SupportRead {
-                        router: declaration.id(),
-                        query: query.id(),
-                    })?
-                    .ok_or(RouteFailure::OwnerClosed)?;
-                observers.push(handle.changes());
-                handles.push(handle);
-            }
-            supports.push(RouteSupport {
-                declaration,
-                handles: handles.into(),
-            });
-        }
-        Ok(PreparedRoute {
-            work: Arc::new(RouteWork {
-                generation,
-                supports: supports.into(),
-            }),
-            observers,
-        })
-    }
-
-    fn calculate(id: RouteId, work: &RouteWork) -> Option<RouteCalculation> {
-        let captures = work
-            .supports
-            .iter()
-            .map(|support| {
-                support
-                    .handles
-                    .iter()
-                    .map(SupportingSubscription::capture)
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        let routed_support =
-            work.supports
-                .iter()
-                .zip(captures.iter())
-                .find_map(|(support, captures)| {
-                    support
-                        .declaration
-                        .queries()
-                        .iter()
-                        .zip(captures.iter())
-                        .find(|(_, capture)| capture.has_routed_request)
-                        .map(|(query, _)| (support.declaration.id(), query.id()))
-                });
-        let candidate = if let Some((router, query)) = routed_support {
-            RouteState::failed(id, RouteFailure::RoutedSupport { router, query })
-        } else {
-            let mut any_pending = false;
-            let mut routers = Vec::with_capacity(work.supports.len());
-            for (support, captures) in work.supports.iter().zip(captures.iter()) {
-                let results = captures
-                    .iter()
-                    .map(|capture| capture.result.clone())
-                    .collect::<Vec<_>>();
-                any_pending |= results.iter().any(|result| {
-                    result.sources().iter().any(|source| {
-                        source.is_unfinished()
-                            && !source.is_closed()
-                            && source.interruption().is_none()
-                    })
-                });
-                routers.push(support.declaration.calculate(&results));
-            }
-            RouteState::new(
-                id,
-                compose(routers),
-                if any_pending {
-                    SupportingWork::Pending
-                } else {
-                    SupportingWork::Observed
-                },
-            )
-        };
-        let calculated = RouteCalculation {
-            state: candidate,
-            captures,
-        };
-        calculated.is_current(work).then_some(calculated)
-    }
-
-    fn new(
-        owner: &Arc<Owner<S, C>>,
-        routers: Routers,
-        request: RouteRequest,
-        id: RouteId,
-    ) -> Arc<Self> {
-        let prepared = Self::prepare(owner, &routers, request, 0);
-        let (work, state, observers) = match prepared {
-            Ok(prepared) => {
-                let state = loop {
-                    if let Some(calculated) = Self::calculate(id, &prepared.work) {
-                        break calculated.state;
-                    }
-                };
-                (Some(prepared.work), state, prepared.observers)
-            }
-            Err(failure) => (None, RouteState::failed(id, failure), Vec::new()),
-        };
-        let mut acquired = Vec::new();
-        Self::merge_acquisitions(&mut acquired, state.destinations());
-        let route = Arc::new(Self {
-            id,
-            owner: Arc::downgrade(owner),
-            routers,
-            value: Value::new(state),
-            transition: Mutex::new(RouteTransition {
-                epoch: 0,
-                pending: None,
-                work,
-                acquired,
-                observers: Vec::new(),
-                closed: false,
-            }),
-        });
-        route.observe(0, observers);
-        route
-    }
-
-    fn merge_acquisitions(
-        acquired: &mut Vec<SelectedDestination>,
-        selected: &[SelectedDestination],
-    ) {
-        for destination in selected
-            .iter()
-            .filter(|destination| !destination.filters().is_empty())
-        {
-            if let Some(existing) = acquired.iter_mut().find(|existing| {
-                existing.relay() == destination.relay()
-                    && existing.filters() == destination.filters()
-            }) {
-                existing.merge_attributions(destination);
-                continue;
-            }
-            let within_every_mode_budget = destination.modes().iter().all(|mode| {
-                acquired
-                    .iter()
-                    .filter(|existing| {
-                        existing.filters() == destination.filters()
-                            && existing.modes().contains(mode)
-                    })
-                    .count()
-                    < MAX_SELECTED_RELAYS_PER_READ_PORTION
-            });
-            if within_every_mode_budget {
-                acquired.push(destination.clone());
-            }
-        }
-    }
-
-    fn observe(self: &Arc<Self>, generation: u64, observers: Vec<Changes>) {
-        let Some(owner) = self.owner.upgrade() else {
-            return;
-        };
-        let mut spawned = Vec::new();
-        for mut observer in observers {
-            let route = Arc::downgrade(self);
-            let future = async move {
-                loop {
-                    let changed = observer.changed().await;
-                    let Some(route) = route.upgrade() else { return };
-                    route.recompute(generation);
-                    if changed.is_err() {
-                        return;
-                    }
-                }
-            };
-            match owner.tasks.spawn(future) {
-                Ok(task) => spawned.push(task),
-                Err(rejected) => drop(rejected),
-            }
-        }
-        {
-            let mut transition = self.transition.lock().expect("route transition poisoned");
-            if !transition.closed
-                && transition
-                    .work
-                    .as_ref()
-                    .is_some_and(|work| work.generation == generation)
-            {
-                transition.observers.append(&mut spawned);
-            }
-        }
-        for task in spawned {
-            task.abort();
-        }
-    }
-
-    fn recompute(&self, generation: u64) {
-        let (epoch, work) = {
-            let mut transition = self.transition.lock().expect("route transition poisoned");
-            if transition.closed || transition.pending.is_some() {
-                return;
-            }
-            let Some(work) = transition.work.as_ref() else {
-                return;
-            };
-            if work.generation != generation {
-                return;
-            }
-            let work = Arc::clone(work);
-            transition.epoch += 1;
-            (transition.epoch, work)
-        };
-        let Some(calculated) = Self::calculate(self.id, &work) else {
-            return;
-        };
-        // Calculation includes support validation outside this transition. A
-        // later calculation or replacement reservation supersedes its result.
-        let mut transition = self.transition.lock().expect("route transition poisoned");
-        if transition.closed || transition.epoch != epoch || transition.pending.is_some() {
-            return;
-        }
-        let current = self.value.snapshot();
-        let next = calculated.state.with_revision(current.revision());
-        if *current == next {
-            return;
-        }
-        let next = next.with_revision(current.revision().next());
-        let selected = next.destinations().to_vec();
-        let notification = match self.value.replace(next) {
-            Ok(notification) => notification,
-            Err(rejected) => {
-                drop(transition);
-                drop(rejected);
-                return;
-            }
-        };
-        Self::merge_acquisitions(&mut transition.acquired, &selected);
-        let owner = self.owner.upgrade();
-        drop(transition);
-        notification.notify();
-        if let Some(owner) = owner {
-            owner.reconcile();
-            RelayLevels::wake(&owner.relay_levels.signal);
-        }
-    }
-
-    fn replace_request(self: &Arc<Self>, request: RouteRequest) -> Result<(), RouteFailure> {
-        let Some(owner) = self.owner.upgrade() else {
-            return Err(RouteFailure::OwnerClosed);
-        };
-        let generation = {
-            let mut transition = self.transition.lock().expect("route transition poisoned");
-            if transition.closed || owner.shutdown.load(Ordering::Acquire) {
-                return Err(RouteFailure::OwnerClosed);
-            }
-            transition.epoch += 1;
-            let generation = transition.epoch;
-            transition.pending = Some(generation);
-            generation
-        };
-        let prepared = match Self::prepare(&owner, &self.routers, request, generation) {
-            Ok(prepared) => prepared,
-            Err(failure) => {
-                let surviving = {
-                    let mut transition = self.transition.lock().expect("route transition poisoned");
-                    if transition.closed || transition.pending != Some(generation) {
-                        None
-                    } else {
-                        transition.pending = None;
-                        transition.work.as_ref().map(|work| work.generation)
-                    }
-                };
-                // Supporting wakes may have arrived while preparation reserved
-                // the route. Resume from a complete level, not a missed delta.
-                if let Some(surviving) = surviving {
-                    self.recompute(surviving);
-                }
-                return Err(failure);
-            }
-        };
-        loop {
-            {
-                let transition = self.transition.lock().expect("route transition poisoned");
-                if transition.closed
-                    || transition.pending != Some(generation)
-                    || owner.shutdown.load(Ordering::Acquire)
-                {
-                    return Err(RouteFailure::OwnerClosed);
-                }
-            }
-            let Some(calculated) = Self::calculate(self.id, &prepared.work) else {
-                continue;
-            };
-            let mut transition = self.transition.lock().expect("route transition poisoned");
-            if transition.closed
-                || transition.pending != Some(generation)
-                || owner.shutdown.load(Ordering::Acquire)
-            {
-                return Err(RouteFailure::OwnerClosed);
-            }
-            let current = self.value.snapshot();
-            let next = calculated.state.with_revision(current.revision());
-            let selected = next.destinations().to_vec();
-            let notification = if *current == next {
-                None
-            } else {
-                match self
-                    .value
-                    .replace(next.with_revision(current.revision().next()))
-                {
-                    Ok(notification) => Some(notification),
-                    Err(rejected) => {
-                        drop(transition);
-                        drop(rejected);
-                        return Err(RouteFailure::OwnerClosed);
-                    }
-                }
-            };
-            let retired_observers = std::mem::take(&mut transition.observers);
-            let retired_work = transition.work.replace(Arc::clone(&prepared.work));
-            let retired_acquired = std::mem::take(&mut transition.acquired);
-            transition.pending = None;
-            Self::merge_acquisitions(&mut transition.acquired, &selected);
-            drop(transition);
-            if let Some(notification) = notification {
-                notification.notify();
-            }
-            drop(retired_acquired);
-            drop(retired_work);
-            for task in retired_observers {
-                task.abort();
-            }
-            self.observe(generation, prepared.observers);
-            owner.reconcile();
-            return Ok(());
-        }
-    }
-
-    fn close_route(&self) {
-        let (observers, work, acquired) = {
-            let mut transition = self.transition.lock().expect("route transition poisoned");
-            if transition.closed {
-                return;
-            }
-            transition.closed = true;
-            transition.epoch += 1;
-            transition.pending = None;
-            (
-                std::mem::take(&mut transition.observers),
-                transition.work.take(),
-                std::mem::take(&mut transition.acquired),
-            )
-        };
-        for task in observers {
-            task.abort();
-        }
-        drop(work);
-        drop(acquired);
-        self.value.close();
-    }
-}
-
-impl<S: EventStore, C: Clock> RetainedRouteView for RouteRegistration<S, C> {
-    fn acquired_destinations(&self) -> Vec<SelectedDestination> {
-        self.transition
-            .lock()
-            .expect("route transition poisoned")
-            .acquired
-            .clone()
-    }
-
-    fn handle(self: Arc<Self>) -> Route {
-        Route::from_live(self.value.live().retain_registration(self))
-    }
-
-    fn replace(self: Arc<Self>, request: RouteRequest) -> Result<(), RouteFailure> {
-        self.replace_request(request)
-    }
-
-    fn close(&self) {
-        self.close_route();
-    }
-}
-
-impl<S: EventStore, C: Clock> Drop for RouteRegistration<S, C> {
-    fn drop(&mut self) {
-        self.close_route();
-    }
+#[derive(Debug)]
+pub enum SupportError<E> {
+    RoutedSource,
+    OwnerClosed,
+    Store(E),
 }
 
 struct Initialization {
@@ -1194,7 +701,7 @@ struct NodeTransition {
 
 struct Node<S: EventStore, C: Clock> {
     query: Query<ErasedValue>,
-    owner: Arc<Owner<S, C>>,
+    owner: Weak<Owner<S, C>>,
     value: Value<SubscriptionState<ErasedValue>>,
     demand: RwLock<BTreeMap<EventRequest, DemandEntry>>,
     app_retainers: AtomicUsize,
@@ -1220,8 +727,10 @@ impl<S: EventStore, C: Clock> Drop for Node<S, C> {
         for (_, task) in input_tasks {
             task.abort();
         }
-        if self.registered.load(Ordering::Acquire) && !self.owner.shutdown.load(Ordering::Acquire) {
-            self.owner.reconcile();
+        if self.registered.load(Ordering::Acquire)
+            && let Some(owner) = self.owner.upgrade()
+        {
+            owner.reconcile();
         }
     }
 }
@@ -1246,13 +755,11 @@ impl<S: EventStore, C: Clock> ErasedNode for Node<S, C> {
         demand
             .iter()
             .flat_map(Self::assignments)
-            .map(|(query, relay, filter, reasons)| ReadDemand {
+            .map(|(query, relay, filter)| ReadDemand {
                 id: read_id(self.query.id(), query, &relay, &filter),
                 relay,
                 filter,
                 contributors: BTreeSet::from([query.get()]),
-                relay_author_qualified: reasons.contains(&DestinationReason::Outbox),
-                reasons,
             })
             .collect()
     }
@@ -1261,7 +768,6 @@ impl<S: EventStore, C: Clock> ErasedNode for Node<S, C> {
         let level = self.value.level();
         SupportCapture {
             result: level.value().accepted().clone(),
-            revision: level.revision(),
             closed: level.is_closed(),
             has_routed_request: level
                 .value()
@@ -1269,11 +775,6 @@ impl<S: EventStore, C: Clock> ErasedNode for Node<S, C> {
                 .iter()
                 .any(|request| matches!(request.source(), EventSource::Routed(_))),
         }
-    }
-
-    fn is_current(&self, revision: u64, closed: bool) -> bool {
-        let level = self.value.level();
-        level.revision() == revision && level.is_closed() == closed
     }
 
     fn changes(&self) -> Changes {
@@ -1664,43 +1165,47 @@ impl<S: EventStore, C: Clock> Node<S, C> {
         }
     }
 
-    fn assignments(
-        demand: &DemandEntry,
-    ) -> Vec<(QueryId, RelayUrl, Filter, BTreeSet<DestinationReason>)> {
+    fn assignments(demand: &DemandEntry) -> Vec<(QueryId, RelayUrl, Filter)> {
         let query = demand.request.query();
         match demand.request.source() {
             EventSource::From(relays) | EventSource::OnlyFrom(relays) => relays
                 .iter()
-                .cloned()
                 .flat_map(|relay| {
-                    demand.request.filters().iter().cloned().map(move |filter| {
-                        (
-                            query,
-                            relay.clone(),
-                            filter,
-                            BTreeSet::from([DestinationReason::Explicit]),
-                        )
-                    })
+                    demand
+                        .request
+                        .filters()
+                        .iter()
+                        .cloned()
+                        .map(|filter| (query, relay.clone(), filter))
+                        .collect::<Vec<_>>()
                 })
                 .collect(),
             EventSource::Routed(_) => demand
                 .route
                 .iter()
-                .flat_map(|route| route.acquired_destinations())
-                .flat_map(|destination| {
-                    let relay = destination.relay().clone();
-                    let reasons = destination.reasons();
-                    destination
-                        .filters()
+                .flat_map(|demand| {
+                    demand
+                        .route
+                        .snapshot()
+                        .destinations()
                         .iter()
-                        .cloned()
-                        .map(move |filter| (query, relay.clone(), filter, reasons.clone()))
+                        .flat_map(|destination| {
+                            destination
+                                .filters()
+                                .iter()
+                                .cloned()
+                                .map(|filter| (query, destination.relay().clone(), filter))
+                                .collect::<Vec<_>>()
+                        })
                         .collect::<Vec<_>>()
                 })
                 .collect(),
         }
     }
     fn source_levels(&self) -> Arc<[SubscriptionSource]> {
+        let Some(owner) = self.owner.upgrade() else {
+            return Arc::from([]);
+        };
         let demand: Vec<_> = self
             .demand
             .read()
@@ -1712,7 +1217,7 @@ impl<S: EventStore, C: Clock> Node<S, C> {
             .iter()
             .map(|demand| {
                 let mut assignments = BTreeMap::<RelayUrl, Vec<(QueryId, Filter)>>::new();
-                for (query, relay, filter, _) in Self::assignments(demand) {
+                for (query, relay, filter) in Self::assignments(demand) {
                     assignments.entry(relay).or_default().push((query, filter));
                 }
                 let relays: Vec<_> = assignments
@@ -1721,7 +1226,7 @@ impl<S: EventStore, C: Clock> Node<S, C> {
                         let states: Vec<_> = assignments
                             .into_iter()
                             .filter_map(|(query, filter)| {
-                                self.owner.relay_levels.read_state(
+                                owner.relay_levels.read_state(
                                     &relay,
                                     read_id(self.query.id(), query, &relay, &filter),
                                 )
@@ -1750,7 +1255,7 @@ impl<S: EventStore, C: Clock> Node<S, C> {
                 };
                 SubscriptionSource {
                     request: demand.request.clone(),
-                    route: demand.route.as_ref().map(Arc::downgrade),
+                    route: demand.route.as_ref().map(|demand| demand.route.downgrade()),
                     relay_set,
                     relays: relays.into(),
                 }
@@ -1758,6 +1263,9 @@ impl<S: EventStore, C: Clock> Node<S, C> {
             .collect()
     }
     fn relay_source_records(&self) -> Vec<SourceRecord> {
+        let Some(owner) = self.owner.upgrade() else {
+            return Vec::new();
+        };
         let demand: Vec<_> = self
             .demand
             .read()
@@ -1770,9 +1278,8 @@ impl<S: EventStore, C: Clock> Node<S, C> {
             .flat_map(|demand| {
                 Self::assignments(demand)
                     .into_iter()
-                    .map(|(query, relay, filter, _)| {
-                        let state = self
-                            .owner
+                    .map(|(query, relay, filter)| {
+                        let state = owner
                             .relay_levels
                             .read_state(&relay, read_id(self.query.id(), query, &relay, &filter));
                         source_record(query, relay, state.as_deref())
@@ -1781,56 +1288,54 @@ impl<S: EventStore, C: Clock> Node<S, C> {
             })
             .collect()
     }
-    fn prepare_demand(&self, requests: Vec<EventRequest>) -> BTreeMap<EventRequest, DemandEntry> {
-        let wanted: BTreeMap<_, _> = requests
-            .into_iter()
-            .map(|request| (request.clone(), request))
-            .collect();
-        let routing = self
-            .owner
-            .routing
-            .lock()
-            .expect("routing lock poisoned")
-            .clone();
+    fn prepare_demand(
+        self: &Arc<Self>,
+        requests: Vec<EventRequest>,
+    ) -> BTreeMap<EventRequest, DemandEntry> {
+        let Some(owner) = self.owner.upgrade() else {
+            return BTreeMap::new();
+        };
         let mut current = self
             .demand
             .read()
             .expect("subscription demand poisoned")
             .clone();
         let mut next = BTreeMap::new();
-        for request in wanted.into_values() {
+        for request in requests {
             if let Some(existing) = current.remove(&request) {
                 next.insert(request, existing);
                 continue;
             }
-            let replacement = current
-                .keys()
-                .find(|old| old.query() == request.query())
-                .cloned();
-            let route = replacement
-                .as_ref()
-                .and_then(|old| current.remove(old))
-                .and_then(|entry| match (request.source(), entry.route) {
-                    (EventSource::Routed(routed), Some(route))
-                        if route
-                            .clone()
-                            .replace(RouteRequest::read(
-                                request.filters().iter().cloned(),
-                                routed,
-                            ))
-                            .is_ok() =>
-                    {
-                        Some(route)
+            let route = match request.source() {
+                EventSource::Routed(routed) => {
+                    let route = owner.routing.route(RouteRequest::read(
+                        request.filters().iter().cloned(),
+                        routed,
+                    ));
+                    let mut changes = route.live().changes();
+                    let node = Arc::downgrade(self);
+                    let future = async move {
+                        loop {
+                            let changed = changes.changed().await;
+                            let Some(node) = node.upgrade() else {
+                                return;
+                            };
+                            node.recompute();
+                            if changed.is_err() {
+                                return;
+                            }
+                        }
+                    };
+                    match owner.tasks.spawn(future) {
+                        Ok(watcher) => Some(Arc::new(RoutedDemand { route, watcher })),
+                        Err(rejected) => {
+                            drop(rejected);
+                            None
+                        }
                     }
-                    _ => None,
-                })
-                .or_else(|| match (request.source(), routing.as_ref()) {
-                    (EventSource::Routed(routed), Some(routers)) => Some(self.owner.route(
-                        routers.clone(),
-                        RouteRequest::read(request.filters().iter().cloned(), routed),
-                    )),
-                    _ => None,
-                });
+                }
+                _ => None,
+            };
             next.insert(request.clone(), DemandEntry { request, route });
         }
         next
@@ -1850,7 +1355,9 @@ impl<S: EventStore, C: Clock> Node<S, C> {
         match installed {
             Ok(retired) => {
                 drop(retired);
-                self.owner.reconcile();
+                if let Some(owner) = self.owner.upgrade() {
+                    owner.reconcile();
+                }
                 true
             }
             Err(rejected) => {
@@ -1860,6 +1367,10 @@ impl<S: EventStore, C: Clock> Node<S, C> {
         }
     }
     fn sync_inputs(self: &Arc<Self>, inputs: &[InputDependency]) {
+        let Some(owner) = self.owner.upgrade() else {
+            self.close();
+            return;
+        };
         let wanted: BTreeMap<_, _> = inputs
             .iter()
             .cloned()
@@ -1890,7 +1401,7 @@ impl<S: EventStore, C: Clock> Node<S, C> {
                         }
                     }
                 };
-                match self.owner.tasks.spawn(future) {
+                match owner.tasks.spawn(future) {
                     Ok(task) => spawned.push((*id, task)),
                     Err(rejected) => drop(rejected),
                 }
@@ -2017,12 +1528,13 @@ impl<S: EventStore, C: Clock> Node<S, C> {
         *ready = true;
         self.initialization.signal.notify_all();
     }
-    fn derive(&self) -> NodeEvaluation {
-        let relay_revision = self.owner.relay_levels.revision();
-        let snapshot = self.owner.events.current().ok();
+    fn derive(&self) -> Option<NodeEvaluation> {
+        let owner = self.owner.upgrade()?;
+        let relay_revision = owner.relay_levels.revision();
+        let snapshot = owner.events.current().ok();
         let environment = Environment {
             snapshot: snapshot.as_ref(),
-            relay_levels: &self.owner.relay_levels,
+            relay_levels: &owner.relay_levels,
             requests: RefCell::new(BTreeMap::new()),
             records: RefCell::new(BTreeMap::new()),
         };
@@ -2031,7 +1543,7 @@ impl<S: EventStore, C: Clock> Node<S, C> {
         let evaluated_sources: Arc<[SourceRecord]> = evaluated.sources.clone().into();
         let inputs = evaluated.inputs.clone();
         let records: Vec<_> = environment.records.into_inner().into_values().collect();
-        let pending_level = self.owner.pending_source.pending_level();
+        let pending_level = owner.pending_source.pending_level();
         let (pending, accepted_publications) =
             pending_level_for_requests(&requests, &pending_level.projections, &records);
         let app_active = self.app_retainers.load(Ordering::Acquire) != 0;
@@ -2044,7 +1556,7 @@ impl<S: EventStore, C: Clock> Node<S, C> {
                 .cloned()
                 .collect()
         };
-        NodeEvaluation {
+        Some(NodeEvaluation {
             snapshot,
             relay_revision,
             pending_revision: pending_level.revision,
@@ -2057,7 +1569,7 @@ impl<S: EventStore, C: Clock> Node<S, C> {
             requests,
             demand,
             app_active,
-        }
+        })
     }
 
     fn evaluation_is_current(
@@ -2065,19 +1577,22 @@ impl<S: EventStore, C: Clock> Node<S, C> {
         evaluation: &NodeEvaluation,
         relay_revision: Option<u64>,
     ) -> bool {
+        let Some(owner) = self.owner.upgrade() else {
+            return false;
+        };
         let events_current = evaluation.snapshot.as_ref().is_none_or(|captured| {
-            self.owner
+            owner
                 .events
                 .current()
                 .is_ok_and(|current| current.revision() == captured.revision())
         });
         let pending_current =
-            self.owner.pending_source.pending_level().revision == evaluation.pending_revision;
+            owner.pending_source.pending_level().revision == evaluation.pending_revision;
         let inputs_current = evaluation.inputs.iter().all(InputDependency::is_current);
         events_current
             && pending_current
             && inputs_current
-            && relay_revision.is_none_or(|revision| self.owner.relay_levels.revision() == revision)
+            && relay_revision.is_none_or(|revision| owner.relay_levels.revision() == revision)
             && !self.closed.load(Ordering::Acquire)
             && (self.app_retainers.load(Ordering::Acquire) != 0) == evaluation.app_active
     }
@@ -2138,6 +1653,10 @@ impl<S: EventStore, C: Clock> Node<S, C> {
     fn run_admitted(self: &Arc<Self>, requested_epoch: u64) -> bool {
         let mut published_requested = false;
         loop {
+            let Some(owner) = self.owner.upgrade() else {
+                self.close();
+                return false;
+            };
             let admitted = {
                 let mut transition = self.transition.lock().expect("query transition poisoned");
                 match transition.pending.take() {
@@ -2168,7 +1687,7 @@ impl<S: EventStore, C: Clock> Node<S, C> {
                 NodeWork::Evaluation(evaluation) => {
                     let mut evaluation = *evaluation;
                     self.sync_inputs(&evaluation.inputs);
-                    let projected_relay_revision = self.owner.relay_levels.revision();
+                    let projected_relay_revision = owner.relay_levels.revision();
                     let relay_records = self.relay_source_records();
                     let sources = self.source_levels();
                     let work_current =
@@ -2198,12 +1717,12 @@ impl<S: EventStore, C: Clock> Node<S, C> {
                     )
                 }
                 NodeWork::DemandRefresh(refresh) => {
-                    let projected_relay_revision = self.owner.relay_levels.revision();
+                    let projected_relay_revision = owner.relay_levels.revision();
                     let mut accepted_sources = refresh.previous.evaluated_sources.to_vec();
                     accepted_sources.extend(self.relay_source_records());
                     let sources = self.source_levels();
                     let work_current = self.value.revision() == refresh.previous.revision.get()
-                        && self.owner.relay_levels.revision() == projected_relay_revision
+                        && owner.relay_levels.revision() == projected_relay_revision
                         && !self.closed.load(Ordering::Acquire)
                         && (self.app_retainers.load(Ordering::Acquire) != 0) == refresh.app_active;
                     (
@@ -2253,7 +1772,10 @@ impl<S: EventStore, C: Clock> Node<S, C> {
 
     fn recompute(self: &Arc<Self>) -> bool {
         while !self.closed.load(Ordering::Acquire) {
-            let evaluation = self.derive();
+            let Some(evaluation) = self.derive() else {
+                self.close();
+                return false;
+            };
             if self.enqueue(NodeWork::Evaluation(Box::new(evaluation))) {
                 return true;
             }
@@ -2308,7 +1830,11 @@ impl<S: EventStore, C: Clock, T: Send + Sync + 'static> Projection<S, C, T> {
                 projection.publish();
             }
         };
-        let Ok(spawned) = self.source.owner.tasks.spawn(future) else {
+        let Some(owner) = self.source.owner.upgrade() else {
+            self.close_projection();
+            return;
+        };
+        let Ok(spawned) = owner.tasks.spawn(future) else {
             return;
         };
         let mut task = self.task.lock().expect("projection task poisoned");
@@ -2397,7 +1923,12 @@ impl<S: EventStore, C: Clock> Clone for Subscriptions<S, C> {
 }
 impl<S: EventStore, C: Clock> Subscriptions<S, C> {
     pub fn new(events: Events<S, C>) -> Self {
-        Self::assemble(events, None, Arc::new(NoPendingProjections::new()))
+        Self::assemble(
+            events,
+            None,
+            Arc::new(NoPendingProjections::new()),
+            Routing::new(),
+        )
     }
     pub fn with_accounts(events: Events<S, C>, _accounts: Accounts) -> Self {
         Self::new(events)
@@ -2407,14 +1938,19 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
         _accounts: Accounts,
         publications: Publications<P, S, C>,
     ) -> Self {
-        Self::assemble(events, None, Arc::new(publications))
+        Self::assemble(events, None, Arc::new(publications), Routing::new())
     }
     pub fn with_accounts_and_relays(
         events: Events<S, C>,
         _accounts: Accounts,
         relays: Relays,
     ) -> Self {
-        Self::assemble(events, Some(relays), Arc::new(NoPendingProjections::new()))
+        Self::assemble(
+            events,
+            Some(relays),
+            Arc::new(NoPendingProjections::new()),
+            Routing::new(),
+        )
     }
     pub fn with_accounts_publications_and_relays<P: PublicationStore>(
         events: Events<S, C>,
@@ -2422,12 +1958,29 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
         publications: Publications<P, S, C>,
         relays: Relays,
     ) -> Self {
-        Self::assemble(events, Some(relays), Arc::new(publications))
+        Self::assemble(events, Some(relays), Arc::new(publications), Routing::new())
+    }
+    pub fn with_routing<P: PublicationStore>(
+        events: Events<S, C>,
+        publications: Publications<P, S, C>,
+        relays: Relays,
+        routing: Routing,
+    ) -> Self {
+        Self::assemble(events, Some(relays), Arc::new(publications), routing)
+    }
+    pub fn with_relays_and_routing(events: Events<S, C>, relays: Relays, routing: Routing) -> Self {
+        Self::assemble(
+            events,
+            Some(relays),
+            Arc::new(NoPendingProjections::new()),
+            routing,
+        )
     }
     fn assemble(
         events: Events<S, C>,
         relays: Option<Relays>,
         pending_source: Arc<dyn PendingProjectionSource>,
+        routing: Routing,
     ) -> Self {
         let tasks = OwnedTasks::new();
         let relay_levels = RelayLevels::new(relays, Arc::clone(&tasks));
@@ -2437,9 +1990,7 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
             tasks,
             pending_source,
             registry: Mutex::new(BTreeMap::new()),
-            routing: Mutex::new(None),
-            routes: Mutex::new(Vec::new()),
-            next_route: AtomicU64::new(0),
+            routing,
             shutdown: AtomicBool::new(false),
         });
         let lifetime = Arc::new(OwnerLifetime {
@@ -2451,9 +2002,8 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
         }
     }
 
-    /// Clones access for owner-internal routing work without extending the
-    /// public execution lifetime.
-    #[doc(hidden)]
+    /// Non-owning access for configured routers. Neither this access nor nodes
+    /// retained by its support handles extend the public owner lifetime.
     pub fn execution_clone(&self) -> Self {
         Self {
             owner: self.owner.clone(),
@@ -2495,7 +2045,7 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
         pending_changes.borrow_and_update();
         let node = Arc::new(Node {
             query: query.clone(),
-            owner: Arc::clone(&owner),
+            owner: Arc::downgrade(&owner),
             value: Value::new(SubscriptionState::empty()),
             demand: RwLock::new(BTreeMap::new()),
             app_retainers: AtomicUsize::new(0),
@@ -2575,13 +2125,28 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
         Ok(Some(node))
     }
 
-    fn subscribe_support(
+    /// Accepted-only fixed-source execution for router-owned discovery.
+    /// Routed sources are rejected before acquisition, including dynamic children
+    /// (reported by SupportingState::failed). Uses the same shared query node.
+    pub fn support<T: Send + Sync + 'static>(
         &self,
-        query: Query<ErasedValue>,
-    ) -> Result<Option<SupportingSubscription>, S::Error> {
-        Ok(self
-            .shared_node(query, false)?
-            .map(|node| SupportingSubscription { node }))
+        query: Query<T>,
+    ) -> Result<SupportingSubscription<T>, SupportError<S::Error>> {
+        if query
+            .declared_event_sources()
+            .iter()
+            .any(|source| matches!(source, EventSource::Routed(_)))
+        {
+            return Err(SupportError::RoutedSource);
+        }
+        let node = self
+            .shared_node(query.erase(), false)
+            .map_err(SupportError::Store)?
+            .ok_or(SupportError::OwnerClosed)?;
+        Ok(SupportingSubscription {
+            node,
+            marker: std::marker::PhantomData,
+        })
     }
 
     pub fn subscribe<T>(&self, query: Query<T>) -> Result<Subscription<T>, S::Error>
@@ -2626,52 +2191,6 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
             |owner| owner.relay_levels.subscribe_changes(),
         )
     }
-    /// Installs the ordered pure router configuration executed by this owner.
-    pub fn install_routing(&self, routers: impl Into<Routers>) {
-        if let Some(owner) = self.owner.upgrade() {
-            let next = routers.into();
-            let (previous, rejected) = {
-                let mut routing = owner.routing.lock().expect("routing lock poisoned");
-                if owner.shutdown.load(Ordering::Acquire) {
-                    (None, Some(next))
-                } else {
-                    (routing.replace(next), None)
-                }
-            };
-            drop(previous);
-            drop(rejected);
-        }
-    }
-
-    /// Retains and executes one route through ordinary supporting queries.
-    pub fn route(&self, request: RouteRequest) -> Route {
-        let Some(owner) = self.owner.upgrade() else {
-            let value = Value::new(RouteState::failed(
-                RouteId::new(0),
-                RouteFailure::OwnerClosed,
-            ));
-            let view = value.live();
-            value.close();
-            return Route::from_live(view);
-        };
-        if owner.shutdown.load(Ordering::Acquire) {
-            let value = Value::new(RouteState::failed(
-                RouteId::new(0),
-                RouteFailure::OwnerClosed,
-            ));
-            let view = value.live();
-            value.close();
-            return Route::from_live(view);
-        }
-        let routers = owner
-            .routing
-            .lock()
-            .expect("routing lock poisoned")
-            .clone()
-            .unwrap_or_default();
-        owner.route(routers, request).handle()
-    }
-
     pub fn active_nodes(&self) -> usize {
         let Some(owner) = self.owner.upgrade() else {
             return 0;

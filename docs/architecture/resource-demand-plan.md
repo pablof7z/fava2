@@ -1,9 +1,8 @@
 # Resource demand implementation plan
 
-Status: milestones 1–6 implemented and verified; OWN-04–OWN-10 closed on their
-stated criteria. [OWN-11](issues/publication-uncertainty-authority.md) is a separate
-open publication-policy decision. The complete foundation is not declared done
-while that authority question remains unresolved.
+Status: milestones 1–6 and direct resource composition implemented. OWN-04–OWN-11
+are closed on ownership criteria. [OWN-11](issues/publication-uncertainty-authority.md)
+retains the existing uncertainty policy under the correct Publications owner.
 Contract: [resource demand and ownership](resource-demand.md). Tracker:
 [OWN-04–OWN-10](issues/README.md). Settled input: routed-REQ Pad revision 14,
 `fava2/2026-09-routed-req-resource-ownership`. This repository plan and its linked
@@ -49,7 +48,8 @@ real local fixture/E2E runs, not public-relay deployment verification.
 | OWN-09 | One connection AUTH exchange; stale challenge/signature and held-write resumption tests; pooled default decline ends live dependents without AUTH/replay, preserves already-Accepted state, and releases the shared socket. Custom consent remains isolated, not silently shareable. |
 | OWN-10 | Actual Publications store failure withdraws held send; physical release precedes held completion. Exact ACK-between-check-and-release survives with immutable outcome and owner-drop witnesses. Neighboring same-socket REQ still processes EOSE; UI handle drop preserves durable intent. |
 
-These closures do not resolve OWN-11's inherited `Unconfirmed -> Stopped` mapping.
+Direct resource composition resolves OWN-11's misplaced authority without
+changing its inherited `Unconfirmed -> Stopped` product policy.
 The intermediate checkpoints below are historical evidence, not remaining work
 or claims that the accepted source is still changing.
 
@@ -78,7 +78,7 @@ the pool never becomes another owner of that relay's socket state. Rust dependen
 direction differs: the concrete WebSocket adapter depends on the relay-owned
 `Transport` contract, while assembly injects that adapter into the relay owner.
 
-Current implementation checkpoint: shared connection ownership is committed in
+Historical implementation checkpoint before direct resource composition: shared connection ownership is committed in
 `380716b`; the peer-found AUTH resumption defect now has failing-before,
 passing-after read/send regressions. REQ grouping and attributed routing have
 focused composed proof; logical-input liveness and stable workspace acceptance
@@ -107,7 +107,7 @@ except the intentional sharing, grouping and additive-routing changes stated her
 | **1. Shared connection ownership** — OWN-05/09 | `fava-relays` and transport boundary: register generic demand before effects, one compatible pending/ready session, independent operation state, connection-scoped AUTH and dispatch. Remove duplicated read/send connect/retry authorities. | Two independent REQs and a different-event send share one compatible connection. First demand starts connect immediately. Completing/releasing one leaves others live. Final demand cancels connect/backoff or releases the session; late success does not revive work. | Ship without REQ merging if operation isolation, AUTH and reply attribution remain correct. Do not claim OWN-05/09 closed until their full criteria pass. |
 | **2. Per-relay REQ aggregation** — OWN-06 | Relays owns independent registrations, active coverage, pending author union, original deadline, immutable sent filters and ordered CLOSE. Subscriptions retains claims, not physical keys. | Connected Alice at 0 and Bob at 5 ms -> one REQ at the illustrative 20-ms deadline. Disconnected -> connect starts at 0, send when due and ready. Bob at 5 s -> a second REQ on the same socket. Alice joins Alice/Carol without new wire work. First release preserves group; final release CLOSEs it. | Preserve narrow results, source qualification and provider-attributed history. No general overlap solver or active-filter rewriting. |
 | **3. Additive routed acquisition and logical separation** — OWN-04/07 | `fava-routing`, built-in routers and `fava-subscriptions`: per-portion assignments/discovery, bounded selection, generation-safe accumulated claims, local result derivation separate from acquisition. Remove request-wide fragment reconstruction and preference-driven withdrawal. | One app Alice/Bob query: cached Alice results while offline; Alice route can start before EOSE; Bob fallback only after relevant ordinary initial checks; later Bob route adds a REQ while fallback stays. Final logical release cleans all claims. Controlled stale input/close rejects unadmitted work. | Same executor for app/support queries, explicit-relay bypass and publication routing preserved. Keep native limited filters indivisible. No app-side fragmentation. |
-| **4. Publication demand withdrawal** — OWN-10, parallel | `fava` attachment follows current `PublicationsSnapshot::send_demand`; retain terminal facts separately from active `RelaySend` claims. Remove one-way start-only lifetime. | Actual Publications store failure removes demand while a controlled send is held; active claim releases. Withdrawal/terminal race preserves exact event/relay/publication outcome and does not restart work. An unrelated read survives. | No new publication cancellation API or pool-owned abandonment policy. Durable intent survives a dropped UI view. |
+| **4. Publication demand withdrawal** — OWN-10, parallel | Historical slice: remove the `fava` attachment and `PublicationsSnapshot::send_demand`; Publications retains `RelaySend` resources directly while storing terminal facts separately. | Actual Publications store failure removes demand while a controlled send is held; active claim releases. Withdrawal/terminal race preserves exact event/relay/publication outcome and does not restart work. An unrelated read survives. | No new publication cancellation API or pool-owned abandonment policy. Durable intent survives a dropped UI view. |
 | **5. Shared Events reads** — foundation companion | `fava-events`, Redb store and query read boundary: choose one coherent immutable read/payload mechanism under Events. Logical results retain membership and source metadata, not duplicate event caches. | Through real Redb-backed public queries, equal observers and distinct overlapping Alice/Alice-Bob queries reuse the selected payload/read layer. Count decoding/allocation separately from metadata; retained old snapshots remain valid through replacement/deletion/expiry. | No change to accepted truth, occurrence semantics or durable failure outcomes. State bounded residency and old-snapshot lifetime; no unbounded interning table. |
 | **6. Composed release and acceptance** — OWN-08 plus cross-milestone proof | Every owner and `fava` assembly: admission stop, demand withdrawal, ordered cleanup, task completion and dependency release. Delete obsolete shutdown assumptions and update implemented-stage docs. | Bounded public completion proves tasks/resources released; real Redb reopens immediately with no external backend owner, sleep/yield workaround or lost durable intent. Retained final snapshots remain readable. Full Alice/Bob wire trace and shared publication/auth interactions pass. | Whole objective remains open until all contract rows and OWN criteria have adequate evidence; green isolated-operation tests are insufficient. |
 
@@ -410,8 +410,9 @@ Source/test hashes:
 ### Separate publication outcome-policy decision
 
 Review found an inherited boundary mismatch, not an M4 regression:
-`fava::spawn_delivery_attachment` maps retained `RelaySendPhase::Ended(_)` to
-durable `DeliveryState::Stopped`, including Unconfirmed. The baseline did too.
+Publications maps retained `RelaySendPhase::Ended(_)` to durable
+`DeliveryState::Stopped`, including Unconfirmed. The pre-composition Fava
+attachment did the same.
 The earlier architecture text saying only AUTH could become Stopped was not
 implemented. Local Released is now filtered before recording, but the broader
 mapping still makes assembly choose a durable ending from transport uncertainty.
@@ -440,5 +441,7 @@ retry policy is authorized by implication.
   transitions; it has no physical grouping authority. Remaining index/metadata
   copying is a measured optimization question, not duplicate event ownership.
 
-These extensions are not silently enabled by this implementation. The actionable
-open foundation decision is [OWN-11](issues/publication-uncertainty-authority.md).
+These extensions are not silently enabled by this implementation. OWN-11's
+ownership defect is closed: Publications now owns the unchanged uncertainty
+policy. Changing that product policy remains an explicit follow-up, not unfinished
+resource-composition work.

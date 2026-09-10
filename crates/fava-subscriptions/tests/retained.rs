@@ -235,12 +235,10 @@ async fn unsigned_pending_remains_public_without_entering_typed_callbacks() {
     .unwrap();
     let subscriptions =
         Subscriptions::with_accounts_and_publications(events, accounts, publications.clone());
-    let handle = subscriptions
-        .subscribe(
-            Query::from([Filter::new().kind(Kind::TextNote)], [])
-                .filter_map(|event| Some(event.id)),
-        )
-        .unwrap();
+    let query =
+        Query::from([Filter::new().kind(Kind::TextNote)], []).filter_map(|event| Some(event.id));
+    let handle = subscriptions.subscribe(query.clone()).unwrap();
+    let support = subscriptions.support(query).unwrap();
     let mut live = handle.live();
     publications
         .publish(PublicationInput::builder(
@@ -260,6 +258,11 @@ async fn unsigned_pending_remains_public_without_entering_typed_callbacks() {
     .unwrap();
     assert_eq!(live.snapshot().pending().len(), 1);
     assert!(live.snapshot().accepted().values().is_empty());
+    assert!(!support.snapshot().failed());
+    assert!(
+        support.snapshot().result().values().is_empty(),
+        "router discovery never sees pending publication data"
+    );
 }
 
 #[tokio::test]

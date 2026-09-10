@@ -1,39 +1,35 @@
-# OWN-11: assembly turns transport uncertainty into a durable ending
+# OWN-11: Publications owns the transport-uncertainty decision
 
-Status: open policy/ownership decision. Source-confirmed inherited behavior;
-not introduced by REQ grouping or the OWN-10 withdrawal fix.
+Status: closed as an ownership defect by direct resource composition. The
+existing `Unconfirmed -> Stopped` product policy is deliberately unchanged.
 
 ## Current boundary
 
 ```text
 fava-relays: submitted EVENT loses its confirmed outcome
   -> RelaySendPhase::Ended(Unconfirmed)
-fava::spawn_delivery_attachment
-  -> record_delivery(..., DeliveryState::Stopped)
-fava-publications
-  -> commits terminal delivery; reconstruction does not retry it
+fava-publications retains RelaySend
+  -> rereads RelaySendPhase::Ended(Unconfirmed)
+  -> commits DeliveryState::Stopped; reconstruction does not retry it
 ```
 
-The attachment's blanket `Ended(_) -> Stopped` mapping existed at `bdc0d1e`.
-The old architecture text describing Stopped as AUTH-only was not implemented.
-Local Released is now excluded from durable outcomes, but Unconfirmed is not.
-This is source evidence, not a separate end-to-end uncertainty-policy regression.
+The facade attachment and caller-selected `record_delivery` transition are gone.
+Publications now makes the mapping at its own durable policy boundary. Local
+`Released` is excluded from durable outcomes; Unconfirmed remains Stopped.
 
 Transport uncertainty is a fact about one send episode. Whether the durable
 intention remains unfinished, retries, or ends is Publications policy. Claim
 withdrawal and keeping a final outcome readable do not settle that policy.
 
-## Decision and proof needed
+## Disposition
 
-Choose explicitly whether to preserve current behavior for separate follow-up or
-make Publications retain uncertain intent as unfinished. Recommended: unfinished
-intent with Publications-owned retry/abandonment, without immediate automatic
-resend. No new durable API, retry trigger, or encoding is approved by this note.
+The architectural question is resolved: transport reports facts and Publications
+owns their durable interpretation. Changing Stopped to unfinished intent would be
+a separate product/retry change with its own persistence and abandonment rules.
 
-The eventual change must prove exact event/relay/publication identity, no
-fabricated acceptance/refusal, no resend caused merely by readiness or a wake,
-and explicit shutdown/reopen behavior. Keep this separate from the verified
-[OWN-10 lifetime correction](publication-demand-withdrawal.md).
+Regression coverage proves exact event/relay/publication identity, no fabricated
+acceptance/refusal, final-result readability, no replay of accepted/stopped
+deliveries, and release of relay demand after the terminal result.
 
 The current decision is also recorded in the routed-REQ Pad's `discussion.md`
 and the [implementation plan](../resource-demand-plan.md#separate-publication-outcome-policy-decision).

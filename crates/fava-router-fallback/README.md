@@ -1,10 +1,10 @@
 # fava-router-fallback
 
-`Fallback` is a pure `fava_routing::Router` that proposes a fixed fallback relay set and declares no supporting queries.
+`Fallback` is a static `fava_routing::Router` that returns a fixed fallback relay set.
 
 ```rust,ignore
 let routers = fava_routing::Routers::new()
-    .with(fava_router_fallback::Fallback::new([fallback]));
+    .fallback(fava_router_fallback::Fallback::new([fallback]));
 ```
 
-Its proposals remain inspectable with `DestinationReason::Fallback`. Pure request-wide composition selects them only when every ordinary contribution has no proposal.
+Routing selects it independently for each request portion only after every ordinary router has successfully completed that portion without a candidate. Failure or unfinished discovery does not enable fallback.

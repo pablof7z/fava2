@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "Outbox-model relay routing policy for Fava"
 [dependencies]
+fava-subscriptions.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+fava-live.workspace = true
 fava-events.workspace = true
 fava-queries.workspace = true
 fava-routing.workspace = true

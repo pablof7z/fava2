@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 description = "App-configured relay routing policy for Fava"
 [dependencies]
+fava-live.workspace = true
 fava-events.workspace = true
-fava-queries.workspace = true
 fava-routing.workspace = true
-nostr.workspace = true

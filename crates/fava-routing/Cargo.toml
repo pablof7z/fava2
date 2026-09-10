@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Pure typed relay routing calculation for Fava"
+description = "Retained resource-owned relay routing for Fava"
 
 [lib]
 path = "src/lib.rs"
@@ -14,3 +14,5 @@ fava-events.workspace = true
 fava-live.workspace = true
 fava-queries.workspace = true
 nostr.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true

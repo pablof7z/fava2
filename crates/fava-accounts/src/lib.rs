@@ -2,7 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::task::{Context, Poll, Waker};
 
 use fava_live::{Live, Notification, Value};
 use nostr::prelude::{Event, EventBuilder, FinalizeUnsignedEvent, PublicKey, UnsignedEvent};
@@ -150,7 +154,52 @@ pub enum SignError {
         expected: PublicKey,
         actual: PublicKey,
     },
+    WrongEvent,
     InvalidSignature,
+}
+
+/// Why an unfinished signing request ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigningRequestEnd {
+    Released,
+    OwnerShutdown,
+}
+
+/// The current fact reported by an Accounts-owned signing request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SigningRequestPhase {
+    WaitingForSigner,
+    Signing,
+    Signed(Event),
+    Failed(SignError),
+    Ended(SigningRequestEnd),
+}
+
+/// A complete observable signing-request level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningRequestState {
+    id: u64,
+    author: PublicKey,
+    unsigned: UnsignedEvent,
+    phase: SigningRequestPhase,
+}
+
+impl SigningRequestState {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn author(&self) -> PublicKey {
+        self.author
+    }
+
+    pub fn unsigned(&self) -> &UnsignedEvent {
+        &self.unsigned
+    }
+
+    pub fn phase(&self) -> &SigningRequestPhase {
+        &self.phase
+    }
 }
 
 impl fmt::Display for SignError {
@@ -165,6 +214,7 @@ impl fmt::Display for SignError {
             Self::WrongAuthor { expected, actual } => {
                 write!(formatter, "signer returned {actual}, expected {expected}")
             }
+            Self::WrongEvent => formatter.write_str("signer signed a different event"),
             Self::InvalidSignature => formatter.write_str("signer returned an invalid event"),
         }
     }
@@ -206,10 +256,190 @@ struct Inner {
     value: Value<AccountsSnapshot>,
 }
 
+struct SigningControl {
+    value: Value<SigningRequestState>,
+    cancelled: AtomicBool,
+    started: AtomicBool,
+    runtime: Weak<Runtime>,
+}
+
+impl SigningControl {
+    fn stop(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Some(runtime) = self.runtime.upgrade() {
+            runtime.wake_workers();
+        }
+    }
+}
+
+struct Cancellation(Weak<SigningControl>);
+
+impl Drop for Cancellation {
+    fn drop(&mut self) {
+        if let Some(control) = self.0.upgrade() {
+            control.stop();
+        }
+    }
+}
+
+/// A retained observable request for one exact unsigned event and author.
+#[derive(Clone)]
+pub struct SigningRequest {
+    id: u64,
+    view: Live<SigningRequestState>,
+    observation: Live<SigningRequestState>,
+}
+
+impl SigningRequest {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn snapshot(&self) -> Arc<SigningRequestState> {
+        self.view.snapshot()
+    }
+
+    pub fn live(&self) -> Live<SigningRequestState> {
+        self.view.clone()
+    }
+
+    /// Stops retaining unfinished work and returns a non-retaining final view.
+    pub fn release(self) -> Live<SigningRequestState> {
+        let Self {
+            view, observation, ..
+        } = self;
+        drop(view);
+        observation
+    }
+}
+
+#[derive(Default)]
+struct WorkState {
+    active: usize,
+    closed: bool,
+    waiters: Vec<Waker>,
+}
+
+#[derive(Default)]
+struct WorkTracker {
+    state: Mutex<WorkState>,
+    completed: Condvar,
+}
+
+impl WorkTracker {
+    fn begin(self: &Arc<Self>) -> Option<WorkGuard> {
+        let mut state = self.state.lock().expect("Accounts work tracker poisoned");
+        if state.closed {
+            return None;
+        }
+        state.active += 1;
+        Some(WorkGuard(Arc::clone(self)))
+    }
+
+    fn close(&self) {
+        let waiters = {
+            let mut state = self.state.lock().expect("Accounts work tracker poisoned");
+            state.closed = true;
+            (state.active == 0).then(|| std::mem::take(&mut state.waiters))
+        };
+        if let Some(waiters) = waiters {
+            for waiter in waiters {
+                waiter.wake();
+            }
+            self.completed.notify_all();
+        }
+    }
+
+    fn wait(self: Arc<Self>) -> WorkCompletion {
+        WorkCompletion { tracker: self }
+    }
+
+    fn wait_blocking(&self) {
+        let mut state = self.state.lock().expect("Accounts work tracker poisoned");
+        while !state.closed || state.active != 0 {
+            state = self
+                .completed
+                .wait(state)
+                .expect("Accounts work tracker poisoned");
+        }
+    }
+}
+
+struct WorkGuard(Arc<WorkTracker>);
+
+impl Drop for WorkGuard {
+    fn drop(&mut self) {
+        let waiters = {
+            let mut state = self.0.state.lock().expect("Accounts work tracker poisoned");
+            state.active -= 1;
+            (state.closed && state.active == 0).then(|| std::mem::take(&mut state.waiters))
+        };
+        if let Some(waiters) = waiters {
+            for waiter in waiters {
+                waiter.wake();
+            }
+            self.0.completed.notify_all();
+        }
+    }
+}
+
+struct WorkCompletion {
+    tracker: Arc<WorkTracker>,
+}
+
+impl Future for WorkCompletion {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = self
+            .tracker
+            .state
+            .lock()
+            .expect("Accounts work tracker poisoned");
+        if state.closed && state.active == 0 {
+            return Poll::Ready(());
+        }
+        if !state
+            .waiters
+            .iter()
+            .any(|waiter| waiter.will_wake(context.waker()))
+        {
+            state.waiters.push(context.waker().clone());
+        }
+        Poll::Pending
+    }
+}
+
+struct Runtime {
+    shutdown: AtomicBool,
+    next_request_id: AtomicU64,
+    admission: Mutex<()>,
+    controls: Mutex<BTreeMap<u64, Arc<SigningControl>>>,
+    wake_generation: Mutex<u64>,
+    wake: Condvar,
+    work: Arc<WorkTracker>,
+}
+
+impl Runtime {
+    fn wake_workers(&self) {
+        let mut generation = self
+            .wake_generation
+            .lock()
+            .expect("Accounts worker wake poisoned");
+        *generation = generation.wrapping_add(1);
+        self.wake.notify_all();
+    }
+}
+
+struct Owner {
+    inner: Arc<Inner>,
+    runtime: Arc<Runtime>,
+}
+
 /// The sole owner of known accounts, current selection and signer attachments.
 #[derive(Clone)]
 pub struct Accounts {
-    inner: Arc<Inner>,
+    owner: Arc<Owner>,
 }
 
 impl Default for Accounts {
@@ -236,17 +466,28 @@ impl Accounts {
             accounts: BTreeMap::new(),
         };
         let value = Value::new(state.snapshot());
+        let inner = Arc::new(Inner {
+            state: Mutex::new(state),
+            value,
+        });
+        let runtime = Arc::new(Runtime {
+            shutdown: AtomicBool::new(false),
+            next_request_id: AtomicU64::new(1),
+            admission: Mutex::new(()),
+            controls: Mutex::new(BTreeMap::new()),
+            wake_generation: Mutex::new(0),
+            wake: Condvar::new(),
+            work: Arc::new(WorkTracker::default()),
+        });
+        Self::start_scheduler(Arc::downgrade(&inner), Arc::clone(&runtime));
         Self {
-            inner: Arc::new(Inner {
-                state: Mutex::new(state),
-                value,
-            }),
+            owner: Arc::new(Owner { inner, runtime }),
         }
     }
 
     /// Returns the shared complete current account snapshot.
     pub fn snapshot(&self) -> Arc<AccountsSnapshot> {
-        self.inner.value.snapshot()
+        self.owner.inner.value.snapshot()
     }
 
     /// Returns the selected account's public key, if one is selected.
@@ -256,7 +497,7 @@ impl Accounts {
 
     /// Attaches an independently cursor-ed view of the current account state.
     pub fn live(&self) -> Live<AccountsSnapshot> {
-        self.inner.value.live()
+        self.owner.inner.value.live()
     }
 
     /// Introduce a recovered account without attaching a signer.
@@ -376,7 +617,12 @@ impl Accounts {
     /// Reread attachment availability after a signer-provided availability input.
     pub fn refresh_signer_availability(&self, public_key: PublicKey) -> Result<(), AccountError> {
         let (signer, observation) = {
-            let mut state = self.inner.state.lock().expect("Accounts lock poisoned");
+            let mut state = self
+                .owner
+                .inner
+                .state
+                .lock()
+                .expect("Accounts lock poisoned");
             let Some(account) = state.accounts.get_mut(&public_key) else {
                 return Err(AccountError::UnknownAccount(public_key));
             };
@@ -426,7 +672,12 @@ impl Accounts {
         account: Option<PublicKey>,
     ) -> Result<Event, SignError> {
         let (public_key, signer) = {
-            let state = self.inner.state.lock().expect("Accounts lock poisoned");
+            let state = self
+                .owner
+                .inner
+                .state
+                .lock()
+                .expect("Accounts lock poisoned");
             let public_key = account
                 .or(state.current)
                 .ok_or(SignError::NoCurrentAccount)?;
@@ -447,14 +698,101 @@ impl Accounts {
                 ),
             )
         };
-        let event = signer
-            .sign(builder.finalize_unsigned(public_key))
-            .map_err(SignError::Signer)?;
+        Self::sign_with(signer, builder.finalize_unsigned(public_key), public_key)
+    }
+
+    /// Starts an observable request for one exact builder and author.
+    ///
+    /// The builder is finalized before this method returns, so later account
+    /// selection and signer availability changes cannot change its identity.
+    pub fn wait_and_sign(&self, builder: EventBuilder, author: PublicKey) -> SigningRequest {
+        let unsigned = builder.finalize_unsigned(author);
+        let admission = self
+            .owner
+            .runtime
+            .admission
+            .lock()
+            .expect("Accounts admission poisoned");
+        let id = self
+            .owner
+            .runtime
+            .next_request_id
+            .fetch_add(1, Ordering::Relaxed);
+        let control = Arc::new(SigningControl {
+            value: Value::new(SigningRequestState {
+                id,
+                author,
+                unsigned: unsigned.clone(),
+                phase: SigningRequestPhase::WaitingForSigner,
+            }),
+            cancelled: AtomicBool::new(false),
+            started: AtomicBool::new(false),
+            runtime: Arc::downgrade(&self.owner.runtime),
+        });
+        self.owner
+            .runtime
+            .controls
+            .lock()
+            .expect("Accounts controls poisoned")
+            .insert(id, Arc::clone(&control));
+        let observation = control.value.live();
+        let view = control
+            .value
+            .live()
+            .retain_registration(Arc::new(Cancellation(Arc::downgrade(&control))));
+
+        if self.is_shutdown() {
+            self.owner
+                .runtime
+                .controls
+                .lock()
+                .expect("Accounts controls poisoned")
+                .remove(&id);
+            Self::finish_request(
+                &control,
+                SigningRequestPhase::Ended(SigningRequestEnd::OwnerShutdown),
+            );
+        } else {
+            self.owner.runtime.wake_workers();
+        }
+        drop(admission);
+        SigningRequest {
+            id,
+            view,
+            observation,
+        }
+    }
+
+    /// Stops accepting signing requests and waits for executing signer calls.
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        self.owner.shutdown();
+        Arc::clone(&self.owner.runtime.work).wait()
+    }
+
+    pub fn is_shutdown(&self) -> bool {
+        self.owner.runtime.shutdown.load(Ordering::Acquire)
+    }
+
+    fn sign_with(
+        signer: Arc<dyn Signer>,
+        unsigned: UnsignedEvent,
+        public_key: PublicKey,
+    ) -> Result<Event, SignError> {
+        let expected = unsigned.clone();
+        let event = signer.sign(unsigned).map_err(SignError::Signer)?;
         if event.pubkey != public_key {
             return Err(SignError::WrongAuthor {
                 expected: public_key,
                 actual: event.pubkey,
             });
+        }
+        if event.pubkey != expected.pubkey
+            || event.created_at != expected.created_at
+            || event.kind != expected.kind
+            || event.tags != expected.tags
+            || event.content != expected.content
+        {
+            return Err(SignError::WrongEvent);
         }
         if !event.verify_id() || !event.verify_signature() {
             return Err(SignError::InvalidSignature);
@@ -462,16 +800,175 @@ impl Accounts {
         Ok(event)
     }
 
+    fn start_scheduler(inner: Weak<Inner>, runtime: Arc<Runtime>) {
+        let work = runtime
+            .work
+            .begin()
+            .expect("Accounts scheduler starts before shutdown");
+        let scheduler_runtime = Arc::clone(&runtime);
+        std::thread::Builder::new()
+            .name("fava-accounts-signing".into())
+            .spawn(move || {
+                let mut observed_generation = 0;
+                loop {
+                    let mut generation = scheduler_runtime
+                        .wake_generation
+                        .lock()
+                        .expect("Accounts worker wake poisoned");
+                    while *generation == observed_generation
+                        && !scheduler_runtime.shutdown.load(Ordering::Acquire)
+                    {
+                        generation = scheduler_runtime
+                            .wake
+                            .wait(generation)
+                            .expect("Accounts worker wake poisoned");
+                    }
+                    observed_generation = *generation;
+                    drop(generation);
+
+                    let controls: Vec<_> = scheduler_runtime
+                        .controls
+                        .lock()
+                        .expect("Accounts controls poisoned")
+                        .values()
+                        .cloned()
+                        .collect();
+                    if scheduler_runtime.shutdown.load(Ordering::Acquire) {
+                        for control in controls {
+                            if !control.started.load(Ordering::Acquire) {
+                                Self::complete_request(
+                                    &scheduler_runtime,
+                                    &control,
+                                    SigningRequestPhase::Ended(SigningRequestEnd::OwnerShutdown),
+                                );
+                            }
+                        }
+                        break;
+                    }
+
+                    for control in controls {
+                        if control.cancelled.load(Ordering::Acquire) {
+                            if !control.started.load(Ordering::Acquire) {
+                                Self::complete_request(
+                                    &scheduler_runtime,
+                                    &control,
+                                    SigningRequestPhase::Ended(SigningRequestEnd::Released),
+                                );
+                            }
+                            continue;
+                        }
+                        if control.started.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        let request = control.value.snapshot();
+                        let signer = inner.upgrade().and_then(|inner| {
+                            let state = inner.state.lock().expect("Accounts lock poisoned");
+                            state.accounts.get(&request.author).and_then(|account| {
+                                (account.availability == Some(SignerAvailability::Available))
+                                    .then(|| account.signer.as_ref().map(Arc::clone))
+                                    .flatten()
+                            })
+                        });
+                        let Some(signer) = signer else {
+                            continue;
+                        };
+                        if control
+                            .started
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_err()
+                        {
+                            continue;
+                        }
+                        let Some(signing_work) = scheduler_runtime.work.begin() else {
+                            Self::complete_request(
+                                &scheduler_runtime,
+                                &control,
+                                SigningRequestPhase::Ended(SigningRequestEnd::OwnerShutdown),
+                            );
+                            continue;
+                        };
+                        Self::publish_request(&control, SigningRequestPhase::Signing);
+                        let signing_runtime = Arc::clone(&scheduler_runtime);
+                        std::thread::Builder::new()
+                            .name(format!("fava-sign-{}", request.id))
+                            .spawn(move || {
+                                Self::run_signing_request(
+                                    signing_runtime,
+                                    control,
+                                    signer,
+                                    request.unsigned.clone(),
+                                    request.author,
+                                );
+                                drop(signing_work);
+                            })
+                            .expect("failed to start Accounts signing worker");
+                    }
+                }
+                drop(work);
+            })
+            .expect("failed to start Accounts signing scheduler");
+    }
+
+    fn run_signing_request(
+        runtime: Arc<Runtime>,
+        control: Arc<SigningControl>,
+        signer: Arc<dyn Signer>,
+        unsigned: UnsignedEvent,
+        author: PublicKey,
+    ) {
+        let result = Self::sign_with(signer, unsigned, author);
+        let phase = if runtime.shutdown.load(Ordering::Acquire) {
+            SigningRequestPhase::Ended(SigningRequestEnd::OwnerShutdown)
+        } else if control.cancelled.load(Ordering::Acquire) {
+            SigningRequestPhase::Ended(SigningRequestEnd::Released)
+        } else {
+            match result {
+                Ok(event) => SigningRequestPhase::Signed(event),
+                Err(error) => SigningRequestPhase::Failed(error),
+            }
+        };
+        Self::complete_request(&runtime, &control, phase);
+    }
+
+    fn publish_request(control: &SigningControl, phase: SigningRequestPhase) {
+        let mut state = control.value.snapshot().as_ref().clone();
+        state.phase = phase;
+        if let Ok(notification) = control.value.replace(state) {
+            notification.notify();
+        }
+    }
+
+    fn finish_request(control: &SigningControl, phase: SigningRequestPhase) {
+        Self::publish_request(control, phase);
+        control.value.close();
+    }
+
+    fn complete_request(runtime: &Runtime, control: &SigningControl, phase: SigningRequestPhase) {
+        let id = control.value.snapshot().id;
+        runtime
+            .controls
+            .lock()
+            .expect("Accounts controls poisoned")
+            .remove(&id);
+        Self::finish_request(control, phase);
+    }
+
     fn mutate<R>(&self, mutate: impl FnOnce(&mut State) -> (bool, R)) -> R {
         let (notification, result) = {
-            let mut state = self.inner.state.lock().expect("Accounts lock poisoned");
+            let mut state = self
+                .owner
+                .inner
+                .state
+                .lock()
+                .expect("Accounts lock poisoned");
             let (changed, result) = mutate(&mut state);
-            let notification = changed.then(|| Self::commit(&self.inner, &mut state));
+            let notification = changed.then(|| Self::commit(&self.owner.inner, &mut state));
             (notification, result)
         };
         if let Some(notification) = notification {
             notification.notify();
         }
+        self.owner.runtime.wake_workers();
         result
     }
 
@@ -481,5 +978,40 @@ impl Accounts {
             .value
             .replace(state.snapshot())
             .expect("Accounts live value remains open while its owner exists")
+    }
+}
+
+impl Owner {
+    fn shutdown(&self) {
+        let admission = self
+            .runtime
+            .admission
+            .lock()
+            .expect("Accounts admission poisoned");
+        if self.runtime.shutdown.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let controls: Vec<_> = self
+            .runtime
+            .controls
+            .lock()
+            .expect("Accounts controls poisoned")
+            .values()
+            .cloned()
+            .collect();
+        drop(admission);
+        for control in controls {
+            control.stop();
+        }
+        self.runtime.wake_workers();
+        self.runtime.work.close();
+        self.inner.value.close();
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.shutdown();
+        self.runtime.work.wait_blocking();
     }
 }

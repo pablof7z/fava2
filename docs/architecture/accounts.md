@@ -21,7 +21,7 @@ transitions only.
 - an account is removed;
 - signer availability changes.
 Changing the current account does not rewrite subscriptions or publications. Projections that depend on the current account change, and their dependent work follows.
-A recovered account may have no attached signer. Existing unsigned publications wait for reattachment. A new publication input that still needs signing and names an account with no signer is refused before acceptance. Publishing an already signed `Event` does not ask Accounts to act: its signature fixes its author, and Relays applies that author as the send demand's required Connection account.
+A recovered account may have no attached signer. `Accounts::wait_and_sign` owns waiting, signing, validation and its observable ending; Publications and relay AUTH retain that same resource. Publishing an already signed `Event` does not ask Accounts to act: its signature fixes its author, and Relays applies that author as the retained send's required Connection account.
 
 ## Signed authors outside Accounts
 Publishing an already signed `Event` has no Account precondition. Publications first accepts it according to its own durability rule, then Events alone decides whether its id and signature are valid. An author absent from Accounts can therefore be delivered unchanged to a relay that does not require authentication. The current account, known-account set and signer attachment neither authorize nor refuse that path.

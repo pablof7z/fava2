@@ -174,7 +174,7 @@ Alice has a cached 10002 naming R1; Bob has no 10002. Filters here have no limit
 ```text
 app: subscribe F0[A,B]
   fava-subscriptions -> Events: read cached kind-0 results -> app immediately
-  fava-subscriptions -> Outbox: cached 10002 -> selected A:R1, B still pending
+  Outbox -> accepted-only Subscriptions support: cached 10002 -> selected A:R1, B still pending
   fava-subscriptions -> Relays: R1:F0[A] + I:F10002[A,B] support demand
   Relays connection owner: begin connects immediately; offline failures retry
   Relays REQ manager: grouping expires independently; due groups wait for ready
@@ -182,12 +182,12 @@ app: subscribe F0[A,B]
 network returns -> existing connect / next retry succeeds
   connection readiness -> due REQs send; no new grouping delay
 I: EOSE, no Bob list -> Relays finishes preceding event acceptance
-  processed support response -> Subscriptions -> Outbox + routing composition
+  processed support response -> Outbox value wake -> Routing reread/composition
   Bob initially checked, uncovered -> select F -> retain F:F0[B]
 
 later I: Bob 10002 names R2 (support REQ stayed live after EOSE)
-  Relays -> fava::EventsAccess -> Events::accept -> support wake
-  Subscriptions -> Outbox + composition -> ADD R2:F0[B], KEEP F:F0[B]
+  Relays -> Events::accept -> support wake
+  Outbox value wake -> Routing -> ADD R2:F0[B], KEEP F:F0[B]
 
 last query release -> release support + R1 Alice + F Bob + R2 Bob claims
 ```
@@ -398,23 +398,18 @@ The [resource ownership issue inventory](issues/README.md) records the current
 gaps, source evidence, and observable criteria for resolving them. It separates
 reproduced defects from structural gaps and unresolved admission concerns.
 
-The working tree inspected on 2026-09-10 at `bdc0d1e` has retained operation handles and query
-execution sharing, but does not yet implement this complete resource model:
+The direct-resource composition implemented on 2026-09-10 completes the owner model:
 
-| Current mechanism | Required architectural distinction |
+| Implemented mechanism | Ownership distinction |
 | --- | --- |
-| `Relays::read` and `Relays::send` start independent tasks that each connect through the transport. | Shared connection ownership must aggregate demand across compatible operations. |
-| `Subscriptions` shares query nodes by `QueryId`; relay-read demand IDs incorporate the originating query. | Equivalent compatible relay REQs from independent queries must be shareable below query execution. |
-| `DestinationProposal` carries a relay and reason; `Node::read_demand` expands the request's filters over selected destinations. | Routing composition must retain the association between each relay and its assigned filter fragments. |
-| `PublicationsSnapshot::send_demand` exposes accepted events with waiting deliveries; the Fava attachment observes it. | Preserve this committed-demand boundary while separating operation retention, result retention, and pooled connection lifetime. |
-| `Node` retains derived results and acquisition; Redb `read` fully decodes each snapshot. | Separate logical derivation from acquisition and share immutable Events payloads across overlapping results. |
+| Relays aggregates compatible claims through a connection registry. | Connection lifetime follows all retained relay demand, independent of REQ grouping. |
+| Subscriptions groups compatible pending filters below logical query identity. | Equivalent app/router claims share wire REQs; sent REQs are never rewritten. |
+| Routing preserves each selected relay's exact filter fragments. | Alice/Bob portions stream independently and bounded later routes add work. |
+| Publications directly retains RelaySend handles after durable eligibility. | No exported demand list, facade attachment, or caller-selected delivery state exists. |
+| Query observations reference shared immutable Events records. | Overlapping observations do not copy full event payloads per logical query. |
 
-The per-operation connection model documented in [Relays](relays.md) describes
-the implemented stage. This document specifies the resource model it must evolve
-toward. Existing [routing](routing.md), [subscription](subscriptions.md),
-[authentication](authentication.md), and [publication](publications.md) behavior
-must remain explicit during that change; passing isolated operation tests does
-not establish shared-resource correctness.
+The focused resource-demand tests exercise these relationships together; the
+owner documents remain authoritative for each local state machine.
 
 ## Observable acceptance criteria
 

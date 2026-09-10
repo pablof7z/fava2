@@ -3,7 +3,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -16,21 +16,17 @@ use fava_event_store_memory::MemoryEventStore;
 use fava_events::{
     EventStore, EventStoreDecision, EventStoreTransactionError, Events, EventsSnapshot,
 };
-use fava_live::Value;
 use fava_publications::{
-    DeliveryState, MemoryPublicationStore, PublicationInput, PublicationRoutes, PublicationStore,
-    PublicationStoreState, Publications, PublicationsCondition, PublishError,
-    RoutedPublicationDescription, StoreCommit, StoreFailure, WriteRelays,
+    MemoryPublicationStore, PublicationInput, PublicationStore, PublicationStoreState,
+    Publications, PublicationsCondition, PublishError, StoreCommit, StoreFailure, WriteRelays,
 };
-use fava_routing::{
-    DestinationProposal, DestinationReason, Route, RouteContribution, RouteId, RouteRequest,
-    RouteState, RouterId, RouterState, SupportingWork, compose,
+use fava_relays::{
+    BoxFuture, EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelaySendPhase, Relays,
+    channel_transport::ChannelTransport,
 };
-use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Tags};
+use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 
 const BOUND: Duration = Duration::from_secs(2);
-
-type TestPublications = Publications<MemoryPublicationStore, MemoryEventStore>;
 
 struct Reenter {
     progress: mpsc::Sender<&'static str>,
@@ -84,6 +80,14 @@ fn signed(content: &str) -> Event {
         .unwrap()
 }
 
+struct AcceptRelayEvents;
+
+impl EventAcceptor for AcceptRelayEvents {
+    fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
+        Box::pin(async { EventAcceptance::Accepted })
+    }
+}
+
 #[test]
 fn publications_observer_can_reenter_publications() {
     assert_reentry_returns(|progress| {
@@ -91,30 +95,23 @@ fn publications_observer_can_reenter_publications() {
         let events = Events::new(MemoryEventStore::new()).unwrap();
         let publications =
             Publications::new(MemoryPublicationStore::new(), accounts, events).unwrap();
-        let event = signed("publications observer reentry");
-        let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let publication = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay.clone()]),
-            ))
-            .unwrap();
-        publications.advance_event_acceptance();
-
         let reentrant = publications.clone();
-        let id = publication.id();
-        let repeated_relay = relay.clone();
-        let event_id = event.id;
         let mut changes = publications.subscribe_changes();
         let mut changed = std::pin::pin!(changes.changed());
         arm(changed.as_mut(), progress.clone(), move || {
             reentrant
-                .record_delivery(id, repeated_relay.clone(), event_id, DeliveryState::Waiting)
+                .publish(PublicationInput::signed(
+                    signed("reentrant admission"),
+                    WriteRelays::to([]),
+                ))
                 .unwrap();
         });
 
         publications
-            .record_delivery(id, relay, event.id, DeliveryState::Accepted)
+            .publish(PublicationInput::signed(
+                signed("outer admission"),
+                WriteRelays::to([]),
+            ))
             .unwrap();
         progress.send("outer transition returned").unwrap();
     });
@@ -147,248 +144,6 @@ fn events_observer_can_reenter_publications_during_event_handoff() {
         });
 
         publications.advance_event_acceptance();
-        progress.send("outer transition returned").unwrap();
-    });
-}
-
-struct EmptyRoutes;
-
-impl PublicationRoutes for EmptyRoutes {
-    fn route(&self, _: &RoutedPublicationDescription) -> Route {
-        unreachable!("the replacement-lifecycle regression creates no routed publication")
-    }
-}
-
-struct ReenterInstallOnDrop {
-    publications: Weak<TestPublications>,
-    replacement: Arc<dyn PublicationRoutes>,
-    progress: mpsc::Sender<&'static str>,
-}
-
-impl PublicationRoutes for ReenterInstallOnDrop {
-    fn route(&self, _: &RoutedPublicationDescription) -> Route {
-        unreachable!("the replacement-lifecycle regression creates no routed publication")
-    }
-}
-
-impl Drop for ReenterInstallOnDrop {
-    fn drop(&mut self) {
-        self.progress.send("callback entered").unwrap();
-        self.publications
-            .upgrade()
-            .expect("Publications owner dropped before routing retirement")
-            .install_routing(Arc::clone(&self.replacement));
-        self.progress.send("callback returned").unwrap();
-    }
-}
-
-#[test]
-fn replacing_routing_retires_user_payload_before_destructor_reentry() {
-    assert_reentry_returns(|progress| {
-        let publications = Arc::new(
-            Publications::new(
-                MemoryPublicationStore::new(),
-                Accounts::new(),
-                Events::new(MemoryEventStore::new()).unwrap(),
-            )
-            .unwrap(),
-        );
-        let replacement: Arc<dyn PublicationRoutes> = Arc::new(EmptyRoutes);
-        publications.install_routing(Arc::new(ReenterInstallOnDrop {
-            publications: Arc::downgrade(&publications),
-            replacement,
-            progress: progress.clone(),
-        }));
-
-        publications.install_routing(Arc::new(EmptyRoutes));
-        progress.send("outer transition returned").unwrap();
-    });
-}
-
-struct RouteCreationPause {
-    entered: mpsc::Sender<()>,
-    release: Mutex<mpsc::Receiver<()>>,
-}
-
-struct ReenterRouteRegistration {
-    publications: Weak<TestPublications>,
-    expected_installed: RouteId,
-    progress: mpsc::Sender<&'static str>,
-    armed: Arc<AtomicBool>,
-}
-
-impl Drop for ReenterRouteRegistration {
-    fn drop(&mut self) {
-        if !self.armed.swap(false, Ordering::SeqCst) {
-            return;
-        }
-        self.progress.send("callback entered").unwrap();
-        let publications = self
-            .publications
-            .upgrade()
-            .expect("Publications owner dropped before route retirement");
-        let id = publications
-            .current()
-            .publications()
-            .next()
-            .expect("routed publication missing during route retirement")
-            .id();
-        let installed = publications
-            .publication(id)
-            .route()
-            .expect("retained route missing during route retirement");
-        assert_eq!(installed.snapshot().id(), self.expected_installed);
-        self.progress.send("callback returned").unwrap();
-    }
-}
-
-struct GatedRoutes {
-    value: Value<RouteState>,
-    publications: Weak<TestPublications>,
-    expected_installed: RouteId,
-    progress: mpsc::Sender<&'static str>,
-    armed: Arc<AtomicBool>,
-    pause: Option<RouteCreationPause>,
-}
-
-impl GatedRoutes {
-    fn new(
-        route_id: RouteId,
-        destination: RelayUrl,
-        publications: Weak<TestPublications>,
-        expected_installed: RouteId,
-        progress: mpsc::Sender<&'static str>,
-        armed: Arc<AtomicBool>,
-        pause: Option<RouteCreationPause>,
-    ) -> Self {
-        Self {
-            value: Value::new(RouteState::new(
-                route_id,
-                compose([RouterState::new(
-                    RouterId::new(route_id.get()),
-                    RouteRequest::publication(
-                        Keys::generate().public_key(),
-                        Kind::TextNote,
-                        Tags::default(),
-                        [],
-                    ),
-                    [],
-                    RouteContribution::ordinary([DestinationProposal::new(
-                        destination,
-                        DestinationReason::App,
-                    )]),
-                )]),
-                SupportingWork::Observed,
-            )),
-            publications,
-            expected_installed,
-            progress,
-            armed,
-            pause,
-        }
-    }
-}
-
-impl PublicationRoutes for GatedRoutes {
-    fn route(&self, _: &RoutedPublicationDescription) -> Route {
-        if let Some(pause) = &self.pause {
-            pause.entered.send(()).unwrap();
-            pause.release.lock().unwrap().recv().unwrap();
-        }
-        Route::from_live(self.value.live().retain_registration(Arc::new(
-            ReenterRouteRegistration {
-                publications: self.publications.clone(),
-                expected_installed: self.expected_installed,
-                progress: self.progress.clone(),
-                armed: Arc::clone(&self.armed),
-            },
-        )))
-    }
-}
-
-#[test]
-fn concurrent_route_creation_keeps_first_installed_route_and_retires_loser_outside_lock() {
-    assert_reentry_returns(|progress| {
-        let publications = Arc::new(
-            Publications::new(
-                MemoryPublicationStore::new(),
-                Accounts::new(),
-                Events::new(MemoryEventStore::new()).unwrap(),
-            )
-            .unwrap(),
-        );
-        let first_route = RouteId::new(1);
-        let installed_route = RouteId::new(2);
-        let loser_relay = RelayUrl::parse("wss://loser.example").unwrap();
-        let winner_relay = RelayUrl::parse("wss://winner.example").unwrap();
-        let armed = Arc::new(AtomicBool::new(true));
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        publications.install_routing(Arc::new(GatedRoutes::new(
-            first_route,
-            loser_relay,
-            Arc::downgrade(&publications),
-            installed_route,
-            progress.clone(),
-            Arc::clone(&armed),
-            Some(RouteCreationPause {
-                entered: entered_tx,
-                release: Mutex::new(release_rx),
-            }),
-        )));
-
-        let publishing = publications.clone();
-        let (published_tx, published_rx) = mpsc::channel();
-        let publish = std::thread::spawn(move || {
-            published_tx
-                .send(
-                    publishing
-                        .publish(PublicationInput::signed(
-                            signed("concurrent route creation"),
-                            WriteRelays::Routed,
-                        ))
-                        .unwrap()
-                        .id(),
-                )
-                .unwrap();
-        });
-        entered_rx
-            .recv_timeout(BOUND)
-            .expect("first route factory did not reach its ordering boundary");
-
-        publications.install_routing(Arc::new(GatedRoutes::new(
-            installed_route,
-            winner_relay.clone(),
-            Arc::downgrade(&publications),
-            installed_route,
-            progress.clone(),
-            Arc::clone(&armed),
-            None,
-        )));
-        release_tx.send(()).unwrap();
-
-        let id = published_rx
-            .recv_timeout(BOUND)
-            .expect("publication did not return after its losing route retired");
-        publish.join().unwrap();
-        assert_eq!(
-            publications
-                .publication(id)
-                .route()
-                .expect("routed publication lost its retained route")
-                .snapshot()
-                .id(),
-            installed_route,
-            "the later factory result replaced the route already installed for this publication"
-        );
-        assert!(
-            !armed.load(Ordering::SeqCst),
-            "the losing route was not retired before the competing publication returned"
-        );
-        publications.advance_event_acceptance();
-        let demand = publications.current().send_demand();
-        assert_eq!(demand.len(), 1);
-        assert_eq!(demand[0].relay(), &winner_relay);
         progress.send("outer transition returned").unwrap();
     });
 }
@@ -438,9 +193,9 @@ fn events_wakeup_reenters_nonconflicting_acceptance_for_the_same_candidate() {
             Some(event.id)
         );
         assert_eq!(
-            publications.current().send_demand().len(),
+            publication.current().unwrap().deliveries().count(),
             1,
-            "repeated acceptance created conflicting publication demand"
+            "repeated acceptance created conflicting delivery state"
         );
         progress.send("outer transition returned").unwrap();
     });
@@ -523,55 +278,98 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     );
 }
 
-#[test]
-fn failed_delivery_progress_wakes_a_reentrant_publications_observer() {
-    assert_reentry_returns(|progress| {
-        let store = MemoryPublicationStore::new();
-        let publications = Publications::new(
-            store.clone(),
-            Accounts::new(),
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
+#[tokio::test]
+async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer() {
+    let store = MemoryPublicationStore::new();
+    let publications = Publications::new(
+        store.clone(),
+        Accounts::new(),
+        Events::new(MemoryEventStore::new()).unwrap(),
+    )
+    .unwrap();
+    let (transport, mut transport_control) = ChannelTransport::new();
+    let relays = Relays::new(transport, Arc::new(AcceptRelayEvents));
+    publications.install_relays(relays.clone());
+
+    let event = signed("failure notification reentry");
+    let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    let publication = publications
+        .publish(PublicationInput::signed(
+            event.clone(),
+            WriteRelays::to([relay.clone()]),
+        ))
         .unwrap();
-        let event = signed("failure notification reentry");
-        let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let publication = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay.clone()]),
-            ))
-            .unwrap();
-        publications.advance_event_acceptance();
+    publications.advance_event_acceptance();
 
-        let reentrant = publications.clone();
-        let mut changes = publications.subscribe_changes();
-        let mut changed = std::pin::pin!(changes.changed());
-        arm(changed.as_mut(), progress.clone(), move || {
-            assert!(matches!(
-                reentrant.publish(PublicationInput::signed(
-                    signed("reentry after failed progress"),
-                    WriteRelays::to([]),
-                )),
-                Err(PublishError::Failed { .. })
-            ));
-        });
+    let connect = tokio::time::timeout(BOUND, transport_control.connects.recv())
+        .await
+        .expect("relay connection did not start")
+        .expect("relay transport closed");
+    assert_eq!(connect.relay, relay);
+    let mut connection = connect.succeed();
+    let write = tokio::time::timeout(BOUND, connection.writes.recv())
+        .await
+        .expect("event write did not start")
+        .expect("relay writer closed");
+    assert_eq!(
+        write.frame,
+        OutboundFrame::Event {
+            event: event.clone()
+        }
+    );
+    write.complete();
 
-        store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
-            "delivery commit acknowledgement lost",
-        )));
-        assert!(
-            publications
-                .record_delivery(publication.id(), relay, event.id, DeliveryState::Accepted)
-                .is_err()
-        );
-        let current = publications.current();
+    let (progress_tx, progress_rx) = mpsc::channel();
+    let reentrant = publications.clone();
+    let mut changes = publications.subscribe_changes();
+    let mut changed = std::pin::pin!(changes.changed());
+    arm(changed.as_mut(), progress_tx, move || {
         assert!(matches!(
-            current.condition(),
-            PublicationsCondition::Failed(_)
+            reentrant.publish(PublicationInput::signed(
+                signed("reentry after failed progress"),
+                WriteRelays::to([]),
+            )),
+            Err(PublishError::Failed { .. })
         ));
-        assert!(current.send_demand().is_empty());
-        progress.send("outer transition returned").unwrap();
     });
+
+    store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
+        "delivery commit acknowledgement lost",
+    )));
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Ok {
+            event_id: event.id,
+            accepted: true,
+            message: None,
+        }))
+        .await
+        .unwrap();
+
+    let progress = tokio::task::spawn_blocking(move || {
+        (
+            progress_rx.recv_timeout(BOUND),
+            progress_rx.recv_timeout(BOUND),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(progress.0, Ok("callback entered"));
+    assert_eq!(progress.1, Ok("callback returned"));
+    assert!(matches!(
+        publications.current().condition(),
+        PublicationsCondition::Failed(_)
+    ));
+    assert!(matches!(
+        publication
+            .relay_send_state(&relay)
+            .expect("relay result remains observable")
+            .phase,
+        RelaySendPhase::Accepted { .. }
+    ));
+
+    publications.shutdown().await;
+    relays.shutdown().await;
 }
 
 #[derive(Clone)]

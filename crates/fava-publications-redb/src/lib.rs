@@ -114,83 +114,55 @@ fn error(error: impl std::fmt::Display) -> StoreFailure {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use fava_accounts::Accounts;
     use fava_event_store_memory::MemoryEventStore;
     use fava_events::{Events, RelayUrl};
-    use fava_live::Value;
-    use fava_publications::{
-        AcquiredDestination, PublicationInput, PublicationRoutes, Publications,
-        RoutedPublicationDescription, WriteRelays,
-    };
-    use fava_routing::{
-        DestinationProposal, DestinationReason, Route, RouteContribution, RouteId, RouteRequest,
-        RouteRevision, RouteState, RouterId, RouterState, SupportingWork, compose,
-    };
+    use fava_publications::{DeliveryState, PublicationInput, Publications, WriteRelays};
+    use fava_routing::{RoutePortion, Router, RouterOutput, Routers, Routing};
     use fava_signer_local::LocalSigner;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tags, Timestamp};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
 
-    use redb::Database;
+    use redb::{Database, ReadableDatabase};
 
-    use super::RedbPublicationStore;
+    use super::{KEY, RedbPublicationStore, STATE};
 
     #[derive(Clone)]
-    struct TestRoute {
-        value: Value<RouteState>,
+    struct TestRouter {
+        destinations: Arc<[RelayUrl]>,
     }
 
-    impl TestRoute {
-        fn new(destinations: impl IntoIterator<Item = AcquiredDestination>) -> Self {
-            Self {
-                value: Value::new(route_state(RouteRevision::initial(), destinations)),
-            }
-        }
-
-        fn route(&self) -> Route {
-            Route::from_live(self.value.live())
+    impl Router for TestRouter {
+        fn request(&self, _: &RoutePortion) -> fava_live::Live<RouterOutput> {
+            RouterOutput::fixed(self.destinations.iter().cloned())
         }
     }
 
-    struct TestRouter(TestRoute);
-
-    impl PublicationRoutes for TestRouter {
-        fn route(&self, _: &RoutedPublicationDescription) -> Route {
-            self.0.route()
-        }
+    fn routing(destinations: impl IntoIterator<Item = RelayUrl>) -> Routing {
+        let routing = Routing::new();
+        routing
+            .install(Routers::new().with(TestRouter {
+                destinations: destinations.into_iter().collect::<Vec<_>>().into(),
+            }))
+            .unwrap();
+        routing
     }
 
-    fn route_state(
-        revision: RouteRevision,
-        destinations: impl IntoIterator<Item = AcquiredDestination>,
-    ) -> RouteState {
-        let proposals = destinations.into_iter().flat_map(|destination| {
-            let relay = destination.relay().clone();
-            destination
-                .reasons()
-                .iter()
-                .copied()
-                .map(move |reason| DestinationProposal::new(relay.clone(), reason))
-                .collect::<Vec<_>>()
-        });
-        RouteState::new(
-            RouteId::new(0),
-            compose([RouterState::new(
-                RouterId::new(0),
-                RouteRequest::publication(
-                    Keys::generate().public_key(),
-                    Kind::TextNote,
-                    Tags::default(),
-                    [],
-                ),
-                [],
-                RouteContribution::ordinary(proposals),
-            )]),
-            SupportingWork::Observed,
-        )
-        .with_revision(revision)
+    fn raw_state(store: &RedbPublicationStore) -> Vec<u8> {
+        let read = store.database.begin_read().unwrap();
+        let table = read.open_table(STATE).unwrap();
+        table.get(KEY).unwrap().unwrap().value().to_vec()
+    }
+
+    fn replace_raw_state(store: &RedbPublicationStore, bytes: &[u8]) {
+        let write = store.database.begin_write().unwrap();
+        {
+            let mut table = write.open_table(STATE).unwrap();
+            table.insert(KEY, bytes).unwrap();
+        }
+        write.commit().unwrap();
     }
 
     #[test]
@@ -244,8 +216,8 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    #[test]
-    fn reopen_matrix_preserves_unsigned_progress_and_signed_identity_at_each_boundary() {
+    #[tokio::test]
+    async fn reopen_preserves_unsigned_waiting_and_later_signed_identity() {
         let path = std::env::temp_dir().join(format!(
             "fava-publications-matrix-{}.redb",
             SystemTime::now()
@@ -254,28 +226,35 @@ mod tests {
                 .as_nanos()
         ));
         let keys = Keys::generate();
-        let accounts = Accounts::new();
-        accounts
-            .add_signer(std::sync::Arc::new(LocalSigner::new(keys.clone())))
+        let initial_path = path.clone();
+        let initial_keys = keys.clone();
+        let id = std::thread::spawn(move || {
+            let accounts = Accounts::new();
+            accounts
+                .add_signer(std::sync::Arc::new(LocalSigner::new(initial_keys.clone())))
+                .unwrap();
+            accounts.select_account(initial_keys.public_key()).unwrap();
+            let owner = Publications::new(
+                RedbPublicationStore::create(&initial_path).unwrap(),
+                accounts,
+                Events::new(MemoryEventStore::new()).unwrap(),
+            )
             .unwrap();
+            owner
+                .publish(PublicationInput::builder(
+                    EventBuilder::new(Kind::TextNote, "restart"),
+                    WriteRelays::to([]),
+                ))
+                .unwrap()
+                .id()
+        })
+        .join()
+        .unwrap();
+
+        let accounts = Accounts::new();
+        accounts.add_account(keys.public_key()).unwrap();
         accounts.select_account(keys.public_key()).unwrap();
         let events = Events::new(MemoryEventStore::new()).unwrap();
-        let owner = Publications::new(
-            RedbPublicationStore::create(&path).unwrap(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
-        let publication = owner
-            .publish(PublicationInput::builder(
-                EventBuilder::new(Kind::TextNote, "restart"),
-                WriteRelays::to([]),
-            ))
-            .unwrap();
-        let id = publication.id();
-        drop(publication);
-        drop(owner);
-
         let owner = Publications::new(
             RedbPublicationStore::open(&path).unwrap(),
             accounts.clone(),
@@ -286,62 +265,28 @@ mod tests {
             owner.current().publication(id).unwrap().materialization(),
             fava_publications::MaterializationState::WaitingForSigner
         ));
+        let mut changes = owner.subscribe_changes();
         owner.advance_signing();
-        owner.advance_signing();
-        let event_id = owner
-            .current()
-            .publication(id)
-            .unwrap()
-            .materialization()
-            .event_id()
+        accounts
+            .replace_signer(std::sync::Arc::new(LocalSigner::new(keys.clone())))
             .unwrap();
-        let candidate = match owner.current().publication(id).unwrap().materialization() {
-            fava_publications::MaterializationState::AwaitingEventAcceptance { event } => {
-                event.clone()
+        let event_id = loop {
+            if let fava_publications::MaterializationState::Accepted { event_id } =
+                owner.current().publication(id).unwrap().materialization()
+            {
+                break *event_id;
             }
-            _ => panic!("signed candidate must await Events acceptance"),
+            tokio::time::timeout(std::time::Duration::from_secs(2), changes.changed())
+                .await
+                .expect("Accounts signing did not reach Publications")
+                .unwrap();
         };
-
-        // Fourth crash point: Events commits, but Publications has not yet
-        // retired its pending projection.  Recovery replays acceptance only
-        // from the durable AwaitingEventAcceptance state.
-        events.accept(candidate, None).unwrap();
-        assert!(
-            owner
-                .current()
-                .publication(id)
-                .unwrap()
-                .pending_projection()
-        );
-        drop(owner);
-
-        let owner = Publications::new(RedbPublicationStore::open(&path).unwrap(), accounts, events)
-            .unwrap();
-        assert_eq!(
-            owner
-                .current()
-                .publication(id)
-                .unwrap()
-                .materialization()
-                .event_id(),
-            Some(event_id)
-        );
-        owner.advance_event_acceptance();
         assert!(
             !owner
                 .current()
                 .publication(id)
                 .unwrap()
                 .pending_projection()
-        );
-        assert_eq!(
-            owner
-                .current()
-                .publication(id)
-                .unwrap()
-                .materialization()
-                .event_id(),
-            Some(event_id)
         );
         drop(owner);
 
@@ -407,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn routed_destination_acquisition_reopens_with_complete_reasons() {
+    fn routed_destination_acquisition_reopens_without_router_metadata() {
         let path = std::env::temp_dir().join(format!(
             "fava-publications-routed-{}.redb",
             SystemTime::now()
@@ -420,26 +365,28 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap();
         let relay = RelayUrl::parse("wss://later.example").unwrap();
+        let store = RedbPublicationStore::create(&path).unwrap();
         let owner = Publications::new(
-            RedbPublicationStore::create(&path).unwrap(),
+            store.clone(),
             Accounts::new(),
             Events::new(MemoryEventStore::new()).unwrap(),
         )
         .unwrap();
-        owner.install_routing(Arc::new(TestRouter(TestRoute::new([
-            AcquiredDestination::new(
-                relay.clone(),
-                [DestinationReason::Outbox, DestinationReason::Hint],
-            ),
-        ]))));
+        owner.install_routing(routing([relay.clone()]));
         let publication = owner
             .publish(PublicationInput::signed(event, WriteRelays::Routed))
             .unwrap();
         let id = publication.id();
         owner.advance_event_acceptance();
         assert!(!publication.current().unwrap().is_terminal());
+        let raw = String::from_utf8(raw_state(&store)).unwrap();
+        assert!(
+            !raw.contains("\"reasons\""),
+            "new records must not persist router-policy metadata"
+        );
         drop(publication);
         drop(owner);
+        drop(store);
 
         let recovered = Publications::new(
             RedbPublicationStore::open(&path).unwrap(),
@@ -455,12 +402,117 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(destination.relay(), &relay);
+        assert_eq!(snapshot.publication(id).unwrap().deliveries().count(), 1);
         assert_eq!(
-            destination.reasons(),
-            &BTreeSet::from([DestinationReason::Outbox, DestinationReason::Hint])
+            snapshot
+                .publication(id)
+                .unwrap()
+                .deliveries()
+                .next()
+                .unwrap()
+                .state(),
+            DeliveryState::Waiting
         );
         assert!(!snapshot.publication(id).unwrap().is_terminal());
         drop(recovered);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_destination_reason_values_zero_through_four_decode_and_reopen() {
+        for reason in 0..=4 {
+            let path = std::env::temp_dir().join(format!(
+                "fava-publications-legacy-reason-{reason}-{}.redb",
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let store = RedbPublicationStore::create(&path).unwrap();
+            let relay = RelayUrl::parse(&format!("wss://legacy-{reason}.example")).unwrap();
+            let event = EventBuilder::new(Kind::TextNote, format!("legacy reason {reason}"))
+                .custom_created_at(Timestamp::from_secs(1))
+                .finalize(&Keys::generate())
+                .unwrap();
+            let owner = Publications::new(
+                store.clone(),
+                Accounts::new(),
+                Events::new(MemoryEventStore::new()).unwrap(),
+            )
+            .unwrap();
+            owner.install_routing(routing([relay.clone()]));
+            let publication = owner
+                .publish(PublicationInput::signed(event.clone(), WriteRelays::Routed))
+                .unwrap();
+            let id = publication.id();
+            owner.advance_event_acceptance();
+            drop(publication);
+            drop(owner);
+
+            let wire = String::from_utf8(raw_state(&store)).unwrap();
+            let legacy = if wire.contains("\"reasons\":[]") {
+                wire.replacen("\"reasons\":[]", &format!("\"reasons\":[{reason}]"), 1)
+            } else {
+                let relay_field = format!("\"relay\":\"{relay}\"");
+                wire.replacen(
+                    &relay_field,
+                    &format!("{relay_field},\"reasons\":[{reason}]"),
+                    1,
+                )
+            };
+            replace_raw_state(&store, legacy.as_bytes());
+            drop(store);
+
+            let reopened_store = RedbPublicationStore::open(&path).unwrap();
+            let recovered = Publications::new(
+                reopened_store.clone(),
+                Accounts::new(),
+                Events::new(MemoryEventStore::new()).unwrap(),
+            )
+            .unwrap();
+            let state = recovered.current();
+            let publication = state.publication(id).unwrap();
+            assert_eq!(publication.materialization().event_id(), Some(event.id));
+            assert_eq!(
+                publication
+                    .destinations()
+                    .map(|destination| destination.relay().clone())
+                    .collect::<Vec<_>>(),
+                vec![relay.clone()]
+            );
+            assert_eq!(publication.deliveries().count(), 1);
+            assert_eq!(
+                publication.deliveries().next().unwrap().state(),
+                DeliveryState::Waiting
+            );
+
+            recovered
+                .publish(PublicationInput::signed(
+                    EventBuilder::new(Kind::TextNote, "ordinary rewrite")
+                        .custom_created_at(Timestamp::from_secs(2))
+                        .finalize(&Keys::generate())
+                        .unwrap(),
+                    WriteRelays::to([]),
+                ))
+                .unwrap();
+            let rewritten = String::from_utf8(raw_state(&reopened_store)).unwrap();
+            assert!(
+                !rewritten.contains("\"reasons\""),
+                "an ordinary commit must lazily remove legacy reason fields"
+            );
+            drop(recovered);
+            drop(reopened_store);
+
+            let final_store = RedbPublicationStore::open(&path).unwrap();
+            let final_owner = Publications::new(
+                final_store,
+                Accounts::new(),
+                Events::new(MemoryEventStore::new()).unwrap(),
+            )
+            .unwrap();
+            assert!(final_owner.current().publication(id).is_some());
+            drop(final_owner);
+            std::fs::remove_file(path).unwrap();
+        }
     }
 }

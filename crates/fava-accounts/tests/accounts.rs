@@ -8,12 +8,16 @@ use std::{
     task::{Context, Wake, Waker},
 };
 
-use fava_accounts::{Accounts, SignError, Signer, SignerAvailability, SignerError};
+use fava_accounts::{
+    Accounts, SignError, Signer, SignerAvailability, SignerError, SigningRequestEnd,
+    SigningRequestPhase,
+};
 use fava_event_store_memory::MemoryEventStore;
 use fava_events::{Events, ManualClock};
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{
-    Event, EventBuilder, Keys, Kind, PublicKey, SignEvent, Timestamp, UnsignedEvent,
+    Event, EventBuilder, FinalizeUnsignedEvent, Keys, Kind, PublicKey, SignEvent, Timestamp,
+    UnsignedEvent,
 };
 
 struct ToggleSigner {
@@ -93,6 +97,289 @@ fn direct_signing_does_not_accept_an_event() {
     .unwrap();
 
     assert!(events.current().unwrap().record(&event.id).is_none());
+}
+
+async fn wait_for_request(
+    live: &mut fava_live::Live<fava_accounts::SigningRequestState>,
+) -> Arc<fava_accounts::SigningRequestState> {
+    loop {
+        let state = live.snapshot();
+        if matches!(
+            state.phase(),
+            SigningRequestPhase::Signed(_)
+                | SigningRequestPhase::Failed(_)
+                | SigningRequestPhase::Ended(_)
+        ) {
+            return state;
+        }
+        tokio::time::timeout(Duration::from_secs(2), live.changed())
+            .await
+            .expect("signing request did not change")
+            .ok();
+    }
+}
+
+#[tokio::test]
+async fn wait_and_sign_fixes_author_and_resumes_when_signer_arrives() {
+    let accounts = Accounts::new();
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    accounts
+        .add_signer(Arc::new(LocalSigner::new(alice.clone())))
+        .unwrap();
+    accounts.select_account(alice.public_key()).unwrap();
+
+    let request = accounts.wait_and_sign(
+        EventBuilder::new(Kind::TextNote, "fixed Bob event"),
+        bob.public_key(),
+    );
+    let unsigned = request.snapshot().unsigned().clone();
+    assert_eq!(request.snapshot().author(), bob.public_key());
+    assert_eq!(
+        request.snapshot().phase(),
+        &SigningRequestPhase::WaitingForSigner
+    );
+
+    accounts
+        .add_signer(Arc::new(LocalSigner::new(bob.clone())))
+        .unwrap();
+    let mut live = request.live();
+    let state = wait_for_request(&mut live).await;
+    let SigningRequestPhase::Signed(event) = state.phase() else {
+        panic!("unexpected signing result: {:?}", state.phase());
+    };
+    assert_eq!(event.pubkey, bob.public_key());
+    assert_eq!(event.pubkey, unsigned.pubkey);
+    assert_eq!(event.created_at, unsigned.created_at);
+    assert_eq!(event.kind, unsigned.kind);
+    assert_eq!(event.tags, unsigned.tags);
+    assert_eq!(event.content, unsigned.content);
+    assert_eq!(accounts.current_account(), Some(alice.public_key()));
+}
+
+struct RejectSigner(PublicKey);
+
+impl Signer for RejectSigner {
+    fn public_key(&self) -> PublicKey {
+        self.0
+    }
+
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Available
+    }
+
+    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
+        Err(SignerError::new("user rejected"))
+    }
+}
+
+struct WrongAuthorSigner {
+    advertised: PublicKey,
+    actual: Keys,
+}
+
+struct WrongEventSigner(Keys);
+
+impl Signer for WrongEventSigner {
+    fn public_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Available
+    }
+
+    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
+        self.0
+            .sign_event(
+                EventBuilder::new(Kind::TextNote, "different")
+                    .finalize_unsigned(self.0.public_key()),
+            )
+            .map_err(|error| SignerError::new(error.to_string()))
+    }
+}
+
+impl Signer for WrongAuthorSigner {
+    fn public_key(&self) -> PublicKey {
+        self.advertised
+    }
+
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Available
+    }
+
+    fn sign(&self, event: UnsignedEvent) -> Result<Event, SignerError> {
+        let builder = EventBuilder::new(event.kind, event.content).tags(event.tags);
+        self.actual
+            .sign_event(builder.finalize_unsigned(self.actual.public_key()))
+            .map_err(|error| SignerError::new(error.to_string()))
+    }
+}
+
+#[tokio::test]
+async fn wait_and_sign_reports_rejection_and_wrong_author() {
+    let rejected_key = Keys::generate().public_key();
+    let accounts = Accounts::new();
+    accounts
+        .add_signer(Arc::new(RejectSigner(rejected_key)))
+        .unwrap();
+    let rejected =
+        accounts.wait_and_sign(EventBuilder::new(Kind::TextNote, "reject"), rejected_key);
+    let rejected = wait_for_request(&mut rejected.live()).await;
+    assert!(matches!(
+        rejected.phase(),
+        SigningRequestPhase::Failed(SignError::Signer(error)) if error.to_string() == "user rejected"
+    ));
+
+    let expected = Keys::generate().public_key();
+    let actual = Keys::generate();
+    accounts
+        .add_signer(Arc::new(WrongAuthorSigner {
+            advertised: expected,
+            actual: actual.clone(),
+        }))
+        .unwrap();
+    let wrong = accounts.wait_and_sign(EventBuilder::new(Kind::TextNote, "wrong"), expected);
+    let wrong = wait_for_request(&mut wrong.live()).await;
+    assert_eq!(
+        wrong.phase(),
+        &SigningRequestPhase::Failed(SignError::WrongAuthor {
+            expected,
+            actual: actual.public_key(),
+        })
+    );
+
+    let changed = Keys::generate();
+    accounts
+        .add_signer(Arc::new(WrongEventSigner(changed.clone())))
+        .unwrap();
+    let wrong_event = accounts.wait_and_sign(
+        EventBuilder::new(Kind::TextNote, "requested"),
+        changed.public_key(),
+    );
+    let wrong_event = wait_for_request(&mut wrong_event.live()).await;
+    assert_eq!(
+        wrong_event.phase(),
+        &SigningRequestPhase::Failed(SignError::WrongEvent)
+    );
+}
+
+struct BlockingSigner {
+    keys: Keys,
+    started: mpsc::Sender<()>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Signer for BlockingSigner {
+    fn public_key(&self) -> PublicKey {
+        self.keys.public_key()
+    }
+
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Available
+    }
+
+    fn sign(&self, event: UnsignedEvent) -> Result<Event, SignerError> {
+        self.started.send(()).unwrap();
+        let (released, wake) = &*self.release;
+        let mut released = released.lock().unwrap();
+        while !*released {
+            released = wake.wait(released).unwrap();
+        }
+        self.keys
+            .sign_event(event)
+            .map_err(|error| SignerError::new(error.to_string()))
+    }
+}
+
+#[tokio::test]
+async fn slow_signing_is_independent_and_release_ignores_its_late_result() {
+    let accounts = Accounts::new();
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let (started, observed_start) = mpsc::channel();
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    accounts
+        .add_signer(Arc::new(BlockingSigner {
+            keys: alice.clone(),
+            started,
+            release: Arc::clone(&release),
+        }))
+        .unwrap();
+    accounts
+        .add_signer(Arc::new(LocalSigner::new(bob.clone())))
+        .unwrap();
+
+    let alice_request = accounts.wait_and_sign(
+        EventBuilder::new(Kind::TextNote, "slow Alice"),
+        alice.public_key(),
+    );
+    tokio::task::spawn_blocking(move || observed_start.recv_timeout(Duration::from_secs(2)))
+        .await
+        .unwrap()
+        .expect("Alice signer did not start");
+
+    let bob_request = accounts.wait_and_sign(
+        EventBuilder::new(Kind::TextNote, "ready Bob"),
+        bob.public_key(),
+    );
+    let bob_state = wait_for_request(&mut bob_request.live()).await;
+    assert!(matches!(bob_state.phase(), SigningRequestPhase::Signed(_)));
+
+    let mut alice_final = alice_request.release();
+    let (released, wake) = &*release;
+    *released.lock().unwrap() = true;
+    wake.notify_all();
+    let alice_state = wait_for_request(&mut alice_final).await;
+    assert_eq!(
+        alice_state.phase(),
+        &SigningRequestPhase::Ended(SigningRequestEnd::Released)
+    );
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_actual_blocking_signer_work() {
+    let accounts = Accounts::new();
+    let keys = Keys::generate();
+    let (started, observed_start) = mpsc::channel();
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    accounts
+        .add_signer(Arc::new(BlockingSigner {
+            keys: keys.clone(),
+            started,
+            release: Arc::clone(&release),
+        }))
+        .unwrap();
+    let request = accounts.wait_and_sign(
+        EventBuilder::new(Kind::TextNote, "shutdown"),
+        keys.public_key(),
+    );
+    tokio::task::spawn_blocking(move || observed_start.recv_timeout(Duration::from_secs(2)))
+        .await
+        .unwrap()
+        .expect("signer did not start");
+
+    let mut shutdown = std::pin::pin!(accounts.shutdown());
+    let waker = Waker::noop();
+    assert!(
+        shutdown
+            .as_mut()
+            .poll(&mut Context::from_waker(waker))
+            .is_pending()
+    );
+    assert!(accounts.is_shutdown());
+
+    let (released, wake) = &*release;
+    *released.lock().unwrap() = true;
+    wake.notify_all();
+    tokio::time::timeout(Duration::from_secs(2), shutdown)
+        .await
+        .expect("shutdown did not wait for signer destruction");
+    assert_eq!(
+        request.snapshot().phase(),
+        &SigningRequestPhase::Ended(SigningRequestEnd::OwnerShutdown)
+    );
+    assert!(request.live().is_closed());
 }
 
 #[test]

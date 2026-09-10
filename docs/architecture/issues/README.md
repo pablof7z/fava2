@@ -20,7 +20,7 @@ snapshot. Recheck the named methods before using line links after further edits.
 
 ## current disposition
 
-**OWN-01 through OWN-10 are closed on their stated criteria. OWN-11 remains open.**
+**OWN-01 through OWN-11 are closed on their stated ownership criteria.**
 
 The demand migration is committed in `380716b`, `3e38315`, and `04df027`.
 Final stable gates passed 283/283 workspace tests, 6/6 doctests, strict Clippy,
@@ -29,10 +29,9 @@ apps. [Evidence by responsibility](../resource-demand-plan.md#final-integrated-a
 includes physical acquisition/release, real Redb reopen, shared-provider identity,
 AUTH interaction, fallback retention and request replacement.
 
-[OWN-11](publication-uncertainty-authority.md) records the separate inherited
-`Unconfirmed -> Stopped` policy-authority mismatch. It was not silently changed
-or hidden by closing OWN-10's lifetime criteria. The whole foundation is not
-declared complete while that decision remains unresolved.
+[OWN-11](publication-uncertainty-authority.md) records why the inherited
+`Unconfirmed -> Stopped` policy remains, now interpreted directly by Publications
+instead of a Fava attachment.
 
 ## Historical OWN-01–OWN-03 acceptance
 
@@ -100,7 +99,7 @@ a broken promise of the currently documented per-operation implementation.
 | [OWN-08](shutdown-resource-release.md) | Completion acknowledges resource release | closed; actual held jobs/destructors and immediate real-Redb reopen with final views retained. |
 | [OWN-09](connection-authentication-state.md) | Connection-owned AUTH | closed; stale/resumption cases and actual pooled default-decline interaction; opaque consent isolated. |
 | [OWN-10](publication-demand-withdrawal.md) | Reconcile disappearing send demand | closed; actual store failure, ACK/release race, outcome retention and same-socket neighbor progress. |
-| [OWN-11](publication-uncertainty-authority.md) | Assembly turns uncertainty into a durable ending | open; inherited source-confirmed mapping, explicit Publications-policy decision required. |
+| [OWN-11](publication-uncertainty-authority.md) | Assembly turns uncertainty into a durable ending | closed; mapping moved into Publications, existing product policy retained. |
 
 ## Completed implementation sequence
 

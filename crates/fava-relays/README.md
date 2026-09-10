@@ -5,7 +5,7 @@
 ## Retained operations
 
 ```rust,ignore
-let relays = Relays::new(transport, event_acceptor);
+let relays = Relays::with_events(transport, events);
 let read = relays.read(relay.clone(), [Filter::new().kind(Kind::TextNote)]);
 let send = relays.send(relay.clone(), signed_event);
 let document = relays.document(relay);
@@ -23,8 +23,10 @@ Creating an operation starts its asynchronous work. Cloning a handle or calling 
 
 ## Boundary
 
-The crate defines Nostr frame codecs plus injected `Transport`, `TransportWriter`, document, event-acceptance, authentication-policy, and authentication-signer contracts. `fava-transport-websocket` implements the transport contract and depends on this crate. This crate does not depend on Subscriptions, Publications, Routing, or the WebSocket implementation and never inspects their demand.
+The crate defines Nostr frame codecs plus `Transport`, document and authentication-policy contracts. Production construction accepts Events directly; authenticated construction also accepts Accounts and uses `wait_and_sign`. `fava-transport-websocket` implements the transport contract. Relays does not depend on Subscriptions, Publications, Routing, or the WebSocket implementation.
 
-All socket, signing, and Events acceptance work happens outside owner locks. Incoming NIP-42 events are sent as `AUTH` frames and never enter Publications or Events. The channel-backed transport fixture implements the same asynchronous completion contract as production.
+All socket, signing, and Events acceptance work happens outside owner locks and is covered by Relays shutdown. Incoming NIP-42 events are sent as `AUTH` frames and never enter Publications or Events. The channel-backed transport fixture implements the same asynchronous completion contract as production.
 
-Each retained read or send currently owns one WebSocket. `R` reads plus `S` sends to the same relay can therefore use `R + S` connections instead of the prior implementation's potentially shared single connection. Multiplexing or pooling is outside this change.
+Compatible claims share relay connections. Connection lifetime follows all read,
+send, document and authentication demand for that relay; one subsystem never
+imperatively disconnects work retained by another.

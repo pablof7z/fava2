@@ -44,7 +44,7 @@ Routing immediately exposes r1 from the app router
 → r3 from the first recipient's cached kind 10002
 → another recipient has no accepted list and remains unresolved
 Publications atomically acquires r1, r2 and r3
-→ while the publication is unsigned, no send demand exists
+→ while the publication is unsigned, no RelaySend exists
 Accounts later reports the signer available
 → Publications asks Accounts to sign
 → Publications records the signed candidate; its pending projection remains visible
@@ -52,7 +52,7 @@ Accounts later reports the signer available
 → matching Subscriptions prefer the Events-owned match during any overlap
 → Events returns committed acceptance to Publications
 → Publications retires the pending projection in its next transition
-→ Publications exposes semantic send demand for r1, r2 and r3
+→ Publications retains one RelaySend for each of r1, r2 and r3
 → Relays translates it into EVENT wire work
 → it reuses compatible Connections or creates them and sends when each permits
 → an authentication challenge changes one exact physical Connection state
@@ -64,7 +64,7 @@ The discovery indexer later becomes reachable
 → Events accepts the list naming r4
 → Routing adds r4 and wakes Publications
 → Publications durably acquires r4 under the existing publication id
-→ because the signed event already exists, Publications exposes send demand for r4
+→ because the signed event already exists, Publications retains a RelaySend for r4
 → Relays sends that same event id to r4
 ```
 Independent transitions may overlap, but their declared gates remain ordered: a destination must be committed, Events must accept the signed candidate, and Publications must consume that result before send demand exists. The exact `r1`, `r2` and `r3` deliveries can become terminal while discovery is unreachable; their outcomes survive the later acquisition of `r4`. That does not make the routed Publication terminal while its Route may still add work. No root loop advances the sequence, and Publications does not fetch relay lists, open sockets, implement authentication or classify connection failures.

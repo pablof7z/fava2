@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fava_accounts::{Accounts, SignError};
+use fava_accounts::{Accounts, SigningRequest, SigningRequestPhase};
 use fava_events::{AcceptanceError, Clock, EventRecord, EventStore, Events, RelayUrl, SystemClock};
-use fava_routing::{DestinationReason, Route};
+use fava_relays::{RelaySend, RelaySendEnd, RelaySendPhase, RelaySendState, Relays};
+use fava_routing::{Route, RouteRequest, Routing};
 use nostr::prelude::{Event, EventBuilder, EventId, Kind, PublicKey, Tag, Tags, Timestamp};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -639,39 +640,18 @@ impl DeliveryState {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AcquiredDestination {
     relay: RelayUrl,
-    reasons: BTreeSet<DestinationReason>,
 }
 
 impl AcquiredDestination {
-    /// Records a relay and the deduplicated reasons it was selected.
-    ///
-    /// # Arguments
-    ///
-    /// * `relay` - The selected relay.
-    /// * `reasons` - Every policy fact that justifies selecting it.
-    pub fn new(relay: RelayUrl, reasons: impl IntoIterator<Item = DestinationReason>) -> Self {
-        Self {
-            relay,
-            reasons: reasons.into_iter().collect(),
-        }
+    /// Records one selected relay. Router-policy metadata is not publication state.
+    pub fn new(relay: RelayUrl) -> Self {
+        Self { relay }
     }
 
     /// Returns the selected relay.
     pub fn relay(&self) -> &RelayUrl {
         &self.relay
     }
-
-    /// Returns the policy facts that justify this destination.
-    pub fn reasons(&self) -> &BTreeSet<DestinationReason> {
-        &self.reasons
-    }
-}
-
-/// Assembly supplies the one policy implementation for implicit publications.
-/// Explicit publication destinations deliberately bypass it.
-pub trait PublicationRoutes: Send + Sync {
-    /// Creates the retained route for one immutable routed-publication description.
-    fn route(&self, description: &RoutedPublicationDescription) -> Route;
 }
 
 /// The durable state of delivery to one relay for one exact event id.
@@ -918,8 +898,9 @@ impl PublicationsSnapshot {
     pub fn publications(&self) -> impl Iterator<Item = &PublicationState> {
         self.publications.values()
     }
-    /// Returns pending wire-send demand for accepted events and waiting deliveries.
-    pub fn send_demand(&self) -> Vec<SendDemand> {
+
+    #[cfg(test)]
+    fn test_pending_sends(&self) -> Vec<TestSendDemand> {
         if !matches!(self.condition, PublicationsCondition::Running) {
             return Vec::new();
         }
@@ -939,8 +920,7 @@ impl PublicationsSnapshot {
                     .filter(|delivery| {
                         delivery.event_id == event_id && delivery.state == DeliveryState::Waiting
                     })
-                    .map(move |delivery| SendDemand {
-                        publication_id: publication.id,
+                    .map(move |delivery| TestSendDemand {
                         relay: delivery.relay.clone(),
                         event: event.clone(),
                     })
@@ -950,25 +930,15 @@ impl PublicationsSnapshot {
     }
 }
 
-/// Semantic demand to send one exact event to one relay.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SendDemand {
-    publication_id: PublicationId,
+#[cfg(test)]
+struct TestSendDemand {
     relay: RelayUrl,
     event: Event,
 }
 
-impl SendDemand {
-    /// Returns the durable publication that owns this demand.
-    pub fn publication_id(&self) -> PublicationId {
-        self.publication_id
-    }
-    /// Returns the destination relay.
-    pub fn relay(&self) -> &RelayUrl {
-        &self.relay
-    }
-    /// Returns the exact accepted event to send.
-    pub fn event(&self) -> &Event {
+#[cfg(test)]
+impl TestSendDemand {
+    fn event(&self) -> &Event {
         &self.event
     }
 }
@@ -1111,13 +1081,29 @@ struct Inner<P: PublicationStore, S: EventStore, C: Clock> {
     condition: Mutex<PublicationsCondition>,
     signal: watch::Sender<u64>,
     transition: Mutex<()>,
-    signing_in_flight: Mutex<BTreeSet<PublicationId>>,
-    routing: Mutex<Option<Arc<dyn PublicationRoutes>>>,
+    signing: Mutex<BTreeMap<PublicationId, SigningRequest>>,
+    relays: Mutex<Option<Relays>>,
+    sends: Mutex<BTreeMap<(PublicationId, RelayUrl), PublicationSend>>,
+    routing: Mutex<Option<Routing>>,
     routes: Mutex<BTreeMap<PublicationId, Route>>,
     observer_shutdown: watch::Sender<bool>,
     tasks: TaskTracker,
     #[cfg(test)]
     admission_commit_pause: Mutex<Option<AdmissionCommitPause>>,
+}
+
+enum PublicationSend {
+    Active(RelaySend),
+    Final(fava_live::Live<RelaySendState>),
+}
+
+impl PublicationSend {
+    fn snapshot(&self) -> Arc<RelaySendState> {
+        match self {
+            Self::Active(send) => send.snapshot(),
+            Self::Final(result) => result.snapshot(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1181,7 +1167,9 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                 condition: Mutex::new(PublicationsCondition::Running),
                 signal,
                 transition: Mutex::new(()),
-                signing_in_flight: Mutex::new(BTreeSet::new()),
+                signing: Mutex::new(BTreeMap::new()),
+                relays: Mutex::new(None),
+                sends: Mutex::new(BTreeMap::new()),
                 routing: Mutex::new(None),
                 routes: Mutex::new(BTreeMap::new()),
                 observer_shutdown,
@@ -1220,7 +1208,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
     /// fact. Await the returned future for observer and started signing-job
     /// teardown. Owner/Publication/store clones still retain storage afterward.
     pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<P, S, C> {
-        let (routing, routes) = {
+        let (routing, routes, relays, sends, signing) = {
             let _transition = self
                 .inner
                 .transition
@@ -1247,20 +1235,72 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                     .lock()
                     .expect("Publications lock poisoned"),
             );
-            (routing, routes)
+            let relays = self
+                .inner
+                .relays
+                .lock()
+                .expect("Publications lock poisoned")
+                .take();
+            let sends = std::mem::take(
+                &mut *self
+                    .inner
+                    .sends
+                    .lock()
+                    .expect("Publications send lock poisoned"),
+            );
+            let signing = std::mem::take(
+                &mut *self
+                    .inner
+                    .signing
+                    .lock()
+                    .expect("Publications signing lock poisoned"),
+            );
+            (routing, routes, relays, sends, signing)
         };
         self.inner.observer_shutdown.send_replace(true);
         drop(routing);
         drop(routes);
+        drop(sends);
+        drop(signing);
+        drop(relays);
         self.inner.tasks.close();
         self.notify_changed(true);
         let tasks = self.inner.tasks.clone();
         async move { tasks.wait().await }
     }
 
+    /// Installs the relay resource owner used directly by publications.
+    /// Existing durable waiting deliveries start without an application worker.
+    pub fn install_relays(&self, relays: Relays) {
+        let previous = {
+            let _transition = self
+                .inner
+                .transition
+                .lock()
+                .expect("Publications lock poisoned");
+            if self.ensure_running().is_err() {
+                return;
+            }
+            self.inner
+                .relays
+                .lock()
+                .expect("Publications lock poisoned")
+                .replace(relays)
+        };
+        drop(previous);
+        let ids = self
+            .current()
+            .publications()
+            .map(PublicationState::id)
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.ensure_sends(id);
+        }
+    }
+
     /// Install the sole implicit-destination policy. Existing and later
     /// routed publications retain one route identity through this owner.
-    pub fn install_routing(&self, routing: Arc<dyn PublicationRoutes>) {
+    pub fn install_routing(&self, routing: Routing) {
         let retired = {
             let _transition = self
                 .inner
@@ -1386,7 +1426,6 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                         relay.clone(),
                         AcquiredDestination {
                             relay: relay.clone(),
-                            reasons: BTreeSet::from([DestinationReason::Explicit]),
                         },
                     )
                 })
@@ -1511,21 +1550,20 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         }
     }
 
-    /// Durably records the terminal or waiting result of one exact delivery.
-    ///
-    /// # Arguments
-    ///
-    /// * `id` - The publication that owns the delivery.
-    /// * `relay` - The destination relay.
-    /// * `event_id` - The accepted event the completion applies to.
-    /// * `state` - The new delivery lifecycle state.
-    pub fn record_delivery(
+    fn record_relay_outcome(
         &self,
         id: PublicationId,
         relay: RelayUrl,
         event_id: EventId,
-        state: DeliveryState,
+        outcome: &RelaySendPhase,
     ) -> Result<(), ProgressError> {
+        let state = match outcome {
+            RelaySendPhase::Accepted { .. } => DeliveryState::Accepted,
+            RelaySendPhase::Refused { .. } => DeliveryState::Refused,
+            RelaySendPhase::Ended(RelaySendEnd::Released) => return Ok(()),
+            RelaySendPhase::Ended(_) => DeliveryState::Stopped,
+            _ => return Ok(()),
+        };
         let _transition = self
             .inner
             .transition
@@ -1557,6 +1595,189 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         result
     }
 
+    /// Unit-test-only state injection for persistence transition coverage. The
+    /// production API accepts relay-owned outcomes exclusively.
+    #[cfg(test)]
+    fn inject_delivery_for_test(
+        &self,
+        id: PublicationId,
+        relay: RelayUrl,
+        event_id: EventId,
+        state: DeliveryState,
+    ) -> Result<(), ProgressError> {
+        if state != DeliveryState::Waiting {
+            let phase = match state {
+                DeliveryState::Accepted => RelaySendPhase::Accepted { message: None },
+                DeliveryState::Refused => RelaySendPhase::Refused { message: None },
+                DeliveryState::Stopped => RelaySendPhase::Ended(RelaySendEnd::Unconfirmed {
+                    reason: "test-injected terminal outcome".into(),
+                }),
+                DeliveryState::Waiting => unreachable!(),
+            };
+            return self.record_relay_outcome(id, relay, event_id, &phase);
+        }
+        let _transition = self
+            .inner
+            .transition
+            .lock()
+            .expect("Publications lock poisoned");
+        self.ensure_running()?;
+        let mut next = self
+            .inner
+            .state
+            .lock()
+            .expect("Publications lock poisoned")
+            .clone();
+        let Some(delivery) = next
+            .publications
+            .get_mut(&id)
+            .and_then(|publication| publication.deliveries.get_mut(&relay))
+        else {
+            return Err(ProgressError::WrongDelivery);
+        };
+        if delivery.event_id != event_id {
+            return Err(ProgressError::WrongDelivery);
+        }
+        if delivery.state == state {
+            return Ok(());
+        }
+        delivery.state = state;
+        let (result, changed) = self.commit_progress(next);
+        drop(_transition);
+        self.notify_changed(changed);
+        result
+    }
+
+    fn ensure_sends(&self, id: PublicationId) {
+        let Some(relays) = self
+            .inner
+            .relays
+            .lock()
+            .expect("Publications lock poisoned")
+            .clone()
+        else {
+            return;
+        };
+        let Some((event, destinations)) = self.current().publication(id).and_then(|publication| {
+            let MaterializationState::Accepted { event_id } = publication.materialization else {
+                return None;
+            };
+            let event = publication.candidate.clone()?;
+            (event.id == event_id).then(|| {
+                let destinations = publication
+                    .deliveries
+                    .values()
+                    .filter(|delivery| delivery.state == DeliveryState::Waiting)
+                    .map(|delivery| delivery.relay.clone())
+                    .collect::<Vec<_>>();
+                (event, destinations)
+            })
+        }) else {
+            return;
+        };
+        for relay in destinations {
+            self.start_send(id, relay, event.clone(), relays.clone());
+        }
+    }
+
+    fn start_send(&self, id: PublicationId, relay: RelayUrl, event: Event, relays: Relays) {
+        let key = (id, relay.clone());
+        if self
+            .inner
+            .sends
+            .lock()
+            .expect("Publications send lock poisoned")
+            .contains_key(&key)
+        {
+            return;
+        }
+        let send = relays.send(relay, event);
+        // Wake-only cursor: the map's RelaySend is the sole demand retention.
+        let mut changes = send.live().changes();
+        let installed = {
+            let mut sends = self
+                .inner
+                .sends
+                .lock()
+                .expect("Publications send lock poisoned");
+            match sends.entry(key.clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert(PublicationSend::Active(send));
+                    true
+                }
+                Entry::Occupied(_) => false,
+            }
+        };
+        if !installed {
+            return;
+        }
+        let inner = Arc::downgrade(&self.inner);
+        let task = self.inner.tasks.track_future(async move {
+            loop {
+                let Some(inner) = inner.upgrade() else {
+                    return;
+                };
+                let publications = Publications { inner };
+                let state = publications
+                    .inner
+                    .sends
+                    .lock()
+                    .expect("Publications send lock poisoned")
+                    .get(&key)
+                    .map(PublicationSend::snapshot);
+                let Some(state) = state else {
+                    return;
+                };
+                if matches!(
+                    state.phase,
+                    RelaySendPhase::Accepted { .. }
+                        | RelaySendPhase::Refused { .. }
+                        | RelaySendPhase::Ended(_)
+                ) {
+                    let _ = publications.record_relay_outcome(
+                        key.0,
+                        key.1.clone(),
+                        state.event_id,
+                        &state.phase,
+                    );
+                    let active = publications
+                        .inner
+                        .sends
+                        .lock()
+                        .expect("Publications send lock poisoned")
+                        .remove(&key);
+                    match active {
+                        Some(PublicationSend::Active(send)) => {
+                            publications
+                                .inner
+                                .sends
+                                .lock()
+                                .expect("Publications send lock poisoned")
+                                .insert(key, PublicationSend::Final(send.release()));
+                        }
+                        Some(PublicationSend::Final(result)) => {
+                            publications
+                                .inner
+                                .sends
+                                .lock()
+                                .expect("Publications send lock poisoned")
+                                .insert(key, PublicationSend::Final(result));
+                        }
+                        None => {}
+                    }
+                    return;
+                }
+                drop(publications);
+                if changes.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(task);
+        }
+    }
+
     fn install_route(&self, id: PublicationId, description: &RoutedPublicationDescription) {
         if self.route(id).is_some() {
             return;
@@ -1581,7 +1802,12 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
             };
             (routing, self.inner.tasks.token())
         };
-        let route = routing.route(description);
+        let route = routing.route(RouteRequest::publication(
+            description.author(),
+            description.kind(),
+            description.tags().clone(),
+            description.recipients().iter().copied(),
+        ));
         let installed = {
             let _transition = self
                 .inner
@@ -1653,9 +1879,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
             .snapshot()
             .destinations()
             .iter()
-            .map(|destination| {
-                AcquiredDestination::new(destination.relay().clone(), destination.reasons())
-            })
+            .map(|destination| AcquiredDestination::new(destination.relay().clone()))
             .collect();
         let _ = self.acquire_route_destinations(id, &destinations);
     }
@@ -1689,13 +1913,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         let mut changed = false;
         for destination in destinations {
             match publication.destinations.get_mut(destination.relay()) {
-                Some(current) => {
-                    let before = current.reasons.len();
-                    current
-                        .reasons
-                        .extend(destination.reasons().iter().copied());
-                    changed |= before != current.reasons.len();
-                }
+                Some(_) => {}
                 None => {
                     publication
                         .destinations
@@ -1711,6 +1929,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         let (result, changed) = self.commit_progress(next);
         drop(_transition);
         self.notify_changed(changed);
+        self.ensure_sends(id);
         result
     }
 
@@ -1718,7 +1937,6 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let mut accounts_changed = self.inner.accounts.live();
         let mut events_changed = self.inner.events.subscribe_changes();
         let mut publications_changed = self.subscribe_changes();
         let mut shutdown = self.inner.observer_shutdown.subscribe();
@@ -1744,7 +1962,6 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                 publications.advance_event_acceptance();
                 drop(publications);
                 tokio::select! {
-                    changed = accounts_changed.changed() => if changed.is_err() { return; },
                     changed = events_changed.changed() => if changed.is_err() { return; },
                     changed = publications_changed.changed() => if changed.is_err() { return; },
                     _ = shutdown.changed() => return,
@@ -1756,158 +1973,125 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
     }
 
     fn sign_one(&self, id: PublicationId) {
-        let _transition = self
-            .inner
-            .transition
-            .lock()
-            .expect("Publications lock poisoned");
-        let mut changed = false;
-        if self.ensure_running().is_err() {
-            return;
-        }
-        let publication = match self
-            .inner
-            .state
-            .lock()
-            .expect("Publications lock poisoned")
-            .publications
-            .get(&id)
-            .cloned()
-        {
-            Some(value) => value,
-            None => return,
-        };
-        let EventInput::Builder(builder) = publication.input else {
-            return;
-        };
-        if matches!(
-            publication.materialization,
-            MaterializationState::WaitingForSigner
-        ) {
-            if !self.inner.accounts.can_sign_as(publication.author) {
-                return;
-            }
-            let mut next = self
+        let (builder, author) = {
+            let _transition = self
                 .inner
-                .state
+                .transition
                 .lock()
-                .expect("Publications lock poisoned")
-                .clone();
-            next.publications
-                .get_mut(&id)
-                .expect("publication vanished")
-                .materialization = MaterializationState::Signing;
-            let (result, state_changed) = self.commit_progress(next);
-            changed |= state_changed;
-            if result.is_err() {
-                drop(_transition);
-                self.notify_changed(changed);
+                .expect("Publications lock poisoned");
+            if self.ensure_running().is_err()
+                || self
+                    .inner
+                    .signing
+                    .lock()
+                    .expect("Publications signing lock poisoned")
+                    .contains_key(&id)
+            {
                 return;
             }
-        }
-
-        let publication = match self
-            .inner
-            .state
-            .lock()
-            .expect("Publications lock poisoned")
-            .publications
-            .get(&id)
-            .cloned()
-        {
-            Some(value) => value,
-            None => return,
-        };
-        if !matches!(publication.materialization, MaterializationState::Signing) {
-            return;
-        }
-        if !self
-            .inner
-            .signing_in_flight
-            .lock()
-            .expect("Publications lock poisoned")
-            .insert(id)
-        {
-            return;
-        }
-        let author = publication.author;
-        let accounts = self.inner.accounts.clone();
-        let inner = Arc::downgrade(&self.inner);
-        let in_flight = self.inner.tasks.token();
-        drop(_transition);
-        self.notify_changed(changed);
-        let complete = move |result| {
-            if let Some(inner) = inner.upgrade() {
-                Publications { inner }.complete_signing(id, author, result);
+            let state = self.inner.state.lock().expect("Publications lock poisoned");
+            let Some(publication) = state.publications.get(&id) else {
+                return;
+            };
+            if !matches!(
+                publication.materialization,
+                MaterializationState::WaitingForSigner | MaterializationState::Signing
+            ) {
+                return;
             }
+            let EventInput::Builder(builder) = &publication.input else {
+                return;
+            };
+            (builder.clone(), publication.author)
         };
-        let work = move || {
-            complete(accounts.sign(builder, Some(author)));
-            drop(accounts);
-        };
+        let request = self.inner.accounts.wait_and_sign(builder, author);
+        self.inner
+            .signing
+            .lock()
+            .expect("Publications signing lock poisoned")
+            .insert(id, request.clone());
+        // Establish the wake cursor before the first reread. Accounts may
+        // complete immediately after returning the retained request.
+        let mut changes = request.live().changes();
+        let inner = Arc::downgrade(&self.inner);
+        let task = self.inner.tasks.track_future(async move {
+            loop {
+                let Some(inner) = inner.upgrade() else {
+                    return;
+                };
+                let publications = Publications { inner };
+                let terminal = publications.consume_signing(id, author, &request);
+                drop(publications);
+                if terminal || changes.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            self.inner.tasks.spawn_blocking_on(work, &runtime);
-        } else {
-            work();
+            runtime.spawn(task);
         }
-        drop(in_flight);
     }
 
-    fn complete_signing(
+    fn consume_signing(
         &self,
         id: PublicationId,
         author: PublicKey,
-        result: Result<Event, SignError>,
-    ) {
+        request: &SigningRequest,
+    ) -> bool {
+        let phase = request.snapshot().phase().clone();
+        let (materialization, terminal) = match phase {
+            SigningRequestPhase::WaitingForSigner => {
+                (MaterializationState::WaitingForSigner, false)
+            }
+            SigningRequestPhase::Signing => (MaterializationState::Signing, false),
+            SigningRequestPhase::Signed(event) => (
+                MaterializationState::AwaitingEventAcceptance { event },
+                true,
+            ),
+            SigningRequestPhase::Failed(_) | SigningRequestPhase::Ended(_) => {
+                (MaterializationState::SigningRefused, true)
+            }
+        };
         let _transition = self
             .inner
             .transition
             .lock()
             .expect("Publications lock poisoned");
         if self.ensure_running().is_err() {
-            self.remove_signing_in_flight(id);
-            return;
+            return true;
         }
-        let materialization = match result {
-            Ok(event) => MaterializationState::AwaitingEventAcceptance { event },
-            Err(SignError::SignerUnavailable(_) | SignError::UnknownAccount(_)) => {
-                MaterializationState::WaitingForSigner
-            }
-            Err(_) => MaterializationState::SigningRefused,
-        };
         let mut next = self
             .inner
             .state
             .lock()
             .expect("Publications lock poisoned")
             .clone();
-        let publication = next
-            .publications
-            .get_mut(&id)
-            .expect("publication vanished");
-        if publication.author != author
-            || !matches!(publication.input, EventInput::Builder(_))
-            || !matches!(publication.materialization, MaterializationState::Signing)
-        {
-            self.remove_signing_in_flight(id);
-            return;
+        let Some(publication) = next.publications.get_mut(&id) else {
+            return true;
+        };
+        if publication.author != author || !matches!(publication.input, EventInput::Builder(_)) {
+            return true;
         }
         if let MaterializationState::AwaitingEventAcceptance { event } = &materialization {
             publication.candidate = Some(event.clone());
         }
+        let changed_level = publication.materialization != materialization;
         publication.materialization = materialization;
-        let (_, changed) = self.commit_progress(next);
-        self.remove_signing_in_flight(id);
+        let (result, changed) = if changed_level {
+            self.commit_progress(next)
+        } else {
+            (Ok(()), false)
+        };
+        if terminal || result.is_err() {
+            self.inner
+                .signing
+                .lock()
+                .expect("Publications signing lock poisoned")
+                .remove(&id);
+        }
         drop(_transition);
         self.notify_changed(changed);
-    }
-
-    fn remove_signing_in_flight(&self, id: PublicationId) {
-        self.inner
-            .signing_in_flight
-            .lock()
-            .expect("Publications lock poisoned")
-            .remove(&id);
+        terminal || result.is_err()
     }
 
     fn accept_one(&self, id: PublicationId) {
@@ -1985,6 +2169,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         let (_, changed) = self.commit_progress(next);
         drop(_transition);
         self.notify_changed(changed);
+        self.ensure_sends(id);
     }
 
     fn ensure_running(&self) -> Result<(), ProgressError> {
@@ -2045,6 +2230,30 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
             .expect("Publications lock poisoned");
         if matches!(*condition, PublicationsCondition::Running) {
             *condition = PublicationsCondition::Failed(error);
+            let mut sends = self
+                .inner
+                .sends
+                .lock()
+                .expect("Publications send lock poisoned");
+            let current = std::mem::take(&mut *sends);
+            for (key, send) in current {
+                match send {
+                    PublicationSend::Active(send)
+                        if matches!(
+                            send.snapshot().phase,
+                            RelaySendPhase::Accepted { .. }
+                                | RelaySendPhase::Refused { .. }
+                                | RelaySendPhase::Ended(_)
+                        ) =>
+                    {
+                        sends.insert(key, PublicationSend::Final(send.release()));
+                    }
+                    PublicationSend::Final(result) => {
+                        sends.insert(key, PublicationSend::Final(result));
+                    }
+                    PublicationSend::Active(_) => {}
+                }
+            }
             true
         } else {
             false
@@ -2063,6 +2272,15 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                 *published = (*published).max(revision);
             });
         }
+    }
+
+    fn relay_send_state(&self, id: PublicationId, relay: &RelayUrl) -> Option<Arc<RelaySendState>> {
+        self.inner
+            .sends
+            .lock()
+            .expect("Publications send lock poisoned")
+            .get(&(id, relay.clone()))
+            .map(PublicationSend::snapshot)
     }
 }
 
@@ -2094,6 +2312,12 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publication<P, S, C> {
         self.current()
             .filter(|state| matches!(state.write_relays(), WriteRelays::Routed))
             .and_then(|_| self.publications.route(self.id))
+    }
+
+    /// Returns the relay operation's current factual state without retaining
+    /// connection demand. The durable delivery policy remains in `current()`.
+    pub fn relay_send_state(&self, relay: &RelayUrl) -> Option<Arc<RelaySendState>> {
+        self.publications.relay_send_state(self.id, relay)
     }
 
     /// Subscribes to owner changes that may affect this publication's state.
@@ -2255,6 +2479,7 @@ struct WireDelivery {
 #[serde(deny_unknown_fields)]
 struct WireDestination {
     relay: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reasons: Vec<u8>,
 }
 
@@ -2316,17 +2541,9 @@ pub fn encode_store_state(state: &PublicationStoreState) -> Result<Vec<u8>, Stor
                     .values()
                     .map(|destination| WireDestination {
                         relay: destination.relay.to_string(),
-                        reasons: destination
-                            .reasons
-                            .iter()
-                            .map(|reason| match reason {
-                                DestinationReason::Explicit => 0,
-                                DestinationReason::App => 1,
-                                DestinationReason::Outbox => 2,
-                                DestinationReason::Hint => 3,
-                                DestinationReason::Fallback => 4,
-                            })
-                            .collect(),
+                        // Retain the field in the wire shape so old records remain
+                        // readable without making router policy publication state.
+                        reasons: Vec::new(),
                     })
                     .collect(),
                 deliveries: publication
@@ -2413,19 +2630,10 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
             .map(|destination| {
                 let relay = RelayUrl::parse(&destination.relay)
                     .map_err(|_| StoreFailure::new("invalid persisted destination relay"))?;
-                let reasons = destination
-                    .reasons
-                    .into_iter()
-                    .map(|reason| match reason {
-                        0 => Ok(DestinationReason::Explicit),
-                        1 => Ok(DestinationReason::App),
-                        2 => Ok(DestinationReason::Outbox),
-                        3 => Ok(DestinationReason::Hint),
-                        4 => Ok(DestinationReason::Fallback),
-                        _ => Err(StoreFailure::new("invalid persisted destination reason")),
-                    })
-                    .collect::<Result<_, _>>()?;
-                Ok((relay.clone(), AcquiredDestination { relay, reasons }))
+                // Destination reasons were router-policy metadata. Accept and
+                // discard every legacy value during decode.
+                let _legacy_reasons = destination.reasons;
+                Ok((relay.clone(), AcquiredDestination { relay }))
             })
             .collect::<Result<BTreeMap<_, _>, StoreFailure>>()?;
         let deliveries = publication
@@ -2493,10 +2701,7 @@ mod tests {
         EventCoordinate, EventStoreDecision, EventStoreTransactionError, Events, RelayUrl,
     };
     use fava_live::Value;
-    use fava_routing::{
-        DestinationProposal, RouteContribution, RouteId, RouteRequest, RouteRevision, RouteState,
-        RouterId, RouterState, SupportingWork, compose,
-    };
+    use fava_routing::{InitialCheck, RoutePortion, Router, RouterOutput, Routers};
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{
         EventBuilder, FinalizeEvent, Keys, Kind, SignEvent, Timestamp, UnsignedEvent,
@@ -2893,63 +3098,45 @@ mod tests {
 
     #[derive(Clone)]
     struct TestRoute {
-        value: Value<RouteState>,
+        value: Value<RouterOutput>,
     }
 
     impl TestRoute {
         fn new(destinations: impl IntoIterator<Item = AcquiredDestination>) -> Self {
             Self {
-                value: Value::new(route_state(RouteRevision::initial(), destinations)),
+                value: Value::new(RouterOutput::new(
+                    destinations
+                        .into_iter()
+                        .map(|destination| destination.relay),
+                    InitialCheck::Succeeded,
+                )),
             }
         }
 
         fn set(&self, destinations: impl IntoIterator<Item = AcquiredDestination>) {
-            let revision = self.value.snapshot().revision().next();
-            let _ = self.value.set(route_state(revision, destinations));
+            let _ = self.value.set(RouterOutput::new(
+                destinations
+                    .into_iter()
+                    .map(|destination| destination.relay),
+                InitialCheck::Succeeded,
+            ));
         }
 
-        fn route(&self) -> Route {
-            Route::from_live(self.value.live())
+        fn routing(&self) -> Routing {
+            let routing = Routing::new();
+            routing
+                .install(Routers::new().with(TestRouter(self.clone())))
+                .unwrap();
+            routing
         }
     }
 
     struct TestRouter(TestRoute);
 
-    impl PublicationRoutes for TestRouter {
-        fn route(&self, _: &RoutedPublicationDescription) -> Route {
-            self.0.route()
+    impl Router for TestRouter {
+        fn request(&self, _: &RoutePortion) -> fava_live::Live<RouterOutput> {
+            self.0.value.live()
         }
-    }
-
-    fn route_state(
-        revision: RouteRevision,
-        destinations: impl IntoIterator<Item = AcquiredDestination>,
-    ) -> RouteState {
-        let proposals = destinations.into_iter().flat_map(|destination| {
-            let relay = destination.relay().clone();
-            destination
-                .reasons()
-                .iter()
-                .copied()
-                .map(move |reason| DestinationProposal::new(relay.clone(), reason))
-                .collect::<Vec<_>>()
-        });
-        RouteState::new(
-            RouteId::new(0),
-            compose([RouterState::new(
-                RouterId::new(0),
-                RouteRequest::publication(
-                    Keys::generate().public_key(),
-                    Kind::TextNote,
-                    Tags::default(),
-                    [],
-                ),
-                [],
-                RouteContribution::ordinary(proposals),
-            )]),
-            SupportingWork::Observed,
-        )
-        .with_revision(revision)
     }
 
     #[test]
@@ -3127,7 +3314,10 @@ mod tests {
         assert_eq!(state.author(), keys.public_key());
         assert_eq!(state.materialization().event_id(), Some(event.id));
         assert!(!state.pending_projection());
-        assert_eq!(publications.current().send_demand()[0].event(), &event);
+        assert_eq!(
+            publications.current().test_pending_sends()[0].event(),
+            &event
+        );
         assert_eq!(
             calls.load(Ordering::SeqCst),
             0,
@@ -3295,7 +3485,7 @@ mod tests {
         let (delivery_result, delivery_returned) = mpsc::channel();
         let delivery_call = std::thread::spawn(move || {
             delivery_result
-                .send(progressing.record_delivery(
+                .send(progressing.inject_delivery_for_test(
                     delivery_id,
                     delivery_relay,
                     delivered_event_for_call.id,
@@ -3348,7 +3538,7 @@ mod tests {
         let state = publication.current().unwrap();
         assert!(state.pending_projection());
         assert_eq!(state.materialization().event_id(), Some(event.id));
-        assert!(publications.current().send_demand().is_empty());
+        assert!(publications.current().test_pending_sends().is_empty());
         assert!(!state.is_terminal());
     }
 
@@ -3374,7 +3564,7 @@ mod tests {
         let state = publication.current().unwrap();
         assert!(state.pending_projection());
         assert_eq!(state.materialization().event_id(), Some(event.id));
-        assert!(publications.current().send_demand().is_empty());
+        assert!(publications.current().test_pending_sends().is_empty());
         assert!(!state.is_terminal());
     }
 
@@ -3494,7 +3684,7 @@ mod tests {
         publications.advance_event_acceptance();
         assert!(!publication.current().unwrap().is_terminal());
         publications
-            .record_delivery(
+            .inject_delivery_for_test(
                 publication.id(),
                 r1.clone(),
                 event.id,
@@ -3503,7 +3693,7 @@ mod tests {
             .unwrap();
         assert!(!publication.current().unwrap().is_terminal());
         publications
-            .record_delivery(
+            .inject_delivery_for_test(
                 publication.id(),
                 r2.clone(),
                 event.id,
@@ -3514,7 +3704,7 @@ mod tests {
         assert!(state.is_terminal());
         assert!(!state.all_destinations_accepted());
         assert_eq!(
-            publications.record_delivery(
+            publications.inject_delivery_for_test(
                 publication.id(),
                 relay("wss://wrong.example"),
                 event.id,
@@ -3537,7 +3727,7 @@ mod tests {
             .unwrap();
         publications.advance_event_acceptance();
         publications
-            .record_delivery(publication.id(), relay, event.id, DeliveryState::Stopped)
+            .inject_delivery_for_test(publication.id(), relay, event.id, DeliveryState::Stopped)
             .unwrap();
 
         let state = publication.current().unwrap();
@@ -3575,8 +3765,8 @@ mod tests {
         assert!(!state.all_destinations_accepted());
     }
 
-    #[test]
-    fn builder_waits_for_its_selected_account_then_signs_once() {
+    #[tokio::test]
+    async fn builder_waits_for_its_selected_account_then_signs_once() {
         let store = MemoryPublicationStore::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
@@ -3593,11 +3783,16 @@ mod tests {
             ))
             .unwrap();
         publications.advance_signing();
+        wait_for_materialization(&publication, |state| state.event_id().is_some()).await;
         assert_eq!(publication.current().unwrap().author(), keys.public_key());
-        assert!(matches!(
-            publication.current().unwrap().materialization(),
-            MaterializationState::AwaitingEventAcceptance { .. }
-        ));
+        assert!(
+            publication
+                .current()
+                .unwrap()
+                .materialization()
+                .event_id()
+                .is_some()
+        );
     }
 
     #[test]
@@ -3849,7 +4044,7 @@ mod tests {
             .unwrap();
         publications.advance_event_acceptance();
         assert_eq!(
-            publications.record_delivery(
+            publications.inject_delivery_for_test(
                 explicit.id(),
                 relay,
                 EventId::from_byte_array([7; EventId::LEN]),
@@ -3860,16 +4055,13 @@ mod tests {
         assert!(!explicit.current().unwrap().is_terminal());
     }
 
-    #[test]
-    fn settled_routed_work_acquires_a_later_destination_without_becoming_terminal() {
+    #[tokio::test]
+    async fn settled_routed_work_acquires_a_later_destination_without_becoming_terminal() {
         let publications = owner(MemoryPublicationStore::new());
         let event = signed(&Keys::generate(), "routed acquisition");
         let relay = relay("wss://later.example");
-        let route = TestRoute::new([AcquiredDestination {
-            relay: relay.clone(),
-            reasons: BTreeSet::from([DestinationReason::Outbox]),
-        }]);
-        publications.install_routing(Arc::new(TestRouter(route)));
+        let route = TestRoute::new([AcquiredDestination::new(relay.clone())]);
+        publications.install_routing(route.routing());
         let publication = publications
             .publish(PublicationInput::signed(event.clone(), WriteRelays::Routed))
             .unwrap();
@@ -3877,16 +4069,12 @@ mod tests {
         let state = publication.current().unwrap();
         let delivery = state.deliveries().next().unwrap();
         assert_eq!(delivery.relay(), &relay);
-        assert_eq!(
-            state.destinations().next().unwrap().reasons(),
-            &BTreeSet::from([DestinationReason::Outbox])
-        );
         assert_eq!(delivery.state(), DeliveryState::Waiting);
-        assert_eq!(publications.current().send_demand().len(), 1);
+        assert_eq!(publications.current().test_pending_sends().len(), 1);
         publications
-            .record_delivery(publication.id(), relay, event.id, DeliveryState::Accepted)
+            .inject_delivery_for_test(publication.id(), relay, event.id, DeliveryState::Accepted)
             .unwrap();
-        assert!(publications.current().send_demand().is_empty());
+        assert!(publications.current().test_pending_sends().is_empty());
         assert!(!publication.current().unwrap().is_terminal());
     }
 
@@ -3908,11 +4096,8 @@ mod tests {
         .unwrap();
         let r1 = relay("wss://r1.example");
         let r2 = relay("wss://r2.example");
-        let route = TestRoute::new([AcquiredDestination::new(
-            r1.clone(),
-            [DestinationReason::App],
-        )]);
-        publications.install_routing(Arc::new(TestRouter(route.clone())));
+        let route = TestRoute::new([AcquiredDestination::new(r1.clone())]);
+        publications.install_routing(route.routing());
         let publication = publications
             .publish(PublicationInput::builder(
                 EventBuilder::new(Kind::TextNote, "route before signing"),
@@ -3932,27 +4117,21 @@ mod tests {
         );
         assert_eq!(publication.current().unwrap().destinations().count(), 1);
         assert_eq!(publication.current().unwrap().deliveries().count(), 0);
-        assert!(publications.current().send_demand().is_empty());
+        assert!(publications.current().test_pending_sends().is_empty());
 
         route.set([
-            AcquiredDestination::new(
-                r1.clone(),
-                [DestinationReason::App, DestinationReason::Hint],
-            ),
-            AcquiredDestination::new(r2.clone(), [DestinationReason::Outbox]),
+            AcquiredDestination::new(r1.clone()),
+            AcquiredDestination::new(r2.clone()),
         ]);
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
             loop {
                 let state = publication.current().unwrap();
                 if state.destinations().count() == 2 {
                     assert_eq!(state.deliveries().count(), 0);
-                    let r1 = state
-                        .destinations()
-                        .find(|destination| destination.relay() == &r1)
-                        .unwrap();
-                    assert_eq!(
-                        r1.reasons(),
-                        &BTreeSet::from([DestinationReason::App, DestinationReason::Hint])
+                    assert!(
+                        state
+                            .destinations()
+                            .any(|destination| destination.relay() == &r1)
                     );
                     return;
                 }
@@ -3969,20 +4148,17 @@ mod tests {
         })
         .await;
         assert_eq!(publication.current().unwrap().deliveries().count(), 2);
-        assert_eq!(publications.current().send_demand().len(), 2);
+        assert_eq!(publications.current().test_pending_sends().len(), 2);
     }
 
-    #[test]
-    fn recovery_rebuilds_routes_without_losing_acquired_or_completed_delivery() {
+    #[tokio::test]
+    async fn recovery_rebuilds_routes_without_losing_acquired_or_completed_delivery() {
         let store = MemoryPublicationStore::new();
         let first = owner(store.clone());
         let fallback = relay("wss://fallback.example");
         let ordinary = relay("wss://ordinary.example");
-        let fallback_route = TestRoute::new([AcquiredDestination::new(
-            fallback.clone(),
-            [DestinationReason::Fallback],
-        )]);
-        first.install_routing(Arc::new(TestRouter(fallback_route)));
+        let fallback_route = TestRoute::new([AcquiredDestination::new(fallback.clone())]);
+        first.install_routing(fallback_route.routing());
         let event = signed(&Keys::generate(), "rebuild discovery");
         let id = first
             .publish(PublicationInput::signed(event.clone(), WriteRelays::Routed))
@@ -3990,15 +4166,12 @@ mod tests {
             .id();
         first.advance_event_acceptance();
         first
-            .record_delivery(id, fallback.clone(), event.id, DeliveryState::Accepted)
+            .inject_delivery_for_test(id, fallback.clone(), event.id, DeliveryState::Accepted)
             .unwrap();
 
         let reopened = owner(store);
-        let ordinary_route = TestRoute::new([AcquiredDestination::new(
-            ordinary.clone(),
-            [DestinationReason::Outbox],
-        )]);
-        reopened.install_routing(Arc::new(TestRouter(ordinary_route)));
+        let ordinary_route = TestRoute::new([AcquiredDestination::new(ordinary.clone())]);
+        reopened.install_routing(ordinary_route.routing());
         let state = reopened.publication(id).current().unwrap();
         assert_eq!(state.destinations().count(), 2);
         assert!(
@@ -4007,30 +4180,36 @@ mod tests {
                 .any(|delivery| delivery.relay() == &fallback
                     && delivery.state() == DeliveryState::Accepted)
         );
-        assert_eq!(reopened.current().send_demand().len(), 1);
-        assert_eq!(reopened.current().send_demand()[0].relay, ordinary);
+        assert_eq!(reopened.current().test_pending_sends().len(), 1);
+        assert_eq!(reopened.current().test_pending_sends()[0].relay, ordinary);
         assert!(!state.is_terminal());
     }
 
-    #[test]
-    fn failed_route_acquisition_never_exposes_an_unconfirmed_send() {
+    #[tokio::test]
+    async fn failed_route_acquisition_never_exposes_an_unconfirmed_send() {
         let store = MemoryPublicationStore::new();
         let publications = owner(store.clone());
         let route = TestRoute::new([]);
-        publications.install_routing(Arc::new(TestRouter(route.clone())));
+        publications.install_routing(route.routing());
         let event = signed(&Keys::generate(), "unconfirmed route acquisition");
         let publication = publications
             .publish(PublicationInput::signed(event, WriteRelays::Routed))
             .unwrap();
         publications.advance_event_acceptance();
-        assert!(publications.current().send_demand().is_empty());
+        assert!(publications.current().test_pending_sends().is_empty());
 
         let relay = relay("wss://unconfirmed.example");
-        route.set([AcquiredDestination::new(relay, [DestinationReason::Outbox])]);
         store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
             "lost route acquisition acknowledgement",
         )));
-        publications.consume_route(publication.id(), &route.route());
+        route.set([AcquiredDestination::new(relay)]);
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while !matches!(publication.condition(), PublicationsCondition::Failed(_)) {
+                assert!(publication.changed().await);
+            }
+        })
+        .await
+        .expect("failed route acquisition was not observed");
 
         assert!(matches!(
             publication.condition(),
@@ -4045,7 +4224,7 @@ mod tests {
                 .next()
                 .is_none()
         );
-        assert!(publications.current().send_demand().is_empty());
+        assert!(publications.current().test_pending_sends().is_empty());
     }
 
     #[test]
@@ -4064,9 +4243,9 @@ mod tests {
         publications.advance_event_acceptance();
         let reopened = publications.publication(id);
         assert!(reopened.current().is_some());
-        assert_eq!(publications.current().send_demand().len(), 1);
+        assert_eq!(publications.current().test_pending_sends().len(), 1);
         publications
-            .record_delivery(id, relay, event.id, DeliveryState::Accepted)
+            .inject_delivery_for_test(id, relay, event.id, DeliveryState::Accepted)
             .unwrap();
         assert!(reopened.current().unwrap().is_terminal());
     }
@@ -4090,16 +4269,16 @@ mod tests {
             .unwrap();
         assert_ne!(first.id(), second.id());
         publications.advance_event_acceptance();
-        assert_eq!(publications.current().send_demand().len(), 2);
+        assert_eq!(publications.current().test_pending_sends().len(), 2);
         publications
-            .record_delivery(first.id(), relay, event.id, DeliveryState::Accepted)
+            .inject_delivery_for_test(first.id(), relay, event.id, DeliveryState::Accepted)
             .unwrap();
         assert!(first.current().unwrap().is_terminal());
         assert!(!second.current().unwrap().is_terminal());
     }
 
-    #[test]
-    fn replaceable_race_keeps_the_original_publication_to_one_event_id() {
+    #[tokio::test]
+    async fn replaceable_race_keeps_the_original_publication_to_one_event_id() {
         let store = MemoryPublicationStore::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
@@ -4119,6 +4298,7 @@ mod tests {
             .unwrap();
         publications.advance_signing();
         publications.advance_signing();
+        wait_for_materialization(&publication, |state| state.event_id().is_some()).await;
         let first_id = publication
             .current()
             .unwrap()
@@ -4134,7 +4314,10 @@ mod tests {
 
         let state = publication.current().unwrap();
         assert_eq!(state.materialization().event_id(), Some(first_id));
-        assert_eq!(publications.current().send_demand()[0].event().id, first_id);
+        assert_eq!(
+            publications.current().test_pending_sends()[0].event().id,
+            first_id
+        );
         assert_eq!(
             events.current().unwrap().winner(&EventCoordinate {
                 author: keys.public_key(),
@@ -4144,13 +4327,13 @@ mod tests {
             Some(winner.id)
         );
         publications
-            .record_delivery(publication.id(), relay, first_id, DeliveryState::Accepted)
+            .inject_delivery_for_test(publication.id(), relay, first_id, DeliveryState::Accepted)
             .unwrap();
         assert!(publication.current().unwrap().is_terminal());
     }
 
-    #[test]
-    fn concurrent_replaceable_updates_keep_independent_ids_and_deliveries() {
+    #[tokio::test]
+    async fn concurrent_replaceable_updates_keep_independent_ids_and_deliveries() {
         let store = MemoryPublicationStore::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
@@ -4177,6 +4360,8 @@ mod tests {
             .unwrap();
         publications.advance_signing();
         publications.advance_signing();
+        wait_for_materialization(&first, |state| state.event_id().is_some()).await;
+        wait_for_materialization(&second, |state| state.event_id().is_some()).await;
         publications.advance_event_acceptance();
         let first_event = first
             .current()
@@ -4193,7 +4378,7 @@ mod tests {
 
         assert_ne!(first.id(), second.id());
         assert_ne!(first_event, second_event);
-        assert_eq!(publications.current().send_demand().len(), 2);
+        assert_eq!(publications.current().test_pending_sends().len(), 2);
         assert_eq!(
             events.current().unwrap().winner(&EventCoordinate {
                 author: keys.public_key(),
@@ -4203,7 +4388,7 @@ mod tests {
             Some(second_event)
         );
         publications
-            .record_delivery(first.id(), relay, first_event, DeliveryState::Accepted)
+            .inject_delivery_for_test(first.id(), relay, first_event, DeliveryState::Accepted)
             .unwrap();
         assert!(first.current().unwrap().is_terminal());
         assert!(!second.current().unwrap().is_terminal());
@@ -4267,8 +4452,8 @@ mod tests {
         assert!(recovered.current().publication(id).is_none());
     }
 
-    #[test]
-    fn canonical_routing_reasons_keep_the_established_durable_codes() {
+    #[tokio::test]
+    async fn publication_storage_omits_router_policy_metadata() {
         let store = MemoryPublicationStore::new();
         let accounts = Accounts::new();
         let author = Keys::generate();
@@ -4284,17 +4469,8 @@ mod tests {
             Events::new(MemoryEventStore::new()).unwrap(),
         )
         .unwrap();
-        let route = TestRoute::new([AcquiredDestination::new(
-            relay("wss://all-reasons.example"),
-            [
-                DestinationReason::Explicit,
-                DestinationReason::App,
-                DestinationReason::Outbox,
-                DestinationReason::Hint,
-                DestinationReason::Fallback,
-            ],
-        )]);
-        publications.install_routing(Arc::new(TestRouter(route)));
+        let route = TestRoute::new([AcquiredDestination::new(relay("wss://destination.example"))]);
+        publications.install_routing(route.routing());
         publications
             .publish(PublicationInput::builder(
                 EventBuilder::new(Kind::TextNote, "encoding"),
@@ -4304,9 +4480,10 @@ mod tests {
 
         let encoded = encode_store_state(&store.read().unwrap()).unwrap();
         let wire: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
-        assert_eq!(
-            wire["publications"][0]["destinations"][0]["reasons"],
-            serde_json::json!([0, 1, 2, 3, 4])
+        assert!(
+            wire["publications"][0]["destinations"][0]
+                .get("reasons")
+                .is_none()
         );
     }
 }

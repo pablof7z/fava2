@@ -48,9 +48,9 @@ Accepting a publication atomically records:
 - the intention;
 - its stable publication id;
 - enough state to resume it after a crash.
-Acquiring routed destinations is another Publications transaction. It atomically unions the Route's current choices and reasons into the durable publication ledger before those relays can become send demand. A failed acquisition commit starts no work from unconfirmed memory.
-Each delivery answer or local stop is stored under both relay and the Publication's one event id. Events accepting a newer winner for the same replaceable coordinate does not rewrite this durable Publication, withdraw its send demand or add another delivery. Its exact accepted event continues toward every acquired destination; the app may observe the newer winner and accept another complete Publication when it wants another update.
-Acquisition alone creates no wire work. Publications exposes send demand only when it has consumed Events' committed acceptance for the signed candidate and a committed destination lacks a terminal delivery for that exact event id. A crash cannot therefore leave Relays sending an event or destination known only to uncommitted Publications memory.
+Acquiring routed destinations is another Publications transaction. It atomically unions the Route's selected relays into the durable publication ledger before retaining sends for them. A failed acquisition commit starts no work from unconfirmed memory.
+Each delivery answer or local stop is stored under both relay and the Publication's one event id. Events accepting a newer winner for the same replaceable coordinate does not rewrite this durable Publication, release its existing sends or add another delivery. Its exact accepted event continues toward every acquired destination; the app may observe the newer winner and accept another complete Publication when it wants another update.
+Acquisition alone creates no wire work. Publications retains a `RelaySend` only after it has consumed Events' committed acceptance and a committed destination lacks a terminal delivery for that exact event id. A crash cannot therefore leave Relays sending an event or destination known only to uncommitted Publications memory.
 The pending projection is derived directly from accepted publication state. Signing commits a candidate event id in Publications but leaves that projection eligible. An already signed input durably supplies the same candidate boundary without a signing transition. Events then accepts the signed event in its own transaction. Nothing is copied between owners, so no transaction across Publications and Events is required.
 Accepting a relay event atomically records:
 - the verified event;
@@ -77,8 +77,8 @@ There is no separate recovery path that mutates several domains:
 - Publications records a newly signed candidate, or restores the exact bytes of an already signed input, while keeping its projection eligible until Events acceptance;
 - Events acceptance may be replayed idempotently after a crash only while materialization remains `AwaitingEventAcceptance`;
 - Subscriptions prefers an already accepted Event during the overlap, even before Publications retires its projection;
-- Publications exposes no send demand until Events has committed the event and Publications has consumed that result;
-- retained relay reads reconnect only while a Subscriptions-owned handle still exists; Fava opens sends only from Publications' current committed send demand.
+- Publications retains no send until Events has committed the event and Publications has consumed that result;
+- retained relay reads reconnect only while a Subscriptions-owned handle still exists; Publications opens sends directly from committed state.
 For an implicit publication, Routing and its supporting discovery subscriptions are rebuilt from the publication description. Publications does not need them to rediscover destinations already in its ledger: when Events acceptance has already been consumed it resumes unfinished delivery from durable state; when a signed candidate still awaits Events it resumes that acceptance handoff; when the current materialization was refused or failed it remains inspectably stopped; otherwise it resumes signing. It exposes no send demand before acceptance. It then acquires any additional choices exposed by the rebuilt route.
 Recovery therefore exercises the same public relationships as normal operation.
 

@@ -11,7 +11,8 @@ The owner retains stable `PublicationId` values, the exact input event,
 selected author, materialization state, pending local projection, acquired
 destinations, deliveries, and a revisioned complete level. `PublicationStore`
 backends persist that level atomically. Explicit destinations are closed;
-routed destinations come only from an installed `PublicationRoutes` factory, which returns the same read-only `fava_routing::Route` used by routed reads.
+routed destinations come from the shared `fava_routing::Routing` engine. Router
+identity and policy reasons are not publication state.
 
 ## Publish a signed event to an explicit relay
 
@@ -26,6 +27,8 @@ use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
 
 let events = Events::new(MemoryEventStore::new())?;
 let publications = Publications::new(MemoryPublicationStore::new(), Accounts::new(), events)?;
+let relays = Relays::with_events(transport, events.clone());
+publications.install_relays(relays);
 let relay = RelayUrl::parse("wss://relay.example")?;
 let event = EventBuilder::new(Kind::TextNote, "durable intent")
     .finalize(&Keys::generate())?;
@@ -43,8 +46,8 @@ assert!(publication
     .is_some());
 ```
 
-For an `EventBuilder`, attach and select an Accounts signer, then call
-`advance_signing()` before `advance_event_acceptance()`. An unsigned input for
+For an `EventBuilder`, attach and select an Accounts signer. Publications retains
+`Accounts::wait_and_sign` and progresses as the signer becomes available. An unsigned input for
 an account with no attached signer returns `PublishError::NoSigner` before any
 durable publication is admitted. An attached signer that is temporarily
 unavailable is instead admitted and remains waiting.
@@ -66,6 +69,7 @@ relay or publish by itself.
 
 ## Boundary
 
-Publications does not own signer keys, event truth, implicit route policy, or
-wire state. It hands semantic send demand to the assembly, and durably records
-only terminal delivery results returned for that demand.
+Publications does not own signer keys, accepted event truth, route policy, or
+connection state. It directly retains RelaySend resources for durably eligible
+deliveries, rereads their observable outcomes, records its durable interpretation,
+and releases relay demand when the attempt ends.

@@ -61,7 +61,7 @@ fava.to([relay]).publish(note).await?;      // bypasses every publication router
 fava.with_account(alice).publish(note).await?;
 let signed = fava.with_account(alice).sign(builder).await?;
 ```
-An account override does not change the current account. Direct `sign` returns a signed event without creating a Publication, accepted Event or relay work; passing that Event to `publish` later creates ordinary durable publication work. Its signature fixes its author, and that author is the account required by its send demand. Accounts supplies the same signer primitive used by Publications and NIP-42. Explicit relays do not merge with routed relays. Read source policy lives only in Query; there is no second `Fava::from` representation that could disagree with nested selection source policies.
+An account override does not change the current account. Direct `sign` returns a signed event without creating a Publication, accepted Event or relay work; passing that Event to `publish` later creates ordinary durable publication work. Its signature fixes its author, and that author is the account required by the retained relay send. Accounts supplies the same signing owner used by Publications and NIP-42. Explicit relays do not merge with routed relays. Read source policy lives only in Query; there is no second `Fava::from` representation that could disagree with nested selection source policies.
 
 
 ## `fava-queries` and `fava-subscriptions`
@@ -266,7 +266,6 @@ pub enum MaterializationState {
 }
 pub struct DestinationState {
     pub relay: RelayUrl,
-    pub reasons: Arc<[DestinationReason]>,
     pub delivery: Option<EventDelivery>,
 }
 pub struct EventDelivery {
@@ -284,18 +283,18 @@ impl PublicationState {
     fn all_destinations_accepted(&self) -> bool;
 }
 ```
-Each `PublicationState` carries the same owner condition so a waiter needs only its existing handle. A post-acceptance store failure wakes that handle after `Failed` and the frozen last committed publication fields are readable. It starts no more effects, exposes no send demand and rejects new publication acceptance. It is neither a materialization ending nor terminality. There is no in-place recovery operation; a new owner is constructed from a reopened store, while old handles remain failed. `publication(id)` lets the app reconcile an indeterminate initial acceptance using the id returned in that error.
+Each `PublicationState` carries the same owner condition so a waiter needs only its existing handle. A post-acceptance store failure wakes that handle after `Failed` and the frozen last committed publication fields are readable. It starts no more sends and rejects new publication acceptance. It is neither a materialization ending nor terminality. There is no in-place recovery operation; a new owner is constructed from a reopened store, while old handles remain failed. `publication(id)` lets the app reconcile an indeterminate initial acceptance using the id returned in that error.
 Connection state is not copied into `PublicationState`; the app reads the corresponding `Relay`. `relays` is the immutable destination mode accepted with the Publication, not a second current route projection. Each destination has no delivery until Events acceptance and then exactly one `EventDelivery` for the Publication's event id. An unanswered delivery remains `Waiting` rather than becoming failure. `Stopped` records that exact wire work ended locally, such as after authentication decline; it does not rewrite the whole Publication as rejected.
 `is_terminal()` is derived from the durable fields and does not store another outcome. It is true only for `WriteRelays::To(D)`, when materialization has ended as `SigningRefused`, `EventRefused` or `EventAcceptanceFailed`, or when materialization is `Accepted` and every relay in `D` has an exact terminal delivery for that event id. `Accepted`, `Refused` and `Stopped` deliveries are terminal; `Waiting` is not. An explicit empty set is terminal once materialization is accepted. `all_destinations_accepted()` is true only for a non-empty `To(D)` whose materialization is accepted and whose exact deliveries are all `Accepted`. Both methods remain false for `Routed`; current Route settlement and current terminal deliveries cannot close a live destination set. `PublicationsCondition::Failed` changes neither predicate.
 `Waiting` does not imply that a send exists. An acquired destination has no `EventDelivery` while the publication is unsigned or while its signed candidate awaits Events acceptance. No `RelaySend` is created until Events has committed that signed event and Publications has consumed the result in its next owner-local transition.
-`route()` returns the retained immutable publication-route source for implicit work and `None` for explicit work. Its current state exposes only its revision and current relay/reason destinations; target resolution and supporting Subscription states remain on the corresponding read Route rather than becoming publication state.
-For implicit work, `Publications` atomically unions current Route choices and reasons into the durable destination ledger. It exposes semantic send demand only while the owner is `Running`, for the Publication's Events-accepted signed event and a committed destination whose delivery for that event id is unfinished. Later Route revisions can add destinations or reasons but cannot remove a destination, erase an event-qualified outcome or create another publication. A later destination receives that same signed event id. A newer accepted winner for the same replaceable coordinate changes Events' current result but never changes this Publication, its event id or its durable send demand.
-Signing and Events acceptance remain separate transitions. Publications keeps the pending projection eligible after recording a signed candidate. Events independently verifies and commits it. During the possible overlap, Subscriptions correlates the candidate using Publications' stable `PublicationId` and current event id, exposes the Events-owned match and suppresses the pending projection. Only after Events returns committed acceptance does Publications retire that projection in its next transition and expose the signed event as send demand.
-An Events refusal moves the current materialization to `EventRefused`; inability to commit Events state moves it to `EventAcceptanceFailed`. Both retain the pending projection, create no send demand and remain inspectable after restart. They do not become relay refusals or reject the already accepted Publication. Neither retries automatically. For explicit work they make `is_terminal()` true; another attempt is a new Publication. A crash while acceptance is still `AwaitingEventAcceptance`, including the overlap after Events committed, is recovered by reading both current owner states and replaying the same acceptance idempotently; no cross-owner transaction or repair poll is used.
+`route()` returns the retained publication route for routed work and `None` for explicit work. Its current state exposes selected relays and, for reads, exact filter fragments. Router identities and policy reasons are deliberately absent from publication state.
+For routed work, `Publications` durably accumulates relays from the live Route. After Events accepts the signed event, Publications directly retains one `RelaySend` per unfinished destination and records its owner-reported terminal phase. Later Route revisions can add destinations but cannot remove a destination, erase an event-qualified outcome or create another publication. A newer accepted winner for the same replaceable coordinate changes Events' current result but never changes this Publication or its event id.
+Signing and Events acceptance remain separate transitions. Publications keeps the pending projection eligible after recording a signed candidate. Events independently verifies and commits it. During the possible overlap, Subscriptions correlates the candidate using Publications' stable `PublicationId` and current event id, exposes the Events-owned match and suppresses the pending projection. Only after Events returns committed acceptance does Publications retire that projection and begin retained relay sends.
+An Events refusal moves the current materialization to `EventRefused`; inability to commit Events state moves it to `EventAcceptanceFailed`. Both retain the pending projection, create no relay send and remain inspectable after restart. They do not become relay refusals or reject the already accepted Publication. Neither retries automatically. For explicit work they make `is_terminal()` true; another attempt is a new Publication. A crash while acceptance is still `AwaitingEventAcceptance`, including the overlap after Events committed, is recovered by reading both current owner states and replaying the same acceptance idempotently; no cross-owner transaction or repair poll is used.
 For explicit work, acceptance records exactly the relays in `WriteRelays::To`, including an empty list. No `Route` exists, no supporting discovery runs and later router changes cannot add destinations. A successful Publications transaction records a terminal materialization or delivery before the corresponding work is withdrawn and before `changed()` wakes the app.
-`Publications` does not fetch kind `10002`, open connections or authenticate. It exposes work needing a signature, route or delivery and records results returned by the owners of those effects.
+`Publications` does not fetch kind `10002`, manage connections or authenticate. It asks Accounts for retained signing work, Routing for a retained Route, and Relays for retained sends, then persists the meaningful results reported by those owners.
 ### Signed authors outside Accounts
-`PublicationChange::Signed` has no Account lookup or signer precondition. Publications durably accepts the supplied bytes, Events alone verifies them, and accepted bytes become send demand under their signature-fixed author even when that author is absent from Accounts. `with_account` and the current account are irrelevant.
+`PublicationChange::Signed` has no Account lookup or signer precondition. Publications durably accepts the supplied bytes, Events alone verifies them, and accepted bytes may be sent under their signature-fixed author even when that author is absent from Accounts. `with_account` and the current account are irrelevant.
 That author still binds the Connection. If its send is blocked by NIP-42, `AuthenticationChallenge.required_account` names it; another Account cannot answer. A relay that does not require authentication can accept the event without Fava ever possessing its signing key.
 
 
@@ -321,6 +320,7 @@ impl Accounts {
         builder: EventBuilder,
         account: Option<PublicKey>,
     ) -> Result<Event, SignError>;
+    fn wait_and_sign(&self, builder: EventBuilder, author: PublicKey) -> SigningRequest;
 }
 ```
 Direct and live reads return the same shared immutable snapshot. Each live view
@@ -342,16 +342,16 @@ pub enum SignerAvailability {
     Available,
 }
 ```
-A recovered account may have no attached signer. Existing publications that still need signing can wait for reattachment; new work that still needs signing and names an unattached account is refused before acceptance. Publishing an already signed `Event` bypasses Accounts because its signature already fixes its author.
+A recovered account may have no attached signer. `wait_and_sign` owns that wait, wakes on signer availability and reports `WaitingForSigner`, `Signing`, `Signed`, `Failed` or `Ended`. Publications and relay authentication observe that resource instead of implementing their own signer polling. Publishing an already signed `Event` bypasses Accounts because its signature already fixes its author.
 
 This delivery does not rename other owners' observation APIs or turn fallible
 store reads into cached successes. Whole-owner and store-backed live adaptation
 requires its own contract.
 
 
-## `fava-routing` and retained route execution
+## `fava-routing`
 
-`fava-routing` is a pure value/calculation crate. `fava-subscriptions` owns the retained executor and public `Route` view.
+`fava-routing` owns the shared engine and retained `Route` resources. Router crates own any discovery work they need; consumers see only accumulated relay/filter assignments.
 
 ```rust
 pub enum RouteRequest {
@@ -359,63 +359,39 @@ pub enum RouteRequest {
     Publication(PublicationRouteRequest),
 }
 
-pub enum DestinationReason {
-    Explicit,
-    App,
-    Outbox,
-    Hint,
-    Fallback,
-}
-
 pub trait Router: Send + Sync + 'static {
-    type Input: Send + Sync + 'static;
-    fn reads(&self, request: &RouteRequest) -> Vec<Query<Self::Input>> {
-        Vec::new()
-    }
-    fn choose(
-        &self,
-        request: &RouteRequest,
-        results: &[QueryResult<Self::Input>],
-    ) -> RouteContribution;
+    fn request(&self, portion: &RoutePortion) -> Live<RouterOutput>;
+    fn shutdown(&self) -> impl Future<Output = ()>;
 }
 
 pub struct Routers;
 impl Routers {
     pub fn new() -> Self;
     pub fn with<R: Router>(self, router: R) -> Self;
+    pub fn fallback<R: Router>(self, router: R) -> Self;
 }
 
-pub enum ContributionMode { Ordinary, Fallback }
-pub enum ContributionOutcome {
-    Proposed,
-    NoApplicableRelay,
-    NotSeenInResponses,
-    Unresolved,
-}
-
-impl RouteContribution {
-    pub fn no_applicable_relay(mode: ContributionMode) -> Self;
-    pub fn not_seen_in_responses(mode: ContributionMode) -> Self;
-    pub fn unresolved(mode: ContributionMode) -> Self;
-}
-
-pub struct RouteInputState;
-impl RouteInputState {
-    pub fn query(&self) -> QueryId;
-    pub fn sources(&self) -> &[SourceRecord];
-    pub fn associations(&self) -> &[ValueAssociation];
+pub enum InitialCheck { Checking, Succeeded, Failed }
+pub struct RouterOutput {
+    pub candidates: BTreeSet<RelayUrl>,
+    pub check: InitialCheck,
 }
 
 pub struct RouteState;
 impl RouteState {
+    pub fn id(&self) -> RouteId;
     pub fn revision(&self) -> RouteRevision;
-    pub fn routers(&self) -> &[RouterState];
     pub fn destinations(&self) -> &[SelectedDestination];
-    pub fn supporting_work(&self) -> SupportingWork;
-    pub fn failure(&self) -> Option<&RouteFailure>;
 }
 
-// Defined by fava-routing; constructed and mutated only by fava-subscriptions.
+pub struct Routing;
+impl Routing {
+    pub fn new() -> Self;
+    pub fn install(&self, routers: Routers) -> Result<(), InstallError>;
+    pub fn route(&self, request: RouteRequest) -> Route;
+    pub fn shutdown(&self) -> impl Future<Output = ()>;
+}
+
 pub struct Route;
 impl Route {
     pub fn snapshot(&self) -> Arc<RouteState>;
@@ -423,10 +399,7 @@ impl Route {
 }
 ```
 
-`DestinationReason` has this single canonical home in `fava-routing`; durable
-Publications destinations store that same vocabulary with its established wire
-encoding. The default `reads` implementation declares zero supporting queries
-for either request variant.
+The engine fragments unlimited multi-author read filters into independent portions, runs every installed ordinary router, and waits for all ordinary checks for a portion to report `Succeeded` before allowing fallback. `Checking` and `Failed` do not authorize fallback. Selected assignments accumulate for the Route lifetime; a later ordinary route adds to an already acquired fallback. Dropping the last Route handle releases each router's work. Router-owned fixed-relay discovery must not route itself, and routers that retain Subscriptions do so weakly to avoid ownership cycles.
 
 ## `fava-follows`
 

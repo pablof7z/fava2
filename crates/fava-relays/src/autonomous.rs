@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use fava_events::RelayUrl;
+use fava_accounts::{Accounts, SigningRequestPhase};
+use fava_events::{AcceptanceError, Clock, EventStore, Events, RelayUrl};
 use fava_live::{Live, Value};
-use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey};
+use nostr::prelude::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, Tag};
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::task::TaskTracker;
@@ -220,6 +221,39 @@ pub trait EventAcceptor: Send + Sync + 'static {
     fn accept(&self, relay: RelayUrl, event: Event) -> BoxFuture<EventAcceptance>;
 }
 
+trait DirectEvents: Send + Sync + 'static {
+    fn accept(&self, relay: RelayUrl, event: Event) -> EventAcceptance;
+}
+
+impl<S: EventStore, C: Clock> DirectEvents for Events<S, C> {
+    fn accept(&self, relay: RelayUrl, event: Event) -> EventAcceptance {
+        match self.accept(event, Some(relay)) {
+            Ok(_) => EventAcceptance::Accepted,
+            Err(AcceptanceError::BadId) => EventAcceptance::Invalid("invalid event id".into()),
+            Err(AcceptanceError::BadSignature) => {
+                EventAcceptance::Invalid("invalid event signature".into())
+            }
+            Err(AcceptanceError::Indeterminate(_)) => {
+                EventAcceptance::Indeterminate("Events commit outcome is indeterminate".into())
+            }
+            Err(AcceptanceError::Store(_)) => {
+                EventAcceptance::Failed("Events store rejected acceptance".into())
+            }
+            Err(AcceptanceError::ExpiryBlocked) => {
+                EventAcceptance::Failed("Events expiry recovery is blocked".into())
+            }
+            Err(AcceptanceError::Closed) => {
+                EventAcceptance::Failed("Events owner is closed".into())
+            }
+        }
+    }
+}
+
+enum EventAcceptanceOwner {
+    Injected(Arc<dyn EventAcceptor>),
+    Direct(Arc<dyn DirectEvents>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticationChallenge {
     pub relay: RelayUrl,
@@ -250,7 +284,7 @@ impl AuthenticationPolicy for Decline {
 }
 
 pub trait AuthenticationSigner: Send + Sync + 'static {
-    /// May await signer availability; relay work never polls Accounts.
+    /// Legacy injected signing seam used by isolated relay tests and adapters.
     fn sign(
         &self,
         account: PublicKey,
@@ -266,6 +300,11 @@ impl AuthenticationSigner for NoSigner {
     fn sign(&self, _: PublicKey, _: RelayUrl, _: String) -> BoxFuture<Result<Event, String>> {
         Box::pin(async { Err("no authentication signer is installed".into()) })
     }
+}
+
+enum AuthenticationSigningOwner {
+    Injected(Arc<dyn AuthenticationSigner>),
+    Accounts(Accounts),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,7 +342,7 @@ pub enum RelayReadPhase {
     /// The REQ write completed and the relay may deliver both stored and live
     /// events. Initial-response processing is reported separately.
     Receiving,
-    /// The relay closed the REQ as authentication-required and Fava is
+    /// The relay closed the REQ as authentication-required and Relays is
     /// awaiting signing, AUTH acknowledgement, or the resumed REQ write.
     Authenticating,
     /// Retry policy is evaluated only after this attempt-attributed fact is
@@ -541,9 +580,9 @@ impl<T: Send + Sync + 'static> Stoppable for Control<T> {
 
 struct Runtime {
     transport: Arc<dyn Transport>,
-    events: Arc<dyn EventAcceptor>,
+    events: EventAcceptanceOwner,
     policy: Arc<dyn AuthenticationPolicy>,
-    signer: Arc<dyn AuthenticationSigner>,
+    signer: AuthenticationSigningOwner,
     next_id: AtomicU64,
     shutdown: AtomicBool,
     controls: Mutex<BTreeMap<OperationId, Weak<dyn Stoppable>>>,
@@ -569,9 +608,26 @@ impl Relays {
     pub fn new(transport: Arc<dyn Transport>, events: Arc<dyn EventAcceptor>) -> Self {
         Self::construct(
             transport,
-            events,
+            EventAcceptanceOwner::Injected(events),
             Arc::new(Decline),
-            Arc::new(NoSigner),
+            AuthenticationSigningOwner::Injected(Arc::new(NoSigner)),
+            Duration::from_secs(30),
+            true,
+        )
+    }
+
+    /// Creates a relay owner that accepts incoming events directly into the
+    /// supplied Events owner. Blocking store work is tracked by Relays and is
+    /// included in [`Self::shutdown`] completion.
+    pub fn with_events<S: EventStore, C: Clock>(
+        transport: Arc<dyn Transport>,
+        events: Events<S, C>,
+    ) -> Self {
+        Self::construct(
+            transport,
+            EventAcceptanceOwner::Direct(Arc::new(events)),
+            Arc::new(Decline),
+            AuthenticationSigningOwner::Injected(Arc::new(NoSigner)),
             Duration::from_secs(30),
             true,
         )
@@ -587,9 +643,26 @@ impl Relays {
         // identity with another operation, even when both use the same URL.
         Self::construct(
             transport,
-            events,
+            EventAcceptanceOwner::Injected(events),
             policy,
-            signer,
+            AuthenticationSigningOwner::Injected(signer),
+            Duration::from_secs(30),
+            false,
+        )
+    }
+
+    /// Creates an authenticating relay owner backed directly by Events.
+    pub fn with_events_and_authentication<S: EventStore, C: Clock>(
+        transport: Arc<dyn Transport>,
+        events: Events<S, C>,
+        policy: Arc<dyn AuthenticationPolicy>,
+        accounts: Accounts,
+    ) -> Self {
+        Self::construct(
+            transport,
+            EventAcceptanceOwner::Direct(Arc::new(events)),
+            policy,
+            AuthenticationSigningOwner::Accounts(accounts),
             Duration::from_secs(30),
             false,
         )
@@ -597,9 +670,9 @@ impl Relays {
 
     fn construct(
         transport: Arc<dyn Transport>,
-        events: Arc<dyn EventAcceptor>,
+        events: EventAcceptanceOwner,
         policy: Arc<dyn AuthenticationPolicy>,
-        signer: Arc<dyn AuthenticationSigner>,
+        signer: AuthenticationSigningOwner,
         send_reply_timeout: Duration,
         share_non_authenticating: bool,
     ) -> Self {
@@ -804,9 +877,9 @@ impl Relays {
     ) -> Self {
         Self::construct(
             transport,
-            events,
+            EventAcceptanceOwner::Injected(events),
             Arc::new(Decline),
-            Arc::new(NoSigner),
+            AuthenticationSigningOwner::Injected(Arc::new(NoSigner)),
             timeout,
             true,
         )
@@ -970,10 +1043,37 @@ async fn prepare_authentication(
     if required_account.is_some_and(|required| required != account) {
         return Err("chosen account is incompatible with this send".into());
     }
-    let event = runtime
-        .signer
-        .sign(account, relay.clone(), challenge.clone())
-        .await?;
+    let event = match &runtime.signer {
+        AuthenticationSigningOwner::Injected(signer) => {
+            signer
+                .sign(account, relay.clone(), challenge.clone())
+                .await?
+        }
+        AuthenticationSigningOwner::Accounts(accounts) => {
+            let builder = EventBuilder::new(Kind::from(22242), "")
+                .tag(Tag::parse(["relay", relay.as_str()]).map_err(|error| error.to_string())?)
+                .tag(
+                    Tag::parse(["challenge", challenge.as_str()])
+                        .map_err(|error| error.to_string())?,
+                );
+            let signing = accounts.wait_and_sign(builder, account);
+            let mut changes = signing.live();
+            loop {
+                match signing.snapshot().phase() {
+                    SigningRequestPhase::Signed(event) => break event.clone(),
+                    SigningRequestPhase::Failed(error) => return Err(error.to_string()),
+                    SigningRequestPhase::Ended(end) => {
+                        return Err(format!("authentication signing ended: {end:?}"));
+                    }
+                    SigningRequestPhase::WaitingForSigner | SigningRequestPhase::Signing => {
+                        changes.changed().await.map_err(|_| {
+                            "Accounts closed before authentication signing completed".to_string()
+                        })?;
+                    }
+                }
+            }
+        }
+    };
     if event.pubkey != account
         || event.kind != Kind::from(22242)
         || !event.verify_id()
@@ -1254,7 +1354,28 @@ fn accept_buffered(
     event: Event,
     buffer: Option<connection::EventBuffer>,
 ) -> BoxFuture<EventAcceptance> {
-    let acceptance = runtime.events.accept(relay, event);
+    let acceptance = match &runtime.events {
+        EventAcceptanceOwner::Injected(events) => events.accept(relay, event),
+        EventAcceptanceOwner::Direct(events) => {
+            let admission = runtime.admission.lock().expect("relay admission poisoned");
+            if runtime.shutdown.load(Ordering::Acquire) {
+                drop(admission);
+                Box::pin(async { EventAcceptance::Failed("relay owner shut down".into()) })
+                    as BoxFuture<EventAcceptance>
+            } else {
+                let events = Arc::clone(events);
+                let acceptance = runtime
+                    .tasks
+                    .spawn_blocking(move || events.accept(relay, event));
+                drop(admission);
+                Box::pin(async move {
+                    acceptance.await.unwrap_or_else(|error| {
+                        EventAcceptance::Failed(format!("Events acceptance task failed: {error}"))
+                    })
+                }) as BoxFuture<EventAcceptance>
+            }
+        }
+    };
     Box::pin(async move {
         let result = acceptance.await;
         drop(buffer);
@@ -1594,9 +1715,14 @@ pub mod channel_transport {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::convert::Infallible;
+    use std::sync::Condvar;
 
     use super::*;
     use channel_transport::ChannelTransport;
+    use fava_accounts::{Signer, SignerAvailability, SignerError};
+    use fava_event_store_memory::MemoryEventStore;
+    use fava_events::{EventStoreDecision, EventStoreTransactionError, EventsSnapshot};
     use nostr::event::SignEvent;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag, Timestamp, UnsignedEvent};
 
@@ -1613,6 +1739,204 @@ mod tests {
         EventBuilder::new(Kind::TextNote, "hello")
             .finalize(&Keys::generate())
             .unwrap()
+    }
+
+    struct AccountsSigner(Keys);
+
+    impl Signer for AccountsSigner {
+        fn public_key(&self) -> PublicKey {
+            self.0.public_key()
+        }
+
+        fn availability(&self) -> SignerAvailability {
+            SignerAvailability::Available
+        }
+
+        fn sign(&self, event: UnsignedEvent) -> Result<Event, SignerError> {
+            self.0
+                .sign_event(event)
+                .map_err(|error| SignerError::new(error.to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_events_acceptance_records_the_relay_occurrence() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (transport, mut fixture) = ChannelTransport::new();
+            let events = Events::new(MemoryEventStore::new()).unwrap();
+            let relays = Relays::with_events(transport, events.clone());
+            let read = relays.read(relay(), [Filter::new()]);
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            connection.writes.recv().await.unwrap().complete();
+            let received = event();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Event {
+                    subscription_id: format!("fava-{}", read.id().get()),
+                    event: received.clone(),
+                }))
+                .await
+                .unwrap();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Eose {
+                    subscription_id: format!("fava-{}", read.id().get()),
+                }))
+                .await
+                .unwrap();
+            let mut live = read.live();
+            while read.snapshot().processed_initial_response.is_none() {
+                live.changed().await.unwrap();
+            }
+            let record = events.current().unwrap().record(&received.id).unwrap();
+            assert!(record.occurrences().contains(&relay()));
+            assert_eq!(read.snapshot().current_response.accepted_events, 1);
+            drop(live);
+            drop(read);
+            connection.closed.await.unwrap();
+        })
+        .await
+        .expect("direct Events acceptance did not settle");
+    }
+
+    #[derive(Clone)]
+    struct BlockingAcceptanceStore {
+        inner: MemoryEventStore,
+        entered: mpsc::UnboundedSender<()>,
+        release: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl EventStore for BlockingAcceptanceStore {
+        type Error = Infallible;
+
+        fn read(&self) -> Result<EventsSnapshot, Self::Error> {
+            self.inner.read()
+        }
+
+        fn transact<T>(
+            &self,
+            decide: impl FnOnce(&EventsSnapshot) -> EventStoreDecision<T>,
+        ) -> Result<T, EventStoreTransactionError<Self::Error>> {
+            let _ = self.entered.send(());
+            let (released, wake) = &*self.release;
+            let mut released = released.lock().expect("release lock poisoned");
+            while !*released {
+                released = wake.wait(released).expect("release wait poisoned");
+            }
+            self.inner.transact(decide)
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_direct_events_blocking_acceptance() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (entered, mut entries) = mpsc::unbounded_channel();
+            let release = Arc::new((Mutex::new(false), Condvar::new()));
+            let events = Events::new(BlockingAcceptanceStore {
+                inner: MemoryEventStore::new(),
+                entered,
+                release: Arc::clone(&release),
+            })
+            .unwrap();
+            let (transport, mut fixture) = ChannelTransport::new();
+            let relays = Relays::with_events(transport, events);
+            let read = relays.read(relay(), [Filter::new()]);
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            connection.writes.recv().await.unwrap().complete();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Event {
+                    subscription_id: format!("fava-{}", read.id().get()),
+                    event: event(),
+                }))
+                .await
+                .unwrap();
+            entries.recv().await.unwrap();
+
+            let shutdown = relays.shutdown();
+            tokio::pin!(shutdown);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), shutdown.as_mut())
+                    .await
+                    .is_err(),
+                "shutdown completed while Events acceptance was blocked"
+            );
+            let (released, wake) = &*release;
+            *released.lock().expect("release lock poisoned") = true;
+            wake.notify_all();
+            shutdown.await;
+            drop(read);
+            connection.closed.await.unwrap();
+        })
+        .await
+        .expect("direct Events acceptance or shutdown did not settle");
+    }
+
+    #[tokio::test]
+    async fn accounts_owned_request_signs_relay_authentication() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let keys = Keys::generate();
+            let accounts = Accounts::new();
+            accounts
+                .add_signer(Arc::new(AccountsSigner(keys.clone())))
+                .unwrap();
+            let (transport, mut fixture) = ChannelTransport::new();
+            let events = Events::new(MemoryEventStore::new()).unwrap();
+            let relays = Relays::with_events_and_authentication(
+                transport,
+                events,
+                Arc::new(Allow(keys.public_key())),
+                accounts,
+            );
+            let read = relays.read(relay(), [Filter::new()]);
+            let subscription_id = format!("fava-{}", read.id().get());
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            connection.writes.recv().await.unwrap().complete();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Auth {
+                    challenge: "prove-account-ownership".into(),
+                }))
+                .await
+                .unwrap();
+            let auth = connection.writes.recv().await.unwrap();
+            let OutboundFrame::Auth { event: signed } = &auth.frame else {
+                panic!("Accounts signing did not produce AUTH")
+            };
+            assert_eq!(signed.pubkey, keys.public_key());
+            assert_eq!(signed.kind, Kind::from(22242));
+            assert!(
+                signed
+                    .tags
+                    .iter()
+                    .any(|tag| { tag.as_slice() == ["challenge", "prove-account-ownership"] })
+            );
+            let auth_id = signed.id;
+            auth.complete();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: auth_id,
+                    accepted: true,
+                    message: None,
+                }))
+                .await
+                .unwrap();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Eose { subscription_id }))
+                .await
+                .unwrap();
+            let mut live = read.live();
+            while read.snapshot().processed_initial_response.is_none() {
+                live.changed().await.unwrap();
+            }
+            drop(live);
+            drop(read);
+            connection.closed.await.unwrap();
+        })
+        .await
+        .expect("Accounts-owned relay authentication did not settle");
     }
 
     struct AcceptanceRequest {
@@ -2127,7 +2451,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn independent_same_event_episodes_never_reuse_ambiguous_ok_connection() {
+    async fn repeated_and_concurrent_same_event_sends_use_ordinary_dispatch() {
         tokio::time::timeout(Duration::from_secs(2), async {
             let (transport, mut fixture) = ChannelTransport::new();
             let relays = Relays::new(transport, Arc::new(Accept));
@@ -2136,11 +2460,10 @@ mod tests {
             let first = relays.send(relay(), published.clone());
             let simultaneous = relays.send(relay(), published.clone());
             let mut shared = fixture.connects.recv().await.unwrap().succeed();
-            for _ in 0..2 {
+            for _ in 0..3 {
                 shared.writes.recv().await.unwrap().complete();
             }
-            let mut isolated = fixture.connects.recv().await.unwrap().succeed();
-            isolated.writes.recv().await.unwrap().complete();
+            assert!(fixture.connects.try_recv().is_err());
             let ok = InboundFrame::Ok {
                 event_id: published.id,
                 accepted: true,
@@ -2148,47 +2471,32 @@ mod tests {
             };
             shared.incoming.send(Ok(ok.clone())).await.unwrap();
             await_send_closed(&first).await;
-            assert!(!matches!(
+            await_send_closed(&simultaneous).await;
+            assert!(matches!(
+                first.snapshot().phase,
+                RelaySendPhase::Accepted { .. }
+            ));
+            assert!(matches!(
                 simultaneous.snapshot().phase,
                 RelaySendPhase::Accepted { .. }
             ));
-            isolated.incoming.send(Ok(ok.clone())).await.unwrap();
-            await_send_closed(&simultaneous).await;
-            isolated.closed.await.unwrap();
 
-            let later = relays.send(relay(), published);
-            let mut fresh = fixture.connects.recv().await.unwrap().succeed();
-            fresh.writes.recv().await.unwrap().complete();
-            // An old episode's duplicate OK reaches the still-live read socket.
-            shared.incoming.send(Ok(ok.clone())).await.unwrap();
-            shared
-                .incoming
-                .send(Ok(InboundFrame::Eose {
-                    subscription_id: format!("fava-{}", read.id().get()),
-                }))
-                .await
-                .unwrap();
-            let mut read_live = read.live();
-            while read.snapshot().processed_initial_response.is_none() {
-                read_live.changed().await.unwrap();
-            }
-            assert!(!matches!(
-                later.snapshot().phase,
-                RelaySendPhase::Accepted { .. }
-            ));
-            fresh.incoming.send(Ok(ok)).await.unwrap();
+            let later = relays.send(relay(), published.clone());
+            let write = shared.writes.recv().await.unwrap();
+            assert_eq!(write.frame, OutboundFrame::Event { event: published });
+            write.complete();
+            assert!(fixture.connects.try_recv().is_err());
+            shared.incoming.send(Ok(ok)).await.unwrap();
             await_send_closed(&later).await;
             assert!(matches!(
                 later.snapshot().phase,
                 RelaySendPhase::Accepted { .. }
             ));
-            fresh.closed.await.unwrap();
-            drop(read_live);
             drop(read);
             shared.closed.await.unwrap();
         })
         .await
-        .expect("independent delivery episodes were conflated");
+        .expect("ordinary same-event dispatch stalled or isolated a send");
     }
 
     #[tokio::test]
@@ -2234,14 +2542,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bounded_send_history_stops_admission_without_disrupting_reads() {
+    async fn send_admission_has_no_historical_event_id_capacity() {
         tokio::time::timeout(Duration::from_secs(4), async {
             let (transport, mut fixture) = ChannelTransport::new();
             let relays = Relays::new(transport, Arc::new(Accept));
             let read = relays.read(relay(), [Filter::new()]);
             let mut shared = fixture.connects.recv().await.unwrap().succeed();
             shared.writes.recv().await.unwrap().complete();
-            for _ in 0..connection::SEND_EPISODE_CAPACITY {
+            for _ in 0..65 {
                 let published = event();
                 let send = relays.send(relay(), published.clone());
                 let write = shared.writes.recv().await.unwrap();
@@ -2264,10 +2572,13 @@ mod tests {
                 await_send_closed(&send).await;
             }
             assert!(fixture.connects.try_recv().is_err());
-            let overflow = relays.send(relay(), event());
-            let mut additional = fixture.connects.recv().await.unwrap().succeed();
-            additional.writes.recv().await.unwrap().complete();
-            // Read demand remains compatible after send capacity is exhausted.
+            let beyond_old_capacity = relays.send(relay(), event());
+            let event_write = shared.writes.recv().await.unwrap();
+            assert!(matches!(event_write.frame, OutboundFrame::Event { .. }));
+            event_write.complete();
+            assert!(fixture.connects.try_recv().is_err());
+            // Read demand remains compatible after more sends than the removed
+            // historical admission limit.
             let later_read = relays.read(relay(), [Filter::new().kind(Kind::Metadata)]);
             let req = shared.writes.recv().await.unwrap();
             assert!(matches!(req.frame, OutboundFrame::Req { .. }));
@@ -2277,14 +2588,13 @@ mod tests {
                 shared.closed.try_recv(),
                 Err(oneshot::error::TryRecvError::Empty)
             ));
-            drop(overflow);
-            additional.closed.await.unwrap();
+            drop(beyond_old_capacity);
             drop(later_read);
             drop(read);
             shared.closed.await.unwrap();
         })
         .await
-        .expect("capacity exhausted or disrupted retained work");
+        .expect("historical event count limited admission or disrupted retained work");
     }
 
     #[tokio::test]
