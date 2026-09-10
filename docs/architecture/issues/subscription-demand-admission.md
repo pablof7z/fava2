@@ -1,9 +1,11 @@
 # OWN-04: query demand changes before evaluation passes its final check
 
-Status: open architectural correction. Attributed routing has focused candidate
-proof, but review found remaining foreign-work-under-lock and close/replacement
-admission races. The baseline ordering below does not itself prove every rejected
-evaluation leaks a claim.
+Status: open pending independent liveness verification and integrated acceptance.
+The candidate separates admitted query work from outside-lock acquisition and
+serializes route replacement/close. Focused routed and composed wire tests pass;
+a newly discovered live input's lost-wake correction has worker-reported focused
+proof, but final verification was interrupted. The baseline below does not prove every rejected evaluation
+leaks a claim.
 
 Contract: [query demand admission](../resource-demand.md#example-one-query-two-routed-fragments)
 and [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
@@ -73,7 +75,9 @@ resource work outside the transition lock. Keep existing handles through foreign
 preparation, then install/retire through a short generation-checked transition.
 Route replacement reservation, commit and close must share that transition;
 neither late nor failed preparation may reinstall closed work or strand the
-surviving route. This is in progress, not a completed ordering correction.
+surviving route. The candidate passes focused reentry, failed-replacement,
+supersession and close tests; see the
+[current evidence](../resource-demand-plan.md#routed-acquisition-and-composed-wire-behavior-focused-candidate-proof).
 
 Review rejected a partial approach that moved result notification outside a guard
 but retained store/pending/input validation and `sync_demand`'s router/dependency
@@ -93,6 +97,8 @@ work. The correction must separate responsibilities, not rename their locks.
   releases the whole set. Route preference and acquired work remain distinguishable.
 - Initial acquisition can progress without waiting for global quiescence;
   self-generated relay changes do not cause endless evaluation churn.
+- A newly discovered live input advancing during a rejected evaluation cannot
+  lose its only wake before dependency observation is installed.
 - Resource effects follow accepted demand, while coalesced wakes reread
   complete current levels. No imperative callback may secretly install
   another owner's private desired state.

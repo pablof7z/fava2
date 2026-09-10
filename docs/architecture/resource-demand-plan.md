@@ -5,7 +5,7 @@ Contract: [resource demand and ownership](resource-demand.md). Tracker:
 [OWN-04–OWN-10](issues/README.md). Settled input: routed-REQ Pad revision 14,
 `fava2/2026-09-routed-req-resource-ownership`. This repository plan and its linked
 issues are the execution/evidence tracker; the Pad remains the design discussion.
-Pad revisions 16–24 also reconcile baseline wording, consumer/provider identity,
+Pad revisions 16–26 also reconcile baseline wording, consumer/provider identity,
 bounded selection, shared reads, fixed grouping deadlines and release/AUTH/shutdown contracts; they do
 not mark the whole implementation complete.
 
@@ -36,8 +36,9 @@ direction differs: the concrete WebSocket adapter depends on the relay-owned
 
 Current implementation checkpoint: shared connection ownership is committed in
 `380716b`; the peer-found AUTH resumption defect now has failing-before,
-passing-after read/send regressions. REQ grouping and attributed routing remain
-in progress. Publication withdrawal's peer-found terminal-fact release race is
+passing-after read/send regressions. REQ grouping and attributed routing have
+focused composed proof; logical-input liveness and stable workspace acceptance
+remain open. Publication withdrawal's peer-found terminal-fact release race is
 fixed in the candidate with a controlled same-socket release witness
 ([OWN-10 evidence](issues/publication-demand-withdrawal.md#candidate-and-focused-evidence)),
 not whole-foundation closure. Shared Events reads passed peer review and is committed in `3e38315`;
@@ -265,6 +266,75 @@ The new `shutdown_release` target is included in root `//:all`. A workspace
 compile probe passes, but source is still changing for OWN-04. Neither these
 focused passes nor that probe close integrated demand behavior or replace the
 required stable-source workspace gates.
+
+### Routed acquisition and composed wire behavior: focused candidate proof
+
+Subscriptions now separates `Node::derive`, `NodeTransition` admission and a
+single outside-lock `Node::run_admitted` runner. Existing route handles remain
+retained during preparation; a still-current generation installs demand.
+`RouteTransition` serializes replacement reservation, commit and close. Failed
+replacement resumes the surviving route; obsolete preparation cannot reinstall
+closed work. App attach/detach uses retained request facts, and query-derived
+replacement preserves route identity.
+
+The unchanged composed fixture exposed self-invalidation: acquiring Outbox
+support changed the original captured relay revision and retried support creation
+forever. The correction validates the authorizing revision at admission and the
+resulting relay level at result projection, rather than requiring global
+quiescence. The formerly hanging initial acquisition now completes.
+
+- Subscriptions and routed-read Nextest: 44/44,
+  run `d79fc0f7-0a98-48d7-89c2-985224fa97bf`.
+- Uncached Subscriptions/routed-read Bazel: 2/2,
+  invocation `505af7ad-a5dd-40c3-83a5-dc9cec5588fb`.
+- `tools/cargow nextest run -p fava --test resource_demand --no-fail-fast`:
+  2/2, run `580e1c78-d285-4522-a098-9f69687582a6`; adding
+  `--stress-count 20` passed 40/40 executions, run
+  `0348091a-b654-4014-bc87-f637d8e51874`.
+- Strict composed-test Clippy passed. Uncached
+  `//crates/fava:resource_demand` passed both tests,
+  invocation `5b42b9b5-f7b3-4e34-a48f-5f166f0857bc`.
+
+The public-Fava loopback fixture proves cached results before socket handshakes,
+exact Alice/Bob fragments, grouped kind-10002 support, EOSE-gated fallback,
+later ordinary discovery with a positively witnessed still-live fallback,
+independent claim release and exact CLOSEs while unrelated keepers retain the
+socket. Controlled app admissions at 5 ms and 5 s prove pending grouping versus
+immutable active work. This is not precise operating-system wire timing, an OS
+offline toggle, or all-nine external E2E execution.
+
+One further peer finding has a candidate correction: a newly discovered live
+input can advance during evaluation before its watcher is installed; rejecting
+that evaluation must not consume its only wake and strand the query.
+`Node::recompute` now retries rejected evaluations until admission or closure.
+The worker reports the controlled public regression
+`newly_discovered_live_input_advanced_during_evaluation_is_retried` passes;
+source and test are present, but its final independent/full-gate verification
+was interrupted. Focused passes above do not close OWN-04.
+
+### Interrupted integration checkpoint
+
+All three workers stopped at the service usage limit before final integration.
+Runtime/test edits are retained uncommitted; M1 and M5 commits above remain the
+only committed runtime slices. Do not infer a completed foundation from the
+focused evidence or documentation commits.
+
+The diagnostic workspace Nextest run
+`02dc2802-50f7-4ef6-ba26-d8e0c95d9fb5` reported 266 passed and 10 failed out of
+276 tests. The worker attributed all ten failures to missing declared
+`FAVA_E2E_ORDINARY_RELAY_BIN` / `FAVA_E2E_NIP01_WIRE_BIN` inputs. This run was
+already superseded by the dynamic-input correction and is not a stable-tree
+pass. No completed workspace doctest, strict Clippy, formatting, parity or
+uncached aggregate Bazel result was handed off for that final correction.
+
+Resume with the fixture preparation in [testing.md](../testing.md), review and
+rerun the dynamic-input regression, freeze all runtime/build inputs, then run
+every documented gate. Root `//:all` was independently inspected: 37 targets,
+including both new Fava integration targets and the route transition tests.
+After successful integration, commit the dependency-coherent changes, update
+implemented-stage `subscriptions.md`, `routing.md`, and `relays.md`, and audit
+each OWN-04–OWN-10 closure criterion. General auth sharing and discovery failure
+policy remain explicit exclusions, not implicit permissions.
 
 ## Bounded implementation decisions still required
 

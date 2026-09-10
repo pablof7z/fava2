@@ -1,12 +1,14 @@
 # OWN-07: selected destinations lose relay/filter assignment
 
-Status: open structural gap against the intended routed-query example.
-Source-confirmed representation and expansion; no wire-level Alice/Bob test
-was executed in this documentation pass.
+Status: candidate implemented with focused routed and real-loopback Alice/Bob
+proof; open until stable integrated acceptance. The original structural gap
+below describes the pre-refactor baseline, not the current representation.
 
 Contract: [one query, two routed fragments](../resource-demand.md#example-one-query-two-routed-fragments).
 
-## Current flow and evidence
+## Baseline flow and evidence
+
+This section describes `bdc0d1e`, before attributed portions were introduced.
 
 In `fava-routing`, [DestinationProposal](../../../crates/fava-routing/src/lib.rs#L182)
 contains a relay and reason. A
@@ -67,6 +69,13 @@ rather than keeping it as an alternative execution path.
 
 Execution: [milestone 3](../resource-demand-plan.md#milestone-ladder), together
 with [OWN-04](subscription-demand-admission.md) admission and logical separation.
+
+Candidate: `RouteRequest::portions` preserves exact assignments through router
+declarations and `SelectedDestination`; Subscriptions retains bounded ordinary
+and fallback acquisitions separately. The old destination/filter expansion is
+removed. Public loopback tests pass exact fragments, cache-before-handshake,
+EOSE-gated fallback, later ordinary addition with fallback still receiving,
+and final cleanup. See [commands and limits](../resource-demand-plan.md#routed-acquisition-and-composed-wire-behavior-focused-candidate-proof).
 
 ## Closure criteria
 
