@@ -1,10 +1,10 @@
 # OWN-04: query demand changes before evaluation passes its final check
 
-Status: open pending independent liveness verification and integrated acceptance.
+Status: open pending final acquisition-witness audit and integrated acceptance.
 The candidate separates admitted query work from outside-lock acquisition and
 serializes route replacement/close. Focused routed and composed wire tests pass;
-a newly discovered live input's lost-wake correction has worker-reported focused
-proof, but final verification was interrupted. The baseline below does not prove every rejected evaluation
+a newly discovered live input's lost-wake correction passes independent focused
+verification. The baseline below does not prove every rejected evaluation
 leaks a claim.
 
 Contract: [query demand admission](../resource-demand.md#example-one-query-two-routed-fragments)

@@ -127,3 +127,12 @@ release. A neighboring REQ processes EOSE on the same pooled socket afterward;
 observer and store-owner drop witnesses complete while immutable facts remain
 readable. No claim is made that an ACK arriving only after withdrawal was seen.
 Whole-Fava release and broad stable-source verification remain required.
+
+## Separate inherited policy mismatch
+
+Current and baseline assembly both map Unconfirmed relay endings to durable
+Stopped. That is separate from withdrawing claims and preserving final facts;
+this issue's lifetime fixes do not establish Publications-owned uncertainty or
+retry policy. The [milestone plan](../resource-demand-plan.md#separate-publication-outcome-policy-decision)
+and Pad record the unresolved decision explicitly. Do not describe current
+Unconfirmed delivery as durable Waiting or silently change it during pooling.

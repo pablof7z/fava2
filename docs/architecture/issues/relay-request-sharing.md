@@ -112,3 +112,13 @@ limits, late covered EOSE, pending withdrawal and final release while a grouped
 REQ write is held. Focused relay/query/transport gates pass 57 tests; exact commands
 and runs are in the [plan](../resource-demand-plan.md#req-grouping-and-relay-completion-focused-candidate-proof).
 This is not yet a complete app-query integration or whole-foundation claim.
+
+Final closure review found a consumer-identity defect above Relays: leaf-only
+`read_id` let one execution's terminal claim shadow a fresh distinct query.
+Including the owning logical execution fixes that without moving physical
+sharing back into Subscriptions. The failing-before fresh-acquisition witness
+now passes, alongside no-reopen-on-ordinary-wake and actual Alice/Carol cached
+history with Alice-only source-qualified late results. A public Fava replacement
+test also proves independent Alice delivery survives another query changing to
+Bob, with exact provider identity and final CLOSEs. Final stable integration
+remains required; see the [plan](../resource-demand-plan.md#integration-acceptance-checkpoint).

@@ -11,7 +11,7 @@ and connections. It is not a claim that resource sharing and filter fragmentatio
 are already implemented. The responsibility names below do not prescribe new
 crates, public types, literal reference counters, or a particular scheduler.
 
-This contract incorporates the settled routed-REQ Pad revision 14,
+This contract incorporates the settled routed-REQ Pad through revision 29,
 `fava2/2026-09-routed-req-resource-ownership`. Implementation is now authorized;
 [the milestone plan](resource-demand-plan.md) records the changes, removal targets,
 proof still required, and remaining implementation decisions separately.
@@ -159,6 +159,13 @@ foreign preparation and retired-value destruction occur outside it. A late
 preparation cannot reinstall closed work; rejected replacement cannot strand the
 surviving admitted route.
 
+Creating support changes relay state itself; that must not revoke the requirement
+authorizing it. Validate captured relay inputs at admission and the resulting
+relay level at result projection. If a newly discovered live input advances
+before its watcher exists, rejected evaluation retries without needing another
+external wake. Query attach/detach uses retained request facts, not a fresh
+callback/store evaluation.
+
 ### Offline, partial discovery, then online
 
 `F0[A]` means `{kinds:[0],authors:[alice]}`. `I` is an indexer, `F` fallback.
@@ -190,14 +197,16 @@ inside one grouping window; otherwise there are separate support REQ IDs.
 Fallback eligibility is per uncovered portion, after its applicable ordinary
 initial checks finish. Alice's hit can start before EOSE; it does not suppress
 Bob's fallback. Pending or failed discovery is not a successfully empty response.
-Failure/deadline fallback policy remains an explicit implementation decision.
+The current read rule blocks fallback while applicable ordinary discovery is
+failed or unfinished. A future deadline/escalation rule needs a separate decision.
 Fallback supplies candidates; it does not sequence other routers. No pipeline
 DSL is needed. Fragmentation preserves all other filter constraints; native
 limited filters remain indivisible until their split-bound semantics are defined.
 
 ## Pending grouping and active coverage
 
-These examples use an illustrative 20-ms window, not a selected default.
+These examples use the initial 20-ms engineering default, not a user-prescribed
+numerical requirement. The original deadline seals the group even while offline.
 `fava-subscriptions` retains two logical claims; `fava-relays` owns grouping:
 
 ```text
@@ -357,8 +366,8 @@ by connection instance and REQ ID; a slow event acceptance must not block all
 other operation progress. Finite queues fail explicitly rather than silently
 dropping events and reporting successful EOSE.
 
-Exact compatibility keys, the due-but-disconnected grouping edge, discovery
-failure policy, and publication cancellation policy retain bounded decisions in
+General authenticated compatibility, future discovery deadline/escalation, and
+publication cancellation policy retain bounded decisions in
 [the plan](resource-demand-plan.md#bounded-implementation-decisions-still-required).
 They do not reopen the grouping, additive acquisition, or independent connection
 demand behavior agreed above.

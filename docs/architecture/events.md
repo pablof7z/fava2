@@ -60,6 +60,16 @@ The MVP falsifier accepts one event expiring later, observes it through an uncha
 ## Query reads
 Events exposes revisioned snapshots over accepted current state. Query execution supplies native filters and, for `EventSource::OnlyFrom`, an exact required-occurrence set. Events performs no acquisition: `Routed` and `From` use every accepted local match, while `OnlyFrom` requires an occurrence at one of its exact relays. The raw event and every recorded relay occurrence remain unchanged.
 A snapshot includes the Events revision from which it was read. Subscriptions can then read the affected ids and coordinates after that revision and catch up without treating a notification as truth.
+
+The Redb store clone family retains one committed decoded level. Repeated reads
+share unchanged `Arc<Event>` payloads; overlapping query results keep their own
+membership and source metadata, not duplicate accepted-event bodies. Successful
+commits install the Events-produced next level. No-change and proven aborts keep
+the current level; an indeterminate commit invalidates it before durable reread.
+Old snapshots remain readable without retaining the database. Metadata/index
+copying remains, and the current level grows with persisted history; this is not
+an unbounded global intern table or a second per-query cache.
+
 Events keeps canonical event rows separate from indexes. Relay occurrences are unique `(event id, relay)` facts; recording another occurrence changes source-qualified results but does not rewrite the event's content postings. Replacement winners, deletion records and expiry remain correctness state, not query-planner guesses.
 The minimum ordered indexes are:
 ```text

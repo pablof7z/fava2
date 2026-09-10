@@ -2,9 +2,9 @@
 
 Relays owns autonomous, retained operations against concrete Nostr relay URLs. A caller requests a read, send, or NIP-11 document and retains the returned handle for as long as that work is needed.
 
-This page describes the committed shared-connection slice (`380716b`). Per-relay
-REQ grouping and awaited shutdown are subsequent slices tracked in the
-[resource-demand plan](resource-demand-plan.md), not yet claimed complete here.
+This page describes shared connection ownership and the current REQ-grouping /
+awaited-shutdown candidate. The [resource-demand plan](resource-demand-plan.md)
+distinguishes committed slices, focused proof and remaining acceptance work.
 
 ## Public operations
 
@@ -20,6 +20,39 @@ changes.changed().await?;
 
 Each handle has one stable `OperationId`. Cloning it or attaching another live view observes and retains the same operation. A snapshot is a non-retaining immutable value. Releasing the last retaining view stops unfinished work without affecting other retained operations. Explicit shutdown or dropping the last `Relays` owner cancels connections, backoff/deadline waits, and document fetches even when operation handles survive; observations close and their final snapshots remain readable.
 
+For reads, that handle identifies a consumer, not necessarily a unique wire REQ.
+`RelayReadState.id` / `filters` describe the consumer; `provider` /
+`provider_filters` describe shared physical work. Attempt and processed-response
+facts belong to that provider. Narrow consumers never relabel broad response
+history as a newly executed narrow response.
+
+## Per-relay REQ ownership
+
+`req.rs` owns `ReadGroups` and each retained `ReadGroup`:
+
+```text
+new RelayRead claim
+  -> active compatible coverage? attach
+  -> compatible pending group? merge authors, keep original deadline
+  -> otherwise create pending group
+  -> generic connection demand immediately
+
+original deadline reached -> seal filters (even offline)
+sealed + connection ready -> send REQ
+first consumer released   -> retain provider unchanged for remaining consumers
+last consumer released    -> retire provider; ordered CLOSE / connection teardown
+```
+
+The initial grouping window is 20 ms. With other fields equal and neither
+filter limited, pending author sets can union and active author supersets cover
+narrow consumers. Equal limited filters may share; broader limited coverage is
+not inferred. An uncovered arrival after sealing gets another group. Sent filters
+never shrink or expand; there is no active-request reoptimizer.
+
+The REQ owner supplies an opaque CLOSE finalizer. Connection management orders
+it after any admitted REQ write, or tears down a zero-demand socket; connectivity
+does not infer subscription cleanup from a dispatch key.
+
 A read records connection and socket-write progress, its attempt number, current-attempt response facts, and the exact immediately superseded attempt rather than a synthetic aggregate. Transport failures first publish `Interrupted` with the attempt, operation stage, and cause; the same bounded fact remains in `last_interruption` when retry begins. It is independent of the one retained `RelayProcessedInitialResponse` across reconnects. That response record names its attempt, snapshots only response facts through the ordered EOSE boundary, and reports either success or a typed failed/indeterminate acceptance outcome. A late reader can therefore distinguish a processed response from a prior attempt where EOSE arrived but acceptance was still pending when the connection ended.
 
 Relays submits every incoming event to the shared Events acceptance boundary outside relay locks. After the REQ write, `RelayReadPhase::Receiving` describes acquisition only; consumers cannot infer initial-response success from it. EOSE arrival becomes visible on the current attempt immediately, while the boundary result is processed only after acceptances for events preceding that EOSE settle. A failed or indeterminate preceding acceptance produces a settled failure result, not a permanently pending phase. Events ordered after EOSE are live input: their acceptance may block or fail without delaying or changing the already processed initial-response record.
@@ -31,6 +64,11 @@ A document operation exposes `Loading`, `Present`, `Missing`, and `Failed`. The 
 ## Consumer ownership
 
 Subscriptions owns query meaning and selected read demand. It reconciles its own current selection into concrete retained read/document handles and observes only their public snapshots. Publications owns durable destination admission and signed event identity. Fava's delivery attachment creates a concrete send only after those facts commit, then retains the send result until delivery recording commits.
+
+That attachment reconciles removals as well as additions. `RelaySend::release`
+returns a non-retaining live view of the same final-outcome state, closing the
+snapshot/drop race without keeping resource demand alive. Local release is not
+a new durable publication cancellation verdict.
 
 Relays never receives Subscriptions, Publications, their owner graphs, or a callback that scans upstream demand. Routing never supplies wire work. Releasing relay work does not retire a Publication.
 
@@ -64,5 +102,12 @@ auth-required rejection. Readiness and AUTH success are not broadcast permission
 to replay completed sends.
 
 ## Boundaries
+
+Calling `shutdown()` stops admission and withdraws owned work synchronously.
+Awaiting the returned non-borrowing future proves tracked task/future destruction.
+`TransportWriter::close` completes only after actual adapter I/O resources are
+released. Closed operation views and snapshots remain readable without keeping
+the runtime alive; an independently retained domain owner can still retain its
+own dependencies.
 
 Relays does not own query interpretation, routing choices, publication admission/retirement, event storage, Accounts/session policy, or consent. Fava assembles these owners and the production adapter; applications retain operations and observe state without pumping effects or injecting completions.

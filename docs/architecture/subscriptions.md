@@ -3,6 +3,9 @@
 `fava-subscriptions` is the ordinary retained executor for
 `fava_queries::Query<T>`. It has no second reader or alternate public query DSL.
 
+This page describes the current demand-owned candidate. Verification and remaining
+acceptance work are recorded in the [milestone plan](resource-demand-plan.md).
+
 ## Opening and retention
 
 ```rust
@@ -30,14 +33,30 @@ the task-slot lock.
 Execution observes Events revisions, captured live-input revisions, pending
 publication revisions, relay operations, relay documents, and retained support
 changes.
-Recomputations publish serially. Each live input is captured as one coherent
-value/revision/closure level. Before publication, execution verifies that the
-captured Events, relay/routing, and live-input levels are still current; an
-advanced input rejects that evaluation and its already-queued wake recomputes
-the latest level. There is no competing in-lock “generation” guard.
-Initial subscription does not expose its constructor default when opening relay
-demand advances that source revision; it reevaluates synchronously until the
-first coherent snapshot contains the honest pending relay source fact.
+Each live input is captured as one coherent value/revision/closure level.
+Logical evaluation and resource acquisition have distinct local transitions:
+
+```text
+Node::derive                  query + current Events/input facts -> results/requests
+NodeTransition                validate and admit desired work + generation
+Node::run_admitted             one runner prepares routes outside transition locks
+                              -> install current demand; retire old handles
+RouteTransition               reserve/commit/close retained route generations
+RelayLevels::reconcile         retained narrow RelayRead claims -> fava-relays
+```
+
+Store reads, query/router callbacks, task launch, notifications and retired
+payload destruction happen outside transition locks. Existing demand remains
+retained during preparation; superseded work cannot install a newer owner's
+level. Admitted demand has its own lifetime even if its result projection is
+later rejected. These are local generation checks, not a cross-owner transaction.
+
+Supporting acquisition changes relay state itself. Its authorizing relay inputs
+are checked before admission; result projection checks the resulting relay level
+instead of repeatedly invalidating its own acquisition. Stale derivations retry
+without relying on a later external wake, including when a newly discovered live
+input advanced before its watcher existed. Initial subscription returns the
+first coherent published level, not a constructor default.
 
 ## Accepted and pending views
 
@@ -58,7 +77,7 @@ Each materialized event leaf has one internal `EventRequest`. Subscriptions
 queries the Events-owned current snapshot and derives relay demand from the
 leaf's captured `EventSource`:
 
-- `Routed` retains one live Route selected by installed routers;
+- `Routed` retains one live Route with accumulated selected relay/filter fragments;
 - `From` opens exact relay reads and permits all accepted local matches;
 - `OnlyFrom` opens the same exact reads and requires a qualifying occurrence.
 
@@ -75,6 +94,24 @@ vocabulary; Subscriptions alone owns its execution, replacement, and closure.
 Factual accepted-result history is in `accepted().sources()`: processed EOSE is
 not overwritten by later interruption, local acceptance failure is not empty
 success, and a relay refusal is not unfinished work.
+
+Relay consumers and physical providers are separate. The retained consumer's
+narrow requirement remains valid when its provider covers Alice/Bob. Processed
+initial-response facts name the provider and its filters; attaching Alice to an
+already-processed Alice/Carol provider does not invent a new Alice response.
+Relays alone groups pending filters, assigns physical REQ identity and owns
+connections. Query results retain shared event payload references and their own
+membership/source metadata, not independent copies of accepted event truth.
+
+Consumer identity includes the owning logical execution as well as the leaf,
+relay and filter. Distinct executions containing the same leaf cannot shadow
+one another with an old terminal handle. Equal descriptions sharing one `Node`
+remain one execution; physical sharing is decided independently by Relays.
+
+`shutdown()` synchronously closes admission and views. Await its returned
+non-borrowing future to prove owned task/future destruction, not merely requested
+cancellation. Closed views and immutable snapshots remain readable without
+retaining execution dependencies.
 
 ## Routing inputs
 

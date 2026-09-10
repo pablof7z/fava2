@@ -5,7 +5,7 @@ Contract: [resource demand and ownership](resource-demand.md). Tracker:
 [OWN-04–OWN-10](issues/README.md). Settled input: routed-REQ Pad revision 14,
 `fava2/2026-09-routed-req-resource-ownership`. This repository plan and its linked
 issues are the execution/evidence tracker; the Pad remains the design discussion.
-Pad revisions 16–26 also reconcile baseline wording, consumer/provider identity,
+Pad revisions 16–29 also reconcile baseline wording, consumer/provider identity,
 bounded selection, shared reads, fixed grouping deadlines and release/AUTH/shutdown contracts; they do
 not mark the whole implementation complete.
 
@@ -307,42 +307,86 @@ One further peer finding has a candidate correction: a newly discovered live
 input can advance during evaluation before its watcher is installed; rejecting
 that evaluation must not consume its only wake and strand the query.
 `Node::recompute` now retries rejected evaluations until admission or closure.
-The worker reports the controlled public regression
-`newly_discovered_live_input_advanced_during_evaluation_is_retried` passes;
-source and test are present, but its final independent/full-gate verification
-was interrupted. Focused passes above do not close OWN-04.
+The controlled public regression
+`newly_discovered_live_input_advanced_during_evaluation_is_retried` passes both
+the worker's focused command and an independent locked/offline rerun (1/1 each).
+Focused passes above do not close OWN-04.
 
-### Interrupted integration checkpoint
+### Integration acceptance checkpoint
 
-All three workers stopped at the service usage limit before final integration.
-Runtime/test edits are retained uncommitted; M1 and M5 commits above remain the
-only committed runtime slices. Do not infer a completed foundation from the
-focused evidence or documentation commits.
+Workers resumed after a service interruption. Runtime/test edits remain
+uncommitted; M1 and M5 above are the committed runtime slices. Do not infer a
+completed foundation from focused evidence or documentation commits.
 
-The diagnostic workspace Nextest run
-`02dc2802-50f7-4ef6-ba26-d8e0c95d9fb5` reported 266 passed and 10 failed out of
-276 tests. The worker attributed all ten failures to missing declared
-`FAVA_E2E_ORDINARY_RELAY_BIN` / `FAVA_E2E_NIP01_WIRE_BIN` inputs. This run was
-already superseded by the dynamic-input correction and is not a stable-tree
-pass. No completed workspace doctest, strict Clippy, formatting, parity or
-uncached aggregate Bazel result was handed off for that final correction.
+After preparing all three declared fixtures, stable workspace Nextest run
+`fcd24082-dc7f-470b-901d-869388e0eb38` reported 275/277 passed. Uncached Bazel
+`71d85c5b-d483-43d3-8cf8-ffe7ae538787` reported 35/37 targets passed, including
+all crate targets. Both failed the same two E2E assertions. Full workspace
+doctests passed 6/6; strict workspace Clippy, formatting and build parity passed.
+The 207-input Cargo source/build manifest was unchanged before/after, digest
+`a28b3fad732acc382fb368aa3ebdd9956a05e693829f0b3d00da2440c7532bc2`.
 
-Resume with the fixture preparation in [testing.md](../testing.md), review and
-rerun the dynamic-input regression, freeze all runtime/build inputs, then run
-every documented gate. Root `//:all` was independently inspected: 37 targets,
-including both new Fava integration targets and the route transition tests.
-After successful integration, commit the dependency-coherent changes, update
-implemented-stage `subscriptions.md`, `routing.md`, and `relays.md`, and audit
-each OWN-04–OWN-10 closure criterion. General auth sharing and discovery failure
-policy remain explicit exclusions, not implicit permissions.
+The E2E failures were obsolete expectations, not failed data delivery:
+
+- Reactive feed had exact expected results, successful source responses and
+  replay, but expected two logical discovery demands instead of three after
+  Alice/Bob fragmentation. Updating only the exact fragment counts preserves all
+  result/source assertions; isolated six-stage E2E passed, Bazel
+  `35bc8937-c20a-4f0b-94d0-8f71e2b66241`.
+- Routing explorer expected failed discovery to authorize read fallback. It now
+  requires unresolved/failed support, an inspectable fallback proposal, no
+  selected destination and no fallback event. Ordinary and processed-empty
+  assertions remain unchanged; isolated E2E passed, Bazel
+  `47d7945e-02b5-4ff3-aa63-8c2f3eded23a`.
+
+Closure review additionally requires interaction witnesses for shared default
+AUTH decline, joining an existing connection backoff, broad-provider/narrow-result
+history, terminal no-reopen, and one consumer's request replacement while another
+retains shared work. These are identified proof gaps, not yet demonstrated runtime
+defects. Complete those regressions, freeze, and rerun every gate in
+[testing.md](../testing.md). Root `//:all` includes all 37 targets and new tests.
+Then commit dependency-coherent changes and audit every OWN-04–OWN-10 criterion.
+Candidate-stage architecture docs are updated separately. General authenticated
+sharing and future discovery deadline/escalation policy remain explicit exclusions, not
+implicit permissions.
+
+The terminal no-reopen witness exposed a remaining identity defect: `read_id`
+used only leaf/relay/filter, so a terminal handle from an older logical execution
+shadowed a distinct newly admitted query. Claim identity now includes its owning
+`Node` query identity, preserving leaf attribution and shared-node execution;
+Relays still controls physical provider reuse. The fresh-request test failed
+before and passes after, while an unrelated store wake does not reopen the old
+terminal claim. Current retained tests pass 16/16, run
+`02a9337d-616d-4d37-9b38-0cc0fe4f3ca6`; focused strict Clippy, formatting and
+uncached retained Bazel passed (`31317531-b9f3-41b1-8cad-1e0844a85fcf`).
+Source/test hashes:
+`29ad0388bf5e1887cf5187e9e6305a93ffa23990768963f3ecd501a7d8c16dee` /
+`a7bb95b56c06ae52018375c2541b5a64e12b8ffea8fce4a474429947552e5069`.
+
+### Separate publication outcome-policy decision
+
+Review found an inherited boundary mismatch, not an M4 regression:
+`fava::spawn_delivery_attachment` maps retained `RelaySendPhase::Ended(_)` to
+durable `DeliveryState::Stopped`, including Unconfirmed. The baseline did too.
+The earlier architecture text saying only AUTH could become Stopped was not
+implemented. Local Released is now filtered before recording, but the broader
+mapping still makes assembly choose a durable ending from transport uncertainty.
+
+OWN-10's original claim-withdrawal and outcome-retention criteria can be verified
+independently. Do not claim those fixes resolve this policy authority issue.
+Pad `discussion.md` records the explicit decision pending: preserve that baseline
+for separate follow-up, or keep uncertain intent unfinished with retry/abandonment
+owned by Publications and no immediate automatic resend. No new durable API or
+retry policy is authorized by implication.
 
 ## Bounded implementation decisions still required
 
 - Additional finite grouping/claim bounds and their explicit overflow outcomes.
   None may delay starting connection demand, extend its deadline or rewrite sent
   filters. The initial 20-ms window and deadline sealing are decided above.
-- Explicit discovery failure/deadline fallback policy. A failed/unfinished source
-  is not successfully empty, and `SupportingWork::Observed` alone is not proof.
+- Future discovery deadline/escalation policy. The current read rule blocks
+  fallback for failed/unfinished ordinary discovery; processed-successful-empty
+  permits it. `SupportingWork::Observed` alone is not proof.
 - General authenticated sharing consent and concrete registry/relay packaging.
   Unknown compatibility cannot silently gain sharing.
 - Private logical-query decomposition and any remaining index/metadata-copy cost.
