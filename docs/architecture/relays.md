@@ -2,9 +2,9 @@
 
 Relays owns autonomous, retained operations against concrete Nostr relay URLs. A caller requests a read, send, or NIP-11 document and retains the returned handle for as long as that work is needed.
 
-This page describes shared connection ownership and the current REQ-grouping /
-awaited-shutdown candidate. The [resource-demand plan](resource-demand-plan.md)
-distinguishes committed slices, focused proof and remaining acceptance work.
+This page describes shared connections, REQ grouping and awaited shutdown in
+`380716b` / `04df027`. The [resource-demand plan](resource-demand-plan.md#final-integrated-acceptance)
+records final stable acceptance and separate remaining policy work.
 
 ## Public operations
 

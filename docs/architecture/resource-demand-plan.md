@@ -1,13 +1,57 @@
 # Resource demand implementation plan
 
-Status: implementation authorized; milestones below are not completion claims.
+Status: milestones 1–6 implemented and verified; OWN-04–OWN-10 closed on their
+stated criteria. [OWN-11](issues/publication-uncertainty-authority.md) is a separate
+open publication-policy decision. The complete foundation is not declared done
+while that authority question remains unresolved.
 Contract: [resource demand and ownership](resource-demand.md). Tracker:
 [OWN-04–OWN-10](issues/README.md). Settled input: routed-REQ Pad revision 14,
 `fava2/2026-09-routed-req-resource-ownership`. This repository plan and its linked
 issues are the execution/evidence tracker; the Pad remains the design discussion.
-Pad revisions 16–29 also reconcile baseline wording, consumer/provider identity,
+Pad revisions 16–30 also reconcile baseline wording, consumer/provider identity,
 bounded selection, shared reads, fixed grouping deadlines and release/AUTH/shutdown contracts; they do
 not mark the whole implementation complete.
+
+## Final integrated acceptance
+
+Runtime commits: `380716b` shared connections, `3e38315` shared Redb reads, and
+`04df027` the dependency-coherent routing/grouping/withdrawal/shutdown integration.
+The last commit contains the exact frozen runtime/test/build inputs tested below;
+subsequent documentation edits do not change them.
+
+- `tools/cargow nextest run --workspace --all-targets --locked --offline --no-fail-fast`:
+  **283/283**, 52 binaries, zero skipped; run
+  `bac7c61b-979e-4780-84db-d9513ddcea53`.
+- `tools/cargow test --workspace --doc --locked --offline`: **6/6**.
+- Workspace strict Clippy (`-D warnings`), `fmt --check`, build parity and
+  `git diff --check`: passed. Parity includes 20 production crates, all nine E2E
+  apps and declared fixtures. Existing sqlx-core future-incompatibility notice remains.
+- `tools/bazelw test //:all --nocache_test_results --repository_disable_download`:
+  **38/38**, invocation `dc506e4b-64d5-4111-99be-6305d394230a`.
+
+Cargo's 208-input source/build manifest matched before/after both commands,
+SHA256 `ecadf255c71c156d6a3efac89773f66fe30dd7a60336889fa4ecc8a3cc10626c`.
+Bazel's source/build/script digest matched before/after,
+`0adb5f660e09c57fcd79681d96da362f2e0b10f4b5fd732f3f26f9d35128ac7a`,
+2026-09-10 06:17:24–06:17:54 UTC. Declared local fixture binaries were prepared and
+resolved explicitly; optional external relay endpoints were disabled. These are
+real local fixture/E2E runs, not public-relay deployment verification.
+
+### Closure evidence by responsibility
+
+| Issue | Concrete acceptance witnesses |
+| --- | --- |
+| OWN-04 | `fava-subscriptions/tests/admission.rs`: stale-before-physical-acquisition, close during delayed evaluation, and admitted old REQ withdrawn after discarded projection. All three passed 60/60 stress executions; independent proof review passed. Route tests cover failed preparation, supersession, reentry and close. Retained tests cover newly discovered input's lost wake. |
+| OWN-05 | Relay tests share two REQs and a send, release independent claims, join pending connect and original backoff deadline, cancel final demand, isolate ambiguous send identities, and expose bounded overflow. Shutdown tests witness actual task/transport destruction. |
+| OWN-06 | Controlled 5-ms/20-ms/offline/5-second grouping, covering reuse, immutable sent filters, held REQ-before-CLOSE; real Alice/Carol cache with Alice-only occurrence-qualified late result; terminal no-reopen and fresh execution identity. Public Fava replacement preserves another Alice consumer and exact cleanup, including 20 repeat runs. |
+| OWN-07 | Public Fava loopback trace: cache before handshake, exact author fragments, grouped 10002 support, successful-empty fallback, later ordinary route plus positively observed live fallback, and final cleanup. Ordinary/failure/empty explorer cases and all reactive-feed stages pass. |
+| OWN-08 | Real Redb acceptance/AUTH jobs hold completion Pending; after completion and final independent owner release, both stores reopen immediately without intervening await. Closed views remain readable, durable Waiting survives, and owner-specific task/destructor/admission tests pass. |
+| OWN-09 | One connection AUTH exchange; stale challenge/signature and held-write resumption tests; pooled default decline ends live dependents without AUTH/replay, preserves already-Accepted state, and releases the shared socket. Custom consent remains isolated, not silently shareable. |
+| OWN-10 | Actual Publications store failure withdraws held send; physical release precedes held completion. Exact ACK-between-check-and-release survives with immutable outcome and owner-drop witnesses. Neighboring same-socket REQ still processes EOSE; UI handle drop preserves durable intent. |
+
+These closures do not resolve OWN-11's inherited `Unconfirmed -> Stopped` mapping.
+The intermediate checkpoints below are historical evidence, not remaining work
+or claims that the accepted source is still changing.
 
 ## Baseline and direction
 
@@ -379,19 +423,22 @@ for separate follow-up, or keep uncertain intent unfinished with retry/abandonme
 owned by Publications and no immediate automatic resend. No new durable API or
 retry policy is authorized by implication.
 
-## Bounded implementation decisions still required
+## Explicit limits and future extensions
 
-- Additional finite grouping/claim bounds and their explicit overflow outcomes.
-  None may delay starting connection demand, extend its deadline or rewrite sent
-  filters. The initial 20-ms window and deadline sealing are decided above.
+- Claim/group counts scale with retained application demand; no arbitrary global
+  admission cap was added. Weak registries prune dead entries on acquisition.
+  Network buffers, cleanup and send-identity history have finite bounds and honest
+  overflow behavior. Any future claim cap must not evict retained work, delay
+  connection demand, extend a deadline or rewrite sent filters.
 - Future discovery deadline/escalation policy. The current read rule blocks
   fallback for failed/unfinished ordinary discovery; processed-successful-empty
   permits it. `SupportingWork::Observed` alone is not proof.
-- General authenticated sharing consent and concrete registry/relay packaging.
+- General authenticated sharing consent. Registry, connection and REQ ownership
+  are separated inside `fava-relays`; extra crate packaging is not required.
   Unknown compatibility cannot silently gain sharing.
-- Private logical-query decomposition and any remaining index/metadata-copy cost.
-  Do not preserve `Node` merely to avoid changing the real owner.
+- `Node` retains logical execution with separate admission/reconciliation
+  transitions; it has no physical grouping authority. Remaining index/metadata
+  copying is a measured optimization question, not duplicate event ownership.
 
-These choices do not block starting the first slice or the independent withdrawal
-slice. Resolve each at its owning boundary with a source-backed contract and
-tests; update this plan and the relevant issue instead of creating another tracker.
+These extensions are not silently enabled by this implementation. The actionable
+open foundation decision is [OWN-11](issues/publication-uncertainty-authority.md).

@@ -9,17 +9,32 @@ Implementation is now authorized under the existing resource-demand direction.
 [The milestone plan](../resource-demand-plan.md) is the execution handoff, not a
 second tracker. OWN-04–OWN-10 below incorporate the settled routed-REQ Pad rev14:
 immediate generic connection demand, fixed-deadline pending grouping, active
-coverage, additive author fragments and retained fallback. This updates target
-criteria; it does not close any of those issues or retroactively prove them.
+coverage, additive author fragments and retained fallback. Their implementation
+and final evidence are now recorded below; the original audit itself was not
+test proof.
 
-Reviewed: 2026-09-09. Source references describe the working tree, including
+Original audit: 2026-09-09. Its source references describe that working tree, including
 uncommitted implementation changes, on top of `9147139b61f67d059fc9cc31b6e92a158db20bf7`.
 That commit identifies the ownership document, not an immutable implementation
 snapshot. Recheck the named methods before using line links after further edits.
 
 ## current disposition
 
-**OWN-01 through OWN-03 are closed; OWN-04 through OWN-10 remain open.**
+**OWN-01 through OWN-10 are closed on their stated criteria. OWN-11 remains open.**
+
+The demand migration is committed in `380716b`, `3e38315`, and `04df027`.
+Final stable gates passed 283/283 workspace tests, 6/6 doctests, strict Clippy,
+formatting, build parity and 38/38 uncached Bazel targets, including all nine E2E
+apps. [Evidence by responsibility](../resource-demand-plan.md#final-integrated-acceptance)
+includes physical acquisition/release, real Redb reopen, shared-provider identity,
+AUTH interaction, fallback retention and request replacement.
+
+[OWN-11](publication-uncertainty-authority.md) records the separate inherited
+`Unconfirmed -> Stopped` policy-authority mismatch. It was not silently changed
+or hidden by closing OWN-10's lifetime criteria. The whole foundation is not
+declared complete while that decision remains unresolved.
+
+## Historical OWN-01–OWN-03 acceptance
 
 the final corrected tree passed the documented default workspace nextest run,
 Cargo doctests, formatting, Clippy, build parity and 35/35 uncached Bazel targets,
@@ -49,9 +64,9 @@ state the exact source and failure boundaries.
 
 the earlier closure was premature: verification steps were reopened, missing
 checks added, and the additional retirement defects fixed before this closure.
-the findings below describe the original audit. no connection/REQ sharing,
-filter-fragment routing, demand-withdrawal or shutdown-completion guarantee is
-added; those remain OWN-04 through OWN-10.
+That earlier phase did not add connection/REQ sharing, filter-fragment routing,
+demand withdrawal or shutdown completion; those were subsequently verified under
+OWN-04 through OWN-10 as recorded above.
 
 ## Original finding
 
@@ -68,7 +83,7 @@ signals alone does not resolve those problems.
 
 ## Inventory
 
-OWN-01 through OWN-03 are closed; the other seven entries remain open.
+OWN-01 through OWN-10 are closed; OWN-11 remains an explicit decision.
 Evidence strength and kind are deliberately separate.
 “Structural gap” means a mismatch with the intended architecture, not necessarily
 a broken promise of the currently documented per-operation implementation.
@@ -78,15 +93,16 @@ a broken promise of the currently documented per-operation implementation.
 | [OWN-01](owner-notification-reentrancy.md) | Owner transitions synchronously wake reentrant observers while locked | closed; success/failure reentry, closure, monotonicity and both routing-retirement corrections verified. |
 | [OWN-02](publication-admission-serialization.md) | Publication admission unlocks before installing committed state | closed; controlled before/after admission ordering and exact current/durable preservation verified; earlier freeze-test timing limitation retained. |
 | [OWN-03](publication-events-handoff.md) | Publications calls Events while holding its own transition lock | closed; cross-owner reentry/delay, repeated acceptance, obsolete-result and failed-progress behavior verified. |
-| [OWN-04](subscription-demand-admission.md) | Separate logical derivation from generation-safe retained acquisition | Admission-contract concern; source-confirmed ordering, harmful stale network trace not demonstrated. |
-| [OWN-05](connection-demand-ownership.md) | Each relay operation owns a separate connection lifecycle | Structural gap; source-confirmed independent connection paths. |
-| [OWN-06](relay-request-sharing.md) | Move pending grouping and active covering reuse below logical query identity | Structural gap; source-confirmed registration keys and operation creation. |
-| [OWN-07](routing-filter-fragments.md) | Preserve streamed author fragments and additive acquisitions, including fallback | Structural gap; source-confirmed route representation and filter expansion. |
-| [OWN-08](shutdown-resource-release.md) | Shutdown requests cancellation without acknowledging resource release | Lifecycle-contract gap; source-confirmed, historical Redb reopen failure, current reopen guarantee unproved. |
-| [OWN-09](connection-authentication-state.md) | Connection authentication state is embedded separately in read/send loops | Consequence of OWN-05; source-confirmed structure, not a newly demonstrated authentication bug. |
-| [OWN-10](publication-demand-withdrawal.md) | Delivery attachment starts sends but does not reconcile disappearing demand | Architectural lifetime mismatch; source-confirmed, failure/withdrawal trace not yet reproduced. |
+| [OWN-04](subscription-demand-admission.md) | Separate logical derivation from retained acquisition | closed; controlled physical admission/discard/close witnesses, route races and lost-wake regression. |
+| [OWN-05](connection-demand-ownership.md) | One compatible connection owner | closed; shared REQ/send lifetimes, backoff joining, final release and bounded pressure. |
+| [OWN-06](relay-request-sharing.md) | Relay-owned grouping and covering reuse | closed; timing, actual narrow history, independent identity, terminal behavior and replacement wire proof. |
+| [OWN-07](routing-filter-fragments.md) | Streamed author fragments and retained fallback | closed; exact public-Fava wire trace plus full routing/feed E2E. |
+| [OWN-08](shutdown-resource-release.md) | Completion acknowledges resource release | closed; actual held jobs/destructors and immediate real-Redb reopen with final views retained. |
+| [OWN-09](connection-authentication-state.md) | Connection-owned AUTH | closed; stale/resumption cases and actual pooled default-decline interaction; opaque consent isolated. |
+| [OWN-10](publication-demand-withdrawal.md) | Reconcile disappearing send demand | closed; actual store failure, ACK/release race, outcome retention and same-socket neighbor progress. |
+| [OWN-11](publication-uncertainty-authority.md) | Assembly turns uncertainty into a durable ending | open; inherited source-confirmed mapping, explicit Publications-policy decision required. |
 
-## Implementation order
+## Completed implementation sequence
 
 1. Completed: establish sound local transitions with OWN-01 and OWN-02 so
    moving notifications out of locks does not introduce stale state publication.

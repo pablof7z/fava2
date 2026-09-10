@@ -1,6 +1,9 @@
 # OWN-05: relay operations own independent connection lifecycles
 
-Status: open for composed acceptance; first shared-owner slice committed in `380716b`.
+Status: closed across `380716b` and `04df027`, including original-backoff joining,
+shared operation lifetimes, bounded pressure and actual release. See
+[final evidence](../resource-demand-plan.md#final-integrated-acceptance).
+Candidate checkpoints below are historical; their remaining work is now verified.
 The baseline below confirms the former independent connection paths, not an
 accidental failure of the documented isolated-operation behavior.
 

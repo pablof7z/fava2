@@ -1,11 +1,9 @@
 # OWN-04: query demand changes before evaluation passes its final check
 
-Status: open pending final acquisition-witness audit and integrated acceptance.
-The candidate separates admitted query work from outside-lock acquisition and
-serializes route replacement/close. Focused routed and composed wire tests pass;
-a newly discovered live input's lost-wake correction passes independent focused
-verification. The baseline below does not prove every rejected evaluation
-leaks a claim.
+Status: closed in `04df027`. Independent physical admission/release witnesses,
+route-transition regressions, lost-wake correction and stable integrated gates
+pass. See [final evidence](../resource-demand-plan.md#final-integrated-acceptance).
+The baseline and candidate checkpoints below are historical, not current blockers.
 
 Contract: [query demand admission](../resource-demand.md#example-one-query-two-routed-fragments)
 and [state, signals, and effects](../resource-demand.md#state-signals-and-effects).

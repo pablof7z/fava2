@@ -11,7 +11,7 @@ and connections. It is not a claim that resource sharing and filter fragmentatio
 are already implemented. The responsibility names below do not prescribe new
 crates, public types, literal reference counters, or a particular scheduler.
 
-This contract incorporates the settled routed-REQ Pad through revision 29,
+This contract incorporates the settled routed-REQ Pad through revision 30,
 `fava2/2026-09-routed-req-resource-ownership`. Implementation is now authorized;
 [the milestone plan](resource-demand-plan.md) records the changes, removal targets,
 proof still required, and remaining implementation decisions separately.
@@ -368,7 +368,7 @@ dropping events and reporting successful EOSE.
 
 General authenticated compatibility, future discovery deadline/escalation, and
 publication cancellation policy retain bounded decisions in
-[the plan](resource-demand-plan.md#bounded-implementation-decisions-still-required).
+[the plan](resource-demand-plan.md#explicit-limits-and-future-extensions).
 They do not reopen the grouping, additive acquisition, or independent connection
 demand behavior agreed above.
 

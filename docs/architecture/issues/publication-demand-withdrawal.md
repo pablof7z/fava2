@@ -1,10 +1,11 @@
 # OWN-10: delivery attachment admits demand but does not reconcile withdrawal
 
-Status: open for integration and composed release proof; the candidate fixes
-both the original withdrawal defect and the peer-found terminal-fact race.
-The failure/withdrawal interleaving
-was reproduced before the candidate and passes afterward. This is a lifetime
-mismatch at the Publications-to-Relays boundary, independent of pooling.
+Status: original lifetime criteria closed in `04df027`, including withdrawal,
+terminal-fact race, independent neighbor progress and composed release. See
+[final evidence](../resource-demand-plan.md#final-integrated-acceptance).
+The separate inherited outcome-policy issue remains open as
+[OWN-11](publication-uncertainty-authority.md). Baseline and candidate checkpoints
+below are historical; lifetime closure is not uncertainty-policy closure.
 
 Contract: [publication demand lifetime](../resource-demand.md#example-a-publication-to-relay-a).
 

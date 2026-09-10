@@ -3,8 +3,9 @@
 `fava-subscriptions` is the ordinary retained executor for
 `fava_queries::Query<T>`. It has no second reader or alternate public query DSL.
 
-This page describes the current demand-owned candidate. Verification and remaining
-acceptance work are recorded in the [milestone plan](resource-demand-plan.md).
+This page describes the demand-owned implementation in `04df027`.
+The [milestone plan](resource-demand-plan.md#final-integrated-acceptance) records
+stable acceptance evidence and the separate remaining policy decision.
 
 ## Opening and retention
 

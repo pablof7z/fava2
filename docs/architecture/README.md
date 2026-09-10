@@ -3,9 +3,10 @@
 [Resource demand and ownership](resource-demand.md) defines how retained query
 and publication demand drives shared relay operations and connection lifetimes.
 [The implementation milestone plan](resource-demand-plan.md) tracks the concrete
-ownership migration, deletion targets and public proof. Shared connections and
-shared Redb payload reads have committed slices; the complete target is not yet
-an implementation or composed-verification claim.
+ownership migration, deletion targets and public proof. The demand migration is
+committed and passes full stable workspace/fixture gates. A separate inherited
+[publication uncertainty decision](issues/publication-uncertainty-authority.md)
+remains open; those passes are not a claim that every foundation concern is solved.
 
 Fava is assembled from independently complete state machines. Each owns one mutable truth, exposes its current state and a change signal, and depends only on the public state of other owners. Memory-backed owners and retained relay operations expose shared immutable levels through `fava-live`: `snapshot()` reads current state, `live()` attaches an independent cursor, and `Closed` reports producer shutdown without discarding the final level.
 These long-lived owners form a graph of public level-state handles. Ephemeral effects are async calls, not owners or graph nodes.

@@ -1,9 +1,9 @@
 # OWN-08: shutdown does not acknowledge completion and resource release
 
-Status: open for stable integrated acceptance; the completion candidate now has
-independently reviewed real-Redb and held-job release proof.
-The baseline cancellation-only boundary and historical failed Redb reopen below
-are not a claim that the current candidate has remained unchanged.
+Status: closed in `04df027`, with independent real-Redb immediate-reopen,
+held-job/destructor, admission and retained-view proof plus stable integrated
+gates. See [final evidence](../resource-demand-plan.md#final-integrated-acceptance).
+Baseline and candidate checkpoints below are historical.
 
 Contract: [sharing and lifetime constraints](../resource-demand.md#sharing-and-lifetime-constraints).
 

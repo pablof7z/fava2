@@ -1,8 +1,9 @@
 # OWN-06: query identity substitutes for relay resource identity
 
-Status: open for integrated query/source acceptance. The relay-level candidate
-now has controlled shared-wire and lifetime proof; baseline and current evidence
-are separated below.
+Status: closed in `04df027`, including independent claim identity, real narrow
+cache/history, terminal/fresh behavior and cross-consumer replacement. See
+[final evidence](../resource-demand-plan.md#final-integrated-acceptance).
+Baseline and candidate checkpoints below are historical.
 
 Contract: [query demand and sharing](../resource-demand.md#example-one-query-two-routed-fragments).
 

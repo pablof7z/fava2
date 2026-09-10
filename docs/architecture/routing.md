@@ -2,8 +2,8 @@
 
 Routing is pure calculation plus the read-only vocabulary for observing its retained result. A router receives one immutable read or publication request, declares ordinary typed queries, and calculates an attributed relay proposal from the ordered results supplied by its caller. The `fava-routing` crate owns this vocabulary, composition logic, `RouteState`, and `Route`; it owns no subscriptions, stores, tasks, timers, relay I/O, or writable route state.
 
-This page describes the current attributed-routing candidate. See the
-[milestone plan](resource-demand-plan.md) for verification status.
+This page describes attributed routing implemented in `04df027`. See the
+[milestone plan](resource-demand-plan.md#final-integrated-acceptance) for verification.
 
 ## Public boundary
 

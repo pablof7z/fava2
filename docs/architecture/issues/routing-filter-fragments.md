@@ -1,8 +1,8 @@
 # OWN-07: selected destinations lose relay/filter assignment
 
-Status: candidate implemented with focused routed and real-loopback Alice/Bob
-proof; open until stable integrated acceptance. The original structural gap
-below describes the pre-refactor baseline, not the current representation.
+Status: closed in `04df027`, with exact-fragment real-loopback proof and stable
+workspace/E2E acceptance. See [final evidence](../resource-demand-plan.md#final-integrated-acceptance).
+The structural gap and candidate checkpoints below are historical.
 
 Contract: [one query, two routed fragments](../resource-demand.md#example-one-query-two-routed-fragments).
 

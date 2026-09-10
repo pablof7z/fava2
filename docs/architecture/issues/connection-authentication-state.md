@@ -1,7 +1,9 @@
 # OWN-09: connection authentication is embedded in operation loops
 
-Status: open for composed acceptance; `380716b` centralizes session AUTH and fixes
-the peer-found resumption-ordering defect below. The original concern was the duplicated
+Status: closed across `380716b` and `04df027`, including the resumption-ordering
+fix and actual pooled default-decline interaction. See
+[final evidence](../resource-demand-plan.md#final-integrated-acceptance).
+The original concern was the duplicated
 lifecycle shape in [OWN-05](connection-demand-ownership.md), not two owners of one
 physical baseline connection.
 
