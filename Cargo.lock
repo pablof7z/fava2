@@ -1094,8 +1094,11 @@ version = "0.1.0"
 dependencies = [
  "fava-accounts",
  "fava-event-store-memory",
+ "fava-event-store-redb",
  "fava-events",
+ "fava-live",
  "fava-publications",
+ "fava-publications-redb",
  "fava-queries",
  "fava-relays",
  "fava-router-app",
@@ -1107,9 +1110,12 @@ dependencies = [
  "fava-simple-groups",
  "fava-subscriptions",
  "fava-transport-websocket",
+ "futures-util",
  "nostr 0.45.3",
  "serde_json",
  "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1161,6 +1167,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1198,6 +1205,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1236,6 +1244,7 @@ dependencies = [
  "nostr 0.45.3",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1267,6 +1276,7 @@ dependencies = [
  "fava-events",
  "fava-live",
  "fava-queries",
+ "fava-relays",
  "fava-router-app",
  "fava-router-fallback",
  "fava-router-outbox",
@@ -1334,6 +1344,7 @@ dependencies = [
  "fava-routing",
  "nostr 0.45.3",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1343,6 +1354,7 @@ dependencies = [
  "fava-events",
  "fava-relays",
  "futures-util",
+ "nostr 0.45.3",
  "reqwest",
  "serde_json",
  "tokio",
@@ -4379,6 +4391,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

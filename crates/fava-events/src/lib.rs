@@ -7,13 +7,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
 #[cfg(test)]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, Timestamp};
 pub use nostr::types::RelayUrl;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+use tokio_util::task::TaskTracker;
 
 /// A monotonically increasing committed Events revision.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -696,6 +698,7 @@ pub enum AcceptanceError<E> {
     BadId,
     BadSignature,
     ExpiryBlocked,
+    Closed,
     Store(E),
     Indeterminate(E),
 }
@@ -703,6 +706,7 @@ pub enum AcceptanceError<E> {
 /// Failure while resuming expiry scheduling after a storage interruption.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExpiryRecoveryError<E> {
+    Closed,
     Store(E),
     Indeterminate(E),
 }
@@ -717,6 +721,7 @@ pub enum EventsCondition {
     #[default]
     Running,
     ExpiryBlocked,
+    Closed,
 }
 
 struct EventsInner<S: EventStore, C: Clock> {
@@ -727,8 +732,20 @@ struct EventsInner<S: EventStore, C: Clock> {
     condition: Mutex<EventsCondition>,
     condition_signal: watch::Sender<EventsCondition>,
     expiry: Mutex<ExpiryWait>,
+    expiry_changed: watch::Sender<u64>,
+    stopped: AtomicBool,
+    tasks: TaskTracker,
     #[cfg(test)]
     verification_attempts: AtomicU64,
+}
+
+impl<S: EventStore, C: Clock> Drop for EventsInner<S, C> {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+        self.expiry_changed
+            .send_modify(|generation| *generation += 1);
+        self.tasks.close();
+    }
 }
 
 #[derive(Debug, Default)]
@@ -801,6 +818,7 @@ impl<S: EventStore, C: Clock> Events<S, C> {
         let initial = store.read()?;
         let (signal, _) = watch::channel(initial.revision());
         let (condition_signal, _) = watch::channel(EventsCondition::Running);
+        let (expiry_changed, _) = watch::channel(0);
         let events = Self {
             inner: Arc::new(EventsInner {
                 store,
@@ -810,12 +828,15 @@ impl<S: EventStore, C: Clock> Events<S, C> {
                 condition: Mutex::new(EventsCondition::Running),
                 condition_signal,
                 expiry: Mutex::new(ExpiryWait::default()),
+                expiry_changed,
+                stopped: AtomicBool::new(false),
+                tasks: TaskTracker::new(),
                 #[cfg(test)]
                 verification_attempts: AtomicU64::new(0),
             }),
         };
         let registration = events.prepare_expiry(initial.earliest_expiration(), false);
-        events.register_expiry(registration);
+        events.dispatch(None, false, registration);
         Ok(events)
     }
 
@@ -846,6 +867,32 @@ impl<S: EventStore, C: Clock> Events<S, C> {
         self.inner.condition_signal.subscribe()
     }
 
+    /// Stops admission immediately. Await the returned future to prove expiry
+    /// tasks and their captured resources have been dropped. Retained owner or
+    /// store clones still retain storage; immutable snapshots do not.
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<S, C> {
+        {
+            let _transition = self.inner.transition.lock().expect("Events lock poisoned");
+            self.inner.stopped.store(true, Ordering::Release);
+            let mut expiry = self.inner.expiry.lock().expect("expiry lock poisoned");
+            expiry.generation += 1;
+            expiry.deadline = None;
+            let mut condition = self
+                .inner
+                .condition
+                .lock()
+                .expect("Events condition lock poisoned");
+            // Preserve the existing failure fact when expiry was blocked.
+            if *condition == EventsCondition::Running {
+                *condition = EventsCondition::Closed;
+            }
+        }
+        self.dispatch(None, true, None);
+        self.inner.tasks.close();
+        let tasks = self.inner.tasks.clone();
+        async move { tasks.wait().await }
+    }
+
     /// Reads the bounded transition history after a prior revision.
     ///
     /// # Arguments
@@ -868,6 +915,9 @@ impl<S: EventStore, C: Clock> Events<S, C> {
     ) -> Result<EventRecord, AcceptanceError<S::Error>> {
         let (result, notification, condition_changed, registration) = {
             let _transition = self.inner.transition.lock().expect("Events lock poisoned");
+            if self.inner.stopped.load(Ordering::Acquire) {
+                return Err(AcceptanceError::Closed);
+            }
             if self.condition() == EventsCondition::ExpiryBlocked {
                 return Err(AcceptanceError::ExpiryBlocked);
             }
@@ -943,6 +993,9 @@ impl<S: EventStore, C: Clock> Events<S, C> {
     pub fn recover_expiry(&self) -> Result<(), ExpiryRecoveryError<S::Error>> {
         let (result, notification, condition_changed, registration) = {
             let _transition = self.inner.transition.lock().expect("Events lock poisoned");
+            if self.inner.stopped.load(Ordering::Acquire) {
+                return Err(ExpiryRecoveryError::Closed);
+            }
             if self.condition() == EventsCondition::Running {
                 return Ok(());
             }
@@ -1044,14 +1097,44 @@ impl<S: EventStore, C: Clock> Events<S, C> {
             return;
         };
         let weak = Arc::downgrade(&self.inner);
+        let mut changed = self.inner.expiry_changed.subscribe();
+        let admission = {
+            let _transition = self.inner.transition.lock().expect("Events lock poisoned");
+            let expiry = self.inner.expiry.lock().expect("expiry lock poisoned");
+            if self.inner.stopped.load(Ordering::Acquire)
+                || expiry.generation != generation
+                || expiry.deadline != Some(deadline)
+            {
+                return;
+            }
+            self.inner.tasks.token()
+        };
+        // The synchronous Clock callback remains reentrant and outside owner
+        // locks. Its reserved admission prevents shutdown completion during
+        // the handoff into the tracked task, even if the callback shuts us down.
         let wait = self.inner.clock.wait_until(deadline);
-        tokio::spawn(async move {
-            wait.await;
+        let task = self.inner.tasks.track_future(async move {
+            if *changed.borrow_and_update() != generation {
+                return;
+            }
+            tokio::pin!(wait);
+            loop {
+                tokio::select! {
+                    biased;
+                    update = changed.changed() => {
+                        if update.is_err() || *changed.borrow_and_update() != generation {
+                            return;
+                        }
+                    }
+                    _ = &mut wait => break,
+                }
+            }
             if let Some(inner) = weak.upgrade() {
-                let events = Events { inner };
-                events.complete_expiry(generation, deadline);
+                Events { inner }.complete_expiry(generation, deadline);
             }
         });
+        drop(admission);
+        tokio::spawn(task);
     }
 
     fn dispatch(
@@ -1060,6 +1143,20 @@ impl<S: EventStore, C: Clock> Events<S, C> {
         condition_changed: bool,
         registration: Option<ExpiryRegistration>,
     ) {
+        let generation = self
+            .inner
+            .expiry
+            .lock()
+            .expect("expiry lock poisoned")
+            .generation;
+        self.inner.expiry_changed.send_if_modified(|published| {
+            if *published >= generation {
+                false
+            } else {
+                *published = generation;
+                true
+            }
+        });
         if let Some(revision) = notification {
             self.inner.signal.send_modify(|published| {
                 *published = (*published).max(revision);
@@ -1092,6 +1189,9 @@ impl<S: EventStore, C: Clock> Events<S, C> {
         generation: u64,
         deadline: Timestamp,
     ) -> (Option<Revision>, bool, Option<ExpiryRegistration>) {
+        if self.inner.stopped.load(Ordering::Acquire) {
+            return (None, false, None);
+        }
         {
             let mut expiry = self.inner.expiry.lock().expect("expiry lock poisoned");
             if expiry.generation != generation || expiry.deadline != Some(deadline) {
@@ -1947,6 +2047,78 @@ mod tests {
     }
 
     type WaitCallback = Arc<dyn Fn() + Send + Sync>;
+
+    struct WaitDrop {
+        _sender: tokio::sync::oneshot::Sender<()>,
+    }
+
+    #[derive(Clone)]
+    struct ObservedWaitClock {
+        waits: tokio::sync::mpsc::UnboundedSender<(Timestamp, tokio::sync::oneshot::Receiver<()>)>,
+    }
+    impl Clock for ObservedWaitClock {
+        fn now(&self) -> Timestamp {
+            Timestamp::from_secs(100)
+        }
+        fn wait_until(
+            &self,
+            deadline: Timestamp,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+            let (dropped, drop_witness) = tokio::sync::oneshot::channel();
+            self.waits.send((deadline, drop_witness)).unwrap();
+            let retained = WaitDrop { _sender: dropped };
+            Box::pin(async move {
+                let _retained = retained;
+                std::future::pending::<()>().await;
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn replaced_expiry_waits_and_shutdown_release_their_actual_futures() {
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            let (waits, mut observed) = tokio::sync::mpsc::unbounded_channel();
+            let events =
+                Events::with_clock(TestStore::default(), ObservedWaitClock { waits }).unwrap();
+            let make = |deadline: &str| {
+                EventBuilder::new(Kind::TextNote, deadline)
+                    .tag(Tag::parse(["expiration", deadline]).unwrap())
+                    .custom_created_at(Timestamp::from_secs(100))
+                    .finalize(&Keys::generate())
+                    .unwrap()
+            };
+            events.accept(make("200"), None).unwrap();
+            let (first_deadline, first_drop) = observed.recv().await.unwrap();
+            assert_eq!(first_deadline, Timestamp::from_secs(200));
+            events.accept(make("150"), None).unwrap();
+            let (next_deadline, mut next_drop) = observed.recv().await.unwrap();
+            assert_eq!(next_deadline, Timestamp::from_secs(150));
+            assert!(first_drop.await.is_err(), "replaced wait was not dropped");
+            let snapshot = events.current().unwrap();
+            let closed = events.shutdown();
+            assert_eq!(events.condition(), EventsCondition::Closed);
+            assert!(matches!(
+                events.accept(make("300"), None),
+                Err(AcceptanceError::Closed)
+            ));
+            assert!(matches!(
+                events.recover_expiry(),
+                Err(ExpiryRecoveryError::Closed)
+            ));
+            drop(events);
+            closed.await;
+            assert!(
+                matches!(
+                    next_drop.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+                ),
+                "shutdown returned before wait destruction"
+            );
+            assert_eq!(snapshot.visible_len(), 2);
+        })
+        .await
+        .expect("expiry teardown did not complete");
+    }
 
     #[derive(Clone)]
     struct ReenteringWaitClock {

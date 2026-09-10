@@ -3,7 +3,8 @@
 use fava_events::RelayUrl;
 use fava_queries::QueryResult;
 use fava_routing::{
-    DestinationProposal, DestinationReason, RouteContribution, RouteRequest, Router,
+    ContributionMode, DestinationProposal, DestinationReason, RouteContribution, RouteRequest,
+    Router,
 };
 use nostr::prelude::Event;
 use std::collections::BTreeSet;
@@ -25,11 +26,15 @@ impl Router for AppRelays {
 
     /// Contributes every configured relay as an ordinary destination.
     fn choose(&self, _: &RouteRequest, _: &[QueryResult<Event>]) -> RouteContribution {
-        RouteContribution::ordinary(
-            self.0
-                .iter()
-                .cloned()
-                .map(|relay| DestinationProposal::new(relay, DestinationReason::App)),
-        )
+        if self.0.is_empty() {
+            RouteContribution::no_applicable_relay(ContributionMode::Ordinary)
+        } else {
+            RouteContribution::ordinary(
+                self.0
+                    .iter()
+                    .cloned()
+                    .map(|relay| DestinationProposal::new(relay, DestinationReason::App)),
+            )
+        }
     }
 }

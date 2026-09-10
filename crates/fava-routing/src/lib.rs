@@ -58,6 +58,39 @@ impl RouteRequest {
             Self::Publication(publication) => Some(publication),
         }
     }
+
+    fn portions(&self) -> Vec<Self> {
+        match self {
+            Self::Publication(_) => vec![self.clone()],
+            Self::Read(read) if read.filters.is_empty() => vec![self.clone()],
+            Self::Read(read) => read
+                .filters
+                .iter()
+                .flat_map(|filter| {
+                    if filter.limit.is_none()
+                        && let Some(authors) = &filter.authors
+                        && authors.len() > 1
+                    {
+                        return authors
+                            .iter()
+                            .map(|author| {
+                                let mut filter = filter.clone();
+                                filter.authors = Some(BTreeSet::from([*author]));
+                                Self::Read(ReadRouteRequest {
+                                    filters: Arc::from([filter]),
+                                    event_references: Arc::clone(&read.event_references),
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                    }
+                    vec![Self::Read(ReadRouteRequest {
+                        filters: Arc::from([filter.clone()]),
+                        event_references: Arc::clone(&read.event_references),
+                    })]
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Immutable inputs specific to a routed read.
@@ -219,12 +252,23 @@ impl DestinationAttribution {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SelectedDestination {
     relay: RelayUrl,
+    filters: Arc<[Filter]>,
+    modes: BTreeSet<ContributionMode>,
     attributions: BTreeSet<DestinationAttribution>,
 }
 
 impl SelectedDestination {
     pub fn relay(&self) -> &RelayUrl {
         &self.relay
+    }
+
+    /// Exact read filters assigned to this relay. Publications have none.
+    pub fn filters(&self) -> &[Filter] {
+        &self.filters
+    }
+
+    pub fn modes(&self) -> &BTreeSet<ContributionMode> {
+        &self.modes
     }
 
     pub fn attributions(&self) -> &BTreeSet<DestinationAttribution> {
@@ -237,9 +281,17 @@ impl SelectedDestination {
             .map(DestinationAttribution::reason)
             .collect()
     }
+
+    #[doc(hidden)]
+    pub fn merge_attributions(&mut self, other: &Self) {
+        debug_assert_eq!(self.relay, other.relay);
+        debug_assert_eq!(self.filters, other.filters);
+        self.modes.extend(other.modes.iter().copied());
+        self.attributions.extend(other.attributions.iter().copied());
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ContributionMode {
     Ordinary,
     Fallback,
@@ -251,6 +303,7 @@ pub enum ContributionOutcome {
     Proposed,
     NoApplicableRelay,
     NotSeenInResponses,
+    Failed,
     Unresolved,
 }
 
@@ -297,6 +350,10 @@ impl RouteContribution {
 
     pub fn unresolved(mode: ContributionMode) -> Self {
         Self::without_proposals(mode, ContributionOutcome::Unresolved)
+    }
+
+    pub fn failed(mode: ContributionMode) -> Self {
+        Self::without_proposals(mode, ContributionOutcome::Failed)
     }
 
     fn without_proposals(mode: ContributionMode, outcome: ContributionOutcome) -> Self {
@@ -359,6 +416,7 @@ impl RouteInputState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RouterState {
     id: RouterId,
+    request: RouteRequest,
     inputs: Arc<[RouteInputState]>,
     contribution: RouteContribution,
 }
@@ -366,11 +424,13 @@ pub struct RouterState {
 impl RouterState {
     pub fn new(
         id: RouterId,
+        request: RouteRequest,
         inputs: impl IntoIterator<Item = RouteInputState>,
         contribution: RouteContribution,
     ) -> Self {
         Self {
             id,
+            request,
             inputs: inputs.into_iter().collect(),
             contribution,
         }
@@ -378,6 +438,11 @@ impl RouterState {
 
     pub fn id(&self) -> RouterId {
         self.id
+    }
+
+    /// The exact read portion, or publication request, calculated by this state.
+    pub fn request(&self) -> &RouteRequest {
+        &self.request
     }
 
     pub fn inputs(&self) -> &[RouteInputState] {
@@ -406,45 +471,87 @@ impl RouteSelection {
     }
 }
 
-/// Uses ordinary proposals when any exist, otherwise fallback proposals, and
-/// merges equal relays without losing reasons or contributor identities.
+/// Maximum retained route candidates selected for one routed read portion.
+pub const MAX_SELECTED_RELAYS_PER_READ_PORTION: usize = 2;
+
+/// Selects independently per read portion, waits for relevant ordinary
+/// discovery, and merges equal assignments without losing attribution.
 pub fn compose(routers: impl IntoIterator<Item = RouterState>) -> RouteSelection {
     let routers: Vec<_> = routers.into_iter().collect();
-    let has_ordinary = routers.iter().any(|router| {
-        router.contribution.mode == ContributionMode::Ordinary
-            && !router.contribution.proposals.is_empty()
-    });
-    let selected_mode = if has_ordinary {
-        ContributionMode::Ordinary
-    } else {
-        ContributionMode::Fallback
-    };
-    let destinations = routers
-        .iter()
-        .filter(|router| router.contribution.mode == selected_mode)
-        .flat_map(|router| {
-            router
-                .contribution
-                .proposals
-                .iter()
-                .map(move |proposal| (router.id, proposal))
-        })
-        .fold(BTreeMap::new(), |mut selected, (router, proposal)| {
+    let mut portions: Vec<(&RouteRequest, Vec<&RouterState>)> = Vec::new();
+    for router in &routers {
+        if let Some((_, states)) = portions
+            .iter_mut()
+            .find(|(request, _)| *request == &router.request)
+        {
+            states.push(router);
+        } else {
+            portions.push((&router.request, vec![router]));
+        }
+    }
+    let mut destinations = Vec::new();
+    for (request, states) in portions {
+        let has_ordinary = states.iter().any(|router| {
+            router.contribution.mode == ContributionMode::Ordinary
+                && !router.contribution.proposals.is_empty()
+        });
+        let ordinary_blocked = request.as_read().is_some()
+            && states.iter().any(|router| {
+                router.contribution.mode == ContributionMode::Ordinary
+                    && matches!(
+                        router.contribution.outcome,
+                        ContributionOutcome::Unresolved | ContributionOutcome::Failed
+                    )
+            });
+        let selected_mode = if has_ordinary {
+            Some(ContributionMode::Ordinary)
+        } else if ordinary_blocked {
+            None
+        } else {
+            Some(ContributionMode::Fallback)
+        };
+        let Some(selected_mode) = selected_mode else {
+            continue;
+        };
+        let selected = states
+            .into_iter()
+            .filter(|router| router.contribution.mode == selected_mode)
+            .flat_map(|router| {
+                router
+                    .contribution
+                    .proposals
+                    .iter()
+                    .map(move |proposal| (router.id, proposal))
+            })
+            .fold(BTreeMap::new(), |mut selected, (router, proposal)| {
+                selected
+                    .entry(proposal.relay.clone())
+                    .or_insert_with(BTreeSet::new)
+                    .insert(DestinationAttribution {
+                        router,
+                        reason: proposal.reason,
+                    });
+                selected
+            });
+        let limit = request
+            .as_read()
+            .map(|_| MAX_SELECTED_RELAYS_PER_READ_PORTION)
+            .unwrap_or(usize::MAX);
+        destinations.extend(
             selected
-                .entry(proposal.relay.clone())
-                .or_insert_with(BTreeSet::new)
-                .insert(DestinationAttribution {
-                    router,
-                    reason: proposal.reason,
-                });
-            selected
-        })
-        .into_iter()
-        .map(|(relay, attributions)| SelectedDestination {
-            relay,
-            attributions,
-        })
-        .collect::<Vec<_>>();
+                .into_iter()
+                .take(limit)
+                .map(|(relay, attributions)| SelectedDestination {
+                    relay,
+                    filters: request
+                        .as_read()
+                        .map(|read| Arc::clone(&read.filters))
+                        .unwrap_or_else(|| Arc::from([])),
+                    modes: BTreeSet::from([selected_mode]),
+                    attributions,
+                }),
+        );
+    }
     RouteSelection {
         routers: routers.into(),
         destinations: destinations.into(),
@@ -607,7 +714,7 @@ impl<R: Router> ErasedRouter for TypedRouter<R> {
             .iter()
             .zip(typed.iter())
             .map(|(query, result)| RouteInputState::from_result(query.id, result));
-        RouterState::new(id, inputs, self.0.choose(request, &typed))
+        RouterState::new(id, request.clone(), inputs, self.0.choose(request, &typed))
     }
 }
 
@@ -650,10 +757,16 @@ impl Routers {
             .iter()
             .cloned()
             .enumerate()
-            .map(|(index, router)| RouterDeclaration {
-                id: RouterId::new(index as u64),
-                queries: router.0.reads(request).into(),
-                router,
+            .flat_map(|(index, router)| {
+                request.portions().into_iter().map(move |request| {
+                    let queries = router.0.reads(&request).into();
+                    RouterDeclaration {
+                        id: RouterId::new(index as u64),
+                        request,
+                        queries,
+                        router: router.clone(),
+                    }
+                })
             })
             .collect()
     }
@@ -711,6 +824,7 @@ impl SupportingQuery {
 #[derive(Clone)]
 pub struct RouterDeclaration {
     id: RouterId,
+    request: RouteRequest,
     router: RouterEntry,
     queries: Arc<[SupportingQuery]>,
 }
@@ -724,20 +838,21 @@ impl RouterDeclaration {
         &self.queries
     }
 
-    pub fn calculate(
-        &self,
-        request: &RouteRequest,
-        results: &[QueryResult<ErasedValue>],
-    ) -> RouterState {
+    pub fn request(&self) -> &RouteRequest {
+        &self.request
+    }
+
+    pub fn calculate(&self, results: &[QueryResult<ErasedValue>]) -> RouterState {
         self.router
             .0
-            .choose(self.id, request, &self.queries, results)
+            .choose(self.id, &self.request, &self.queries, results)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nostr::prelude::Keys;
 
     fn relay(url: &str) -> RelayUrl {
         RelayUrl::parse(url).unwrap()
@@ -793,8 +908,10 @@ mod tests {
     fn composition_keeps_suppressed_fallback_and_merges_full_attribution() {
         let shared = relay("wss://shared.example");
         let fallback = relay("wss://fallback.example");
+        let request = RouteRequest::read([Filter::new()], &RoutedRead::default());
         let first = RouterState::new(
             RouterId::new(0),
+            request.clone(),
             [],
             RouteContribution::ordinary([DestinationProposal::new(
                 shared.clone(),
@@ -803,6 +920,7 @@ mod tests {
         );
         let second = RouterState::new(
             RouterId::new(1),
+            request.clone(),
             [],
             RouteContribution::ordinary([DestinationProposal::new(
                 shared.clone(),
@@ -811,6 +929,7 @@ mod tests {
         );
         let fallback_state = RouterState::new(
             RouterId::new(2),
+            request,
             [],
             RouteContribution::fallback([DestinationProposal::new(
                 fallback.clone(),
@@ -860,5 +979,117 @@ mod tests {
             assert_eq!(contribution.outcome(), outcome);
             assert!(contribution.proposals().is_empty());
         }
+    }
+
+    #[test]
+    fn declarations_split_only_unlimited_multi_author_filters() {
+        let alice = Keys::generate().public_key();
+        let bob = Keys::generate().public_key();
+        let unlimited = Filter::new().authors([alice, bob]);
+        let limited = Filter::new().authors([alice, bob]).limit(5);
+        let request = RouteRequest::read([unlimited, limited.clone()], &RoutedRead::default());
+        let declarations = Routers::new().with(Empty).declare(&request);
+
+        assert_eq!(declarations.len(), 3);
+        let filters: Vec<_> = declarations
+            .iter()
+            .map(|declaration| declaration.request().as_read().unwrap().filters()[0].clone())
+            .collect();
+        assert!(filters.contains(&Filter::new().author(alice)));
+        assert!(filters.contains(&Filter::new().author(bob)));
+        assert!(filters.contains(&limited));
+    }
+
+    #[test]
+    fn composition_selects_and_bounds_each_read_portion_independently() {
+        let alice = Keys::generate().public_key();
+        let bob = Keys::generate().public_key();
+        let alice_request =
+            RouteRequest::read([Filter::new().author(alice)], &RoutedRead::default());
+        let bob_request = RouteRequest::read([Filter::new().author(bob)], &RoutedRead::default());
+        let relay_a = relay("wss://a.example");
+        let relay_b = relay("wss://b.example");
+        let relay_c = relay("wss://c.example");
+        let fallback = relay("wss://fallback.example");
+
+        let selection = compose([
+            RouterState::new(
+                RouterId::new(0),
+                alice_request.clone(),
+                [],
+                RouteContribution::ordinary([
+                    DestinationProposal::new(relay_c, DestinationReason::Outbox),
+                    DestinationProposal::new(relay_a.clone(), DestinationReason::Outbox),
+                    DestinationProposal::new(relay_b.clone(), DestinationReason::Outbox),
+                ]),
+            ),
+            RouterState::new(
+                RouterId::new(0),
+                bob_request.clone(),
+                [],
+                RouteContribution::unresolved(ContributionMode::Ordinary),
+            ),
+            RouterState::new(
+                RouterId::new(1),
+                alice_request,
+                [],
+                RouteContribution::fallback([DestinationProposal::new(
+                    fallback.clone(),
+                    DestinationReason::Fallback,
+                )]),
+            ),
+            RouterState::new(
+                RouterId::new(1),
+                bob_request,
+                [],
+                RouteContribution::fallback([DestinationProposal::new(
+                    fallback,
+                    DestinationReason::Fallback,
+                )]),
+            ),
+        ]);
+
+        assert_eq!(selection.destinations().len(), 2);
+        assert_eq!(selection.destinations()[0].relay(), &relay_a);
+        assert_eq!(selection.destinations()[1].relay(), &relay_b);
+        assert!(
+            selection
+                .destinations()
+                .iter()
+                .all(|destination| destination.filters()[0].authors.as_ref()
+                    == Some(&BTreeSet::from([alice])))
+        );
+    }
+
+    #[test]
+    fn publication_fallback_remains_available_while_ordinary_discovery_is_unresolved() {
+        let request = RouteRequest::publication(
+            Keys::generate().public_key(),
+            Kind::TextNote,
+            Tags::default(),
+            [],
+        );
+        let fallback = relay("wss://fallback.example");
+        let selection = compose([
+            RouterState::new(
+                RouterId::new(0),
+                request.clone(),
+                [],
+                RouteContribution::unresolved(ContributionMode::Ordinary),
+            ),
+            RouterState::new(
+                RouterId::new(1),
+                request,
+                [],
+                RouteContribution::fallback([DestinationProposal::new(
+                    fallback.clone(),
+                    DestinationReason::Fallback,
+                )]),
+            ),
+        ]);
+
+        assert_eq!(selection.destinations().len(), 1);
+        assert_eq!(selection.destinations()[0].relay(), &fallback);
+        assert!(selection.destinations()[0].filters().is_empty());
     }
 }

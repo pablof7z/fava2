@@ -241,8 +241,8 @@ async fn default_timestamp_scenario(relay: RelayUrl) -> Result<(), Box<dyn Error
         event.created_at.as_secs(),
         event.id
     );
-    fava.shutdown();
-    seeder.shutdown();
+    fava.shutdown().await;
+    seeder.shutdown().await;
     Ok(())
 }
 
@@ -342,8 +342,8 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
         competitor_event.created_at.as_secs(),
         values[0].value().id
     );
-    fava.shutdown();
-    competitor.shutdown();
+    fava.shutdown().await;
+    competitor.shutdown().await;
     Ok(())
 }
 

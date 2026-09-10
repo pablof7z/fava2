@@ -15,6 +15,7 @@ nostr.workspace = true
 fava-accounts.workspace = true
 fava-event-store-memory.workspace = true
 fava-live.workspace = true
+fava-relays.workspace = true
 fava-router-app.workspace = true
 fava-router-fallback.workspace = true
 fava-router-outbox.workspace = true

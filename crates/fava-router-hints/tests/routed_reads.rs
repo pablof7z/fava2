@@ -13,6 +13,10 @@ use fava_queries::{
     EventSource, InitialResponse, InitialResponseOutcome, Query, QueryResult, RoutedRead,
     SourceFailure, SourceKind, SourceRecord,
 };
+use fava_relays::{
+    BoxFuture, EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, Relays,
+    channel_transport::ChannelTransport,
+};
 use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
 use fava_router_hints::RelayHints;
@@ -42,6 +46,38 @@ async fn wait_for_route(route: &Route, predicate: impl Fn(&RouteState) -> bool) 
     })
     .await
     .expect("route reached expected state")
+}
+
+async fn wait_for_demand(
+    subscriptions: &Subscriptions<MemoryEventStore>,
+    predicate: impl Fn(&[fava_subscriptions::ReadDemand]) -> bool,
+) -> Vec<fava_subscriptions::ReadDemand> {
+    let mut changes = subscriptions.subscribe_demand_changes();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let demand = subscriptions.read_demand();
+            if predicate(&demand) {
+                return demand;
+            }
+            changes.changed().await.expect("subscriptions remain open");
+        }
+    })
+    .await
+    .expect("relay demand reached expected state")
+}
+
+struct AcceptIntoEvents(Events<MemoryEventStore>);
+
+impl EventAcceptor for AcceptIntoEvents {
+    fn accept(&self, relay: RelayUrl, event: Event) -> BoxFuture<EventAcceptance> {
+        let events = self.0.clone();
+        Box::pin(async move {
+            events.accept(event, Some(relay)).map_or_else(
+                |error| EventAcceptance::Failed(format!("{error:?}")),
+                |_| EventAcceptance::Accepted,
+            )
+        })
+    }
 }
 
 #[tokio::test]
@@ -122,9 +158,9 @@ async fn accepted_lists_distinguish_applicable_and_no_applicable_relay() {
             .author(applicable_author.public_key())]))
         .unwrap();
     let applicable_route = applicable.snapshot().sources()[0].route().unwrap();
-    assert_eq!(
-        applicable_route.snapshot().destinations()[0].relay(),
-        &fallback
+    assert!(
+        applicable_route.snapshot().destinations().is_empty(),
+        "pending ordinary discovery blocks fallback"
     );
     let ordinary_url = ordinary.to_string();
     events
@@ -195,6 +231,205 @@ async fn accepted_lists_distinguish_applicable_and_no_applicable_relay() {
     assert_eq!(state.destinations()[0].relay(), &fallback);
 }
 
+#[tokio::test]
+async fn cached_results_and_per_author_acquisition_are_independent() {
+    let indexer = relay("wss://indexer.example");
+    let alice_relay = relay("wss://alice.example");
+    let bob_relay = relay("wss://bob.example");
+    let fallback = relay("wss://fallback.example");
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    for keys in [&alice, &bob] {
+        events
+            .accept(
+                EventBuilder::new(Kind::Metadata, "{}")
+                    .finalize(keys)
+                    .unwrap(),
+                None,
+            )
+            .unwrap();
+    }
+    let alice_relay_url = alice_relay.to_string();
+    events
+        .accept(
+            EventBuilder::new(Kind::RelayList, "")
+                .tag(Tag::parse(["r", alice_relay_url.as_str(), "write"]).unwrap())
+                .finalize(&alice)
+                .unwrap(),
+            Some(indexer.clone()),
+        )
+        .unwrap();
+    let bob_relay_url = bob_relay.to_string();
+    events
+        .accept(
+            EventBuilder::new(Kind::RelayList, "")
+                .tag(Tag::parse(["r", bob_relay_url.as_str(), "write"]).unwrap())
+                .finalize(&bob)
+                .unwrap(),
+            Some(indexer.clone()),
+        )
+        .unwrap();
+
+    let subscriptions = Subscriptions::new(events);
+    subscriptions.install_routing(
+        Routers::new()
+            .with(Outbox::new([indexer]))
+            .with(Fallback::new([fallback.clone()])),
+    );
+    let subscription = subscriptions
+        .subscribe(Query::events([Filter::new()
+            .kind(Kind::Metadata)
+            .authors([alice.public_key(), bob.public_key()])]))
+        .unwrap();
+
+    assert_eq!(subscription.snapshot().accepted().values().len(), 2);
+    let routed: Vec<_> = subscriptions
+        .read_demand()
+        .into_iter()
+        .filter(|demand| demand.reasons.contains(&DestinationReason::Outbox))
+        .collect();
+    assert_eq!(routed.len(), 2);
+    let assignments: BTreeSet<_> = routed
+        .iter()
+        .map(|demand| (demand.filter.authors.clone().unwrap(), demand.relay.clone()))
+        .collect();
+    assert_eq!(
+        assignments,
+        BTreeSet::from([
+            (BTreeSet::from([alice.public_key()]), alice_relay),
+            (BTreeSet::from([bob.public_key()]), bob_relay),
+        ])
+    );
+    assert!(
+        subscriptions
+            .read_demand()
+            .iter()
+            .all(|demand| demand.relay != fallback)
+    );
+
+    drop(subscription);
+    assert!(subscriptions.read_demand().is_empty());
+}
+
+#[tokio::test]
+async fn processed_empty_enables_retained_fallback_then_late_ordinary_adds() {
+    let indexer = relay("wss://indexer.example");
+    let fallback = relay("wss://fallback.example");
+    let ordinary = relay("wss://ordinary.example");
+    let bob = Keys::generate();
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let (transport, mut fixture) = ChannelTransport::new();
+    let relays = Relays::new(transport, Arc::new(AcceptIntoEvents(events.clone())));
+    let subscriptions =
+        Subscriptions::with_accounts_and_relays(events, fava_accounts::Accounts::new(), relays);
+    subscriptions.install_routing(
+        Routers::new()
+            .with(Outbox::new([indexer.clone()]))
+            .with(Fallback::new([fallback.clone()])),
+    );
+    let subscription = subscriptions
+        .subscribe(Query::events([Filter::new()
+            .kind(Kind::Metadata)
+            .author(bob.public_key())]))
+        .unwrap();
+    let route = subscription.snapshot().sources()[0].route().unwrap();
+    assert!(route.snapshot().destinations().is_empty());
+    assert!(
+        subscriptions
+            .read_demand()
+            .iter()
+            .all(|demand| demand.relay != fallback)
+    );
+
+    let mut connection = fixture.connects.recv().await.unwrap().succeed();
+    let request = connection.writes.recv().await.unwrap();
+    let subscription_id = match &request.frame {
+        OutboundFrame::Req {
+            subscription_id,
+            filters,
+        } => {
+            assert_eq!(filters[0].kinds, Some(BTreeSet::from([Kind::RelayList])));
+            assert_eq!(filters[0].authors, Some(BTreeSet::from([bob.public_key()])));
+            subscription_id.clone()
+        }
+        other => panic!("expected support REQ, got {other:?}"),
+    };
+    request.complete();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: subscription_id.clone(),
+        }))
+        .await
+        .unwrap();
+
+    let fallback_demand = wait_for_demand(&subscriptions, |demand| {
+        demand.iter().any(|demand| {
+            demand.relay == fallback && demand.reasons.contains(&DestinationReason::Fallback)
+        })
+    })
+    .await;
+    assert!(fallback_demand.iter().any(|demand| {
+        demand.relay == fallback
+            && demand.filter.authors == Some(BTreeSet::from([bob.public_key()]))
+    }));
+
+    let ordinary_url = ordinary.to_string();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Event {
+            subscription_id,
+            event: EventBuilder::new(Kind::RelayList, "")
+                .tag(Tag::parse(["r", ordinary_url.as_str(), "write"]).unwrap())
+                .finalize(&bob)
+                .unwrap(),
+        }))
+        .await
+        .unwrap();
+
+    let accumulated = wait_for_demand(&subscriptions, |demand| {
+        let routed: BTreeSet<_> = demand
+            .iter()
+            .filter(|demand| {
+                demand.reasons.contains(&DestinationReason::Fallback)
+                    || demand.reasons.contains(&DestinationReason::Outbox)
+            })
+            .map(|demand| demand.relay.clone())
+            .collect();
+        routed == BTreeSet::from([fallback.clone(), ordinary.clone()])
+    })
+    .await;
+    assert_eq!(
+        accumulated
+            .iter()
+            .filter(|demand| {
+                demand.reasons.contains(&DestinationReason::Fallback)
+                    || demand.reasons.contains(&DestinationReason::Outbox)
+            })
+            .count(),
+        2
+    );
+    let current = wait_for_route(&route, |state| {
+        state
+            .destinations()
+            .iter()
+            .any(|destination| destination.relay() == &ordinary)
+    })
+    .await;
+    assert!(
+        current
+            .destinations()
+            .iter()
+            .all(|destination| destination.relay() != &fallback)
+    );
+
+    drop(current);
+    drop(route);
+    drop(subscription);
+    assert!(subscriptions.read_demand().is_empty());
+}
+
 #[test]
 fn processed_no_list_is_not_an_absence_claim() {
     let indexer = relay("wss://indexer.example");
@@ -212,6 +447,8 @@ fn processed_no_list_is_not_an_absence_claim() {
             7,
             SourceKind::Relay { relay: indexer },
             InitialResponse::Processed {
+                provider: 11,
+                filters: Arc::from([Filter::new().kind(Kind::RelayList).author(author)]),
                 attempt: 3,
                 accepted_events: 0,
                 invalid_events: 0,
@@ -443,7 +680,7 @@ impl Router for FailedDiscovery {
 }
 
 #[tokio::test]
-async fn fallback_selection_retains_failed_discovery_facts() {
+async fn failed_discovery_facts_block_unspecified_fallback_policy() {
     let fallback = relay("wss://fallback.example");
     let events = Events::new(MemoryEventStore::new()).unwrap();
     let subscriptions = Subscriptions::new(events);
@@ -457,7 +694,7 @@ async fn fallback_selection_retains_failed_discovery_facts() {
         .unwrap();
     let route = subscription.snapshot().sources()[0].route().unwrap();
     let state = route.snapshot();
-    assert_eq!(state.destinations()[0].relay(), &fallback);
+    assert!(state.destinations().is_empty());
     assert_eq!(
         state.routers()[0].contribution().outcome(),
         ContributionOutcome::Unresolved
@@ -640,6 +877,116 @@ impl Router for RequestRouter {
     }
 }
 
+struct ChangingOrdinary {
+    destinations: Query<Vec<String>>,
+}
+
+impl Router for ChangingOrdinary {
+    type Input = Vec<String>;
+
+    fn reads(&self, _: &RouteRequest) -> Vec<Query<Vec<String>>> {
+        vec![self.destinations.clone()]
+    }
+
+    fn choose(
+        &self,
+        _: &RouteRequest,
+        results: &[QueryResult<Vec<String>>],
+    ) -> fava_routing::RouteContribution {
+        let destinations = results[0].values()[0].value();
+        if destinations.is_empty() {
+            fava_routing::RouteContribution::no_applicable_relay(ContributionMode::Ordinary)
+        } else {
+            fava_routing::RouteContribution::ordinary(destinations.iter().map(|destination| {
+                DestinationProposal::new(relay(destination), DestinationReason::App)
+            }))
+        }
+    }
+}
+
+#[tokio::test]
+async fn acquired_route_budget_is_independent_by_mode_and_stable_across_preference_churn() {
+    let fallbacks = [
+        relay("wss://fallback-1.example"),
+        relay("wss://fallback-2.example"),
+        relay("wss://fallback-3.example"),
+    ];
+    let first_ordinary = [
+        relay("wss://ordinary-1.example"),
+        relay("wss://ordinary-2.example"),
+    ];
+    let later_ordinary = [
+        relay("wss://ordinary-3.example"),
+        relay("wss://ordinary-4.example"),
+    ];
+    let destinations = Value::new(Vec::<String>::new());
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let subscriptions = Subscriptions::new(events);
+    subscriptions.install_routing(
+        Routers::new()
+            .with(ChangingOrdinary {
+                destinations: Query::live(destinations.live()),
+            })
+            .with(Fallback::new(fallbacks.iter().cloned())),
+    );
+    let subscription = subscriptions
+        .subscribe(Query::events([Filter::new()
+            .kind(Kind::TextNote)
+            .author(Keys::generate().public_key())]))
+        .unwrap();
+    let route = subscription.snapshot().sources()[0].route().unwrap();
+
+    let initial: BTreeSet<_> = subscriptions
+        .read_demand()
+        .into_iter()
+        .filter(|demand| demand.reasons.contains(&DestinationReason::Fallback))
+        .map(|demand| demand.relay)
+        .collect();
+    assert_eq!(initial, fallbacks[..2].iter().cloned().collect());
+
+    destinations
+        .set(first_ordinary.iter().map(ToString::to_string).collect())
+        .unwrap();
+    let acquired = wait_for_demand(&subscriptions, |demand| demand.len() == 4).await;
+    let acquired_relays: BTreeSet<_> = acquired.iter().map(|demand| demand.relay.clone()).collect();
+    assert_eq!(
+        acquired_relays,
+        fallbacks[..2]
+            .iter()
+            .chain(&first_ordinary)
+            .cloned()
+            .collect()
+    );
+
+    destinations
+        .set(later_ordinary.iter().map(ToString::to_string).collect())
+        .unwrap();
+    let current = wait_for_route(&route, |state| {
+        state
+            .destinations()
+            .iter()
+            .any(|destination| destination.relay() == &later_ordinary[0])
+    })
+    .await;
+    assert_eq!(current.destinations().len(), 2);
+    let still_acquired: BTreeSet<_> = subscriptions
+        .read_demand()
+        .into_iter()
+        .map(|demand| demand.relay)
+        .collect();
+    assert_eq!(still_acquired, acquired_relays);
+    assert!(
+        later_ordinary
+            .iter()
+            .all(|relay| !still_acquired.contains(relay))
+    );
+
+    drop(current);
+    drop(route);
+    drop(subscription);
+    assert!(subscriptions.read_demand().is_empty());
+}
+
 #[tokio::test]
 async fn routed_request_replacement_keeps_identity_and_newest_generation() {
     let first_author = Keys::generate().public_key();
@@ -663,7 +1010,10 @@ async fn routed_request_replacement_keeps_identity_and_newest_generation() {
     let route = subscription.snapshot().sources()[0].route().unwrap();
     let initial = route.snapshot();
     assert_eq!(initial.destinations()[0].relay(), &first_relay);
+    assert_eq!(subscriptions.read_demand()[0].relay, first_relay);
     let mut changes = route.live();
+    let mut subscription_changes = subscription.live();
+    let subscription_revision = subscription_changes.snapshot().revision();
 
     selected_author.set(second_author).unwrap();
     let replaced = tokio::time::timeout(Duration::from_secs(1), async {
@@ -685,6 +1035,27 @@ async fn routed_request_replacement_keeps_identity_and_newest_generation() {
             .iter()
             .all(|destination| destination.relay() != &first_relay)
     );
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while subscription_changes.snapshot().revision() == subscription_revision {
+            subscription_changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("replacement demand was admitted into the app subscription");
+    let demand = subscriptions.read_demand();
+    assert_eq!(demand.len(), 1);
+    assert_eq!(demand[0].relay, second_relay);
+    assert_eq!(
+        demand[0].filter.authors,
+        Some(BTreeSet::from([second_author]))
+    );
+
+    drop(replaced);
+    drop(route);
+    drop(changes);
+    drop(subscription_changes);
+    drop(subscription);
+    assert!(subscriptions.read_demand().is_empty());
 }
 
 #[test]
@@ -722,6 +1093,7 @@ struct BlockingInputRouter {
     query: Query<String>,
     entered: Mutex<Option<mpsc::SyncSender<()>>>,
     release: Arc<(Mutex<bool>, Condvar)>,
+    exited: Mutex<Option<mpsc::SyncSender<()>>>,
 }
 
 impl Router for BlockingInputRouter {
@@ -742,6 +1114,9 @@ impl Router for BlockingInputRouter {
                 entered.send(()).unwrap();
             }
             wait_until_released(&self.release);
+            if let Some(exited) = self.exited.lock().unwrap().take() {
+                exited.send(()).unwrap();
+            }
         }
         fava_routing::RouteContribution::ordinary([DestinationProposal::new(
             relay(destination),
@@ -764,6 +1139,7 @@ async fn in_flight_route_input_is_rejected_when_its_captured_level_advances() {
         query,
         entered: Mutex::new(Some(entered_sender)),
         release: Arc::clone(&release_choose),
+        exited: Mutex::new(None),
     }));
     let route = subscriptions.route(RouteRequest::read([], &RoutedRead::default()));
     let mut route_live = route.live();
@@ -807,6 +1183,52 @@ async fn in_flight_route_input_is_rejected_when_its_captured_level_advances() {
     })
     .await
     .expect("fresh support level became the next published route");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_close_during_route_calculation_cannot_reacquire_the_closed_route() {
+    let input = Value::new("wss://initial.example".to_string());
+    let query = Query::live(input.live());
+    let (entered_sender, entered_receiver) = mpsc::sync_channel(1);
+    let (exited_sender, exited_receiver) = mpsc::sync_channel(1);
+    let release_choose = Arc::new((Mutex::new(false), Condvar::new()));
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let subscriptions = Subscriptions::new(events);
+    let closed_access = subscriptions.execution_clone();
+    subscriptions.install_routing(Routers::new().with(BlockingInputRouter {
+        query,
+        entered: Mutex::new(Some(entered_sender)),
+        release: Arc::clone(&release_choose),
+        exited: Mutex::new(Some(exited_sender)),
+    }));
+    let route = subscriptions.route(RouteRequest::read(
+        [Filter::new().kind(Kind::TextNote)],
+        &RoutedRead::default(),
+    ));
+    let before = route.snapshot();
+
+    input.set("wss://stale.example".to_string()).unwrap();
+    tokio::task::spawn_blocking(move || entered_receiver.recv_timeout(Duration::from_secs(1)))
+        .await
+        .unwrap()
+        .expect("route calculation entered choose");
+    drop(subscriptions);
+    assert!(route.live().is_closed());
+    release(&release_choose);
+    tokio::task::spawn_blocking(move || exited_receiver.recv_timeout(Duration::from_secs(1)))
+        .await
+        .unwrap()
+        .expect("closed route calculation returned");
+
+    assert_eq!(route.snapshot().revision(), before.revision());
+    assert!(
+        route
+            .snapshot()
+            .destinations()
+            .iter()
+            .all(|destination| destination.relay() != &relay("wss://stale.example"))
+    );
+    assert!(closed_access.read_demand().is_empty());
 }
 
 struct BlockingRequestRouter {
@@ -890,6 +1312,8 @@ async fn in_flight_old_request_is_rejected_after_replacement_declaration() {
         .unwrap();
     let route = subscription.snapshot().sources()[0].route().unwrap();
     let mut route_live = route.live();
+    let mut subscription_live = subscription.live();
+    let subscription_revision = subscription_live.snapshot().revision();
 
     trigger.set("block".to_string()).unwrap();
     tokio::task::spawn_blocking(move || entered_receiver.recv_timeout(Duration::from_secs(1)))
@@ -924,6 +1348,25 @@ async fn in_flight_old_request_is_rejected_after_replacement_declaration() {
     })
     .await
     .expect("replacement request became the next published route");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while subscription_live.snapshot().revision() == subscription_revision {
+            subscription_live.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("replacement request demand was admitted");
+    let demand = subscriptions.read_demand();
+    assert_eq!(demand.len(), 1);
+    assert_eq!(demand[0].relay, relay("wss://second.example"));
+    assert_eq!(
+        demand[0].filter.authors,
+        Some(BTreeSet::from([second_author]))
+    );
+    assert!(
+        demand
+            .iter()
+            .all(|demand| demand.relay != relay("wss://first.example"))
+    );
 }
 
 struct ReentrantDropRouter {
@@ -1124,4 +1567,100 @@ fn route_created_during_final_owner_shutdown_closes_and_releases_its_work() {
     dropped_receiver
         .recv_timeout(Duration::from_secs(1))
         .expect("late route released its router work");
+}
+
+struct RejectingReplacementRouter {
+    first_author: PublicKey,
+    valid: Query<Event>,
+}
+
+impl Router for RejectingReplacementRouter {
+    type Input = Event;
+
+    fn reads(&self, request: &RouteRequest) -> Vec<Query<Event>> {
+        if request.as_read().unwrap().filters().iter().any(|filter| {
+            filter
+                .authors
+                .as_ref()
+                .is_some_and(|authors| authors.contains(&self.first_author))
+        }) {
+            vec![self.valid.clone()]
+        } else {
+            // A routed supporting query is rejected before any supporting work
+            // can be installed. The previously retained route must survive.
+            vec![Query::events([Filter::new().kind(Kind::Metadata)])]
+        }
+    }
+
+    fn choose(
+        &self,
+        _: &RouteRequest,
+        results: &[QueryResult<Event>],
+    ) -> fava_routing::RouteContribution {
+        fava_routing::RouteContribution::ordinary([DestinationProposal::new(
+            relay(&results[0].values()[0].value().content),
+            DestinationReason::App,
+        )])
+    }
+}
+
+#[tokio::test]
+async fn rejected_replacement_leaves_the_previously_retained_route_operational() {
+    let keys = Keys::generate();
+    let first_author = keys.public_key();
+    let selected_author = Value::new(first_author);
+    let destination = Value::new(
+        EventBuilder::new(Kind::TextNote, "wss://before.example")
+            .finalize(&keys)
+            .unwrap(),
+    );
+    let subscriptions = Subscriptions::new(Events::new(MemoryEventStore::new()).unwrap());
+    subscriptions.install_routing(Routers::new().with(RejectingReplacementRouter {
+        first_author,
+        valid: Query::live(destination.live()),
+    }));
+    let subscription = subscriptions
+        .subscribe(
+            Query::events([Filter::new().kind(Kind::TextNote)])
+                .authors([Query::live(selected_author.live())]),
+        )
+        .unwrap();
+    let retained = subscription.snapshot().sources()[0].route().unwrap();
+    let original_id = retained.snapshot().id();
+    let mut observed = subscription.live();
+    selected_author.set(Keys::generate().public_key()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let snapshot = observed.snapshot();
+            if snapshot.sources().iter().any(|source| {
+                source.route().is_some_and(|route| {
+                    matches!(
+                        route.snapshot().failure(),
+                        Some(RouteFailure::RoutedSupport { .. })
+                    )
+                })
+            }) {
+                break;
+            }
+            observed.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("replacement was explicitly rejected");
+    destination
+        .set(
+            EventBuilder::new(Kind::TextNote, "wss://after.example")
+                .finalize(&keys)
+                .unwrap(),
+        )
+        .unwrap();
+    let updated = wait_for_route(&retained, |state| {
+        state
+            .destinations()
+            .iter()
+            .any(|destination| destination.relay() == &relay("wss://after.example"))
+    })
+    .await;
+    assert_eq!(updated.id(), original_id);
+    subscriptions.shutdown().await;
 }

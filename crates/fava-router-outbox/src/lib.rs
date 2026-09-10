@@ -64,10 +64,16 @@ impl Router for Outbox {
 
     fn choose(&self, request: &RouteRequest, results: &[QueryResult<Event>]) -> RouteContribution {
         let subjects = Self::subjects(request);
+        if subjects.is_empty() {
+            return RouteContribution::no_applicable_relay(
+                fava_routing::ContributionMode::Ordinary,
+            );
+        }
         let mut proposals = BTreeSet::new();
         let mut accepted_list = false;
         let mut relay_source = false;
         let mut every_relay_response_succeeded = true;
+        let mut failed_without_list = false;
         let mut unresolved_without_list = false;
 
         for ((_, write), result) in subjects.iter().zip(results) {
@@ -105,15 +111,17 @@ impl Router for Outbox {
                 );
                 every_relay_response_succeeded &= succeeded;
                 if !result_has_list {
-                    unresolved_without_list |= source.is_unfinished()
-                        || source.failure().is_some()
-                        || (!succeeded && source.is_closed());
+                    failed_without_list |= source.failure().is_some();
+                    unresolved_without_list |=
+                        source.is_unfinished() || (!succeeded && source.is_closed());
                 }
             }
         }
 
         if !proposals.is_empty() {
             RouteContribution::ordinary(proposals)
+        } else if failed_without_list {
+            RouteContribution::failed(fava_routing::ContributionMode::Ordinary)
         } else if unresolved_without_list {
             RouteContribution::unresolved(fava_routing::ContributionMode::Ordinary)
         } else if accepted_list {

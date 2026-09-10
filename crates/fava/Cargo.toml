@@ -9,6 +9,7 @@ description = "Thin production assembly for Fava domain owners"
 [dependencies]
 fava-accounts.workspace = true
 fava-events.workspace = true
+fava-live.workspace = true
 fava-publications.workspace = true
 fava-queries.workspace = true
 fava-relays.workspace = true
@@ -18,12 +19,18 @@ fava-transport-websocket.workspace = true
 nostr.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
 fava-event-store-memory.workspace = true
+fava-event-store-redb.workspace = true
+fava-publications-redb.workspace = true
 fava-router-app.workspace = true
 fava-router-fallback.workspace = true
 fava-router-hints.workspace = true
 fava-router-outbox.workspace = true
 fava-signer-local.workspace = true
 fava-simple-groups.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite.workspace = true

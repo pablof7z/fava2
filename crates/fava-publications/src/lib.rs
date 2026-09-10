@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 use std::fmt;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,6 +16,7 @@ use fava_routing::{DestinationReason, Route};
 use nostr::prelude::{Event, EventBuilder, EventId, Kind, PublicKey, Tag, Tags, Timestamp};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+use tokio_util::task::TaskTracker;
 
 /// Stable identity of one accepted app intention.  It is deliberately distinct
 /// from a Nostr event id.
@@ -884,6 +886,7 @@ impl PublicationState {
 pub enum PublicationsCondition {
     Running,
     Failed(StoreFailure),
+    Closed,
 }
 
 /// An immutable complete level of retained publication state.
@@ -1111,7 +1114,8 @@ struct Inner<P: PublicationStore, S: EventStore, C: Clock> {
     signing_in_flight: Mutex<BTreeSet<PublicationId>>,
     routing: Mutex<Option<Arc<dyn PublicationRoutes>>>,
     routes: Mutex<BTreeMap<PublicationId, Route>>,
-    observer_shutdown: watch::Sender<()>,
+    observer_shutdown: watch::Sender<bool>,
+    tasks: TaskTracker,
     #[cfg(test)]
     admission_commit_pause: Mutex<Option<AdmissionCommitPause>>,
 }
@@ -1124,7 +1128,8 @@ struct AdmissionCommitPause {
 
 impl<P: PublicationStore, S: EventStore, C: Clock> Drop for Inner<P, S, C> {
     fn drop(&mut self) {
-        self.observer_shutdown.send_replace(());
+        self.observer_shutdown.send_replace(true);
+        self.tasks.close();
     }
 }
 
@@ -1166,7 +1171,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
     ) -> Result<Self, StoreFailure> {
         let state = store.read()?;
         let (signal, _) = watch::channel(state.revision);
-        let (observer_shutdown, _) = watch::channel(());
+        let (observer_shutdown, _) = watch::channel(false);
         let publications = Self {
             inner: Arc::new(Inner {
                 store,
@@ -1180,6 +1185,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                 routing: Mutex::new(None),
                 routes: Mutex::new(BTreeMap::new()),
                 observer_shutdown,
+                tasks: TaskTracker::new(),
                 #[cfg(test)]
                 admission_commit_pause: Mutex::new(None),
             }),
@@ -1210,10 +1216,60 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         self.inner.signal.subscribe()
     }
 
+    /// Stops admission immediately, preserving durable intent and any Failed
+    /// fact. Await the returned future for observer and started signing-job
+    /// teardown. Owner/Publication/store clones still retain storage afterward.
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<P, S, C> {
+        let (routing, routes) = {
+            let _transition = self
+                .inner
+                .transition
+                .lock()
+                .expect("Publications lock poisoned");
+            let mut condition = self
+                .inner
+                .condition
+                .lock()
+                .expect("Publications lock poisoned");
+            if matches!(*condition, PublicationsCondition::Running) {
+                *condition = PublicationsCondition::Closed;
+            }
+            let routing = self
+                .inner
+                .routing
+                .lock()
+                .expect("Publications lock poisoned")
+                .take();
+            let routes = std::mem::take(
+                &mut *self
+                    .inner
+                    .routes
+                    .lock()
+                    .expect("Publications lock poisoned"),
+            );
+            (routing, routes)
+        };
+        self.inner.observer_shutdown.send_replace(true);
+        drop(routing);
+        drop(routes);
+        self.inner.tasks.close();
+        self.notify_changed(true);
+        let tasks = self.inner.tasks.clone();
+        async move { tasks.wait().await }
+    }
+
     /// Install the sole implicit-destination policy. Existing and later
     /// routed publications retain one route identity through this owner.
     pub fn install_routing(&self, routing: Arc<dyn PublicationRoutes>) {
         let retired = {
+            let _transition = self
+                .inner
+                .transition
+                .lock()
+                .expect("Publications lock poisoned");
+            if self.ensure_running().is_err() {
+                return;
+            }
             let mut installed = self
                 .inner
                 .routing
@@ -1284,14 +1340,16 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
             .transition
             .lock()
             .expect("Publications lock poisoned");
-        if let PublicationsCondition::Failed(error) = self
+        match self
             .inner
             .condition
             .lock()
             .expect("Publications lock poisoned")
             .clone()
         {
-            return Err(PublishError::Failed { id, error });
+            PublicationsCondition::Running => {}
+            PublicationsCondition::Failed(error) => return Err(PublishError::Failed { id, error }),
+            PublicationsCondition::Closed => return Err(PublishError::Closed { id }),
         }
         let accounts = self.inner.accounts.snapshot();
         let author = match &input.event {
@@ -1503,17 +1561,36 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         if self.route(id).is_some() {
             return;
         }
-        let Some(routing) = self
-            .inner
-            .routing
-            .lock()
-            .expect("Publications lock poisoned")
-            .clone()
-        else {
-            return;
+        let (routing, _in_flight) = {
+            let _transition = self
+                .inner
+                .transition
+                .lock()
+                .expect("Publications lock poisoned");
+            if self.ensure_running().is_err() {
+                return;
+            }
+            let Some(routing) = self
+                .inner
+                .routing
+                .lock()
+                .expect("Publications lock poisoned")
+                .clone()
+            else {
+                return;
+            };
+            (routing, self.inner.tasks.token())
         };
         let route = routing.route(description);
         let installed = {
+            let _transition = self
+                .inner
+                .transition
+                .lock()
+                .expect("Publications lock poisoned");
+            if self.ensure_running().is_err() {
+                return;
+            }
             let mut routes = self
                 .inner
                 .routes
@@ -1542,19 +1619,33 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         let mut live = route.live();
         let mut shutdown = self.inner.observer_shutdown.subscribe();
         let inner = Arc::downgrade(&self.inner);
-        runtime.spawn(async move {
-            loop {
-                tokio::select! {
-                    changed = live.changed() => if changed.is_err() { return; },
-                    _ = shutdown.changed() => return,
-                }
-                let Some(inner) = inner.upgrade() else {
-                    return;
-                };
-                let publications = Publications { inner };
-                publications.consume_route(id, &route);
+        let task = {
+            let _transition = self
+                .inner
+                .transition
+                .lock()
+                .expect("Publications lock poisoned");
+            if self.ensure_running().is_err() {
+                return;
             }
-        });
+            self.inner.tasks.track_future(async move {
+                loop {
+                    if *shutdown.borrow() {
+                        return;
+                    }
+                    tokio::select! {
+                        changed = live.changed() => if changed.is_err() { return; },
+                        _ = shutdown.changed() => return,
+                    }
+                    let Some(inner) = inner.upgrade() else {
+                        return;
+                    };
+                    let publications = Publications { inner };
+                    publications.consume_route(id, &route);
+                }
+            })
+        };
+        runtime.spawn(task);
     }
 
     fn consume_route(&self, id: PublicationId, route: &Route) {
@@ -1632,8 +1723,19 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         let mut publications_changed = self.subscribe_changes();
         let mut shutdown = self.inner.observer_shutdown.subscribe();
         let inner = Arc::downgrade(&self.inner);
-        runtime.spawn(async move {
+        let task =
+            {
+                let _transition = self
+                    .inner
+                    .transition
+                    .lock()
+                    .expect("Publications lock poisoned");
+                if self.ensure_running().is_err() {
+                    return;
+                }
+                self.inner.tasks.track_future(async move {
             loop {
+                if *shutdown.borrow() { return; }
                 let Some(inner) = inner.upgrade() else {
                     return;
                 };
@@ -1648,7 +1750,9 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                     _ = shutdown.changed() => return,
                 }
             }
-        });
+            })
+            };
+        runtime.spawn(task);
     }
 
     fn sign_one(&self, id: PublicationId) {
@@ -1729,6 +1833,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         let author = publication.author;
         let accounts = self.inner.accounts.clone();
         let inner = Arc::downgrade(&self.inner);
+        let in_flight = self.inner.tasks.token();
         drop(_transition);
         self.notify_changed(changed);
         let complete = move |result| {
@@ -1736,11 +1841,16 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                 Publications { inner }.complete_signing(id, author, result);
             }
         };
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn_blocking(move || complete(accounts.sign(builder, Some(author))));
-        } else {
+        let work = move || {
             complete(accounts.sign(builder, Some(author)));
+            drop(accounts);
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            self.inner.tasks.spawn_blocking_on(work, &runtime);
+        } else {
+            work();
         }
+        drop(in_flight);
     }
 
     fn complete_signing(
@@ -1801,7 +1911,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
     }
 
     fn accept_one(&self, id: PublicationId) {
-        let event = {
+        let (event, _in_flight) = {
             let _transition = self
                 .inner
                 .transition
@@ -1819,7 +1929,9 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                 .get(&id)
                 .map(|publication| &publication.materialization)
             {
-                Some(MaterializationState::AwaitingEventAcceptance { event }) => event.clone(),
+                Some(MaterializationState::AwaitingEventAcceptance { event }) => {
+                    (event.clone(), self.inner.tasks.token())
+                }
                 _ => return,
             }
         };
@@ -1841,6 +1953,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                 MaterializationState::EventRefused
             }
             Err(AcceptanceError::ExpiryBlocked) => MaterializationState::EventAcceptanceFailed,
+            Err(AcceptanceError::Closed) => return,
             Err(AcceptanceError::Store(_)) => MaterializationState::EventAcceptanceFailed,
             Err(AcceptanceError::Indeterminate(_)) => MaterializationState::EventAcceptanceFailed,
         };
@@ -1884,6 +1997,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         {
             PublicationsCondition::Running => Ok(()),
             PublicationsCondition::Failed(error) => Err(ProgressError::Failed(error)),
+            PublicationsCondition::Closed => Err(ProgressError::Closed),
         }
     }
 
@@ -1999,6 +2113,9 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publication<P, S, C> {
 pub enum PublishError {
     /// The app selected explicit delivery but supplied no destinations.
     EmptyDestinations,
+    Closed {
+        id: PublicationId,
+    },
     NoCurrentAccount {
         id: PublicationId,
     },
@@ -2026,6 +2143,7 @@ impl fmt::Display for PublishError {
             Self::EmptyDestinations => {
                 f.write_str("an explicit publication requires at least one relay")
             }
+            Self::Closed { id } => write!(f, "publication {id} owner is closed"),
             Self::NoCurrentAccount { id } => {
                 write!(f, "publication {id} has no current account")
             }
@@ -2048,6 +2166,7 @@ impl std::error::Error for PublishError {
         match self {
             Self::Indeterminate { error, .. } | Self::Failed { error, .. } => Some(error),
             Self::EmptyDestinations
+            | Self::Closed { .. }
             | Self::NoCurrentAccount { .. }
             | Self::NoSigner { .. }
             | Self::Aborted { .. } => None,
@@ -2058,6 +2177,7 @@ impl std::error::Error for PublishError {
 /// Explains why a delivery-progress transition could not be recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProgressError {
+    Closed,
     Failed(StoreFailure),
     UnknownPublication(PublicationId),
     WrongDelivery,
@@ -2374,8 +2494,8 @@ mod tests {
     };
     use fava_live::Value;
     use fava_routing::{
-        DestinationProposal, RouteContribution, RouteId, RouteRevision, RouteState, RouterId,
-        RouterState, SupportingWork, compose,
+        DestinationProposal, RouteContribution, RouteId, RouteRequest, RouteRevision, RouteState,
+        RouterId, RouterState, SupportingWork, compose,
     };
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{
@@ -2818,6 +2938,12 @@ mod tests {
             RouteId::new(0),
             compose([RouterState::new(
                 RouterId::new(0),
+                RouteRequest::publication(
+                    Keys::generate().public_key(),
+                    Kind::TextNote,
+                    Tags::default(),
+                    [],
+                ),
                 [],
                 RouteContribution::ordinary(proposals),
             )]),

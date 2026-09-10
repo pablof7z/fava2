@@ -471,7 +471,7 @@ async fn seed_routing_data(
     publish_owned(&seeder, indexer, relay_list).await?;
     publish_owned(&seeder, fallback, empty_note.clone()).await?;
     publish_owned(&seeder, fallback, failed_note.clone()).await?;
-    seeder.shutdown();
+    seeder.shutdown().await;
 
     Ok(RoutingData {
         ordinary_author: ordinary_author.public_key(),
@@ -527,12 +527,16 @@ fn route_matches(
     route: &RouteState,
     subscription: &SubscriptionState<Event>,
     expectation: RoutingExpectation,
-    selected: &RelayUrl,
+    selected: Option<&RelayUrl>,
     fallback_relay: &RelayUrl,
     occurrence: &RelayUrl,
     event_id: EventId,
 ) -> bool {
-    if route.failure().is_some() || route.routers().len() != 2 || route.destinations().len() != 1 {
+    if route.failure().is_some()
+        || route.routers().len() != 2
+        || route.destinations().len() != usize::from(selected.is_some())
+        || matches!(expectation, RoutingExpectation::FailedDiscovery) != selected.is_none()
+    {
         return false;
     }
     let outbox = &route.routers()[0];
@@ -546,36 +550,33 @@ fn route_matches(
         || fallback.contribution().proposals().len() != 1
         || fallback.contribution().proposals()[0].relay() != fallback_relay
         || fallback.contribution().proposals()[0].reason() != DestinationReason::Fallback
-        || route.destinations()[0].relay() != selected
     {
         return false;
     }
-    let expected_reason = match expectation {
-        RoutingExpectation::Ordinary => DestinationReason::Outbox,
-        RoutingExpectation::EmptyResponse | RoutingExpectation::FailedDiscovery => {
-            DestinationReason::Fallback
+    if let Some(selected) = selected {
+        let (expected_reason, expected_router) = match expectation {
+            RoutingExpectation::Ordinary => (DestinationReason::Outbox, outbox.id()),
+            RoutingExpectation::EmptyResponse => (DestinationReason::Fallback, fallback.id()),
+            RoutingExpectation::FailedDiscovery => return false,
+        };
+        if route.destinations()[0].relay() != selected
+            || route.destinations()[0].reasons() != BTreeSet::from([expected_reason])
+            || route.destinations()[0].attributions().len() != 1
+            || route.destinations()[0]
+                .attributions()
+                .iter()
+                .next()
+                .is_none_or(|attribution| attribution.router() != expected_router)
+        {
+            return false;
         }
-    };
-    if route.destinations()[0].reasons() != BTreeSet::from([expected_reason])
-        || route.destinations()[0].attributions().len() != 1
-    {
-        return false;
-    }
-    let expected_router = match expectation {
-        RoutingExpectation::Ordinary => outbox.id(),
-        RoutingExpectation::EmptyResponse | RoutingExpectation::FailedDiscovery => fallback.id(),
-    };
-    if route.destinations()[0]
-        .attributions()
-        .iter()
-        .next()
-        .is_none_or(|attribution| attribution.router() != expected_router)
-    {
-        return false;
     }
     let input = &outbox.inputs()[0];
     let support_ready = match expectation {
         RoutingExpectation::Ordinary => {
+            let Some(selected) = selected else {
+                return false;
+            };
             route.supporting_work() == SupportingWork::Observed
                 && input.sources().iter().any(source_processed_eose)
                 && input
@@ -603,6 +604,12 @@ fn route_matches(
         return false;
     }
     let values = subscription.accepted().values();
+    if matches!(expectation, RoutingExpectation::FailedDiscovery) {
+        return values.is_empty();
+    }
+    let Some(selected) = selected else {
+        return false;
+    };
     values.len() == 1
         && values[0].value().id == event_id
         && accepted_record(&values[0])
@@ -613,7 +620,7 @@ async fn wait_for_routing_case(
     route: &Route,
     subscription: &Subscription<Event>,
     expectation: RoutingExpectation,
-    selected: &RelayUrl,
+    selected: Option<&RelayUrl>,
     fallback_relay: &RelayUrl,
     support_occurrence: &RelayUrl,
     event_id: EventId,
@@ -738,11 +745,17 @@ fn print_routing_case(
             route.supporting_work()
         );
     }
-    let value = subscription
-        .accepted()
-        .values()
-        .first()
-        .ok_or_else(|| io::Error::other("routed event is absent"))?;
+    let Some(value) = subscription.accepted().values().first() else {
+        if matches!(expectation, RoutingExpectation::FailedDiscovery) {
+            println!(
+                "routing event case={} role={} absent=true",
+                expectation.name(),
+                event_role
+            );
+            return Ok(());
+        }
+        return Err(io::Error::other("routed event is absent").into());
+    };
     let record = accepted_record(value)?;
     let occurrences = record
         .occurrences()
@@ -764,7 +777,7 @@ fn print_routing_case(
 struct RoutedReadCase<'a> {
     indexer: RelayUrl,
     fallback: RelayUrl,
-    selected: RelayUrl,
+    selected: Option<RelayUrl>,
     support_occurrence: RelayUrl,
     author: PublicKey,
     event: &'a Event,
@@ -787,7 +800,7 @@ async fn routed_read_case(case: RoutedReadCase<'_>) -> Result<(), Box<dyn Error>
         &route,
         &subscription,
         case.expectation,
-        &case.selected,
+        case.selected.as_ref(),
         &case.fallback,
         &case.support_occurrence,
         case.event.id,
@@ -799,7 +812,7 @@ async fn routed_read_case(case: RoutedReadCase<'_>) -> Result<(), Box<dyn Error>
         &subscription_state,
         case.role,
     )?;
-    fava.shutdown();
+    fava.shutdown().await;
     Ok(())
 }
 
@@ -813,7 +826,7 @@ async fn routing_scenarios(
     routed_read_case(RoutedReadCase {
         indexer: indexer.clone(),
         fallback: fallback.clone(),
-        selected: ordinary,
+        selected: Some(ordinary),
         support_occurrence: indexer.clone(),
         author: data.ordinary_author,
         event: &data.ordinary_note,
@@ -824,7 +837,7 @@ async fn routing_scenarios(
     routed_read_case(RoutedReadCase {
         indexer,
         fallback: fallback.clone(),
-        selected: fallback.clone(),
+        selected: Some(fallback.clone()),
         support_occurrence: fallback.clone(),
         author: data.empty_author,
         event: &data.empty_note,
@@ -835,12 +848,12 @@ async fn routing_scenarios(
     routed_read_case(RoutedReadCase {
         indexer: failure_indexer,
         fallback: fallback.clone(),
-        selected: fallback.clone(),
+        selected: None,
         support_occurrence: fallback,
         author: data.failed_author,
         event: &data.failed_note,
         expectation: RoutingExpectation::FailedDiscovery,
-        role: "fallback-after-failed-discovery",
+        role: "blocked-after-failed-discovery",
     })
     .await?;
     Ok(())
@@ -910,7 +923,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     for relay in options.relays {
         bounded_relay_read(&fava, relay).await?;
     }
-    fava.shutdown();
+    fava.shutdown().await;
     drop(fava);
     routing_scenarios(
         options.indexer,

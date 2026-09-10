@@ -238,6 +238,10 @@ pub enum InitialResponse {
     NotApplicable,
     Pending,
     Processed {
+        /// Physical response provider, not a newly attached logical consumer.
+        provider: u64,
+        /// Exact provider filters which produced this response boundary.
+        filters: Arc<[Filter]>,
         attempt: u64,
         accepted_events: u64,
         invalid_events: u64,

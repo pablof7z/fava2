@@ -30,6 +30,7 @@ rust_test(
         "//crates/fava-events:lib",
         "//crates/fava-live:lib",
         "//crates/fava-queries:lib",
+        "//crates/fava-relays:lib",
         "//crates/fava-router-app:lib",
         "//crates/fava-router-fallback:lib",
         "//crates/fava-router-outbox:lib",

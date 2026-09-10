@@ -127,11 +127,11 @@ mod tests {
         RoutedPublicationDescription, WriteRelays,
     };
     use fava_routing::{
-        DestinationProposal, DestinationReason, Route, RouteContribution, RouteId, RouteRevision,
-        RouteState, RouterId, RouterState, SupportingWork, compose,
+        DestinationProposal, DestinationReason, Route, RouteContribution, RouteId, RouteRequest,
+        RouteRevision, RouteState, RouterId, RouterState, SupportingWork, compose,
     };
     use fava_signer_local::LocalSigner;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tags, Timestamp};
 
     use redb::Database;
 
@@ -179,6 +179,12 @@ mod tests {
             RouteId::new(0),
             compose([RouterState::new(
                 RouterId::new(0),
+                RouteRequest::publication(
+                    Keys::generate().public_key(),
+                    Kind::TextNote,
+                    Tags::default(),
+                    [],
+                ),
                 [],
                 RouteContribution::ordinary(proposals),
             )]),

@@ -152,6 +152,8 @@ fn result_records_keep_associations_and_independent_history_facts() {
             relay: "wss://relay.example".parse().unwrap(),
         },
         InitialResponse::Processed {
+            provider: 7,
+            filters: vec![Filter::new()].into(),
             attempt: 3,
             accepted_events: 1,
             invalid_events: 0,

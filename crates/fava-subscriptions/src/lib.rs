@@ -4,6 +4,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 
@@ -24,14 +25,65 @@ use fava_relays::{
     RelayInitialResponseOutcome, RelayRead, RelayReadEnd, RelayReadPhase, RelayReadState, Relays,
 };
 use fava_routing::{
-    DestinationReason, Route, RouteFailure, RouteId, RouteRequest, RouteState, RouterDeclaration,
-    Routers, SupportingWork, compose,
+    DestinationReason, MAX_SELECTED_RELAYS_PER_READ_PORTION, Route, RouteFailure, RouteId,
+    RouteRequest, RouteState, RouterDeclaration, Routers, SelectedDestination, SupportingWork,
+    compose,
 };
 use nostr::prelude::{Event, EventId, Filter};
 use tokio::sync::watch;
+use tokio_util::task::TaskTracker;
+
+struct OwnedTasks {
+    tracker: TaskTracker,
+    open: Mutex<bool>,
+}
+
+impl OwnedTasks {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            tracker: TaskTracker::new(),
+            open: Mutex::new(true),
+        })
+    }
+
+    fn spawn<F>(&self, future: F) -> Result<tokio::task::AbortHandle, F>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let tracked = {
+            let open = self.open.lock().expect("subscription task gate poisoned");
+            if !*open {
+                return Err(future);
+            }
+            self.tracker.track_future(future)
+        };
+        Ok(tokio::spawn(tracked).abort_handle())
+    }
+
+    fn close(&self) {
+        let changed = {
+            let mut open = self.open.lock().expect("subscription task gate poisoned");
+            if !*open {
+                false
+            } else {
+                *open = false;
+                true
+            }
+        };
+        if changed {
+            self.tracker.close();
+        }
+    }
+
+    async fn completion(self: Arc<Self>) {
+        self.tracker.wait().await;
+    }
+}
 
 struct RetainedRead {
     handle: RelayRead,
+    relay: RelayUrl,
+    filter: Filter,
     watcher: tokio::task::AbortHandle,
 }
 impl Drop for RetainedRead {
@@ -53,16 +105,22 @@ impl Drop for RetainedDocument {
 /// handles and reads their complete snapshots; it is not another relay owner.
 struct RelayLevels {
     relays: Option<Relays>,
+    tasks: Arc<OwnedTasks>,
+    closed: AtomicBool,
+    reconcile_epoch: AtomicU64,
     reads: Mutex<BTreeMap<u64, RetainedRead>>,
     documents: Mutex<BTreeMap<RelayUrl, RetainedDocument>>,
     signal: watch::Sender<u64>,
 }
 
 impl RelayLevels {
-    fn new(relays: Option<Relays>) -> Arc<Self> {
+    fn new(relays: Option<Relays>, tasks: Arc<OwnedTasks>) -> Arc<Self> {
         let (signal, _) = watch::channel(0);
         Arc::new(Self {
             relays,
+            tasks,
+            closed: AtomicBool::new(false),
+            reconcile_epoch: AtomicU64::new(0),
             reads: Mutex::new(BTreeMap::new()),
             documents: Mutex::new(BTreeMap::new()),
             signal,
@@ -79,83 +137,171 @@ impl RelayLevels {
         signal.send_replace(next);
     }
     fn reconcile(self: &Arc<Self>, demand: Vec<ReadDemand>) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         let Some(relays) = &self.relays else { return };
+        let epoch = self.reconcile_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         let wanted: BTreeMap<_, _> = demand
             .into_iter()
             .map(|demand| (demand.id, demand))
             .collect();
-        let mut reads = self.reads.lock().expect("relay read handles poisoned");
-        let before = reads.len();
-        reads.retain(|id, retained| {
-            wanted.get(id).is_some_and(|demand| {
-                let state = retained.handle.snapshot();
-                state.relay == demand.relay && state.filters.as_ref() == [demand.filter.clone()]
-            })
-        });
-        let mut changed = reads.len() != before;
+        let (retired, existing, active) = {
+            let mut reads = self.reads.lock().expect("relay read handles poisoned");
+            if self.closed.load(Ordering::Acquire)
+                || self.reconcile_epoch.load(Ordering::Acquire) != epoch
+            {
+                (Vec::new(), BTreeSet::new(), false)
+            } else {
+                let retired_ids: Vec<_> = reads
+                    .iter()
+                    .filter_map(|(id, retained)| {
+                        (!wanted.get(id).is_some_and(|demand| {
+                            retained.relay == demand.relay && retained.filter == demand.filter
+                        }))
+                        .then_some(*id)
+                    })
+                    .collect();
+                let retired = retired_ids
+                    .into_iter()
+                    .filter_map(|id| reads.remove(&id))
+                    .collect::<Vec<_>>();
+                let existing = reads.keys().copied().collect::<BTreeSet<_>>();
+                (retired, existing, true)
+            }
+        };
+        if !active {
+            return;
+        }
+        let mut changed = !retired.is_empty();
+        drop(retired);
         for (id, demand) in wanted {
-            if reads.contains_key(&id) {
+            if existing.contains(&id)
+                || self.closed.load(Ordering::Acquire)
+                || self.reconcile_epoch.load(Ordering::Acquire) != epoch
+            {
                 continue;
             }
-            let handle = relays.read(demand.relay, [demand.filter]);
+            let handle = relays.read(demand.relay.clone(), [demand.filter.clone()]);
             let mut live = handle.live();
             let signal = self.signal.clone();
-            let watcher = tokio::spawn(async move {
+            let watcher = async move {
                 while live.changed().await.is_ok() {
                     Self::wake(&signal);
                 }
                 Self::wake(&signal);
-            })
-            .abort_handle();
-            reads.insert(id, RetainedRead { handle, watcher });
-            changed = true;
+            };
+            let retained = match self.tasks.spawn(watcher) {
+                Ok(watcher) => RetainedRead {
+                    handle,
+                    relay: demand.relay,
+                    filter: demand.filter,
+                    watcher,
+                },
+                Err(rejected) => {
+                    drop(rejected);
+                    drop(handle);
+                    continue;
+                }
+            };
+            let mut retained = Some(retained);
+            let inserted = {
+                let mut reads = self.reads.lock().expect("relay read handles poisoned");
+                if self.closed.load(Ordering::Acquire)
+                    || self.reconcile_epoch.load(Ordering::Acquire) != epoch
+                    || reads.contains_key(&id)
+                {
+                    false
+                } else {
+                    reads.insert(id, retained.take().expect("retained relay read"));
+                    true
+                }
+            };
+            drop(retained);
+            changed |= inserted;
         }
-        drop(reads);
         if changed {
             Self::wake(&self.signal);
         }
     }
     fn read_state(&self, relay: &RelayUrl, id: u64) -> Option<Arc<RelayReadState>> {
-        self.reads
+        let read = self
+            .reads
             .lock()
             .expect("relay read handles poisoned")
             .get(&id)
-            .filter(|read| read.handle.snapshot().relay == *relay)
-            .map(|read| read.handle.snapshot())
+            .map(|read| read.handle.clone());
+        read.map(|read| read.snapshot())
+            .filter(|state| state.relay == *relay)
     }
     fn document_state(self: &Arc<Self>, relay: &RelayUrl) -> Option<Arc<RelayDocumentState>> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         let relays = self.relays.as_ref()?;
-        let mut documents = self
-            .documents
-            .lock()
-            .expect("relay document handles poisoned");
-        let retained = documents.entry(relay.clone()).or_insert_with(|| {
-            let handle = relays.document(relay.clone());
-            let mut live = handle.live();
-            let signal = self.signal.clone();
-            let watcher = tokio::spawn(async move {
-                while live.changed().await.is_ok() {
-                    Self::wake(&signal);
-                }
-                Self::wake(&signal);
-            })
-            .abort_handle();
-            RetainedDocument { handle, watcher }
-        });
-        Some(retained.handle.snapshot())
-    }
-    fn refresh_document(&self, relay: &RelayUrl) {
-        if let Some(document) = self
+        let existing = self
             .documents
             .lock()
             .expect("relay document handles poisoned")
             .get(relay)
-        {
-            document.handle.refresh();
+            .map(|document| document.handle.clone());
+        if let Some(existing) = existing {
+            return Some(existing.snapshot());
+        }
+        let handle = relays.document(relay.clone());
+        let mut live = handle.live();
+        let signal = self.signal.clone();
+        let watcher = async move {
+            while live.changed().await.is_ok() {
+                Self::wake(&signal);
+            }
+            Self::wake(&signal);
+        };
+        let watcher = match self.tasks.spawn(watcher) {
+            Ok(watcher) => watcher,
+            Err(rejected) => {
+                drop(rejected);
+                drop(handle);
+                return None;
+            }
+        };
+        let mut candidate = Some(RetainedDocument { handle, watcher });
+        let selected = {
+            let mut documents = self
+                .documents
+                .lock()
+                .expect("relay document handles poisoned");
+            if self.closed.load(Ordering::Acquire) {
+                None
+            } else if let Some(existing) = documents.get(relay) {
+                Some(existing.handle.clone())
+            } else {
+                let retained = candidate.take().expect("retained relay document");
+                let selected = retained.handle.clone();
+                documents.insert(relay.clone(), retained);
+                Some(selected)
+            }
+        };
+        drop(candidate);
+        selected.map(|document| document.snapshot())
+    }
+    fn refresh_document(&self, relay: &RelayUrl) {
+        let document = self
+            .documents
+            .lock()
+            .expect("relay document handles poisoned")
+            .get(relay)
+            .map(|document| document.handle.clone());
+        if let Some(document) = document {
+            document.refresh();
         }
     }
 
     fn shutdown(&self) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.reconcile_epoch.fetch_add(1, Ordering::AcqRel);
         let reads = {
             let mut reads = self.reads.lock().expect("relay read handles poisoned");
             std::mem::take(&mut *reads)
@@ -267,7 +413,7 @@ impl SubscriptionRelay {
     }
 }
 trait RetainedRouteView: Send + Sync {
-    fn state(&self) -> Arc<RouteState>;
+    fn acquired_destinations(&self) -> Vec<SelectedDestination>;
     fn handle(self: Arc<Self>) -> Route;
     fn replace(self: Arc<Self>, request: RouteRequest) -> Result<(), RouteFailure>;
     fn close(&self);
@@ -382,6 +528,7 @@ impl SubscriptionState<ErasedValue> {
     }
 }
 
+#[derive(Clone)]
 struct DemandEntry {
     request: EventRequest,
     route: Option<Arc<dyn RetainedRouteView>>,
@@ -411,6 +558,7 @@ struct RegistryEntry {
 struct Owner<S: EventStore, C: Clock> {
     events: Events<S, C>,
     relay_levels: Arc<RelayLevels>,
+    tasks: Arc<OwnedTasks>,
     pending_source: Arc<dyn PendingProjectionSource>,
     registry: Mutex<BTreeMap<QueryId, RegistryEntry>>,
     routing: Mutex<Option<Routers>>,
@@ -453,7 +601,7 @@ impl<S: EventStore, C: Clock> Owner<S, C> {
         if self.shutdown.load(Ordering::Acquire) {
             return;
         }
-        let demands = {
+        let nodes: Vec<_> = {
             let mut registry = self
                 .registry
                 .lock()
@@ -462,9 +610,9 @@ impl<S: EventStore, C: Clock> Owner<S, C> {
             registry
                 .values()
                 .filter_map(|entry| entry.demand.upgrade())
-                .flat_map(|node| node.read_demand())
                 .collect()
         };
+        let demands = nodes.iter().flat_map(|node| node.read_demand()).collect();
         self.relay_levels.reconcile(demands);
     }
 
@@ -472,6 +620,7 @@ impl<S: EventStore, C: Clock> Owner<S, C> {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.tasks.close();
         let nodes: Vec<_> = {
             let mut registry = self
                 .registry
@@ -538,7 +687,6 @@ impl SupportingSubscription {
 
 struct RouteWork {
     generation: u64,
-    request: RouteRequest,
     supports: Arc<[RouteSupport]>,
 }
 
@@ -547,19 +695,47 @@ struct PreparedRoute {
     observers: Vec<Changes>,
 }
 
+struct RouteCalculation {
+    state: RouteState,
+    captures: Vec<Vec<SupportCapture>>,
+}
+
+impl RouteCalculation {
+    fn is_current(&self, work: &RouteWork) -> bool {
+        work.supports
+            .iter()
+            .zip(self.captures.iter())
+            .all(|(support, captures)| {
+                support
+                    .handles
+                    .iter()
+                    .zip(captures.iter())
+                    .all(|(handle, capture)| handle.is_current(capture))
+            })
+    }
+}
+
 struct RouteRegistration<S: EventStore, C: Clock> {
     id: RouteId,
     owner: Weak<Owner<S, C>>,
     routers: Routers,
-    generation: AtomicU64,
-    request_epoch: AtomicU64,
-    work: RwLock<Option<Arc<RouteWork>>>,
     value: Value<RouteState>,
-    evaluation: Mutex<()>,
-    replacement: Mutex<()>,
-    observers: Mutex<Vec<tokio::task::AbortHandle>>,
-    closed: AtomicBool,
+    transition: Mutex<RouteTransition>,
 }
+
+/// One authority for route reservations, installations and closure. Foreign
+/// preparation and calculation never run while this transition is held.
+struct RouteTransition {
+    epoch: u64,
+    pending: Option<u64>,
+    work: Option<Arc<RouteWork>>,
+    acquired: Vec<SelectedDestination>,
+    observers: Vec<tokio::task::AbortHandle>,
+    closed: bool,
+}
+
+#[cfg(test)]
+mod route_transition_tests;
 
 impl<S: EventStore, C: Clock> RouteRegistration<S, C> {
     fn prepare(
@@ -605,14 +781,13 @@ impl<S: EventStore, C: Clock> RouteRegistration<S, C> {
         Ok(PreparedRoute {
             work: Arc::new(RouteWork {
                 generation,
-                request,
                 supports: supports.into(),
             }),
             observers,
         })
     }
 
-    fn calculate(id: RouteId, work: &RouteWork) -> Option<RouteState> {
+    fn calculate(id: RouteId, work: &RouteWork) -> Option<RouteCalculation> {
         let captures = work
             .supports
             .iter()
@@ -654,7 +829,7 @@ impl<S: EventStore, C: Clock> RouteRegistration<S, C> {
                             && source.interruption().is_none()
                     })
                 });
-                routers.push(support.declaration.calculate(&work.request, &results));
+                routers.push(support.declaration.calculate(&results));
             }
             RouteState::new(
                 id,
@@ -666,17 +841,11 @@ impl<S: EventStore, C: Clock> RouteRegistration<S, C> {
                 },
             )
         };
-        work.supports
-            .iter()
-            .zip(captures.iter())
-            .all(|(support, captures)| {
-                support
-                    .handles
-                    .iter()
-                    .zip(captures.iter())
-                    .all(|(handle, capture)| handle.is_current(capture))
-            })
-            .then_some(candidate)
+        let calculated = RouteCalculation {
+            state: candidate,
+            captures,
+        };
+        calculated.is_current(work).then_some(calculated)
     }
 
     fn new(
@@ -689,174 +858,276 @@ impl<S: EventStore, C: Clock> RouteRegistration<S, C> {
         let (work, state, observers) = match prepared {
             Ok(prepared) => {
                 let state = loop {
-                    if let Some(state) = Self::calculate(id, &prepared.work) {
-                        break state;
+                    if let Some(calculated) = Self::calculate(id, &prepared.work) {
+                        break calculated.state;
                     }
                 };
                 (Some(prepared.work), state, prepared.observers)
             }
             Err(failure) => (None, RouteState::failed(id, failure), Vec::new()),
         };
+        let mut acquired = Vec::new();
+        Self::merge_acquisitions(&mut acquired, state.destinations());
         let route = Arc::new(Self {
             id,
             owner: Arc::downgrade(owner),
             routers,
-            generation: AtomicU64::new(0),
-            request_epoch: AtomicU64::new(0),
-            work: RwLock::new(work),
             value: Value::new(state),
-            evaluation: Mutex::new(()),
-            replacement: Mutex::new(()),
-            observers: Mutex::new(Vec::new()),
-            closed: AtomicBool::new(false),
+            transition: Mutex::new(RouteTransition {
+                epoch: 0,
+                pending: None,
+                work,
+                acquired,
+                observers: Vec::new(),
+                closed: false,
+            }),
         });
         route.observe(0, observers);
         route
     }
 
+    fn merge_acquisitions(
+        acquired: &mut Vec<SelectedDestination>,
+        selected: &[SelectedDestination],
+    ) {
+        for destination in selected
+            .iter()
+            .filter(|destination| !destination.filters().is_empty())
+        {
+            if let Some(existing) = acquired.iter_mut().find(|existing| {
+                existing.relay() == destination.relay()
+                    && existing.filters() == destination.filters()
+            }) {
+                existing.merge_attributions(destination);
+                continue;
+            }
+            let within_every_mode_budget = destination.modes().iter().all(|mode| {
+                acquired
+                    .iter()
+                    .filter(|existing| {
+                        existing.filters() == destination.filters()
+                            && existing.modes().contains(mode)
+                    })
+                    .count()
+                    < MAX_SELECTED_RELAYS_PER_READ_PORTION
+            });
+            if within_every_mode_budget {
+                acquired.push(destination.clone());
+            }
+        }
+    }
+
     fn observe(self: &Arc<Self>, generation: u64, observers: Vec<Changes>) {
-        let mut tasks = self.observers.lock().expect("route observers poisoned");
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let mut spawned = Vec::new();
         for mut observer in observers {
             let route = Arc::downgrade(self);
-            tasks.push(
-                tokio::spawn(async move {
-                    loop {
-                        let changed = observer.changed().await;
-                        let Some(route) = route.upgrade() else { return };
-                        if route.generation.load(Ordering::Acquire) != generation {
-                            return;
-                        }
-                        route.recompute(generation);
-                        if changed.is_err() {
-                            return;
-                        }
+            let future = async move {
+                loop {
+                    let changed = observer.changed().await;
+                    let Some(route) = route.upgrade() else { return };
+                    route.recompute(generation);
+                    if changed.is_err() {
+                        return;
                     }
-                })
-                .abort_handle(),
-            );
+                }
+            };
+            match owner.tasks.spawn(future) {
+                Ok(task) => spawned.push(task),
+                Err(rejected) => drop(rejected),
+            }
+        }
+        {
+            let mut transition = self.transition.lock().expect("route transition poisoned");
+            if !transition.closed
+                && transition
+                    .work
+                    .as_ref()
+                    .is_some_and(|work| work.generation == generation)
+            {
+                transition.observers.append(&mut spawned);
+            }
+        }
+        for task in spawned {
+            task.abort();
         }
     }
 
     fn recompute(&self, generation: u64) {
-        let _evaluation = self.evaluation.lock().expect("route evaluation poisoned");
-        if self.closed.load(Ordering::Acquire)
-            || self.generation.load(Ordering::Acquire) != generation
-        {
-            return;
-        }
-        let Some(work) = self.work.read().expect("route work poisoned").clone() else {
+        let (epoch, work) = {
+            let mut transition = self.transition.lock().expect("route transition poisoned");
+            if transition.closed || transition.pending.is_some() {
+                return;
+            }
+            let Some(work) = transition.work.as_ref() else {
+                return;
+            };
+            if work.generation != generation {
+                return;
+            }
+            let work = Arc::clone(work);
+            transition.epoch += 1;
+            (transition.epoch, work)
+        };
+        let Some(calculated) = Self::calculate(self.id, &work) else {
             return;
         };
-        if work.generation != generation {
+        // Calculation includes support validation outside this transition. A
+        // later calculation or replacement reservation supersedes its result.
+        let mut transition = self.transition.lock().expect("route transition poisoned");
+        if transition.closed || transition.epoch != epoch || transition.pending.is_some() {
             return;
         }
-        let request_epoch = self.request_epoch.load(Ordering::Acquire);
         let current = self.value.snapshot();
-        let Some(next) = Self::calculate(self.id, &work) else {
-            return;
-        };
-        let next = next.with_revision(current.revision());
+        let next = calculated.state.with_revision(current.revision());
         if *current == next {
             return;
         }
-        if self.generation.load(Ordering::Acquire) != generation
-            || self.request_epoch.load(Ordering::Acquire) != request_epoch
-        {
-            return;
-        }
-        let _ = self
-            .value
-            .set(next.with_revision(current.revision().next()));
-        if let Some(owner) = self.owner.upgrade() {
+        let next = next.with_revision(current.revision().next());
+        let selected = next.destinations().to_vec();
+        let notification = match self.value.replace(next) {
+            Ok(notification) => notification,
+            Err(rejected) => {
+                drop(transition);
+                drop(rejected);
+                return;
+            }
+        };
+        Self::merge_acquisitions(&mut transition.acquired, &selected);
+        let owner = self.owner.upgrade();
+        drop(transition);
+        notification.notify();
+        if let Some(owner) = owner {
             owner.reconcile();
             RelayLevels::wake(&owner.relay_levels.signal);
         }
     }
 
     fn replace_request(self: &Arc<Self>, request: RouteRequest) -> Result<(), RouteFailure> {
-        let _replacement = self.replacement.lock().expect("route replacement poisoned");
         let Some(owner) = self.owner.upgrade() else {
             return Err(RouteFailure::OwnerClosed);
         };
-        if self.closed.load(Ordering::Acquire) || owner.shutdown.load(Ordering::Acquire) {
-            return Err(RouteFailure::OwnerClosed);
-        }
-        self.request_epoch.fetch_add(1, Ordering::AcqRel);
-        let generation = self.generation.load(Ordering::Acquire).saturating_add(1);
-        let prepared = Self::prepare(&owner, &self.routers, request, generation)?;
-        self.generation.store(generation, Ordering::Release);
-        let _evaluation = self.evaluation.lock().expect("route evaluation poisoned");
-        if self.closed.load(Ordering::Acquire) || owner.shutdown.load(Ordering::Acquire) {
-            return Err(RouteFailure::OwnerClosed);
-        }
-        let request_epoch = self.request_epoch.load(Ordering::Acquire);
-        let current = self.value.snapshot();
-        let next = loop {
-            if self.closed.load(Ordering::Acquire)
+        let generation = {
+            let mut transition = self.transition.lock().expect("route transition poisoned");
+            if transition.closed || owner.shutdown.load(Ordering::Acquire) {
+                return Err(RouteFailure::OwnerClosed);
+            }
+            transition.epoch += 1;
+            let generation = transition.epoch;
+            transition.pending = Some(generation);
+            generation
+        };
+        let prepared = match Self::prepare(&owner, &self.routers, request, generation) {
+            Ok(prepared) => prepared,
+            Err(failure) => {
+                let surviving = {
+                    let mut transition = self.transition.lock().expect("route transition poisoned");
+                    if transition.closed || transition.pending != Some(generation) {
+                        None
+                    } else {
+                        transition.pending = None;
+                        transition.work.as_ref().map(|work| work.generation)
+                    }
+                };
+                // Supporting wakes may have arrived while preparation reserved
+                // the route. Resume from a complete level, not a missed delta.
+                if let Some(surviving) = surviving {
+                    self.recompute(surviving);
+                }
+                return Err(failure);
+            }
+        };
+        loop {
+            {
+                let transition = self.transition.lock().expect("route transition poisoned");
+                if transition.closed
+                    || transition.pending != Some(generation)
+                    || owner.shutdown.load(Ordering::Acquire)
+                {
+                    return Err(RouteFailure::OwnerClosed);
+                }
+            }
+            let Some(calculated) = Self::calculate(self.id, &prepared.work) else {
+                continue;
+            };
+            let mut transition = self.transition.lock().expect("route transition poisoned");
+            if transition.closed
+                || transition.pending != Some(generation)
                 || owner.shutdown.load(Ordering::Acquire)
-                || self.generation.load(Ordering::Acquire) != generation
-                || self.request_epoch.load(Ordering::Acquire) != request_epoch
             {
                 return Err(RouteFailure::OwnerClosed);
             }
-            if let Some(next) = Self::calculate(self.id, &prepared.work) {
-                break next.with_revision(current.revision());
+            let current = self.value.snapshot();
+            let next = calculated.state.with_revision(current.revision());
+            let selected = next.destinations().to_vec();
+            let notification = if *current == next {
+                None
+            } else {
+                match self
+                    .value
+                    .replace(next.with_revision(current.revision().next()))
+                {
+                    Ok(notification) => Some(notification),
+                    Err(rejected) => {
+                        drop(transition);
+                        drop(rejected);
+                        return Err(RouteFailure::OwnerClosed);
+                    }
+                }
+            };
+            let retired_observers = std::mem::take(&mut transition.observers);
+            let retired_work = transition.work.replace(Arc::clone(&prepared.work));
+            let retired_acquired = std::mem::take(&mut transition.acquired);
+            transition.pending = None;
+            Self::merge_acquisitions(&mut transition.acquired, &selected);
+            drop(transition);
+            if let Some(notification) = notification {
+                notification.notify();
             }
-        };
-        if self.closed.load(Ordering::Acquire)
-            || owner.shutdown.load(Ordering::Acquire)
-            || self.generation.load(Ordering::Acquire) != generation
-            || self.request_epoch.load(Ordering::Acquire) != request_epoch
-        {
-            return Err(RouteFailure::OwnerClosed);
+            drop(retired_acquired);
+            drop(retired_work);
+            for task in retired_observers {
+                task.abort();
+            }
+            self.observe(generation, prepared.observers);
+            owner.reconcile();
+            return Ok(());
         }
-        let observers = {
-            let mut observers = self.observers.lock().expect("route observers poisoned");
-            std::mem::take(&mut *observers)
-        };
-        for task in observers {
-            task.abort();
-        }
-        let old = {
-            let mut work = self.work.write().expect("route work poisoned");
-            work.replace(prepared.work)
-        };
-        if *current != next {
-            let _ = self
-                .value
-                .set(next.with_revision(current.revision().next()));
-        }
-        self.observe(generation, prepared.observers);
-        drop(old);
-        owner.reconcile();
-        Ok(())
     }
 
     fn close_route(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        self.request_epoch.fetch_add(1, Ordering::AcqRel);
-        let observers = {
-            let mut observers = self.observers.lock().expect("route observers poisoned");
-            std::mem::take(&mut *observers)
+        let (observers, work, acquired) = {
+            let mut transition = self.transition.lock().expect("route transition poisoned");
+            if transition.closed {
+                return;
+            }
+            transition.closed = true;
+            transition.epoch += 1;
+            transition.pending = None;
+            (
+                std::mem::take(&mut transition.observers),
+                transition.work.take(),
+                std::mem::take(&mut transition.acquired),
+            )
         };
         for task in observers {
             task.abort();
         }
-        let work = {
-            let mut work = self.work.write().expect("route work poisoned");
-            work.take()
-        };
         drop(work);
+        drop(acquired);
         self.value.close();
     }
 }
 
 impl<S: EventStore, C: Clock> RetainedRouteView for RouteRegistration<S, C> {
-    fn state(&self) -> Arc<RouteState> {
-        self.value.snapshot()
+    fn acquired_destinations(&self) -> Vec<SelectedDestination> {
+        self.transition
+            .lock()
+            .expect("route transition poisoned")
+            .acquired
+            .clone()
     }
 
     fn handle(self: Arc<Self>) -> Route {
@@ -883,13 +1154,51 @@ struct Initialization {
     signal: Condvar,
 }
 
+struct NodeEvaluation {
+    snapshot: Option<EventsSnapshot>,
+    relay_revision: u64,
+    pending_revision: u64,
+    evaluated: Evaluation<ErasedValue>,
+    evaluated_sources: Arc<[SourceRecord]>,
+    inputs: Vec<InputDependency>,
+    records: Vec<EventRecord>,
+    pending: Vec<PendingProjection>,
+    accepted_publications: BTreeMap<EventId, BTreeSet<PublicationId>>,
+    requests: Vec<EventRequest>,
+    demand: Vec<EventRequest>,
+    app_active: bool,
+}
+
+struct DemandRefresh {
+    previous: Arc<SubscriptionState<ErasedValue>>,
+    app_active: bool,
+    demand: Vec<EventRequest>,
+}
+
+enum NodeWork {
+    Evaluation(Box<NodeEvaluation>),
+    DemandRefresh(DemandRefresh),
+}
+
+struct AdmittedWork {
+    epoch: u64,
+    work: NodeWork,
+}
+
+#[derive(Default)]
+struct NodeTransition {
+    epoch: u64,
+    running: bool,
+    pending: Option<AdmittedWork>,
+}
+
 struct Node<S: EventStore, C: Clock> {
     query: Query<ErasedValue>,
     owner: Arc<Owner<S, C>>,
     value: Value<SubscriptionState<ErasedValue>>,
     demand: RwLock<BTreeMap<EventRequest, DemandEntry>>,
     app_retainers: AtomicUsize,
-    evaluation: Mutex<()>,
+    transition: Mutex<NodeTransition>,
     initialization: Initialization,
     registered: AtomicBool,
     closed: AtomicBool,
@@ -916,9 +1225,10 @@ impl<S: EventStore, C: Clock> Drop for Node<S, C> {
         }
     }
 }
-fn read_id(query: QueryId, relay: &RelayUrl, filter: usize) -> u64 {
+fn read_id(owner: QueryId, query: QueryId, relay: &RelayUrl, filter: &Filter) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    owner.hash(&mut hasher);
     query.hash(&mut hasher);
     relay.hash(&mut hasher);
     filter.hash(&mut hasher);
@@ -926,27 +1236,23 @@ fn read_id(query: QueryId, relay: &RelayUrl, filter: usize) -> u64 {
 }
 impl<S: EventStore, C: Clock> ErasedNode for Node<S, C> {
     fn read_demand(&self) -> Vec<ReadDemand> {
-        self.demand
+        let demand: Vec<_> = self
+            .demand
             .read()
             .expect("subscription demand poisoned")
             .values()
-            .flat_map(|demand| {
-                let destinations = Self::destinations(demand);
-                destinations
-                    .into_iter()
-                    .flat_map(|(relay, reasons)| {
-                        demand.request.filters().iter().cloned().enumerate().map(
-                            move |(index, filter)| ReadDemand {
-                                id: read_id(demand.request.query(), &relay, index),
-                                relay: relay.clone(),
-                                filter,
-                                contributors: BTreeSet::from([demand.request.query().get()]),
-                                relay_author_qualified: false,
-                                reasons: reasons.clone(),
-                            },
-                        )
-                    })
-                    .collect::<Vec<_>>()
+            .cloned()
+            .collect();
+        demand
+            .iter()
+            .flat_map(Self::assignments)
+            .map(|(query, relay, filter, reasons)| ReadDemand {
+                id: read_id(self.query.id(), query, &relay, &filter),
+                relay,
+                filter,
+                contributors: BTreeSet::from([query.get()]),
+                relay_author_qualified: reasons.contains(&DestinationReason::Outbox),
+                reasons,
             })
             .collect()
     }
@@ -1220,6 +1526,8 @@ fn source_record(input: QueryId, relay: RelayUrl, state: Option<&RelayReadState>
             .as_ref()
             .map_or(InitialResponse::Pending, |processed| {
                 InitialResponse::Processed {
+                    provider: state.provider.get(),
+                    filters: Arc::clone(&state.provider_filters),
                     attempt: processed.attempt,
                     accepted_events: processed.response.accepted_events,
                     invalid_events: processed.response.invalid_events,
@@ -1283,7 +1591,8 @@ fn source_record(input: QueryId, relay: RelayUrl, state: Option<&RelayReadState>
                         .unwrap_or_else(|| "authentication refused".into()),
                 })
             }
-            RelayReadPhase::Connecting
+            RelayReadPhase::Pending
+            | RelayReadPhase::Connecting
             | RelayReadPhase::Writing
             | RelayReadPhase::Receiving
             | RelayReadPhase::Authenticating
@@ -1304,14 +1613,7 @@ fn source_record(input: QueryId, relay: RelayUrl, state: Option<&RelayReadState>
 }
 
 impl<S: EventStore, C: Clock> Node<S, C> {
-    fn refresh_demand_from_published_level(&self) {
-        // Projection release during shutdown can reenter here from inside a
-        // running evaluation. Closed nodes have already had their demand
-        // drained, so they must not try to reacquire the evaluation mutex.
-        if self.closed.load(Ordering::Acquire) {
-            return;
-        }
-        let _evaluation = self.evaluation.lock().expect("query evaluation poisoned");
+    fn refresh_demand_from_published_level(self: &Arc<Self>) {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
@@ -1323,35 +1625,22 @@ impl<S: EventStore, C: Clock> Node<S, C> {
         {
             return;
         }
-        let demand = if self.app_retainers.load(Ordering::Acquire) == 0 {
+        let app_active = self.app_retainers.load(Ordering::Acquire) != 0;
+        let demand = if app_active {
+            previous.requests.iter().cloned().collect()
+        } else {
             previous
                 .requests
                 .iter()
                 .filter(|request| !matches!(request.source(), EventSource::Routed(_)))
                 .cloned()
                 .collect()
-        } else {
-            previous.requests.iter().cloned().collect()
         };
-        self.sync_demand(demand);
-        let mut accepted_sources = previous.evaluated_sources.to_vec();
-        accepted_sources.extend(self.relay_source_records());
-        let state = SubscriptionState {
-            revision: previous.revision.next(),
-            events_revision: previous.events_revision,
-            publications_revision: previous.publications_revision,
-            accepted: QueryResult::new(previous.accepted.values().to_vec(), accepted_sources),
-            evaluated_sources: Arc::clone(&previous.evaluated_sources),
-            accepted_records: Arc::clone(&previous.accepted_records),
-            pending: Arc::clone(&previous.pending),
-            accepted_publications: Arc::clone(&previous.accepted_publications),
-            sources: self.source_levels(),
-            requests: Arc::clone(&previous.requests),
-        };
-        if self.closed.load(Ordering::Acquire) || self.app_retainers.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let _ = self.value.set(state);
+        self.enqueue(NodeWork::DemandRefresh(DemandRefresh {
+            previous,
+            app_active,
+            demand,
+        }));
     }
 
     fn register_projection(&self, projection: &Arc<dyn ErasedProjection>) -> bool {
@@ -1375,51 +1664,71 @@ impl<S: EventStore, C: Clock> Node<S, C> {
         }
     }
 
-    fn destinations(demand: &DemandEntry) -> Vec<(RelayUrl, BTreeSet<DestinationReason>)> {
+    fn assignments(
+        demand: &DemandEntry,
+    ) -> Vec<(QueryId, RelayUrl, Filter, BTreeSet<DestinationReason>)> {
+        let query = demand.request.query();
         match demand.request.source() {
             EventSource::From(relays) | EventSource::OnlyFrom(relays) => relays
                 .iter()
                 .cloned()
-                .map(|relay| (relay, BTreeSet::from([DestinationReason::Explicit])))
+                .flat_map(|relay| {
+                    demand.request.filters().iter().cloned().map(move |filter| {
+                        (
+                            query,
+                            relay.clone(),
+                            filter,
+                            BTreeSet::from([DestinationReason::Explicit]),
+                        )
+                    })
+                })
                 .collect(),
             EventSource::Routed(_) => demand
                 .route
                 .iter()
-                .flat_map(|route| {
-                    route
-                        .state()
-                        .destinations()
+                .flat_map(|route| route.acquired_destinations())
+                .flat_map(|destination| {
+                    let relay = destination.relay().clone();
+                    let reasons = destination.reasons();
+                    destination
+                        .filters()
                         .iter()
-                        .map(|destination| (destination.relay().clone(), destination.reasons()))
+                        .cloned()
+                        .map(move |filter| (query, relay.clone(), filter, reasons.clone()))
                         .collect::<Vec<_>>()
                 })
                 .collect(),
         }
     }
     fn source_levels(&self) -> Arc<[SubscriptionSource]> {
-        self.demand
+        let demand: Vec<_> = self
+            .demand
             .read()
             .expect("subscription demand poisoned")
             .values()
+            .cloned()
+            .collect();
+        demand
+            .iter()
             .map(|demand| {
-                let destinations = Self::destinations(demand);
-                let relays: Vec<_> = destinations
-                    .iter()
-                    .map(|destination| {
-                        let states: Vec<_> = demand
-                            .request
-                            .filters()
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(index, _)| {
+                let mut assignments = BTreeMap::<RelayUrl, Vec<(QueryId, Filter)>>::new();
+                for (query, relay, filter, _) in Self::assignments(demand) {
+                    assignments.entry(relay).or_default().push((query, filter));
+                }
+                let relays: Vec<_> = assignments
+                    .into_iter()
+                    .map(|(relay, assignments)| {
+                        let states: Vec<_> = assignments
+                            .into_iter()
+                            .filter_map(|(query, filter)| {
                                 self.owner.relay_levels.read_state(
-                                    &destination.0,
-                                    read_id(demand.request.query(), &destination.0, index),
+                                    &relay,
+                                    read_id(self.query.id(), query, &relay, &filter),
                                 )
                             })
                             .collect();
                         SubscriptionRelay {
-                            relay: destination.0.clone(),
+                            relay,
                             state: relay_state(&states),
                         }
                     })
@@ -1449,36 +1758,30 @@ impl<S: EventStore, C: Clock> Node<S, C> {
             .collect()
     }
     fn relay_source_records(&self) -> Vec<SourceRecord> {
-        self.demand
+        let demand: Vec<_> = self
+            .demand
             .read()
             .expect("subscription demand poisoned")
             .values()
+            .cloned()
+            .collect();
+        demand
+            .iter()
             .flat_map(|demand| {
-                Self::destinations(demand)
+                Self::assignments(demand)
                     .into_iter()
-                    .flat_map(|destination| {
-                        demand
-                            .request
-                            .filters()
-                            .iter()
-                            .enumerate()
-                            .map(move |(index, _)| {
-                                let state = self.owner.relay_levels.read_state(
-                                    &destination.0,
-                                    read_id(demand.request.query(), &destination.0, index),
-                                );
-                                source_record(
-                                    demand.request.query(),
-                                    destination.0.clone(),
-                                    state.as_deref(),
-                                )
-                            })
+                    .map(|(query, relay, filter, _)| {
+                        let state = self
+                            .owner
+                            .relay_levels
+                            .read_state(&relay, read_id(self.query.id(), query, &relay, &filter));
+                        source_record(query, relay, state.as_deref())
                     })
                     .collect::<Vec<_>>()
             })
             .collect()
     }
-    fn sync_demand(&self, requests: Vec<EventRequest>) {
+    fn prepare_demand(&self, requests: Vec<EventRequest>) -> BTreeMap<EventRequest, DemandEntry> {
         let wanted: BTreeMap<_, _> = requests
             .into_iter()
             .map(|request| (request.clone(), request))
@@ -1489,10 +1792,11 @@ impl<S: EventStore, C: Clock> Node<S, C> {
             .lock()
             .expect("routing lock poisoned")
             .clone();
-        let mut current = {
-            let mut retained = self.demand.write().expect("subscription demand poisoned");
-            std::mem::take(&mut *retained)
-        };
+        let mut current = self
+            .demand
+            .read()
+            .expect("subscription demand poisoned")
+            .clone();
         let mut next = BTreeMap::new();
         for request in wanted.into_values() {
             if let Some(existing) = current.remove(&request) {
@@ -1529,8 +1833,31 @@ impl<S: EventStore, C: Clock> Node<S, C> {
                 });
             next.insert(request.clone(), DemandEntry { request, route });
         }
-        *self.demand.write().expect("subscription demand poisoned") = next;
-        self.owner.reconcile();
+        next
+    }
+
+    fn install_demand(&self, epoch: u64, mut next: BTreeMap<EventRequest, DemandEntry>) -> bool {
+        let installed = {
+            let transition = self.transition.lock().expect("query transition poisoned");
+            if self.closed.load(Ordering::Acquire) || transition.epoch != epoch {
+                Err(next)
+            } else {
+                let mut retained = self.demand.write().expect("subscription demand poisoned");
+                std::mem::swap(&mut *retained, &mut next);
+                Ok(next)
+            }
+        };
+        match installed {
+            Ok(retired) => {
+                drop(retired);
+                self.owner.reconcile();
+                true
+            }
+            Err(rejected) => {
+                drop(rejected);
+                false
+            }
+        }
     }
     fn sync_inputs(self: &Arc<Self>, inputs: &[InputDependency]) {
         let wanted: BTreeMap<_, _> = inputs
@@ -1538,7 +1865,38 @@ impl<S: EventStore, C: Clock> Node<S, C> {
             .cloned()
             .map(|input| (input.id(), input))
             .collect();
-        let removed = {
+        let existing: BTreeSet<_> = self
+            .input_tasks
+            .lock()
+            .expect("input tasks poisoned")
+            .keys()
+            .copied()
+            .collect();
+        let mut spawned = Vec::new();
+        if !self.closed.load(Ordering::Acquire) {
+            for (id, input) in &wanted {
+                if existing.contains(id) {
+                    continue;
+                }
+                let mut changes = input.changes();
+                let weak = Arc::downgrade(self);
+                let future = async move {
+                    loop {
+                        let changed = changes.changed().await;
+                        let Some(node) = weak.upgrade() else { return };
+                        node.recompute();
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                };
+                match self.owner.tasks.spawn(future) {
+                    Ok(task) => spawned.push((*id, task)),
+                    Err(rejected) => drop(rejected),
+                }
+            }
+        }
+        let (removed, rejected) = {
             let mut tasks = self.input_tasks.lock().expect("input tasks poisoned");
             let current = std::mem::take(&mut *tasks);
             let mut removed = Vec::new();
@@ -1549,30 +1907,25 @@ impl<S: EventStore, C: Clock> Node<S, C> {
                     removed.push(task);
                 }
             }
+            let mut rejected = Vec::new();
             if !self.closed.load(Ordering::Acquire) {
-                for (id, input) in wanted {
-                    if tasks.contains_key(&id) {
-                        continue;
-                    }
-                    let mut changes = input.changes();
-                    let weak = Arc::downgrade(self);
-                    let task = tokio::spawn(async move {
-                        loop {
-                            let changed = changes.changed().await;
-                            let Some(node) = weak.upgrade() else { return };
-                            node.recompute();
-                            if changed.is_err() {
-                                return;
-                            }
+                for (id, task) in spawned {
+                    match tasks.entry(id) {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(task);
                         }
-                    })
-                    .abort_handle();
-                    tasks.insert(id, task);
+                        std::collections::btree_map::Entry::Occupied(_) => rejected.push(task),
+                    }
                 }
+            } else {
+                rejected.extend(spawned.into_iter().map(|(_, task)| task));
             }
-            removed
+            (removed, rejected)
         };
         for task in removed {
+            task.abort();
+        }
+        for task in rejected {
             task.abort();
         }
     }
@@ -1591,9 +1944,15 @@ impl<S: EventStore, C: Clock> Node<S, C> {
         }
     }
     fn close(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        let pending = {
+            let mut transition = self.transition.lock().expect("query transition poisoned");
+            if self.closed.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            transition.epoch += 1;
+            transition.pending.take()
+        };
+        drop(pending);
         let main_task = {
             let mut main_task = self.main_task.lock().expect("subscription task poisoned");
             main_task.take()
@@ -1658,11 +2017,7 @@ impl<S: EventStore, C: Clock> Node<S, C> {
         *ready = true;
         self.initialization.signal.notify_all();
     }
-    fn recompute(self: &Arc<Self>) -> bool {
-        let _evaluation = self.evaluation.lock().expect("query evaluation poisoned");
-        if self.closed.load(Ordering::Acquire) {
-            return false;
-        }
+    fn derive(&self) -> NodeEvaluation {
         let relay_revision = self.owner.relay_levels.revision();
         let snapshot = self.owner.events.current().ok();
         let environment = Environment {
@@ -1671,55 +2026,239 @@ impl<S: EventStore, C: Clock> Node<S, C> {
             requests: RefCell::new(BTreeMap::new()),
             records: RefCell::new(BTreeMap::new()),
         };
-        let mut evaluated = self.query.evaluate(&environment);
+        let evaluated = self.query.evaluate(&environment);
         let requests: Vec<_> = environment.requests.into_inner().into_values().collect();
-        let demand = if self.app_retainers.load(Ordering::Acquire) == 0 {
+        let evaluated_sources: Arc<[SourceRecord]> = evaluated.sources.clone().into();
+        let inputs = evaluated.inputs.clone();
+        let records: Vec<_> = environment.records.into_inner().into_values().collect();
+        let pending_level = self.owner.pending_source.pending_level();
+        let (pending, accepted_publications) =
+            pending_level_for_requests(&requests, &pending_level.projections, &records);
+        let app_active = self.app_retainers.load(Ordering::Acquire) != 0;
+        let demand = if app_active {
+            requests.clone()
+        } else {
             requests
                 .iter()
                 .filter(|request| !matches!(request.source(), EventSource::Routed(_)))
                 .cloned()
                 .collect()
-        } else {
-            requests.clone()
         };
-        self.sync_demand(demand);
-        let evaluated_sources: Arc<[SourceRecord]> = evaluated.sources.clone().into();
-        evaluated.sources.extend(self.relay_source_records());
-        let inputs = evaluated.inputs;
-        self.sync_inputs(&inputs);
-        let records: Vec<_> = environment.records.into_inner().into_values().collect();
-        let pending_level = self.owner.pending_source.pending_level();
-        let (pending, accepted_publications) =
-            pending_level_for_requests(&requests, &pending_level.projections, &records);
-        let previous = self.value.snapshot();
-        let state = SubscriptionState {
-            revision: previous.revision.next(),
-            events_revision: snapshot
-                .as_ref()
-                .map_or(previous.events_revision, EventsSnapshot::revision),
-            publications_revision: pending_level.revision,
-            accepted: QueryResult::new(evaluated.values, evaluated.sources),
+        NodeEvaluation {
+            snapshot,
+            relay_revision,
+            pending_revision: pending_level.revision,
+            evaluated,
             evaluated_sources,
-            accepted_records: records.into(),
-            pending: pending.into(),
-            accepted_publications: Arc::new(accepted_publications),
-            sources: self.source_levels(),
-            requests: requests.into(),
-        };
-        let events_current = snapshot.as_ref().is_none_or(|captured| {
+            inputs,
+            records,
+            pending,
+            accepted_publications,
+            requests,
+            demand,
+            app_active,
+        }
+    }
+
+    fn evaluation_is_current(
+        &self,
+        evaluation: &NodeEvaluation,
+        relay_revision: Option<u64>,
+    ) -> bool {
+        let events_current = evaluation.snapshot.as_ref().is_none_or(|captured| {
             self.owner
                 .events
                 .current()
                 .is_ok_and(|current| current.revision() == captured.revision())
         });
-        if !events_current
-            || self.owner.relay_levels.revision() != relay_revision
-            || inputs.iter().any(|input| !input.is_current())
-            || self.closed.load(Ordering::Acquire)
-        {
+        let pending_current =
+            self.owner.pending_source.pending_level().revision == evaluation.pending_revision;
+        let inputs_current = evaluation.inputs.iter().all(InputDependency::is_current);
+        events_current
+            && pending_current
+            && inputs_current
+            && relay_revision.is_none_or(|revision| self.owner.relay_levels.revision() == revision)
+            && !self.closed.load(Ordering::Acquire)
+            && (self.app_retainers.load(Ordering::Acquire) != 0) == evaluation.app_active
+    }
+
+    fn work_is_current(&self, work: &NodeWork, projected_relay_revision: Option<u64>) -> bool {
+        match work {
+            NodeWork::Evaluation(evaluation) => {
+                self.evaluation_is_current(evaluation, projected_relay_revision)
+            }
+            NodeWork::DemandRefresh(refresh) => {
+                let current_revision = self.value.revision();
+                current_revision == refresh.previous.revision.get()
+                    && !self.closed.load(Ordering::Acquire)
+                    && (self.app_retainers.load(Ordering::Acquire) != 0) == refresh.app_active
+            }
+        }
+    }
+
+    fn enqueue(self: &Arc<Self>, work: NodeWork) -> bool {
+        let captured_relay_revision = match &work {
+            NodeWork::Evaluation(evaluation) => Some(evaluation.relay_revision),
+            NodeWork::DemandRefresh(_) => None,
+        };
+        if !self.work_is_current(&work, captured_relay_revision) {
             return false;
         }
-        self.value.set(state).is_ok()
+        let app_active = match &work {
+            NodeWork::Evaluation(evaluation) => evaluation.app_active,
+            NodeWork::DemandRefresh(refresh) => refresh.app_active,
+        };
+        let mut work = Some(work);
+        let admitted = {
+            let mut transition = self.transition.lock().expect("query transition poisoned");
+            if self.closed.load(Ordering::Acquire)
+                || (self.app_retainers.load(Ordering::Acquire) != 0) != app_active
+            {
+                None
+            } else {
+                transition.epoch += 1;
+                let epoch = transition.epoch;
+                let retired = transition.pending.replace(AdmittedWork {
+                    epoch,
+                    work: work.take().expect("admitted query work"),
+                });
+                let run = !transition.running;
+                transition.running = true;
+                Some((epoch, run, retired))
+            }
+        };
+        let Some((epoch, run, retired)) = admitted else {
+            drop(work);
+            return false;
+        };
+        drop(retired);
+        if run { self.run_admitted(epoch) } else { true }
+    }
+
+    fn run_admitted(self: &Arc<Self>, requested_epoch: u64) -> bool {
+        let mut published_requested = false;
+        loop {
+            let admitted = {
+                let mut transition = self.transition.lock().expect("query transition poisoned");
+                match transition.pending.take() {
+                    Some(admitted) => admitted,
+                    None => {
+                        transition.running = false;
+                        return published_requested;
+                    }
+                }
+            };
+            if !self.work_is_current(&admitted.work, None) {
+                continue;
+            }
+            let demand = match &admitted.work {
+                NodeWork::Evaluation(evaluation) => evaluation.demand.clone(),
+                NodeWork::DemandRefresh(refresh) => refresh.demand.clone(),
+            };
+            let prepared = self.prepare_demand(demand);
+            if !self.work_is_current(&admitted.work, None) {
+                drop(prepared);
+                continue;
+            }
+            if !self.install_demand(admitted.epoch, prepared) {
+                continue;
+            }
+
+            let (state, work_current) = match admitted.work {
+                NodeWork::Evaluation(evaluation) => {
+                    let mut evaluation = *evaluation;
+                    self.sync_inputs(&evaluation.inputs);
+                    let projected_relay_revision = self.owner.relay_levels.revision();
+                    let relay_records = self.relay_source_records();
+                    let sources = self.source_levels();
+                    let work_current =
+                        self.evaluation_is_current(&evaluation, Some(projected_relay_revision));
+                    evaluation.evaluated.sources.extend(relay_records);
+                    let previous = self.value.snapshot();
+                    (
+                        SubscriptionState {
+                            revision: previous.revision.next(),
+                            events_revision: evaluation
+                                .snapshot
+                                .as_ref()
+                                .map_or(previous.events_revision, EventsSnapshot::revision),
+                            publications_revision: evaluation.pending_revision,
+                            accepted: QueryResult::new(
+                                evaluation.evaluated.values,
+                                evaluation.evaluated.sources,
+                            ),
+                            evaluated_sources: evaluation.evaluated_sources,
+                            accepted_records: evaluation.records.into(),
+                            pending: evaluation.pending.into(),
+                            accepted_publications: Arc::new(evaluation.accepted_publications),
+                            sources,
+                            requests: evaluation.requests.into(),
+                        },
+                        work_current,
+                    )
+                }
+                NodeWork::DemandRefresh(refresh) => {
+                    let projected_relay_revision = self.owner.relay_levels.revision();
+                    let mut accepted_sources = refresh.previous.evaluated_sources.to_vec();
+                    accepted_sources.extend(self.relay_source_records());
+                    let sources = self.source_levels();
+                    let work_current = self.value.revision() == refresh.previous.revision.get()
+                        && self.owner.relay_levels.revision() == projected_relay_revision
+                        && !self.closed.load(Ordering::Acquire)
+                        && (self.app_retainers.load(Ordering::Acquire) != 0) == refresh.app_active;
+                    (
+                        SubscriptionState {
+                            revision: refresh.previous.revision.next(),
+                            events_revision: refresh.previous.events_revision,
+                            publications_revision: refresh.previous.publications_revision,
+                            accepted: QueryResult::new(
+                                refresh.previous.accepted.values().to_vec(),
+                                accepted_sources,
+                            ),
+                            evaluated_sources: Arc::clone(&refresh.previous.evaluated_sources),
+                            accepted_records: Arc::clone(&refresh.previous.accepted_records),
+                            pending: Arc::clone(&refresh.previous.pending),
+                            accepted_publications: Arc::clone(
+                                &refresh.previous.accepted_publications,
+                            ),
+                            sources,
+                            requests: Arc::clone(&refresh.previous.requests),
+                        },
+                        work_current,
+                    )
+                }
+            };
+            // All external version and payload-bearing checks finish before
+            // the short owner-local transition below.
+            let result = {
+                let transition = self.transition.lock().expect("query transition poisoned");
+                if !work_current
+                    || self.closed.load(Ordering::Acquire)
+                    || transition.epoch != admitted.epoch
+                {
+                    Err(state)
+                } else {
+                    self.value.replace(state)
+                }
+            };
+            match result {
+                Ok(notification) => {
+                    published_requested |= admitted.epoch == requested_epoch;
+                    notification.notify();
+                }
+                Err(rejected) => drop(rejected),
+            }
+        }
+    }
+
+    fn recompute(self: &Arc<Self>) -> bool {
+        while !self.closed.load(Ordering::Acquire) {
+            let evaluation = self.derive();
+            if self.enqueue(NodeWork::Evaluation(Box::new(evaluation))) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -1752,27 +2291,33 @@ impl<S: EventStore, C: Clock, T: Send + Sync + 'static> Projection<S, C, T> {
     }
 
     fn start(self: &Arc<Self>, mut changes: Live<SubscriptionState<ErasedValue>>) {
-        let mut task = self.task.lock().expect("projection task poisoned");
         if self.value.is_closed() {
             return;
         }
         let weak = Arc::downgrade(self);
-        *task = Some(
-            tokio::spawn(async move {
-                loop {
-                    let changed = changes.changed().await;
-                    let Some(projection) = weak.upgrade() else {
-                        return;
-                    };
-                    if changed.is_err() {
-                        projection.close_projection();
-                        return;
-                    }
-                    projection.publish();
+        let future = async move {
+            loop {
+                let changed = changes.changed().await;
+                let Some(projection) = weak.upgrade() else {
+                    return;
+                };
+                if changed.is_err() {
+                    projection.close_projection();
+                    return;
                 }
-            })
-            .abort_handle(),
-        );
+                projection.publish();
+            }
+        };
+        let Ok(spawned) = self.source.owner.tasks.spawn(future) else {
+            return;
+        };
+        let mut task = self.task.lock().expect("projection task poisoned");
+        if self.value.is_closed() {
+            drop(task);
+            spawned.abort();
+        } else {
+            *task = Some(spawned);
+        }
     }
 
     fn close_projection(&self) {
@@ -1852,11 +2397,7 @@ impl<S: EventStore, C: Clock> Clone for Subscriptions<S, C> {
 }
 impl<S: EventStore, C: Clock> Subscriptions<S, C> {
     pub fn new(events: Events<S, C>) -> Self {
-        Self::assemble(
-            events,
-            RelayLevels::new(None),
-            Arc::new(NoPendingProjections::new()),
-        )
+        Self::assemble(events, None, Arc::new(NoPendingProjections::new()))
     }
     pub fn with_accounts(events: Events<S, C>, _accounts: Accounts) -> Self {
         Self::new(events)
@@ -1866,18 +2407,14 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
         _accounts: Accounts,
         publications: Publications<P, S, C>,
     ) -> Self {
-        Self::assemble(events, RelayLevels::new(None), Arc::new(publications))
+        Self::assemble(events, None, Arc::new(publications))
     }
     pub fn with_accounts_and_relays(
         events: Events<S, C>,
         _accounts: Accounts,
         relays: Relays,
     ) -> Self {
-        Self::assemble(
-            events,
-            RelayLevels::new(Some(relays)),
-            Arc::new(NoPendingProjections::new()),
-        )
+        Self::assemble(events, Some(relays), Arc::new(NoPendingProjections::new()))
     }
     pub fn with_accounts_publications_and_relays<P: PublicationStore>(
         events: Events<S, C>,
@@ -1885,20 +2422,19 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
         publications: Publications<P, S, C>,
         relays: Relays,
     ) -> Self {
-        Self::assemble(
-            events,
-            RelayLevels::new(Some(relays)),
-            Arc::new(publications),
-        )
+        Self::assemble(events, Some(relays), Arc::new(publications))
     }
     fn assemble(
         events: Events<S, C>,
-        relay_levels: Arc<RelayLevels>,
+        relays: Option<Relays>,
         pending_source: Arc<dyn PendingProjectionSource>,
     ) -> Self {
+        let tasks = OwnedTasks::new();
+        let relay_levels = RelayLevels::new(relays, Arc::clone(&tasks));
         let owner = Arc::new(Owner {
             events,
             relay_levels,
+            tasks,
             pending_source,
             registry: Mutex::new(BTreeMap::new()),
             routing: Mutex::new(None),
@@ -1925,6 +2461,21 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
         }
     }
 
+    /// Stops admission and closes every retained subscription resource before
+    /// returning. Awaiting the returned future proves every owned task future
+    /// and its captured values have been dropped.
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<S, C> {
+        let tasks = self.owner.upgrade().map(|owner| {
+            owner.shutdown();
+            Arc::clone(&owner.tasks)
+        });
+        async move {
+            if let Some(tasks) = tasks {
+                tasks.completion().await;
+            }
+        }
+    }
+
     fn shared_node(
         &self,
         query: Query<ErasedValue>,
@@ -1948,7 +2499,7 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
             value: Value::new(SubscriptionState::empty()),
             demand: RwLock::new(BTreeMap::new()),
             app_retainers: AtomicUsize::new(0),
-            evaluation: Mutex::new(()),
+            transition: Mutex::new(NodeTransition::default()),
             initialization: Initialization {
                 ready: Mutex::new(false),
                 signal: Condvar::new(),
@@ -1999,7 +2550,7 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
             }
             if !node.closed.load(Ordering::Acquire) {
                 let weak = Arc::downgrade(&node);
-                let task = tokio::spawn(async move {
+                let future = async move {
                     loop {
                         tokio::select! {
                             changed = event_changes.changed() => if changed.is_err() { return },
@@ -2009,9 +2560,10 @@ impl<S: EventStore, C: Clock> Subscriptions<S, C> {
                         let Some(node) = weak.upgrade() else { return };
                         node.recompute();
                     }
-                })
-                .abort_handle();
-                node.register_main_task(task);
+                };
+                if let Ok(task) = owner.tasks.spawn(future) {
+                    node.register_main_task(task);
+                }
             }
             node.mark_ready();
         } else {
@@ -2233,6 +2785,54 @@ impl<T> fmt::Debug for SubscriptionState<T> {
 mod tests {
     use super::*;
     use fava_event_store_memory::MemoryEventStore;
+
+    struct CloseTasksOnDrop {
+        tasks: Arc<OwnedTasks>,
+        dropped: std::sync::mpsc::SyncSender<()>,
+    }
+
+    impl Future for CloseTasksOnDrop {
+        type Output = ();
+
+        fn poll(
+            self: std::pin::Pin<&mut Self>,
+            _context: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Self::Output> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl Drop for CloseTasksOnDrop {
+        fn drop(&mut self) {
+            self.tasks.close();
+            self.dropped.send(()).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejected_task_destructor_can_reenter_the_owner_gate() {
+        let tasks = OwnedTasks::new();
+        let worker_tasks = Arc::clone(&tasks);
+        let (dropped, observed_drop) = std::sync::mpsc::sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            let future = CloseTasksOnDrop {
+                tasks: Arc::clone(&worker_tasks),
+                dropped,
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = worker_tasks.spawn(future);
+            }));
+            assert!(
+                result.is_err(),
+                "spawning without a Tokio runtime must fail"
+            );
+        });
+
+        observed_drop
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("reentrant task destructor was not blocked by the admission gate");
+        worker.join().unwrap();
+    }
 
     #[test]
     fn closing_owner_during_initial_evaluation_installs_no_late_tasks() {

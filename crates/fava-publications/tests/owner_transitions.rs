@@ -23,10 +23,10 @@ use fava_publications::{
     RoutedPublicationDescription, StoreCommit, StoreFailure, WriteRelays,
 };
 use fava_routing::{
-    DestinationProposal, DestinationReason, Route, RouteContribution, RouteId, RouteState,
-    RouterId, RouterState, SupportingWork, compose,
+    DestinationProposal, DestinationReason, Route, RouteContribution, RouteId, RouteRequest,
+    RouteState, RouterId, RouterState, SupportingWork, compose,
 };
-use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
+use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Tags};
 
 const BOUND: Duration = Duration::from_secs(2);
 
@@ -266,6 +266,12 @@ impl GatedRoutes {
                 route_id,
                 compose([RouterState::new(
                     RouterId::new(route_id.get()),
+                    RouteRequest::publication(
+                        Keys::generate().public_key(),
+                        Kind::TextNote,
+                        Tags::default(),
+                        [],
+                    ),
                     [],
                     RouteContribution::ordinary([DestinationProposal::new(
                         destination,

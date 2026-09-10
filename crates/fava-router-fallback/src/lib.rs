@@ -3,7 +3,8 @@
 use fava_events::RelayUrl;
 use fava_queries::QueryResult;
 use fava_routing::{
-    DestinationProposal, DestinationReason, RouteContribution, RouteRequest, Router,
+    ContributionMode, DestinationProposal, DestinationReason, RouteContribution, RouteRequest,
+    Router,
 };
 use nostr::prelude::Event;
 use std::collections::BTreeSet;
@@ -24,11 +25,15 @@ impl Router for Fallback {
 
     /// Contributes configured relays as request-wide fallback destinations.
     fn choose(&self, _: &RouteRequest, _: &[QueryResult<Event>]) -> RouteContribution {
-        RouteContribution::fallback(
-            self.0
-                .iter()
-                .cloned()
-                .map(|relay| DestinationProposal::new(relay, DestinationReason::Fallback)),
-        )
+        if self.0.is_empty() {
+            RouteContribution::no_applicable_relay(ContributionMode::Fallback)
+        } else {
+            RouteContribution::fallback(
+                self.0
+                    .iter()
+                    .cloned()
+                    .map(|relay| DestinationProposal::new(relay, DestinationReason::Fallback)),
+            )
+        }
     }
 }

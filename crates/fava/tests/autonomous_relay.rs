@@ -98,7 +98,7 @@ async fn public_fava_api_round_trips_through_an_autonomous_relay() {
     .await
     .expect("Fava relay read did not accept the exact published event");
 
-    fava.shutdown();
+    fava.shutdown().await;
     tokio::time::timeout(Duration::from_secs(1), async {
         while !document_live.is_closed() {
             let _ = document_live.changed().await;
@@ -164,7 +164,7 @@ async fn relay_read_is_bounded_and_read_only() {
         .expect("successful current-attempt initial response disappeared");
     assert!(response.response.eose_received);
     assert_eq!(response.outcome, RelayInitialResponseOutcome::Succeeded);
-    fava.shutdown();
+    fava.shutdown().await;
     tokio::time::timeout(Duration::from_secs(1), async {
         while !live.is_closed() {
             let _ = live.changed().await;

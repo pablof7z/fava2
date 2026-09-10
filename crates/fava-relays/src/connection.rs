@@ -122,6 +122,7 @@ struct Demand {
     notices: mpsc::Sender<ConnectionNotice>,
     overflow: watch::Sender<bool>,
     buffered_events: Arc<AtomicUsize>,
+    overflowed: bool,
 }
 
 struct ConnectionState {
@@ -154,7 +155,6 @@ struct PendingWrite {
     future: BoxFuture<Result<(), TransportError>>,
     completion: oneshot::Sender<Result<(), TransportError>>,
     started: bool,
-    precedes_close: bool,
 }
 
 pub(super) struct ConnectionRegistry {
@@ -247,8 +247,8 @@ impl ConnectionRegistry {
         assert!(connection.admit(id, key, notices, overflow));
         registry.push(Arc::downgrade(&connection));
         drop(registry);
-        tokio::spawn(run_connection(
-            runtime,
+        runtime.tasks.spawn(run_connection(
+            Arc::clone(&runtime),
             Arc::clone(&connection),
             changes,
             write_rx,
@@ -286,6 +286,7 @@ impl Connection {
                 notices: notices.clone(),
                 overflow,
                 buffered_events: Arc::new(AtomicUsize::new(0)),
+                overflowed: false,
             },
         );
         let _ = notices.try_send(state.current.clone());
@@ -333,6 +334,7 @@ impl Connection {
             state
                 .demands
                 .iter()
+                .filter(|(_, demand)| !demand.overflowed)
                 .map(|(id, demand)| (*id, demand.notices.clone()))
                 .collect::<Vec<_>>()
         };
@@ -350,7 +352,7 @@ impl Connection {
             .expect("connection state poisoned")
             .demands
             .iter()
-            .filter(|(_, demand)| demand.key.matches(&frame))
+            .filter(|(_, demand)| !demand.overflowed && demand.key.matches(&frame))
             .map(|(id, demand)| {
                 (
                     *id,
@@ -381,24 +383,15 @@ impl Connection {
         }
     }
 
-    fn remove(&self, id: OperationId) -> Option<Demand> {
+    fn remove(&self, id: OperationId, finalizer: Option<OutboundFrame>) -> Option<Demand> {
         let mut state = self.state.lock().expect("connection state poisoned");
         let removed = state.demands.remove(&id);
-        if let Some(Demand {
-            key: DispatchKey::Read(subscription_id),
-            ..
-        }) = &removed
-        {
+        if let Some(finalizer) = finalizer.filter(|_| removed.is_some()) {
             if state.cleanup.len() == CLEANUP_CAPACITY {
                 state.cleanup.clear();
                 state.reset_required = true;
             } else {
-                state.cleanup.push_back((
-                    id,
-                    OutboundFrame::Close {
-                        subscription_id: subscription_id.clone(),
-                    },
-                ));
+                state.cleanup.push_back((id, finalizer));
             }
         }
         if state.demands.is_empty() {
@@ -408,9 +401,15 @@ impl Connection {
     }
 
     fn overflow(&self, id: OperationId) {
-        if let Some(demand) = self.remove(id) {
-            demand.overflow.send_replace(true);
-            self.wake();
+        let signal = {
+            let mut state = self.state.lock().expect("connection state poisoned");
+            state.demands.get_mut(&id).map(|demand| {
+                demand.overflowed = true;
+                demand.overflow.clone()
+            })
+        };
+        if let Some(signal) = signal {
+            signal.send_replace(true);
         }
     }
 }
@@ -485,13 +484,17 @@ pub(super) struct ConnectionRegistration {
 
 impl ConnectionRegistration {
     pub(super) fn release(&self) {
+        self.release_with(None);
+    }
+
+    pub(super) fn release_with(&self, finalizer: Option<OutboundFrame>) {
         if self.released.swap(true, Ordering::AcqRel) {
             return;
         }
         let Some(connection) = self.connection.upgrade() else {
             return;
         };
-        drop(connection.remove(self.id));
+        drop(connection.remove(self.id, finalizer));
         connection.wake();
     }
 }
@@ -508,8 +511,8 @@ async fn run_connection(
             return;
         }
         attempt += 1;
-        // A CLOSE only belongs to the physical session where its REQ could
-        // have been sent; disconnected sessions have no wire state to retain.
+        // Finalizers belong to the physical session where their operation
+        // could have written; disconnected sessions retain no wire state.
         {
             let mut state = connection.state.lock().expect("connection state poisoned");
             state.cleanup.clear();
@@ -569,7 +572,7 @@ async fn run_connection(
             ) {
                 break (
                     RelayOperationStage::Writing,
-                    "relay CLOSE backlog capacity exceeded".into(),
+                    "relay cleanup backlog capacity exceeded".into(),
                 );
             }
             if cleanup_write.is_none() {
@@ -587,12 +590,14 @@ async fn run_connection(
             }
             tokio::select! {
                 _ = changes.changed() => {
-                    let active = connection.state.lock().expect("connection state poisoned")
-                        .demands.keys().copied().collect::<BTreeSet<_>>();
-                    // A started REQ may already have left the transport queue.
-                    // Settle that write before its CLOSE, even after consumer
-                    // release. Never-started work can be removed immediately.
-                    writes.retain(|id, write| active.contains(id) || (write.started && write.precedes_close));
+                    let (active, finalized) = {
+                        let state = connection.state.lock().expect("connection state poisoned");
+                        (state.demands.keys().copied().collect::<BTreeSet<_>>(),
+                         state.cleanup.iter().map(|(id, _)| *id).collect::<BTreeSet<_>>())
+                    };
+                    // An owner-supplied finalizer follows an already-started
+                    // write. Connectivity neither chooses nor interprets it.
+                    writes.retain(|id, write| active.contains(id) || (write.started && finalized.contains(id)));
                 },
                 result = async { authentication.as_mut().expect("guarded authentication").await }, if authentication.is_some() => {
                     authentication = None;
@@ -635,11 +640,10 @@ async fn run_connection(
                 }
                 Some(write) = write_demands.recv(), if writes.len() < HANDOFF_CAPACITY => {
                     let admitted = write.attempt == attempt
-                        && connection.state.lock().expect("connection state poisoned").demands.contains_key(&write.operation);
+                        && connection.state.lock().expect("connection state poisoned").demands.get(&write.operation).is_some_and(|demand| !demand.overflowed);
                     if admitted && !write.completion.is_closed() && !writes.contains_key(&write.operation) {
                         let writer = Arc::clone(&session.writer);
                         writes.insert(write.operation, PendingWrite {
-                            precedes_close: matches!(&write.frame, OutboundFrame::Req { .. }),
                             // Do not call an injected writer before first poll;
                             // implementations may start effects in write().
                             future: Box::pin(async move { writer.write(write.frame).await }), completion: write.completion,

@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::future::Future;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, mpsc};
+use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::Duration;
 
@@ -391,6 +393,71 @@ async fn advanced_live_input_rejects_the_captured_stale_evaluation() {
     assert_ne!(observed, 2, "stale captured input was published");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn newly_discovered_live_input_advanced_during_evaluation_is_retried() {
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let subscriptions = Subscriptions::new(events);
+    let selector = fava_live::Value::new(false);
+    let first = fava_live::Value::new("first".to_owned());
+    let second = fava_live::Value::new("old".to_owned());
+    let first_query = Query::live(first.live());
+    let (entered_sender, entered_receiver) = mpsc::sync_channel(1);
+    let entered = Arc::new(Mutex::new(Some(entered_sender)));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let observed_entered = Arc::clone(&entered);
+    let observed_release = Arc::clone(&release);
+    let second_query = Query::live(second.live()).filter_map(move |value| {
+        if value == "old" {
+            if let Some(entered) = observed_entered.lock().unwrap().take() {
+                entered.send(()).unwrap();
+            }
+            let (released, signal) = &*observed_release;
+            let mut released = released.lock().unwrap();
+            while !*released {
+                released = signal.wait(released).unwrap();
+            }
+        }
+        Some(value.clone())
+    });
+    let query = Query::live(selector.live()).query_map(move |use_second| {
+        if *use_second {
+            second_query.clone()
+        } else {
+            first_query.clone()
+        }
+    });
+    let subscription = subscriptions.subscribe(query).unwrap();
+    let mut live = subscription.live();
+    assert_eq!(live.snapshot().accepted().values()[0].value(), "first");
+
+    selector.set(true).unwrap();
+    tokio::task::spawn_blocking(move || entered_receiver.recv_timeout(Duration::from_secs(1)))
+        .await
+        .unwrap()
+        .expect("newly discovered input entered its first evaluation");
+    second.set("new".to_owned()).unwrap();
+    let (released, signal) = &*release;
+    *released.lock().unwrap() = true;
+    signal.notify_all();
+
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if live
+                .snapshot()
+                .accepted()
+                .values()
+                .iter()
+                .any(|value| value.value() == "new")
+            {
+                break;
+            }
+            live.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("stale first evaluation retried without another external wake");
+}
+
 #[tokio::test]
 async fn final_owner_shutdown_closes_retained_unrouted_views_and_releases_store() {
     let store = TrackedStore::new();
@@ -510,6 +577,20 @@ impl EventAcceptor for AcceptAll {
     }
 }
 
+struct AcceptIntoEvents(Events<MemoryEventStore>);
+
+impl EventAcceptor for AcceptIntoEvents {
+    fn accept(&self, relay: RelayUrl, event: Event) -> BoxFuture<EventAcceptance> {
+        let events = self.0.clone();
+        Box::pin(async move {
+            events.accept(event, Some(relay)).map_or_else(
+                |error| EventAcceptance::Failed(format!("{error:?}")),
+                |_| EventAcceptance::Accepted,
+            )
+        })
+    }
+}
+
 struct RejectAll;
 impl EventAcceptor for RejectAll {
     fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
@@ -619,13 +700,14 @@ async fn refusal_and_local_acceptance_failure_are_distinct_from_empty_success() 
     let events = Events::new(MemoryEventStore::new()).unwrap();
     let (transport, mut fixture) = ChannelTransport::new();
     let subscriptions = Subscriptions::with_accounts_and_relays(
-        events,
+        events.clone(),
         Accounts::new(),
         Relays::new(transport, Arc::new(AcceptAll)),
     );
     let relay: RelayUrl = "wss://refusal.example".parse().unwrap();
+    let filter = Filter::new().kind(Kind::TextNote);
     let handle = subscriptions
-        .subscribe(Query::only_from([Filter::new()], [relay]))
+        .subscribe(Query::only_from([filter.clone()], [relay.clone()]))
         .unwrap();
     let mut live = handle.live();
     let mut connection = fixture.connects.recv().await.unwrap().succeed();
@@ -640,7 +722,7 @@ async fn refusal_and_local_acceptance_failure_are_distinct_from_empty_success() 
     connection
         .incoming
         .send(Ok(InboundFrame::Closed {
-            subscription_id,
+            subscription_id: subscription_id.clone(),
             message: "blocked: policy".into(),
         }))
         .await
@@ -659,6 +741,79 @@ async fn refusal_and_local_acceptance_failure_are_distinct_from_empty_success() 
     })
     .await
     .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), connection.closed)
+        .await
+        .expect("terminal refusal did not release its connection")
+        .unwrap();
+
+    let local_event = signed(
+        &Keys::generate(),
+        EventBuilder::new(Kind::TextNote, "unrelated local result wake"),
+    );
+    events
+        .accept(local_event.clone(), Some(relay.clone()))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if ids(&live.snapshot()).contains(&local_event.id) {
+                break;
+            }
+            live.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("local store wake did not reach the refused subscription");
+    assert!(
+        fixture.connects.try_recv().is_err(),
+        "unchanged terminal demand reopened after an unrelated store wake"
+    );
+
+    let fresh = subscriptions
+        .subscribe(Query::only_from([filter], [relay]).filter_map(|event| Some(event.clone())))
+        .unwrap();
+    let mut fresh_connection =
+        tokio::time::timeout(Duration::from_secs(1), fixture.connects.recv())
+            .await
+            .expect("independently admitted demand did not connect")
+            .unwrap()
+            .succeed();
+    let fresh_write = tokio::time::timeout(Duration::from_secs(1), fresh_connection.writes.recv())
+        .await
+        .expect("independently admitted demand did not write REQ")
+        .unwrap();
+    let fresh_subscription_id = match &fresh_write.frame {
+        OutboundFrame::Req {
+            subscription_id, ..
+        } => subscription_id.clone(),
+        other => panic!("expected fresh REQ, got {other:?}"),
+    };
+    assert_ne!(fresh_subscription_id, subscription_id);
+    fresh_write.complete();
+    fresh_connection
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: fresh_subscription_id.clone(),
+        }))
+        .await
+        .unwrap();
+    let mut fresh_live = fresh.live();
+    let fresh_provider =
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if let Some(provider) = fresh_live.snapshot().accepted().sources().iter().find_map(
+                    |source| match source.initial_response() {
+                        InitialResponse::Processed { provider, .. } => Some(*provider),
+                        InitialResponse::NotApplicable | InitialResponse::Pending => None,
+                    },
+                ) {
+                    break provider;
+                }
+                fresh_live.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("fresh provider did not retain processed EOSE");
+    assert_eq!(fresh_subscription_id, format!("fava-{fresh_provider}"));
 }
 
 #[tokio::test]
@@ -728,4 +883,173 @@ async fn processed_eose_and_later_disconnect_remain_independent_source_facts() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_narrow_consumer_reports_the_retained_broad_provider_response() {
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let (transport, mut fixture) = ChannelTransport::new();
+    let relays = Relays::new(transport, Arc::new(AcceptIntoEvents(events.clone())));
+    let subscriptions = Subscriptions::with_accounts_and_relays(events, Accounts::new(), relays);
+    let relay: RelayUrl = "wss://provider.example".parse().unwrap();
+    let alice = Keys::generate();
+    let carol = Keys::generate();
+    let alice_event = signed(
+        &alice,
+        EventBuilder::new(Kind::Metadata, "{\"name\":\"alice\"}"),
+    );
+    let carol_event = signed(
+        &carol,
+        EventBuilder::new(Kind::Metadata, "{\"name\":\"carol\"}"),
+    );
+    let broad_filter = Filter::new()
+        .kind(Kind::Metadata)
+        .authors([alice.public_key(), carol.public_key()]);
+    let broad = subscriptions
+        .subscribe(Query::only_from([broad_filter.clone()], [relay.clone()]))
+        .unwrap();
+    let mut connection = fixture.connects.recv().await.unwrap().succeed();
+    tokio::time::advance(Duration::from_millis(20)).await;
+    let write = connection.writes.recv().await.unwrap();
+    let subscription_id = match &write.frame {
+        OutboundFrame::Req {
+            subscription_id,
+            filters,
+        } => {
+            assert_eq!(filters, std::slice::from_ref(&broad_filter));
+            subscription_id.clone()
+        }
+        other => panic!("expected provider REQ, got {other:?}"),
+    };
+    write.complete();
+    for event in [alice_event.clone(), carol_event.clone()] {
+        connection
+            .incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id: subscription_id.clone(),
+                event,
+            }))
+            .await
+            .unwrap();
+    }
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose { subscription_id }))
+        .await
+        .unwrap();
+    let mut broad_live = broad.live();
+    let (provider, provider_filters) = loop {
+        if let Some(fact) = broad_live
+            .snapshot()
+            .accepted()
+            .sources()
+            .iter()
+            .find_map(|source| match source.initial_response() {
+                InitialResponse::Processed {
+                    provider, filters, ..
+                } => Some((*provider, Arc::clone(filters))),
+                InitialResponse::NotApplicable | InitialResponse::Pending => None,
+            })
+        {
+            break fact;
+        }
+        broad_live.changed().await.unwrap();
+    };
+    assert_eq!(&*provider_filters, std::slice::from_ref(&broad_filter));
+    assert_eq!(
+        ids(&broad.snapshot()),
+        BTreeSet::from([alice_event.id, carol_event.id])
+    );
+
+    let narrow_filter = Filter::new()
+        .kind(Kind::Metadata)
+        .author(alice.public_key());
+    let narrow = subscriptions
+        .subscribe(Query::only_from([narrow_filter.clone()], [relay.clone()]))
+        .unwrap();
+    let mut narrow_live = narrow.live();
+    loop {
+        if narrow_live
+            .snapshot()
+            .accepted()
+            .sources()
+            .iter()
+            .any(|source| {
+                matches!(
+                    source.initial_response(),
+                    InitialResponse::Processed {
+                        provider: observed,
+                        filters,
+                        ..
+                    } if *observed == provider
+                        && filters.as_ref() == std::slice::from_ref(&broad_filter)
+                )
+            })
+        {
+            break;
+        }
+        narrow_live.changed().await.unwrap();
+    }
+    assert_eq!(
+        narrow.snapshot().sources()[0].request().filters(),
+        &[narrow_filter]
+    );
+    let narrow_state = narrow.snapshot();
+    assert_eq!(ids(&narrow_state), BTreeSet::from([alice_event.id]));
+    let record = narrow_state.accepted().values()[0]
+        .associations()
+        .iter()
+        .find_map(ValueAssociation::accepted_record)
+        .expect("narrow accepted record keeps occurrence qualification");
+    assert_eq!(record.occurrences(), &BTreeSet::from([relay]));
+    assert!(
+        connection.writes.try_recv().is_err(),
+        "covering provider emitted a fresh logical REQ"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_future_waits_for_an_aborted_query_task_to_finish_dropping() {
+    let input = fava_live::Value::new("ready".to_owned());
+    let (entered_sender, entered_receiver) = mpsc::sync_channel(1);
+    let entered = Arc::new(Mutex::new(Some(entered_sender)));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let observed_entered = Arc::clone(&entered);
+    let observed_release = Arc::clone(&release);
+    let query = Query::live(input.live()).filter_map(move |value| {
+        if value == "block" {
+            if let Some(entered) = observed_entered.lock().unwrap().take() {
+                entered.send(()).unwrap();
+            }
+            let (released, signal) = &*observed_release;
+            let mut released = released.lock().unwrap();
+            while !*released {
+                released = signal.wait(released).unwrap();
+            }
+        }
+        Some(value.clone())
+    });
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let subscriptions = Subscriptions::new(events);
+    let subscription = subscriptions.subscribe(query).unwrap();
+
+    input.set("block".to_owned()).unwrap();
+    tokio::task::spawn_blocking(move || entered_receiver.recv_timeout(Duration::from_secs(1)))
+        .await
+        .unwrap()
+        .expect("owned query task entered controlled work");
+    let shutdown = tokio::task::spawn_blocking(move || subscriptions.shutdown())
+        .await
+        .unwrap();
+    let mut shutdown = std::pin::pin!(shutdown);
+    assert!(subscription.live().is_closed());
+    let mut context = Context::from_waker(Waker::noop());
+    assert_eq!(shutdown.as_mut().poll(&mut context), Poll::Pending);
+
+    let (released, signal) = &*release;
+    *released.lock().unwrap() = true;
+    signal.notify_all();
+    tokio::time::timeout(Duration::from_secs(1), shutdown.as_mut())
+        .await
+        .expect("shutdown waited for the controlled task future destructor");
 }

@@ -16,6 +16,8 @@ fava-live.workspace = true
 fava-routing.workspace = true
 nostr.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
 fava-event-store-memory.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

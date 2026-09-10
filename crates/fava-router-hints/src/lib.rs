@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 use fava_events::RelayUrl;
 use fava_queries::{Query, QueryResult};
 use fava_routing::{
-    DestinationProposal, DestinationReason, RouteContribution, RouteRequest, Router,
+    ContributionMode, DestinationProposal, DestinationReason, RouteContribution, RouteRequest,
+    Router,
 };
 use nostr::prelude::{Event, EventId, Filter};
 
@@ -81,8 +82,17 @@ impl Router for RelayHints {
                         .and_then(|relay| RelayUrl::parse(relay).ok())
                 })
             });
-        RouteContribution::ordinary(destinations.into_iter().chain(
-            publication_hints.map(|relay| DestinationProposal::new(relay, DestinationReason::Hint)),
-        ))
+        let proposals: Vec<_> = destinations
+            .into_iter()
+            .chain(
+                publication_hints
+                    .map(|relay| DestinationProposal::new(relay, DestinationReason::Hint)),
+            )
+            .collect();
+        if proposals.is_empty() {
+            RouteContribution::no_applicable_relay(ContributionMode::Ordinary)
+        } else {
+            RouteContribution::ordinary(proposals)
+        }
     }
 }

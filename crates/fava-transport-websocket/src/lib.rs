@@ -130,6 +130,10 @@ impl Transport for WebSocketTransport {
                     }
                 }
                 writer_shutdown.send_replace(true);
+                drop(sink);
+                drop(command_rx);
+                drop(writer_cancelled);
+                drop(writer_shutdown);
                 writer_done_tx.send_replace(true);
             });
 
@@ -168,6 +172,10 @@ impl Transport for WebSocketTransport {
                     }
                 }
                 reader_shutdown.send_replace(true);
+                drop(stream);
+                drop(incoming);
+                drop(reader_cancelled);
+                drop(reader_shutdown);
                 reader_done_tx.send_replace(true);
             });
             Ok(TransportSession {
@@ -274,6 +282,60 @@ mod tests {
             }
         );
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_shutdown_completion_releases_real_socket_with_read_view_retained() {
+        struct Accept;
+        impl fava_relays::EventAcceptor for Accept {
+            fn accept(
+                &self,
+                _: fava_events::RelayUrl,
+                _: nostr::prelude::Event,
+            ) -> BoxFuture<fava_relays::EventAcceptance> {
+                Box::pin(async { fava_relays::EventAcceptance::Accepted })
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (seen, request_seen) = oneshot::channel();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = accept_async(stream).await.unwrap();
+                let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                assert!(request.starts_with("[\"REQ\","));
+                seen.send(()).unwrap();
+                // Final-demand shutdown may tear down TCP rather than send a
+                // WebSocket close handshake. Neither case retains the socket.
+                assert!(matches!(
+                    socket.next().await,
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+                ));
+            });
+            let relays =
+                fava_relays::Relays::new(Arc::new(WebSocketTransport::new()), Arc::new(Accept));
+            let read = relays.read(
+                format!("ws://{address}").parse().unwrap(),
+                [nostr::prelude::Filter::new()],
+            );
+            let view = read.live();
+            request_seen.await.unwrap();
+            // The exported opaque completion must outlive the owner's lexical
+            // scope, including when shutdown is called from another thread.
+            tokio::task::spawn_blocking(move || relays.shutdown())
+                .await
+                .unwrap()
+                .await;
+            assert!(view.is_closed());
+            assert_eq!(
+                read.snapshot().phase,
+                fava_relays::RelayReadPhase::Ended(fava_relays::RelayReadEnd::OwnerShutdown)
+            );
+            server.await.unwrap();
+        })
+        .await
+        .expect("completed relay shutdown retained a real WebSocket");
     }
 
     #[tokio::test]

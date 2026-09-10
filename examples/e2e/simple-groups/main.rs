@@ -788,7 +788,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     println!(
         "result=passed management=real multi_group_event=accepted saved_groups=reactive qualification=refreshed auth=account-scoped"
     );
-    fava.shutdown();
+    fava.shutdown().await;
     Ok(())
 }
 

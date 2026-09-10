@@ -526,7 +526,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     rejected_authentication(&app, &mut policy, &options.restricted, &bob_keys, true).await?;
     cancelled_policy(&app, &mut policy, &options.accept).await?;
     stale_results(&app, &mut policy, &options.stale, alice).await?;
-    app.shutdown();
+    app.shutdown().await;
     println!("scenarios=7 result=passed");
     Ok(())
 }

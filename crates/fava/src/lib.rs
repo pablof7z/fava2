@@ -1,19 +1,22 @@
 //! Thin production assembly for autonomous Fava domain owners.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use fava_accounts::{AccountError, Accounts, AccountsSnapshot, SignError, Signer};
 use fava_events::{AcceptanceError, Clock, EventRecord, EventStore, Events, RelayUrl, SystemClock};
+use fava_live::Live;
 use fava_publications::{
     DeliveryState, EventBuilderExt, Publication, PublicationId, PublicationInput,
-    PublicationRoutes, PublicationStore, Publications, PublishError, RoutedPublicationDescription,
-    WriteRelays,
+    PublicationRoutes, PublicationStore, Publications, PublicationsCondition, PublishError,
+    RoutedPublicationDescription, WriteRelays,
 };
 use fava_queries::Query;
 use fava_relays::{
-    AuthenticationPolicy, AuthenticationSigner, BoxFuture, Decline, EventAcceptance, EventAcceptor,
-    RelayDocumentRead, RelayRead, RelaySend, RelaySendPhase, Relays, Transport,
+    AuthenticationPolicy, AuthenticationSigner, BoxFuture, EventAcceptance, EventAcceptor,
+    RelayDocumentRead, RelayRead, RelaySend, RelaySendEnd, RelaySendPhase, RelaySendState, Relays,
+    Transport,
 };
 #[cfg(test)]
 use fava_routing::DestinationReason;
@@ -22,38 +25,83 @@ use fava_subscriptions::{Subscription, Subscriptions};
 use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, Tag};
 use tokio::sync::watch;
+use tokio_util::task::{TaskTracker, task_tracker::TrackedFuture};
 
-struct EventsAccess<S: EventStore, C: Clock>(Events<S, C>);
+/// Bookkeeping for this assembly's attachment and adapter jobs, not another
+/// domain owner. Admission is synchronous; completion includes future drops.
+struct AssemblyWork {
+    stopped: Mutex<bool>,
+    tasks: TaskTracker,
+}
+
+impl AssemblyWork {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            stopped: Mutex::new(false),
+            tasks: TaskTracker::new(),
+        })
+    }
+
+    fn track<F: Future>(&self, future: F) -> Option<TrackedFuture<F>> {
+        let stopped = self.stopped.lock().expect("assembly admission poisoned");
+        if !*stopped {
+            return Some(self.tasks.track_future(future));
+        }
+        drop(stopped);
+        drop(future);
+        None
+    }
+
+    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        *self.stopped.lock().expect("assembly admission poisoned") = true;
+        self.tasks.close();
+        let tasks = self.tasks.clone();
+        async move { tasks.wait().await }
+    }
+}
+
+struct EventsAccess<S: EventStore, C: Clock>(Events<S, C>, Arc<AssemblyWork>);
 
 impl<S: EventStore, C: Clock> EventAcceptor for EventsAccess<S, C> {
     fn accept(&self, relay: RelayUrl, event: Event) -> BoxFuture<EventAcceptance> {
         let events = self.0.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || match events.accept(event, Some(relay)) {
-                Ok(_) => EventAcceptance::Accepted,
-                Err(AcceptanceError::BadId) => EventAcceptance::Invalid("invalid event id".into()),
-                Err(AcceptanceError::BadSignature) => {
-                    EventAcceptance::Invalid("invalid event signature".into())
-                }
-                Err(AcceptanceError::Indeterminate(_)) => {
-                    EventAcceptance::Indeterminate("Events commit outcome is indeterminate".into())
-                }
-                Err(AcceptanceError::Store(_)) => {
-                    EventAcceptance::Failed("Events store rejected acceptance".into())
-                }
-                Err(AcceptanceError::ExpiryBlocked) => {
-                    EventAcceptance::Failed("Events expiry recovery is blocked".into())
-                }
-            })
-            .await
-            .unwrap_or_else(|error| {
-                EventAcceptance::Failed(format!("Events acceptance task failed: {error}"))
-            })
-        })
+        let tasks = self.1.tasks.clone();
+        let work = async move {
+            tasks
+                .spawn_blocking(move || match events.accept(event, Some(relay)) {
+                    Ok(_) => EventAcceptance::Accepted,
+                    Err(AcceptanceError::BadId) => {
+                        EventAcceptance::Invalid("invalid event id".into())
+                    }
+                    Err(AcceptanceError::BadSignature) => {
+                        EventAcceptance::Invalid("invalid event signature".into())
+                    }
+                    Err(AcceptanceError::Indeterminate(_)) => EventAcceptance::Indeterminate(
+                        "Events commit outcome is indeterminate".into(),
+                    ),
+                    Err(AcceptanceError::Store(_)) => {
+                        EventAcceptance::Failed("Events store rejected acceptance".into())
+                    }
+                    Err(AcceptanceError::ExpiryBlocked) => {
+                        EventAcceptance::Failed("Events expiry recovery is blocked".into())
+                    }
+                    Err(AcceptanceError::Closed) => {
+                        EventAcceptance::Failed("Events owner is closed".into())
+                    }
+                })
+                .await
+                .unwrap_or_else(|error| {
+                    EventAcceptance::Failed(format!("Events acceptance task failed: {error}"))
+                })
+        };
+        match self.1.track(work) {
+            Some(work) => Box::pin(work),
+            None => Box::pin(async { EventAcceptance::Failed("Fava assembly is closed".into()) }),
+        }
     }
 }
 
-struct AccountsAuthenticationSigner(Accounts);
+struct AccountsAuthenticationSigner(Accounts, Arc<AssemblyWork>);
 
 impl AuthenticationSigner for AccountsAuthenticationSigner {
     fn sign(
@@ -63,7 +111,8 @@ impl AuthenticationSigner for AccountsAuthenticationSigner {
         challenge: String,
     ) -> BoxFuture<Result<Event, String>> {
         let accounts = self.0.clone();
-        Box::pin(async move {
+        let tasks = self.1.tasks.clone();
+        let work = async move {
             let mut availability = accounts.live();
             while !accounts.can_sign_as(account) {
                 availability
@@ -71,27 +120,32 @@ impl AuthenticationSigner for AccountsAuthenticationSigner {
                     .await
                     .map_err(|_| "Accounts closed before signer became available".to_string())?;
             }
-            tokio::task::spawn_blocking(move || {
-                accounts
-                    .sign(
-                        EventBuilder::new(Kind::from(22242), "")
-                            .tag_value(
-                                Tag::parse(["relay", relay.as_str()])
-                                    .map_err(|error| error.to_string())?,
-                            )
-                            .map_err(|error| format!("{error:?}"))?
-                            .tag_value(
-                                Tag::parse(["challenge", challenge.as_str()])
-                                    .map_err(|error| error.to_string())?,
-                            )
-                            .map_err(|error| format!("{error:?}"))?,
-                        Some(account),
-                    )
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| format!("authentication signing task failed: {error}"))?
-        })
+            tasks
+                .spawn_blocking(move || {
+                    accounts
+                        .sign(
+                            EventBuilder::new(Kind::from(22242), "")
+                                .tag_value(
+                                    Tag::parse(["relay", relay.as_str()])
+                                        .map_err(|error| error.to_string())?,
+                                )
+                                .map_err(|error| format!("{error:?}"))?
+                                .tag_value(
+                                    Tag::parse(["challenge", challenge.as_str()])
+                                        .map_err(|error| error.to_string())?,
+                                )
+                                .map_err(|error| format!("{error:?}"))?,
+                            Some(account),
+                        )
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| format!("authentication signing task failed: {error}"))?
+        };
+        match self.1.track(work) {
+            Some(work) => Box::pin(work),
+            None => Box::pin(async { Err("Fava assembly is closed".into()) }),
+        }
     }
 }
 
@@ -117,12 +171,12 @@ pub struct Fava<P: PublicationStore, S: EventStore, C: Clock = SystemClock> {
     publications: Publications<P, S, C>,
     relays: Relays,
     assembly_shutdown: watch::Sender<bool>,
+    assembly: Arc<AssemblyWork>,
 }
 
 impl<P: PublicationStore, S: EventStore, C: Clock> Drop for Fava<P, S, C> {
     fn drop(&mut self) {
-        self.assembly_shutdown.send_replace(true);
-        self.relays.shutdown();
+        drop(self.shutdown());
     }
 }
 
@@ -134,13 +188,12 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
         events: Events<S, C>,
         publications: Publications<P, S, C>,
     ) -> Self {
-        Self::with_transport_and_authentication(
-            accounts,
-            events,
-            publications,
+        let assembly = AssemblyWork::new();
+        let relays = Relays::new(
             Arc::new(WebSocketTransport::new()),
-            Arc::new(Decline),
-        )
+            Arc::new(EventsAccess(events.clone(), assembly.clone())),
+        );
+        Self::assemble(accounts, events, publications, relays, assembly)
     }
 
     /// Assembly seam used by platform transports and deterministic fixtures.
@@ -151,12 +204,26 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
         transport: Arc<dyn Transport>,
         policy: Arc<dyn AuthenticationPolicy>,
     ) -> Self {
+        let assembly = AssemblyWork::new();
         let relays = Relays::with_authentication(
             transport,
-            Arc::new(EventsAccess(events.clone())),
+            Arc::new(EventsAccess(events.clone(), assembly.clone())),
             policy,
-            Arc::new(AccountsAuthenticationSigner(accounts.clone())),
+            Arc::new(AccountsAuthenticationSigner(
+                accounts.clone(),
+                assembly.clone(),
+            )),
         );
+        Self::assemble(accounts, events, publications, relays, assembly)
+    }
+
+    fn assemble(
+        accounts: Accounts,
+        events: Events<S, C>,
+        publications: Publications<P, S, C>,
+        relays: Relays,
+        assembly: Arc<AssemblyWork>,
+    ) -> Self {
         let subscriptions = Subscriptions::with_accounts_publications_and_relays(
             events.clone(),
             accounts.clone(),
@@ -168,6 +235,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
             publications.clone(),
             relays.clone(),
             assembly_shutdown.subscribe(),
+            assembly.clone(),
         );
         Self {
             accounts,
@@ -176,6 +244,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
             publications,
             relays,
             assembly_shutdown,
+            assembly,
         }
     }
 
@@ -302,85 +371,251 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
     pub fn relay_document(&self, relay: RelayUrl) -> RelayDocumentRead {
         self.relays.document(relay)
     }
-    pub fn shutdown(&self) {
+    /// Stops admission synchronously. Await the owned future for all assembly
+    /// and domain tasks, including started blocking jobs, to release resources.
+    /// Drop independently retained owner/store/Publication handles before
+    /// reopening storage; immutable snapshots may remain readable throughout.
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<P, S, C> {
+        let assembly = self.assembly.shutdown();
         self.assembly_shutdown.send_replace(true);
-        self.relays.shutdown();
+        let subscriptions = self.subscriptions.shutdown();
+        let publications = self.publications.shutdown();
+        let relays = self.relays.shutdown();
+        let events = self.events.shutdown();
+        async move {
+            tokio::join!(assembly, subscriptions, publications, relays, events);
+        }
     }
 }
 
 fn start_delivery_attachment<P: PublicationStore, S: EventStore, C: Clock>(
     publications: Publications<P, S, C>,
     relays: Relays,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
+    assembly: Arc<AssemblyWork>,
 ) {
-    let retained = Arc::new(Mutex::new(BTreeMap::<
-        (PublicationId, RelayUrl),
-        fava_relays::OperationId,
-    >::new()));
+    spawn_delivery_attachment(
+        publications,
+        relays,
+        shutdown,
+        assembly,
+        #[cfg(test)]
+        None,
+    );
+}
+
+#[cfg(test)]
+struct DeliveryAttachmentProbe {
+    withdrawal: Option<(
+        tokio::sync::oneshot::Sender<RelaySend>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
+    retained: tokio::sync::mpsc::UnboundedSender<Arc<RelaySendState>>,
+    observer_stopped: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+#[cfg(test)]
+struct DeliveryObserverDrop(tokio::sync::mpsc::UnboundedSender<()>);
+
+#[cfg(test)]
+impl Drop for DeliveryObserverDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+type DeliveryKey = (PublicationId, RelayUrl, nostr::prelude::EventId);
+
+fn retain_delivery_outcome(
+    outcomes: &mut BTreeMap<DeliveryKey, Arc<RelaySendState>>,
+    key: DeliveryKey,
+    state: Arc<RelaySendState>,
+    #[cfg(test)] probe: Option<&DeliveryAttachmentProbe>,
+) {
+    // Releasing a withdrawn claim is not a new relay outcome and cannot
+    // overwrite the durable result that caused the withdrawal.
+    if matches!(state.phase, RelaySendPhase::Ended(RelaySendEnd::Released)) {
+        return;
+    }
+    #[cfg(test)]
+    if let Some(probe) = probe {
+        let _ = probe.retained.send(Arc::clone(&state));
+    }
+    outcomes.insert(key, state);
+}
+
+fn spawn_delivery_attachment<P: PublicationStore, S: EventStore, C: Clock>(
+    publications: Publications<P, S, C>,
+    relays: Relays,
+    mut shutdown: watch::Receiver<bool>,
+    assembly: Arc<AssemblyWork>,
+    #[cfg(test)] mut probe: Option<DeliveryAttachmentProbe>,
+) {
     let mut changed = publications.subscribe_changes();
-    tokio::spawn(async move {
+    let tasks = assembly.tasks.clone();
+    let task = assembly.track(async move {
+        let mut active = BTreeMap::<DeliveryKey, (RelaySend, tokio::task::AbortHandle)>::new();
+        let mut releasing =
+            BTreeMap::<DeliveryKey, (Live<RelaySendState>, tokio::task::AbortHandle)>::new();
+        let mut outcomes = BTreeMap::<_, Arc<RelaySendState>>::new();
+        let mut observers = tokio::task::JoinSet::new();
+        let (relay_changed, mut relay_changes) = watch::channel(());
         loop {
-            let demand = publications.current().send_demand();
-            for demand in demand {
-                let key = (demand.publication_id(), demand.relay().clone());
-                let mut registrations = retained.lock().expect("delivery attachment poisoned");
-                if registrations.contains_key(&key) {
+            if *shutdown.borrow() {
+                return;
+            }
+            let current = publications.current();
+            let wanted: BTreeSet<_> = current
+                .send_demand()
+                .into_iter()
+                .map(|demand| {
+                    (
+                        demand.publication_id(),
+                        demand.relay().clone(),
+                        demand.event().id,
+                    )
+                })
+                .collect();
+            let mut withdrawn = Vec::new();
+            for (key, (send, _)) in &active {
+                let state = send.snapshot();
+                let terminal = matches!(
+                    state.phase,
+                    RelaySendPhase::Accepted { .. }
+                        | RelaySendPhase::Refused { .. }
+                        | RelaySendPhase::Ended(_)
+                );
+                #[cfg(test)]
+                if !terminal
+                    && !wanted.contains(key)
+                    && let Some((checked, resume)) =
+                        probe.as_mut().and_then(|probe| probe.withdrawal.take())
+                {
+                    let _ = checked.send(send.clone());
+                    let _ = resume.recv();
+                }
+                if terminal || !wanted.contains(key) {
+                    withdrawn.push(key.clone());
+                }
+            }
+            for key in withdrawn {
+                let (send, observer) = active.remove(&key).expect("selected active delivery");
+                // The same value remains observable after its demand is gone.
+                // A terminal transition between our check and release is not lost.
+                releasing.insert(key, (send.release(), observer));
+            }
+            releasing.retain(|key, (state, observer)| {
+                if state.is_closed() {
+                    retain_delivery_outcome(
+                        &mut outcomes,
+                        key.clone(),
+                        state.snapshot(),
+                        #[cfg(test)]
+                        probe.as_ref(),
+                    );
+                    observer.abort();
+                    false
+                } else {
+                    true
+                }
+            });
+
+            if !matches!(current.condition(), PublicationsCondition::Running) {
+                observers.abort_all();
+                // Failure is permanent: no task keeps domain/store owners alive
+                // merely to retry an impossible durable recording. Already
+                // captured facts outlive active work until assembly shutdown.
+                drop(publications);
+                drop(relays);
+                drop(changed);
+                drop(current);
+                while observers.join_next().await.is_some() {}
+                for (key, (mut state, _)) in releasing {
+                    while !state.is_closed() {
+                        tokio::select! {
+                            _ = state.changed() => {},
+                            _ = shutdown.changed() => return,
+                        }
+                    }
+                    retain_delivery_outcome(
+                        &mut outcomes,
+                        key,
+                        state.snapshot(),
+                        #[cfg(test)]
+                        probe.as_ref(),
+                    );
+                }
+                if !outcomes.is_empty() {
+                    while !*shutdown.borrow() {
+                        if shutdown.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                drop(outcomes);
+                return;
+            }
+
+            outcomes.retain(|(publication, relay, event), state| {
+                let delivery = match state.phase {
+                    RelaySendPhase::Accepted { .. } => DeliveryState::Accepted,
+                    RelaySendPhase::Refused { .. } => DeliveryState::Refused,
+                    RelaySendPhase::Ended(_) => DeliveryState::Stopped,
+                    _ => unreachable!("only terminal relay facts are retained"),
+                };
+                publications
+                    .record_delivery(*publication, relay.clone(), *event, delivery)
+                    .is_err()
+            });
+
+            // Recording can remove demand or fail its owner. Never admit work
+            // from the level captured before those transitions.
+            let current = publications.current();
+            if !matches!(current.condition(), PublicationsCondition::Running) {
+                continue;
+            }
+            for demand in current.send_demand() {
+                let key = (
+                    demand.publication_id(),
+                    demand.relay().clone(),
+                    demand.event().id,
+                );
+                if active.contains_key(&key)
+                    || releasing.contains_key(&key)
+                    || outcomes.contains_key(&key)
+                {
                     continue;
                 }
                 let send = relays.send(demand.relay().clone(), demand.event().clone());
-                registrations.insert(key.clone(), send.id());
-                drop(registrations);
-                let delivery_publications = publications.clone();
-                let delivery_retained = Arc::clone(&retained);
-                let mut delivery_shutdown = shutdown.clone();
-                tokio::spawn(async move {
-                    let mut live = send.live();
-                    let state = loop {
-                        let state = send.snapshot();
-                        if matches!(
-                            state.phase,
-                            RelaySendPhase::Accepted { .. }
-                                | RelaySendPhase::Refused { .. }
-                                | RelaySendPhase::Ended(_)
-                        ) {
-                            break state;
-                        }
-                        tokio::select! {
-                            changed = live.changed() => if changed.is_err() { break send.snapshot(); },
-                            _ = delivery_shutdown.changed() => return,
-                        }
-                    };
-                    let delivery = match state.phase {
-                        RelaySendPhase::Accepted { .. } => DeliveryState::Accepted,
-                        RelaySendPhase::Refused { .. } => DeliveryState::Refused,
-                        RelaySendPhase::Ended(_) => DeliveryState::Stopped,
-                        _ => return,
-                    };
-                    let mut publication_changes = delivery_publications.subscribe_changes();
+                let mut changes = send.live().changes(); // Wake-only, no demand retention.
+                let signal = relay_changed.clone();
+                #[cfg(test)]
+                let observer_drop = probe
+                    .as_ref()
+                    .map(|probe| DeliveryObserverDrop(probe.observer_stopped.clone()));
+                let observer = observers.spawn(tasks.track_future(async move {
+                    #[cfg(test)]
+                    let _observer_drop = observer_drop;
                     loop {
-                        if delivery_publications
-                            .record_delivery(key.0, key.1.clone(), state.event_id, delivery)
-                            .is_ok()
-                        {
-                            delivery_retained
-                                .lock()
-                                .expect("delivery attachment poisoned")
-                                .remove(&key);
+                        signal.send_replace(());
+                        if changes.changed().await.is_err() {
                             return;
                         }
-                        tokio::select! {
-                            changed = publication_changes.changed() => if changed.is_err() { return; },
-                            _ = delivery_shutdown.changed() => return,
-                        }
                     }
-                });
+                }));
+                active.insert(key, (send, observer));
             }
             tokio::select! {
                 update = changed.changed() => if update.is_err() { return; },
+                _ = relay_changes.changed() => {},
+                _ = observers.join_next(), if !observers.is_empty() => {},
                 _ = shutdown.changed() => return,
             }
         }
     });
+    if let Some(task) = task {
+        tokio::spawn(task);
+    }
 }
 
 pub struct ActingAs<'a, P: PublicationStore, S: EventStore, C: Clock = SystemClock> {
@@ -451,7 +686,7 @@ mod tests {
         PublicationsCondition, StoreCommit, StoreFailure,
     };
     use fava_queries::{InitialResponse, Query};
-    use fava_relays::{InboundFrame, OutboundFrame, channel_transport::ChannelTransport};
+    use fava_relays::{Decline, InboundFrame, OutboundFrame, channel_transport::ChannelTransport};
     use fava_router_fallback::Fallback;
     use fava_router_outbox::Outbox;
     use fava_routing::{RouteContribution, Router};
@@ -813,6 +1048,7 @@ mod tests {
     #[derive(Clone)]
     struct FailThirdCommit {
         durable: MemoryPublicationStore,
+        attempted: MemoryPublicationStore,
         commits: Arc<AtomicUsize>,
     }
     impl PublicationStore for FailThirdCommit {
@@ -821,10 +1057,329 @@ mod tests {
         }
         fn commit(&self, next: PublicationStoreState) -> StoreCommit {
             if self.commits.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
+                assert_eq!(self.attempted.commit(next), StoreCommit::Committed);
                 StoreCommit::Aborted
             } else {
                 self.durable.commit(next)
             }
+        }
+    }
+
+    #[derive(Clone)]
+    struct ObservedPublicationStore {
+        inner: MemoryPublicationStore,
+        _lifetime: Arc<tokio::sync::oneshot::Sender<()>>,
+    }
+    impl PublicationStore for ObservedPublicationStore {
+        fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
+            self.inner.read()
+        }
+        fn commit(&self, next: PublicationStoreState) -> StoreCommit {
+            self.inner.commit(next)
+        }
+    }
+
+    #[derive(Clone)]
+    struct ObservedEventStore {
+        inner: MemoryEventStore,
+        _lifetime: Arc<tokio::sync::oneshot::Sender<()>>,
+    }
+    impl EventStore for ObservedEventStore {
+        type Error = <MemoryEventStore as EventStore>::Error;
+        fn read(&self) -> Result<fava_events::EventsSnapshot, Self::Error> {
+            self.inner.read()
+        }
+        fn transact<T>(
+            &self,
+            decide: impl FnOnce(&fava_events::EventsSnapshot) -> fava_events::EventStoreDecision<T>,
+        ) -> Result<T, fava_events::EventStoreTransactionError<Self::Error>> {
+            self.inner.transact(decide)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn accepted_between_withdrawal_check_and_release_is_retained_without_active_work() {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let accounts = Accounts::new();
+            let (event_lifetime, events_released) = tokio::sync::oneshot::channel();
+            let events = Events::new(ObservedEventStore {
+                inner: MemoryEventStore::new(),
+                _lifetime: Arc::new(event_lifetime),
+            }).unwrap();
+            let store = MemoryPublicationStore::new();
+            let (publication_lifetime, publications_released) = tokio::sync::oneshot::channel();
+            let publications = Publications::new(
+                ObservedPublicationStore {
+                    inner: store.clone(),
+                    _lifetime: Arc::new(publication_lifetime),
+                },
+                accounts,
+                events.clone(),
+            ).unwrap();
+            let (transport, mut fixture) = ChannelTransport::new();
+            let assembly = AssemblyWork::new();
+            let relays = Relays::new(transport, Arc::new(EventsAccess(events, assembly.clone())));
+            let relay: RelayUrl = "wss://relay.example".parse().unwrap();
+            let neighbor = relays.read(relay.clone(), [Filter::new().kind(Kind::Metadata)]);
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            let req = connection.writes.recv().await.unwrap();
+            let subscription_id = match &req.frame {
+                OutboundFrame::Req { subscription_id, .. } => subscription_id.clone(),
+                frame => panic!("expected neighbor REQ, got {frame:?}"),
+            };
+            req.complete();
+            let (shutdown, stopping) = watch::channel(false);
+            let (checked, at_check) = tokio::sync::oneshot::channel();
+            let (resume, after_check) = std::sync::mpsc::channel();
+            let (retained, mut terminal_facts) = tokio::sync::mpsc::unbounded_channel();
+            let (observer_stopped, mut observer_stops) = tokio::sync::mpsc::unbounded_channel();
+            spawn_delivery_attachment(
+                publications.clone(),
+                relays.clone(),
+                stopping,
+                assembly,
+                Some(DeliveryAttachmentProbe {
+                    withdrawal: Some((checked, after_check)),
+                    retained,
+                    observer_stopped,
+                }),
+            );
+            let event = EventBuilder::new(Kind::TextNote, "ACK at withdrawal boundary")
+                .finalize(&Keys::generate())
+                .unwrap();
+            let publication = publications
+                .publish(PublicationInput::signed(
+                    event.clone(),
+                    WriteRelays::to([relay.clone()]),
+                ))
+                .unwrap();
+            let id = publication.id();
+            drop(publication);
+            let write = connection.writes.recv().await.unwrap();
+            assert!(matches!(&write.frame, OutboundFrame::Event { event: written } if written.id == event.id));
+            write.complete();
+            assert!(fixture.connects.try_recv().is_err());
+
+            store.push_outcome(StoreCommit::Aborted);
+            assert!(
+                publications
+                    .record_delivery(id, relay.clone(), event.id, DeliveryState::Stopped)
+                    .is_err()
+            );
+            let observed_send = at_check.await.unwrap();
+            assert!(!matches!(
+                observed_send.snapshot().phase,
+                RelaySendPhase::Accepted { .. }
+            ));
+            let mut live = observed_send.live();
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: event.id,
+                    accepted: true,
+                    message: Some("accepted during withdrawal".into()),
+                }))
+                .await
+                .unwrap();
+            while !live.is_closed() {
+                let _ = live.changed().await;
+            }
+            assert!(matches!(
+                observed_send.snapshot().phase,
+                RelaySendPhase::Accepted { .. }
+            ));
+            drop(live);
+            drop(observed_send);
+            resume.send(()).unwrap();
+
+            let retained = terminal_facts
+                .recv()
+                .await
+                .expect("installed ACK was lost at claim release");
+            assert_eq!(retained.event_id, event.id);
+            assert_eq!(retained.relay, relay);
+            assert_eq!(
+                retained.phase,
+                RelaySendPhase::Accepted {
+                    message: Some("accepted during withdrawal".into()),
+                }
+            );
+            assert!(matches!(connection.closed.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+            let mut read_changes = neighbor.live();
+            connection.incoming.send(Ok(InboundFrame::Eose { subscription_id })).await.unwrap();
+            while neighbor.snapshot().processed_initial_response.is_none() {
+                read_changes.changed().await.unwrap();
+            }
+            let durable = publications.current();
+            assert!(matches!(
+                durable.condition(),
+                PublicationsCondition::Failed(_)
+            ));
+            assert!(durable.send_demand().is_empty());
+            assert_eq!(
+                durable
+                    .publication(id)
+                    .unwrap()
+                    .deliveries()
+                    .next()
+                    .unwrap()
+                    .state(),
+                DeliveryState::Waiting
+            );
+            assert!(fixture.connects.try_recv().is_err());
+            drop(publications);
+            observer_stops.recv().await.expect("withdrawn delivery observer was not torn down");
+            assert!(publications_released.await.is_err(), "unexpected store witness value");
+            drop(read_changes);
+            drop(neighbor);
+            connection.closed.await.unwrap();
+            drop(relays);
+            assert!(events_released.await.is_err(), "unexpected store witness value");
+            // Only immutable terminal facts remain until assembly shutdown.
+            assert!(matches!(terminal_facts.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
+            shutdown.send_replace(true);
+            assert!(terminal_facts.recv().await.is_none());
+        })
+        .await
+        .expect("withdrawal race did not reach a bounded terminal handoff");
+    }
+
+    #[tokio::test]
+    async fn publication_failure_withdraws_a_held_send_without_stopping_unrelated_read() {
+        let accounts = Accounts::new();
+        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let store = MemoryPublicationStore::new();
+        let publications =
+            Publications::new(store.clone(), accounts.clone(), events.clone()).unwrap();
+        let (transport, mut fixture) = ChannelTransport::new();
+        let fava = Fava::with_transport_and_authentication(
+            accounts,
+            events,
+            publications.clone(),
+            transport,
+            Arc::new(Decline),
+        );
+        let relay: RelayUrl = "wss://relay.example".parse().unwrap();
+        let read = fava.relay_read(relay.clone(), [Filter::new().kind(Kind::Metadata)]);
+        let mut read_connection = fixture.connects.recv().await.unwrap().succeed();
+        let read_write = read_connection.writes.recv().await.unwrap();
+        let subscription_id = match &read_write.frame {
+            OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id.clone(),
+            other => panic!("expected REQ, got {other:?}"),
+        };
+        read_write.complete();
+
+        let event = EventBuilder::new(Kind::TextNote, "withdraw while writing")
+            .finalize(&Keys::generate())
+            .unwrap();
+        let publication = fava.to([relay.clone()]).publish(event.clone()).unwrap();
+        let id = publication.id();
+        drop(publication); // UI lifetime does not withdraw the durable demand.
+        let mut send_connection = fixture.connects.recv().await.unwrap().succeed();
+        let held_write = send_connection.writes.recv().await.unwrap();
+        assert!(matches!(
+            &held_write.frame,
+            OutboundFrame::Event { event: written } if written.id == event.id
+        ));
+
+        store.push_outcome(StoreCommit::Aborted);
+        assert!(
+            publications
+                .record_delivery(id, relay.clone(), event.id, DeliveryState::Stopped)
+                .is_err()
+        );
+        assert!(matches!(
+            publications.current().condition(),
+            PublicationsCondition::Failed(_)
+        ));
+        assert!(publications.current().send_demand().is_empty());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            &mut send_connection.closed,
+        )
+        .await
+        .expect("withdrawn publication demand retained its send connection")
+        .unwrap();
+        held_write.complete(); // Late write completion cannot recreate demand.
+
+        let mut read_changes = read.live();
+        read_connection
+            .incoming
+            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while read.snapshot().processed_initial_response.is_none() {
+                read_changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("publication withdrawal stopped an unrelated read");
+        assert!(read_connection.closed.try_recv().is_err());
+        let state = publications.current();
+        let delivery = state.publication(id).unwrap().deliveries().next().unwrap();
+        assert_eq!(delivery.event_id(), event.id);
+        assert_eq!(delivery.relay(), &relay);
+        assert_eq!(delivery.state(), DeliveryState::Waiting);
+        assert!(fixture.connects.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn recorded_delivery_withdraws_active_send_while_publications_remains_running() {
+        for recorded in [
+            DeliveryState::Stopped,
+            DeliveryState::Accepted,
+            DeliveryState::Refused,
+        ] {
+            let accounts = Accounts::new();
+            let events = Events::new(MemoryEventStore::new()).unwrap();
+            let publications = Publications::new(
+                MemoryPublicationStore::new(),
+                accounts.clone(),
+                events.clone(),
+            )
+            .unwrap();
+            let (transport, mut fixture) = ChannelTransport::new();
+            let fava = Fava::with_transport_and_authentication(
+                accounts,
+                events,
+                publications.clone(),
+                transport,
+                Arc::new(Decline),
+            );
+            let relay: RelayUrl = "wss://relay.example".parse().unwrap();
+            let event = EventBuilder::new(Kind::TextNote, "already settled elsewhere")
+                .finalize(&Keys::generate())
+                .unwrap();
+            let publication = fava.to([relay.clone()]).publish(event.clone()).unwrap();
+            let mut connection = fixture.connects.recv().await.unwrap().succeed();
+            let held_write = connection.writes.recv().await.unwrap();
+            publications
+                .record_delivery(publication.id(), relay, event.id, recorded)
+                .unwrap();
+            assert_eq!(
+                publications.current().condition(),
+                &PublicationsCondition::Running
+            );
+            assert!(publications.current().send_demand().is_empty());
+            tokio::time::timeout(std::time::Duration::from_secs(1), &mut connection.closed)
+                .await
+                .expect("settled delivery retained active relay work")
+                .unwrap();
+            held_write.complete();
+            assert_eq!(
+                publication
+                    .current()
+                    .unwrap()
+                    .deliveries()
+                    .next()
+                    .unwrap()
+                    .state(),
+                recorded
+            );
+            assert!(fixture.connects.try_recv().is_err());
         }
     }
 
@@ -834,8 +1389,10 @@ mod tests {
         let events = Events::new(MemoryEventStore::new()).unwrap();
         let store = FailThirdCommit {
             durable: MemoryPublicationStore::new(),
+            attempted: MemoryPublicationStore::new(),
             commits: Arc::new(AtomicUsize::new(0)),
         };
+        let attempted = store.attempted.clone();
         let publications = Publications::new(store, accounts.clone(), events.clone()).unwrap();
         let (transport, mut fixture) = ChannelTransport::new();
         let fava = Fava::with_transport_and_authentication(
@@ -849,7 +1406,7 @@ mod tests {
         let event = EventBuilder::new(Kind::TextNote, "record failure")
             .finalize(&Keys::generate())
             .unwrap();
-        let publication = fava.to([relay]).publish(event.clone()).unwrap();
+        let publication = fava.to([relay.clone()]).publish(event.clone()).unwrap();
         let id = publication.id();
         drop(publication); // transient observation is unrelated to durable intent
         let mut connection =
@@ -880,6 +1437,24 @@ mod tests {
         })
         .await
         .expect("delivery recording failure was not surfaced");
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut connection.closed)
+            .await
+            .expect("terminal fact retention kept its send connection alive")
+            .unwrap();
+        // Inspect the actual rejected commit through the public store/owner
+        // boundary, independently of the durable state that remained Waiting.
+        let attempted = Publications::new(attempted, fava.accounts(), fava.events().clone())
+            .unwrap()
+            .current();
+        let attempted_delivery = attempted
+            .publication(id)
+            .unwrap()
+            .deliveries()
+            .next()
+            .unwrap();
+        assert_eq!(attempted_delivery.event_id(), event.id);
+        assert_eq!(attempted_delivery.relay(), &relay);
+        assert_eq!(attempted_delivery.state(), DeliveryState::Accepted);
         let durable = publications.current();
         let delivery = durable
             .publication(id)
@@ -888,11 +1463,13 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(delivery.state(), DeliveryState::Waiting);
+        assert_eq!(delivery.event_id(), event.id);
+        assert_eq!(delivery.relay(), &relay);
         assert!(
             fixture.connects.try_recv().is_err(),
             "failed recording started a new send"
         );
-        fava.shutdown();
+        fava.shutdown().await;
         assert_eq!(
             publications
                 .current()

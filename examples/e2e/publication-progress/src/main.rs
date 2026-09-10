@@ -182,6 +182,7 @@ fn ensure_running(publication: &MemoryPublication) -> Result<(), Box<dyn Error>>
         PublicationsCondition::Failed(error) => {
             Err(io::Error::other(format!("Publications owner failed: {error}")).into())
         }
+        PublicationsCondition::Closed => Err(io::Error::other("Publications owner closed").into()),
     }
 }
 
@@ -647,7 +648,7 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
         failure
     );
 
-    app.shutdown();
+    app.shutdown().await;
     drop(app);
     drop(publication);
     tokio::time::timeout(OPERATION_DEADLINE, store_closed)

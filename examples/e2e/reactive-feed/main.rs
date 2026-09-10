@@ -270,8 +270,14 @@ async fn wait_for_level(
     })
     .await
     .map_err(|_| {
+        let state = subscription.snapshot();
         io::Error::other(format!(
-            "{label} did not reach its complete level in ten seconds"
+            "{label} did not reach its complete level in ten seconds: groups={:?}, wanted={wanted:?}, demand={:?}, wanted_demand={wanted_demand:?}, sources_complete={}, replayed={}, sources={:?}",
+            groups(&state),
+            (relay_demand(fava, relays[0]), relay_demand(fava, relays[1]), relay_demand(fava, relays[2])),
+            relay_sources_complete(&state, relays, wanted_demand),
+            values_were_replayed(&state, relays[0]),
+            state.accepted().sources(),
         ))
     })??;
     Ok(())
@@ -403,7 +409,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
             &fixture.first_group_relay,
             &fixture.second_group_relay,
         ],
-        (2, 2, 1),
+        // One follow-list demand plus one saved-list author fragment each for
+        // Alice and Bob. These are logical demands, not WebSocket/REQ counts.
+        (3, 2, 1),
     )
     .await?;
 
@@ -434,7 +442,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             &fixture.first_group_relay,
             &fixture.second_group_relay,
         ],
-        (2, 2, 1),
+        (3, 2, 1),
     )
     .await?;
 

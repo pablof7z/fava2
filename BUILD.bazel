@@ -42,6 +42,8 @@ test_suite(
     tests = [
         "//crates/fava:tests",
         "//crates/fava:autonomous_relay",
+        "//crates/fava:shutdown_release",
+        "//crates/fava:resource_demand",
         "//crates/fava-accounts:tests",
         "//crates/fava-event-store-memory:conformance",
         "//crates/fava-event-store-memory:tests",
@@ -61,6 +63,7 @@ test_suite(
         "//crates/fava-simple-groups:tests",
         "//crates/fava-subscriptions:tests",
         "//crates/fava-subscriptions:retained",
+        "//crates/fava-subscriptions:admission",
         "//examples/e2e/events-lifecycle:test",
         "//examples/e2e/live-identities:test",
         "//examples/crates/e2e-support:auth-profiles",
