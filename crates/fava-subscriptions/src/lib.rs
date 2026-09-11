@@ -1,2386 +1,1088 @@
-//! Ordinary retained execution for [`fava_queries::Query`].
+//! Subscriptions as streams over the event cache.
+//!
+//! A subscription watches the cache for its filters and overlays the app's
+//! unsigned publications. Its results are computed when read, from the
+//! current value of every live filter field, so they never mix old and new
+//! inputs. A task per subscription keeps the network in step: it routes the
+//! current request, holds a REQ for each routed relay and filter, and reports
+//! each relay's EOSE and CLOSED. Relays only bring events into the cache.
 
-use std::any::Any;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
-use fava_accounts::Accounts;
-use fava_events::{
-    Clock, EventRecord, EventStore, Events, EventsSnapshot, RelayUrl, Revision, SystemClock,
+use fava_events::{Change, Clock, EventStore, Events, RelayUrl, Watch};
+use fava_live::{Input, Live, Value};
+use fava_relay::ReqItem;
+use fava_relay_pools::RelayPool;
+use fava_routing::{Route, RouteRequest, RoutedRead, Routing};
+use nostr::nips::nip19::Nip19Event;
+use nostr::prelude::{
+    Event, EventId, Filter, Kind, PublicKey, Signature, SingleLetterTag, Tags, Timestamp,
+    UnsignedEvent,
 };
-use fava_live::{Changes, Live, Value};
-use fava_publications::{PendingProjection, PublicationId, PublicationStore, Publications};
-use fava_queries::{
-    ErasedValue, Evaluation, EvaluationEnvironment, EventRequest, EventSource, InitialResponse,
-    InitialResponseOutcome, InputDependency, Query, QueryId, QueryResult, QueryValue,
-    RelayDocument as QueryRelayDocument, SourceFailure, SourceInterruption, SourceKind,
-    SourceRecord,
-};
-use fava_relays::{
-    RelayDocumentRead, RelayDocumentState, RelayEventAcceptanceFailure,
-    RelayInitialResponseOutcome, RelayRead, RelayReadEnd, RelayReadPhase, RelayReadState, Relays,
-};
-use fava_routing::{Route, RouteRequest, Routing, WeakRoute};
-use nostr::prelude::{Event, EventId, Filter};
-use tokio::sync::watch;
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::task::TaskTracker;
 
-struct OwnedTasks {
-    tracker: TaskTracker,
-    open: Mutex<bool>,
-}
-
-impl OwnedTasks {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            tracker: TaskTracker::new(),
-            open: Mutex::new(true),
-        })
-    }
-
-    fn spawn<F>(&self, future: F) -> Result<tokio::task::AbortHandle, F>
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        let tracked = {
-            let open = self.open.lock().expect("subscription task gate poisoned");
-            if !*open {
-                return Err(future);
-            }
-            self.tracker.track_future(future)
-        };
-        Ok(tokio::spawn(tracked).abort_handle())
-    }
-
-    fn close(&self) {
-        let changed = {
-            let mut open = self.open.lock().expect("subscription task gate poisoned");
-            if !*open {
-                false
-            } else {
-                *open = false;
-                true
-            }
-        };
-        if changed {
-            self.tracker.close();
-        }
-    }
-
-    async fn completion(self: Arc<Self>) {
-        self.tracker.wait().await;
-    }
-}
-
-struct RetainedRead {
-    handle: RelayRead,
-    relay: RelayUrl,
+/// A filter whose set fields may follow live sets.
+///
+/// A live field replaces the filter's own value for that field. A live set
+/// that is empty makes the filter match nothing.
+#[derive(Clone)]
+pub struct LiveFilter {
     filter: Filter,
-    watcher: tokio::task::AbortHandle,
-}
-impl Drop for RetainedRead {
-    fn drop(&mut self) {
-        self.watcher.abort();
-    }
-}
-struct RetainedDocument {
-    handle: RelayDocumentRead,
-    watcher: tokio::task::AbortHandle,
-}
-impl Drop for RetainedDocument {
-    fn drop(&mut self) {
-        self.watcher.abort();
-    }
+    ids: Option<Live<BTreeSet<EventId>>>,
+    authors: Option<Live<BTreeSet<PublicKey>>>,
+    kinds: Option<Live<BTreeSet<Kind>>>,
+    tags: BTreeMap<SingleLetterTag, Live<BTreeSet<String>>>,
 }
 
-/// Subscription-owned concrete relay operations. It retains public operation
-/// handles and reads their complete snapshots; it is not another relay owner.
-struct RelayLevels {
-    relays: Option<Relays>,
-    tasks: Arc<OwnedTasks>,
-    closed: AtomicBool,
-    reconcile_epoch: AtomicU64,
-    reads: Mutex<BTreeMap<u64, RetainedRead>>,
-    documents: Mutex<BTreeMap<RelayUrl, RetainedDocument>>,
-    signal: watch::Sender<u64>,
-}
-
-impl RelayLevels {
-    fn new(relays: Option<Relays>, tasks: Arc<OwnedTasks>) -> Arc<Self> {
-        let (signal, _) = watch::channel(0);
-        Arc::new(Self {
-            relays,
-            tasks,
-            closed: AtomicBool::new(false),
-            reconcile_epoch: AtomicU64::new(0),
-            reads: Mutex::new(BTreeMap::new()),
-            documents: Mutex::new(BTreeMap::new()),
-            signal,
-        })
-    }
-    fn subscribe_changes(&self) -> watch::Receiver<u64> {
-        self.signal.subscribe()
-    }
-    fn revision(&self) -> u64 {
-        *self.signal.borrow()
-    }
-    fn wake(signal: &watch::Sender<u64>) {
-        let next = (*signal.borrow()).saturating_add(1);
-        signal.send_replace(next);
-    }
-    fn reconcile(self: &Arc<Self>, demand: Vec<ReadDemand>) {
-        if self.closed.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(relays) = &self.relays else { return };
-        let epoch = self.reconcile_epoch.fetch_add(1, Ordering::AcqRel) + 1;
-        let wanted: BTreeMap<_, _> = demand
-            .into_iter()
-            .map(|demand| (demand.id, demand))
-            .collect();
-        let (retired, existing, active) = {
-            let mut reads = self.reads.lock().expect("relay read handles poisoned");
-            if self.closed.load(Ordering::Acquire)
-                || self.reconcile_epoch.load(Ordering::Acquire) != epoch
-            {
-                (Vec::new(), BTreeSet::new(), false)
-            } else {
-                let retired_ids: Vec<_> = reads
-                    .iter()
-                    .filter_map(|(id, retained)| {
-                        (!wanted.get(id).is_some_and(|demand| {
-                            retained.relay == demand.relay && retained.filter == demand.filter
-                        }))
-                        .then_some(*id)
-                    })
-                    .collect();
-                let retired = retired_ids
-                    .into_iter()
-                    .filter_map(|id| reads.remove(&id))
-                    .collect::<Vec<_>>();
-                let existing = reads.keys().copied().collect::<BTreeSet<_>>();
-                (retired, existing, true)
-            }
-        };
-        if !active {
-            return;
-        }
-        let mut changed = !retired.is_empty();
-        drop(retired);
-        for (id, demand) in wanted {
-            if existing.contains(&id)
-                || self.closed.load(Ordering::Acquire)
-                || self.reconcile_epoch.load(Ordering::Acquire) != epoch
-            {
-                continue;
-            }
-            let handle = relays.read(demand.relay.clone(), [demand.filter.clone()]);
-            let mut live = handle.live();
-            let signal = self.signal.clone();
-            let watcher = async move {
-                while live.changed().await.is_ok() {
-                    Self::wake(&signal);
-                }
-                Self::wake(&signal);
-            };
-            let retained = match self.tasks.spawn(watcher) {
-                Ok(watcher) => RetainedRead {
-                    handle,
-                    relay: demand.relay,
-                    filter: demand.filter,
-                    watcher,
-                },
-                Err(rejected) => {
-                    drop(rejected);
-                    drop(handle);
-                    continue;
-                }
-            };
-            let mut retained = Some(retained);
-            let inserted = {
-                let mut reads = self.reads.lock().expect("relay read handles poisoned");
-                if self.closed.load(Ordering::Acquire)
-                    || self.reconcile_epoch.load(Ordering::Acquire) != epoch
-                    || reads.contains_key(&id)
-                {
-                    false
-                } else {
-                    reads.insert(id, retained.take().expect("retained relay read"));
-                    true
-                }
-            };
-            drop(retained);
-            changed |= inserted;
-        }
-        if changed {
-            Self::wake(&self.signal);
-        }
-    }
-    fn read_state(&self, relay: &RelayUrl, id: u64) -> Option<Arc<RelayReadState>> {
-        let read = self
-            .reads
-            .lock()
-            .expect("relay read handles poisoned")
-            .get(&id)
-            .map(|read| read.handle.clone());
-        read.map(|read| read.snapshot())
-            .filter(|state| state.relay == *relay)
-    }
-    fn document_state(self: &Arc<Self>, relay: &RelayUrl) -> Option<Arc<RelayDocumentState>> {
-        if self.closed.load(Ordering::Acquire) {
-            return None;
-        }
-        let relays = self.relays.as_ref()?;
-        let existing = self
-            .documents
-            .lock()
-            .expect("relay document handles poisoned")
-            .get(relay)
-            .map(|document| document.handle.clone());
-        if let Some(existing) = existing {
-            return Some(existing.snapshot());
-        }
-        let handle = relays.document(relay.clone());
-        let mut live = handle.live();
-        let signal = self.signal.clone();
-        let watcher = async move {
-            while live.changed().await.is_ok() {
-                Self::wake(&signal);
-            }
-            Self::wake(&signal);
-        };
-        let watcher = match self.tasks.spawn(watcher) {
-            Ok(watcher) => watcher,
-            Err(rejected) => {
-                drop(rejected);
-                drop(handle);
-                return None;
-            }
-        };
-        let mut candidate = Some(RetainedDocument { handle, watcher });
-        let selected = {
-            let mut documents = self
-                .documents
-                .lock()
-                .expect("relay document handles poisoned");
-            if self.closed.load(Ordering::Acquire) {
-                None
-            } else if let Some(existing) = documents.get(relay) {
-                Some(existing.handle.clone())
-            } else {
-                let retained = candidate.take().expect("retained relay document");
-                let selected = retained.handle.clone();
-                documents.insert(relay.clone(), retained);
-                Some(selected)
-            }
-        };
-        drop(candidate);
-        selected.map(|document| document.snapshot())
-    }
-    fn refresh_document(&self, relay: &RelayUrl) {
-        let document = self
-            .documents
-            .lock()
-            .expect("relay document handles poisoned")
-            .get(relay)
-            .map(|document| document.handle.clone());
-        if let Some(document) = document {
-            document.refresh();
-        }
-    }
-
-    fn shutdown(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.reconcile_epoch.fetch_add(1, Ordering::AcqRel);
-        let reads = {
-            let mut reads = self.reads.lock().expect("relay read handles poisoned");
-            std::mem::take(&mut *reads)
-        };
-        let documents = {
-            let mut documents = self
-                .documents
-                .lock()
-                .expect("relay document handles poisoned");
-            std::mem::take(&mut *documents)
-        };
-        drop(reads);
-        drop(documents);
-    }
-}
-
-trait PendingProjectionSource: Send + Sync {
-    fn pending_level(&self) -> PendingProjectionLevel;
-    fn subscribe_changes(&self) -> watch::Receiver<u64>;
-}
-struct PendingProjectionLevel {
-    revision: u64,
-    projections: Vec<PendingProjection>,
-}
-struct NoPendingProjections {
-    signal: watch::Sender<u64>,
-}
-impl NoPendingProjections {
-    fn new() -> Self {
-        let (signal, _) = watch::channel(0);
-        Self { signal }
-    }
-}
-impl PendingProjectionSource for NoPendingProjections {
-    fn pending_level(&self) -> PendingProjectionLevel {
-        PendingProjectionLevel {
-            revision: 0,
-            projections: Vec::new(),
-        }
-    }
-    fn subscribe_changes(&self) -> watch::Receiver<u64> {
-        self.signal.subscribe()
-    }
-}
-impl<P: PublicationStore, S: EventStore, C: Clock> PendingProjectionSource
-    for Publications<P, S, C>
-{
-    fn pending_level(&self) -> PendingProjectionLevel {
-        let snapshot = self.current();
-        PendingProjectionLevel {
-            revision: snapshot.revision(),
-            projections: snapshot
-                .publications()
-                .filter_map(|publication| publication.pending_projection_data())
-                .collect(),
-        }
-    }
-    fn subscribe_changes(&self) -> watch::Receiver<u64> {
-        Publications::subscribe_changes(self)
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SubscriptionRevision(u64);
-impl SubscriptionRevision {
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-    fn next(self) -> Self {
-        Self(self.0 + 1)
-    }
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadDemand {
-    pub id: u64,
-    pub relay: RelayUrl,
-    pub filter: Filter,
-    pub contributors: BTreeSet<u64>,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RelaySetState {
-    Unsettled,
-    Settled,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SubscriptionRelayState {
-    Pending,
-    Live,
-    Failed {
-        failures: Arc<[RelayEventAcceptanceFailure]>,
-    },
-    Stopped {
-        endings: Arc<[RelayReadEnd]>,
-    },
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubscriptionRelay {
-    relay: RelayUrl,
-    state: SubscriptionRelayState,
-}
-impl SubscriptionRelay {
-    pub fn relay(&self) -> &RelayUrl {
-        &self.relay
-    }
-    pub fn state(&self) -> &SubscriptionRelayState {
-        &self.state
-    }
-}
-#[derive(Clone)]
-pub struct SubscriptionSource {
-    request: EventRequest,
-    route: Option<WeakRoute>,
-    relay_set: RelaySetState,
-    relays: Arc<[SubscriptionRelay]>,
-}
-impl SubscriptionSource {
-    pub fn request(&self) -> &EventRequest {
-        &self.request
-    }
-    /// Returns a retained public view of this exact route registration.
-    pub fn route(&self) -> Option<Route> {
-        self.route.as_ref().and_then(WeakRoute::upgrade)
-    }
-    pub fn relay_set(&self) -> RelaySetState {
-        self.relay_set
-    }
-    pub fn relays(&self) -> &[SubscriptionRelay] {
-        &self.relays
-    }
-}
-
-/// Existing subscription snapshot: its accepted portion is the shared query
-/// result, while its pending-publication portion remains an execution seam.
-pub struct SubscriptionState<T> {
-    revision: SubscriptionRevision,
-    events_revision: Revision,
-    publications_revision: u64,
-    accepted: QueryResult<T>,
-    evaluated_sources: Arc<[SourceRecord]>,
-    accepted_records: Arc<[EventRecord]>,
-    pending: Arc<[PendingProjection]>,
-    accepted_publications: Arc<BTreeMap<EventId, BTreeSet<PublicationId>>>,
-    sources: Arc<[SubscriptionSource]>,
-    requests: Arc<[EventRequest]>,
-}
-impl<T> Clone for SubscriptionState<T> {
-    fn clone(&self) -> Self {
+impl From<Filter> for LiveFilter {
+    fn from(filter: Filter) -> Self {
         Self {
-            revision: self.revision,
-            events_revision: self.events_revision,
-            publications_revision: self.publications_revision,
-            accepted: self.accepted.clone(),
-            evaluated_sources: Arc::clone(&self.evaluated_sources),
-            accepted_records: Arc::clone(&self.accepted_records),
-            pending: Arc::clone(&self.pending),
-            accepted_publications: Arc::clone(&self.accepted_publications),
-            sources: Arc::clone(&self.sources),
-            requests: Arc::clone(&self.requests),
+            filter,
+            ids: None,
+            authors: None,
+            kinds: None,
+            tags: BTreeMap::new(),
         }
-    }
-}
-impl<T> SubscriptionState<T> {
-    fn empty() -> Self {
-        Self {
-            revision: SubscriptionRevision::default(),
-            events_revision: Revision::INITIAL,
-            publications_revision: 0,
-            accepted: QueryResult::default(),
-            evaluated_sources: Arc::from([]),
-            accepted_records: Arc::from([]),
-            pending: Arc::from([]),
-            accepted_publications: Arc::new(BTreeMap::new()),
-            sources: Arc::from([]),
-            requests: Arc::from([]),
-        }
-    }
-    pub fn revision(&self) -> SubscriptionRevision {
-        self.revision
-    }
-    pub fn events_revision(&self) -> Revision {
-        self.events_revision
-    }
-    pub fn accepted(&self) -> &QueryResult<T> {
-        &self.accepted
-    }
-    /// Returns the existing unsigned-publication projection for this query.
-    ///
-    /// Pending values remain separate from [`Self::accepted`] and never enter
-    /// typed transformations or router inputs.
-    pub fn pending(&self) -> &[PendingProjection] {
-        &self.pending
-    }
-    pub fn sources(&self) -> &[SubscriptionSource] {
-        &self.sources
     }
 }
 
-impl SubscriptionState<ErasedValue> {
-    fn downcast<T: Send + Sync + 'static>(&self) -> Option<SubscriptionState<T>> {
-        Some(SubscriptionState {
-            revision: self.revision,
-            events_revision: self.events_revision,
-            publications_revision: self.publications_revision,
-            accepted: self.accepted.downcast()?,
-            evaluated_sources: Arc::clone(&self.evaluated_sources),
-            accepted_records: Arc::clone(&self.accepted_records),
-            pending: Arc::clone(&self.pending),
-            accepted_publications: Arc::clone(&self.accepted_publications),
-            sources: Arc::clone(&self.sources),
-            requests: Arc::clone(&self.requests),
-        })
+impl LiveFilter {
+    pub fn ids(mut self, ids: Live<BTreeSet<EventId>>) -> Self {
+        self.ids = Some(ids);
+        self
+    }
+
+    pub fn authors(mut self, authors: Live<BTreeSet<PublicKey>>) -> Self {
+        self.authors = Some(authors);
+        self
+    }
+
+    pub fn kinds(mut self, kinds: Live<BTreeSet<Kind>>) -> Self {
+        self.kinds = Some(kinds);
+        self
+    }
+
+    pub fn tag(mut self, tag: SingleLetterTag, values: Live<BTreeSet<String>>) -> Self {
+        self.tags.insert(tag, values);
+        self
+    }
+
+    fn inputs(&self) -> Vec<Input> {
+        let mut inputs = Vec::new();
+        inputs.extend(self.ids.iter().map(Input::from));
+        inputs.extend(self.authors.iter().map(Input::from));
+        inputs.extend(self.kinds.iter().map(Input::from));
+        inputs.extend(self.tags.values().map(Input::from));
+        inputs
+    }
+
+    /// The filter as it stands now, or `None` if a live set is empty.
+    fn current(&self) -> Option<Filter> {
+        fn set<T: Clone + Ord>(live: &Live<BTreeSet<T>>) -> Option<BTreeSet<T>> {
+            let values = live.snapshot();
+            (!values.is_empty()).then(|| (*values).clone())
+        }
+        let mut filter = self.filter.clone();
+        if let Some(ids) = &self.ids {
+            filter.ids = Some(set(ids)?);
+        }
+        if let Some(authors) = &self.authors {
+            filter.authors = Some(set(authors)?);
+        }
+        if let Some(kinds) = &self.kinds {
+            filter.kinds = Some(set(kinds)?);
+        }
+        for (tag, values) in &self.tags {
+            filter.generic_tags.insert(*tag, set(values)?);
+        }
+        Some(filter)
     }
 }
 
 #[derive(Clone)]
-struct DemandEntry {
-    request: EventRequest,
-    route: Option<Arc<RoutedDemand>>,
-}
-struct RoutedDemand {
-    route: Route,
-    watcher: tokio::task::AbortHandle,
-}
-impl Drop for RoutedDemand {
-    fn drop(&mut self) {
-        self.watcher.abort();
-    }
+enum Where {
+    Routed,
+    From(Live<BTreeSet<RelayUrl>>),
+    OnlyFrom(Live<BTreeSet<RelayUrl>>),
 }
 
-trait ErasedNode: Send + Sync {
-    fn read_demand(&self) -> Vec<ReadDemand>;
-    fn capture(&self) -> SupportCapture;
-    fn changes(&self) -> Changes;
-    fn close(&self);
+/// What to subscribe to: filters (any of them matches), and where to ask.
+#[derive(Clone)]
+pub struct Request {
+    filters: Vec<LiveFilter>,
+    relays: Where,
+    event_references: BTreeSet<Nip19Event>,
 }
 
-trait ErasedProjection: Send + Sync {
-    fn close(&self);
-}
-
-struct SupportCapture {
-    result: QueryResult<ErasedValue>,
-    closed: bool,
-    has_routed_request: bool,
-}
-struct RegistryEntry {
-    any: Weak<dyn Any + Send + Sync>,
-    demand: Weak<dyn ErasedNode>,
-}
-struct Owner<S: EventStore, C: Clock> {
-    events: Events<S, C>,
-    relay_levels: Arc<RelayLevels>,
-    tasks: Arc<OwnedTasks>,
-    pending_source: Arc<dyn PendingProjectionSource>,
-    registry: Mutex<BTreeMap<QueryId, RegistryEntry>>,
-    routing: Routing,
-    shutdown: AtomicBool,
-}
-impl<S: EventStore, C: Clock> Owner<S, C> {
-    fn cleanup(&self) {
-        self.registry
-            .lock()
-            .expect("subscriptions registry poisoned")
-            .retain(|_, entry| entry.any.strong_count() > 0);
-    }
-    fn reconcile(&self) {
-        if self.shutdown.load(Ordering::Acquire) {
-            return;
-        }
-        let nodes: Vec<_> = {
-            let mut registry = self
-                .registry
-                .lock()
-                .expect("subscriptions registry poisoned");
-            registry.retain(|_, entry| entry.any.strong_count() > 0);
-            registry
-                .values()
-                .filter_map(|entry| entry.demand.upgrade())
-                .collect()
-        };
-        let demands = nodes.iter().flat_map(|node| node.read_demand()).collect();
-        self.relay_levels.reconcile(demands);
-    }
-
-    fn shutdown(&self) {
-        if self.shutdown.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.tasks.close();
-        let nodes: Vec<_> = {
-            let mut registry = self
-                .registry
-                .lock()
-                .expect("subscriptions registry poisoned");
-            let nodes = registry
-                .values()
-                .filter_map(|entry| entry.demand.upgrade())
-                .collect();
-            registry.clear();
-            nodes
-        };
-        for node in nodes {
-            node.close();
-        }
-        self.relay_levels.shutdown();
-    }
-}
-
-struct OwnerLifetime<S: EventStore, C: Clock> {
-    owner: Arc<Owner<S, C>>,
-}
-
-impl<S: EventStore, C: Clock> Drop for OwnerLifetime<S, C> {
-    fn drop(&mut self) {
-        self.owner.shutdown();
-    }
-}
-
-/// A router's accepted-only lookup through the ordinary shared evaluator.
-/// Neither this handle nor its node retains the Subscriptions owner lifetime.
-pub struct SupportingSubscription<T> {
-    node: Arc<dyn ErasedNode>,
-    marker: std::marker::PhantomData<fn() -> T>,
-}
-pub struct SupportingState<T> {
-    result: QueryResult<T>,
-    failed: bool,
-}
-impl<T> SupportingState<T> {
-    pub fn result(&self) -> &QueryResult<T> {
-        &self.result
-    }
-    pub fn failed(&self) -> bool {
-        self.failed
-    }
-}
-impl<T: Send + Sync + 'static> SupportingSubscription<T> {
-    pub fn snapshot(&self) -> SupportingState<T> {
-        let capture = self.node.capture();
-        SupportingState {
-            result: capture
-                .result
-                .downcast()
-                .expect("support query output type"),
-            failed: capture.closed || capture.has_routed_request,
+impl Request {
+    pub fn new(filters: impl IntoIterator<Item = impl Into<LiveFilter>>) -> Self {
+        Self {
+            filters: filters.into_iter().map(Into::into).collect(),
+            relays: Where::Routed,
+            event_references: BTreeSet::new(),
         }
     }
-    pub fn changes(&self) -> Changes {
-        self.node.changes()
+
+    /// Also asks these relays, besides the routed ones.
+    pub fn from(mut self, relays: Live<BTreeSet<RelayUrl>>) -> Self {
+        self.relays = Where::From(relays);
+        self
     }
-}
-#[derive(Debug)]
-pub enum SupportError<E> {
-    RoutedSource,
-    OwnerClosed,
-    Store(E),
-}
 
-struct Initialization {
-    ready: Mutex<bool>,
-    signal: Condvar,
-}
-
-struct NodeEvaluation {
-    snapshot: Option<EventsSnapshot>,
-    relay_revision: u64,
-    pending_revision: u64,
-    evaluated: Evaluation<ErasedValue>,
-    evaluated_sources: Arc<[SourceRecord]>,
-    inputs: Vec<InputDependency>,
-    records: Vec<EventRecord>,
-    pending: Vec<PendingProjection>,
-    accepted_publications: BTreeMap<EventId, BTreeSet<PublicationId>>,
-    requests: Vec<EventRequest>,
-    demand: Vec<EventRequest>,
-    app_active: bool,
-}
-
-struct DemandRefresh {
-    previous: Arc<SubscriptionState<ErasedValue>>,
-    app_active: bool,
-    demand: Vec<EventRequest>,
-}
-
-enum NodeWork {
-    Evaluation(Box<NodeEvaluation>),
-    DemandRefresh(DemandRefresh),
-}
-
-struct AdmittedWork {
-    epoch: u64,
-    work: NodeWork,
-}
-
-#[derive(Default)]
-struct NodeTransition {
-    epoch: u64,
-    running: bool,
-    pending: Option<AdmittedWork>,
-}
-
-struct Node<S: EventStore, C: Clock> {
-    query: Query<ErasedValue>,
-    owner: Weak<Owner<S, C>>,
-    value: Value<SubscriptionState<ErasedValue>>,
-    demand: RwLock<BTreeMap<EventRequest, DemandEntry>>,
-    app_retainers: AtomicUsize,
-    transition: Mutex<NodeTransition>,
-    initialization: Initialization,
-    registered: AtomicBool,
-    closed: AtomicBool,
-    main_task: Mutex<Option<tokio::task::AbortHandle>>,
-    input_tasks: Mutex<BTreeMap<QueryId, tokio::task::AbortHandle>>,
-    projections: Mutex<Vec<Weak<dyn ErasedProjection>>>,
-}
-impl<S: EventStore, C: Clock> Drop for Node<S, C> {
-    fn drop(&mut self) {
-        let main_task = self
-            .main_task
-            .get_mut()
-            .expect("subscription task poisoned")
-            .take();
-        if let Some(task) = main_task {
-            task.abort();
-        }
-        let input_tasks = std::mem::take(self.input_tasks.get_mut().expect("input tasks poisoned"));
-        for (_, task) in input_tasks {
-            task.abort();
-        }
-        if self.registered.load(Ordering::Acquire)
-            && let Some(owner) = self.owner.upgrade()
-        {
-            owner.reconcile();
-        }
+    /// Asks only these relays; no router is consulted.
+    pub fn only_from(mut self, relays: Live<BTreeSet<RelayUrl>>) -> Self {
+        self.relays = Where::OnlyFrom(relays);
+        self
     }
-}
-fn read_id(owner: QueryId, query: QueryId, relay: &RelayUrl, filter: &Filter) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    owner.hash(&mut hasher);
-    query.hash(&mut hasher);
-    relay.hash(&mut hasher);
-    filter.hash(&mut hasher);
-    hasher.finish()
-}
-impl<S: EventStore, C: Clock> ErasedNode for Node<S, C> {
-    fn read_demand(&self) -> Vec<ReadDemand> {
-        let demand: Vec<_> = self
-            .demand
-            .read()
-            .expect("subscription demand poisoned")
-            .values()
-            .cloned()
-            .collect();
-        demand
+
+    /// NIP-19 references whose relay hints routers may use.
+    pub fn event_references(mut self, references: impl IntoIterator<Item = Nip19Event>) -> Self {
+        self.event_references = references.into_iter().collect();
+        self
+    }
+
+    fn inputs(&self) -> Vec<Input> {
+        let mut inputs: Vec<Input> = self.filters.iter().flat_map(LiveFilter::inputs).collect();
+        if let Where::From(relays) | Where::OnlyFrom(relays) = &self.relays {
+            inputs.push(Input::from(relays));
+        }
+        inputs
+    }
+
+    fn current(&self) -> Vec<Filter> {
+        self.filters
             .iter()
-            .flat_map(Self::assignments)
-            .map(|(query, relay, filter)| ReadDemand {
-                id: read_id(self.query.id(), query, &relay, &filter),
-                relay,
-                filter,
-                contributors: BTreeSet::from([query.get()]),
-            })
+            .filter_map(LiveFilter::current)
             .collect()
     }
+}
 
-    fn capture(&self) -> SupportCapture {
-        let level = self.value.level();
-        SupportCapture {
-            result: level.value().accepted().clone(),
-            closed: level.is_closed(),
-            has_routed_request: level
-                .value()
-                .requests
-                .iter()
-                .any(|request| matches!(request.source(), EventSource::Routed(_))),
+impl From<Filter> for Request {
+    fn from(filter: Filter) -> Self {
+        Self::new([filter])
+    }
+}
+
+impl From<LiveFilter> for Request {
+    fn from(filter: LiveFilter) -> Self {
+        Self::new([filter])
+    }
+}
+
+impl<F: Into<LiveFilter>, const N: usize> From<[F; N]> for Request {
+    fn from(filters: [F; N]) -> Self {
+        Self::new(filters)
+    }
+}
+
+impl<F: Into<LiveFilter>> From<Vec<F>> for Request {
+    fn from(filters: Vec<F>) -> Self {
+        Self::new(filters)
+    }
+}
+
+/// An event in a subscription: stored and signed, or one of the app's
+/// publications that is not signed yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Match {
+    Signed(Arc<Event>),
+    Unsigned(EventId, Arc<UnsignedEvent>),
+}
+
+impl Match {
+    pub fn id(&self) -> EventId {
+        match self {
+            Match::Signed(event) => event.id,
+            Match::Unsigned(id, _) => *id,
         }
     }
 
-    fn changes(&self) -> Changes {
-        self.value.live().changes()
+    pub fn pubkey(&self) -> PublicKey {
+        match self {
+            Match::Signed(event) => event.pubkey,
+            Match::Unsigned(_, event) => event.pubkey,
+        }
     }
 
-    fn close(&self) {
-        self.close();
+    pub fn kind(&self) -> Kind {
+        match self {
+            Match::Signed(event) => event.kind,
+            Match::Unsigned(_, event) => event.kind,
+        }
+    }
+
+    pub fn created_at(&self) -> Timestamp {
+        match self {
+            Match::Signed(event) => event.created_at,
+            Match::Unsigned(_, event) => event.created_at,
+        }
+    }
+
+    pub fn tags(&self) -> &Tags {
+        match self {
+            Match::Signed(event) => &event.tags,
+            Match::Unsigned(_, event) => &event.tags,
+        }
+    }
+
+    pub fn content(&self) -> &str {
+        match self {
+            Match::Signed(event) => &event.content,
+            Match::Unsigned(_, event) => &event.content,
+        }
+    }
+
+    pub fn is_signed(&self) -> bool {
+        matches!(self, Match::Signed(_))
+    }
+
+    /// Replaceable (author, kind) or addressable (author, kind, `d`) identity.
+    fn coordinate(&self) -> Option<(PublicKey, Kind, String)> {
+        let kind = self.kind();
+        if kind.is_replaceable() {
+            Some((self.pubkey(), kind, String::new()))
+        } else if kind.is_addressable() {
+            let d = self.tags().identifier().unwrap_or_default().to_owned();
+            Some((self.pubkey(), kind, d))
+        } else {
+            None
+        }
+    }
+
+    /// Events' rule: newer wins; on a tie the lower id.
+    fn wins_over(&self, other: &Match) -> bool {
+        self.created_at() > other.created_at()
+            || (self.created_at() == other.created_at() && self.id() < other.id())
     }
 }
 
-struct Environment<'a> {
-    snapshot: Option<&'a EventsSnapshot>,
-    relay_levels: &'a Arc<RelayLevels>,
-    requests: RefCell<BTreeMap<EventRequest, EventRequest>>,
-    records: RefCell<BTreeMap<EventId, EventRecord>>,
+/// What a subscription yields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    /// An event starts matching, or a match changes (an unsigned event now
+    /// signed, with the same id).
+    Event(Match),
+    /// An event stopped matching: deleted, expired, replaced, or no longer
+    /// selected by the request.
+    Removed(EventId),
+    /// This relay has sent EOSE for every REQ the subscription has on it.
+    Eose(RelayUrl),
+    /// This relay closed a REQ with this message.
+    Closed { relay: RelayUrl, message: String },
 }
-impl EvaluationEnvironment for Environment<'_> {
-    fn events(&self, request: &EventRequest) -> Evaluation<Event> {
+
+/// Whether a relay has sent EOSE for the current request, and its CLOSED
+/// message if it closed one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelayReply {
+    pub eose: bool,
+    pub closed: Option<String>,
+}
+
+/// A subscription's current results.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Results {
+    pub events: BTreeMap<EventId, Match>,
+    pub relays: BTreeMap<RelayUrl, RelayReply>,
+    /// The last failure reading the event cache, until a later read succeeds.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubscribeError {
+    /// NIP-50 search is answered by relays; use a relay handle's `search`.
+    Search,
+    Store(String),
+}
+
+impl std::fmt::Display for SubscribeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SubscribeError::Search => {
+                formatter.write_str("search is answered by relays: use a relay's search")
+            }
+            SubscribeError::Store(reason) => write!(formatter, "event cache: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for SubscribeError {}
+
+/// The app's unsigned publications, by event id.
+pub type Unsigned = BTreeMap<EventId, Arc<UnsignedEvent>>;
+
+trait Store: Send + Sync + 'static {
+    fn watch(&self, filters: Vec<Filter>) -> Result<Watch, String>;
+}
+
+impl<S: EventStore, C: Clock> Store for Events<S, C> {
+    fn watch(&self, filters: Vec<Filter>) -> Result<Watch, String> {
+        Events::watch(self, filters).map_err(|_| "reading the event store failed".to_owned())
+    }
+}
+
+struct Network {
+    routing: Option<Routing>,
+    relays: RelayPool,
+}
+
+/// Opens subscriptions.
+#[derive(Clone)]
+pub struct Subscriptions {
+    store: Arc<dyn Store>,
+    cores: Arc<Mutex<Vec<Weak<Core>>>>,
+    network: Option<Arc<Network>>,
+    unsigned: Option<Live<Unsigned>>,
+    tasks: TaskTracker,
+    stop: watch::Sender<bool>,
+}
+
+impl Subscriptions {
+    /// Subscriptions over `events` only; nothing is asked of relays.
+    pub fn new<S: EventStore, C: Clock>(events: Events<S, C>) -> Self {
+        Self {
+            store: Arc::new(events),
+            cores: Arc::new(Mutex::new(Vec::new())),
+            network: None,
+            unsigned: None,
+            tasks: TaskTracker::new(),
+            stop: watch::channel(false).0,
+        }
+    }
+
+    /// Asks `relays` for what subscriptions want, routed by `routing`.
+    pub fn with_relays(mut self, routing: Option<Routing>, relays: RelayPool) -> Self {
+        self.network = Some(Arc::new(Network { routing, relays }));
+        self
+    }
+
+    /// Includes the app's unsigned publications in results.
+    pub fn with_unsigned(mut self, unsigned: Live<Unsigned>) -> Self {
+        self.unsigned = Some(unsigned);
+        self
+    }
+
+    pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
+        let request = request.into();
         if request
-            .filters()
+            .filters
             .iter()
-            .any(|filter| filter.search.is_some())
+            .any(|filter| filter.filter.search.is_some())
         {
-            return Evaluation {
-                values: Vec::new(),
-                sources: vec![SourceRecord::new(
-                    request.query(),
-                    self.snapshot
-                        .map_or(0, |snapshot| snapshot.revision().get()),
-                    SourceKind::Store,
-                    InitialResponse::NotApplicable,
-                    None,
-                    Some(SourceFailure::UnsupportedNativeConstraint { field: "search" }),
-                    false,
-                )],
-                inputs: Vec::new(),
-            };
+            return Err(SubscribeError::Search);
         }
-        self.requests
-            .borrow_mut()
-            .insert(request.clone(), request.clone());
-        let Some(snapshot) = self.snapshot else {
-            return Evaluation {
-                values: Vec::new(),
-                sources: vec![SourceRecord::new(
-                    request.query(),
-                    0,
-                    SourceKind::Store,
-                    InitialResponse::NotApplicable,
-                    None,
-                    Some(SourceFailure::Store {
-                        reason: "event store read failed".into(),
-                    }),
-                    false,
-                )],
-                inputs: Vec::new(),
-            };
-        };
-        let required = match request.source() {
-            EventSource::OnlyFrom(relays) => Some(relays),
-            EventSource::Routed(_) | EventSource::From(_) => None,
-        };
-        let records = snapshot.query(request.filters(), required);
-        self.records.borrow_mut().extend(
-            records
-                .iter()
-                .map(|record| (record.event().id, record.clone())),
-        );
-        Evaluation {
-            values: records
-                .iter()
-                .map(|record| {
-                    QueryValue::accepted(record.event_arc(), request.query(), record.clone())
-                })
-                .collect(),
-            sources: vec![SourceRecord::new(
-                request.query(),
-                snapshot.revision().get(),
-                SourceKind::Store,
-                InitialResponse::NotApplicable,
-                None,
-                None,
-                false,
-            )],
-            inputs: Vec::new(),
+        let applied = request.current();
+        let watch = self
+            .store
+            .watch(applied.clone())
+            .map_err(SubscribeError::Store)?;
+        let replies = Value::new(0_u64);
+        let mut inputs = request.inputs();
+        inputs.push(Input::from(watch.live()));
+        inputs.push(Input::from(replies.live()));
+        if let Some(unsigned) = &self.unsigned {
+            inputs.push(Input::from(unsigned));
         }
+        let stored = watch
+            .current()
+            .iter()
+            .map(|record| (record.event().id, record.event_arc()))
+            .collect();
+        let core = Arc::new(Core {
+            store: Mutex::new(Some(Arc::clone(&self.store))),
+            request,
+            unsigned: self.unsigned.clone(),
+            inputs,
+            replies,
+            state: Mutex::new(CoreState {
+                applied,
+                watch,
+                stored,
+                shown: BTreeMap::new(),
+                relays: BTreeMap::new(),
+                readers: BTreeMap::new(),
+                next_reader: 0,
+                error: None,
+            }),
+            released: Notify::new(),
+        });
+        core.sync();
+        {
+            let mut cores = self.cores.lock().expect("subscriptions poisoned");
+            cores.retain(|core| core.strong_count() != 0);
+            cores.push(Arc::downgrade(&core));
+        }
+        let holder = Arc::new(Holder {
+            core: Arc::clone(&core),
+        });
+        if let Some(network) = &self.network
+            && !*self.stop.borrow()
+        {
+            self.tasks.spawn(run_network(
+                core,
+                Arc::downgrade(&holder),
+                Arc::clone(network),
+                self.stop.subscribe(),
+                self.tasks.clone(),
+            ));
+        }
+        Ok(Subscription {
+            holder,
+            reader: None,
+        })
     }
-    fn document(&self, input: QueryId, relay: &RelayUrl) -> Evaluation<QueryRelayDocument> {
-        let Some(state) = self.relay_levels.document_state(relay) else {
-            return Evaluation {
-                values: Vec::new(),
-                sources: vec![SourceRecord::new(
-                    input,
-                    0,
-                    SourceKind::Document {
-                        relay: relay.clone(),
-                    },
-                    InitialResponse::Pending,
-                    None,
-                    None,
-                    false,
-                )],
-                inputs: Vec::new(),
-            };
-        };
-        match state.as_ref() {
-            RelayDocumentState::Present(document) => Evaluation {
-                values: vec![QueryValue::document(
-                    QueryRelayDocument::new(
-                        relay.clone(),
-                        document.fields.clone(),
-                        document.self_key,
-                    ),
-                    input,
-                    relay.clone(),
-                )],
-                sources: vec![SourceRecord::new(
-                    input,
-                    0,
-                    SourceKind::Document {
-                        relay: relay.clone(),
-                    },
-                    InitialResponse::NotApplicable,
-                    None,
-                    None,
-                    false,
-                )],
-                inputs: Vec::new(),
-            },
-            RelayDocumentState::Loading => Evaluation {
-                values: Vec::new(),
-                sources: vec![SourceRecord::new(
-                    input,
-                    0,
-                    SourceKind::Document {
-                        relay: relay.clone(),
-                    },
-                    InitialResponse::Pending,
-                    None,
-                    None,
-                    false,
-                )],
-                inputs: Vec::new(),
-            },
-            RelayDocumentState::Missing => Evaluation {
-                values: Vec::new(),
-                sources: vec![SourceRecord::new(
-                    input,
-                    0,
-                    SourceKind::Document {
-                        relay: relay.clone(),
-                    },
-                    InitialResponse::NotApplicable,
-                    None,
-                    None,
-                    false,
-                )],
-                inputs: Vec::new(),
-            },
-            RelayDocumentState::Failed { reason } => Evaluation {
-                values: Vec::new(),
-                sources: vec![SourceRecord::new(
-                    input,
-                    0,
-                    SourceKind::Document {
-                        relay: relay.clone(),
-                    },
-                    InitialResponse::NotApplicable,
-                    None,
-                    Some(SourceFailure::Document {
-                        reason: reason.clone(),
-                    }),
-                    false,
-                )],
-                inputs: Vec::new(),
-            },
+
+    /// Stops every subscription's network work. Awaiting the future proves
+    /// their tasks have finished.
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        self.stop.send_replace(true);
+        let cores = std::mem::take(&mut *self.cores.lock().expect("subscriptions poisoned"));
+        for core in cores.iter().filter_map(Weak::upgrade) {
+            // Results stay readable; the cache is no longer held.
+            let store = core
+                .store
+                .lock()
+                .expect("subscription store poisoned")
+                .take();
+            drop(store);
         }
+        self.tasks.close();
+        let tasks = self.tasks.clone();
+        async move { tasks.wait().await }
     }
 }
 
-fn relay_state(states: &[Arc<RelayReadState>]) -> SubscriptionRelayState {
-    let endings: Vec<_> = states
-        .iter()
-        .filter_map(|state| match &state.phase {
-            RelayReadPhase::Ended(end) => Some(end.clone()),
-            _ => None,
-        })
-        .collect();
-    if !endings.is_empty() {
-        return SubscriptionRelayState::Stopped {
-            endings: endings.into(),
-        };
-    }
-    let failures: Vec<_> = states
-        .iter()
-        .filter_map(|state| {
-            state
-                .processed_initial_response
-                .as_ref()
-                .and_then(|response| match &response.outcome {
-                    RelayInitialResponseOutcome::Succeeded => None,
-                    RelayInitialResponseOutcome::AcceptanceFailed(failure) => Some(failure.clone()),
-                })
-        })
-        .collect();
-    if !failures.is_empty() {
-        return SubscriptionRelayState::Failed {
-            failures: failures.into(),
-        };
-    }
-    if !states.is_empty()
-        && states.iter().all(|state| {
-            matches!(state.phase, RelayReadPhase::Receiving)
-                && state
-                    .processed_initial_response
-                    .as_ref()
-                    .is_some_and(|response| {
-                        response.attempt == state.attempt
-                            && matches!(response.outcome, RelayInitialResponseOutcome::Succeeded)
-                    })
-        })
-    {
-        SubscriptionRelayState::Live
-    } else {
-        SubscriptionRelayState::Pending
+struct CoreState {
+    applied: Vec<Filter>,
+    watch: Watch,
+    stored: BTreeMap<EventId, Arc<Event>>,
+    shown: BTreeMap<EventId, Match>,
+    relays: BTreeMap<RelayUrl, RelayReply>,
+    readers: BTreeMap<u64, Vec<Item>>,
+    next_reader: u64,
+    error: Option<String>,
+}
+
+struct Core {
+    /// Held so the cache can be read again when the request changes, until
+    /// the owner shuts down.
+    store: Mutex<Option<Arc<dyn Store>>>,
+    request: Request,
+    unsigned: Option<Live<Unsigned>>,
+    /// Everything results depend on: live fields, the cache watch, relay
+    /// replies and unsigned publications.
+    inputs: Vec<Input>,
+    replies: Value<u64>,
+    state: Mutex<CoreState>,
+    released: Notify,
+}
+
+/// Keeps a subscription's work alive while held.
+struct Holder {
+    core: Arc<Core>,
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        self.core.released.notify_one();
     }
 }
-fn failure_reason(failure: &RelayEventAcceptanceFailure) -> String {
-    match failure {
-        RelayEventAcceptanceFailure::Failed { reason }
-        | RelayEventAcceptanceFailure::Indeterminate { reason } => reason.clone(),
-    }
-}
-fn source_record(input: QueryId, relay: RelayUrl, state: Option<&RelayReadState>) -> SourceRecord {
-    let Some(state) = state else {
-        return SourceRecord::new(
-            input,
-            0,
-            SourceKind::Relay { relay },
-            InitialResponse::Pending,
-            None,
-            None,
-            false,
-        );
-    };
-    let initial_response =
-        state
-            .processed_initial_response
-            .as_ref()
-            .map_or(InitialResponse::Pending, |processed| {
-                InitialResponse::Processed {
-                    provider: state.provider.get(),
-                    filters: Arc::clone(&state.provider_filters),
-                    attempt: processed.attempt,
-                    accepted_events: processed.response.accepted_events,
-                    invalid_events: processed.response.invalid_events,
-                    outcome: match &processed.outcome {
-                        RelayInitialResponseOutcome::Succeeded => InitialResponseOutcome::Succeeded,
-                        RelayInitialResponseOutcome::AcceptanceFailed(
-                            RelayEventAcceptanceFailure::Failed { reason },
-                        ) => InitialResponseOutcome::AcceptanceFailed {
-                            reason: reason.clone(),
-                        },
-                        RelayInitialResponseOutcome::AcceptanceFailed(
-                            RelayEventAcceptanceFailure::Indeterminate { reason },
-                        ) => InitialResponseOutcome::AcceptanceIndeterminate {
-                            reason: reason.clone(),
-                        },
-                    },
-                }
-            });
-    let interruption = state
-        .last_interruption
-        .as_ref()
-        .map(|interruption| SourceInterruption {
-            attempt: interruption.attempt,
-            reason: interruption.reason.clone(),
-        });
-    let failure = state
-        .current_response
-        .acceptance_failure
-        .as_ref()
-        .map(|failure| SourceFailure::LocalAcceptance {
-            reason: failure_reason(failure),
-        })
-        .or_else(|| {
-            state
-                .processed_initial_response
-                .as_ref()
-                .and_then(|processed| match &processed.outcome {
-                    RelayInitialResponseOutcome::Succeeded => None,
-                    RelayInitialResponseOutcome::AcceptanceFailed(failure) => {
-                        Some(SourceFailure::LocalAcceptance {
-                            reason: failure_reason(failure),
-                        })
-                    }
-                })
-        })
-        .or_else(|| match &state.phase {
-            RelayReadPhase::Ended(RelayReadEnd::Closed { message }) => {
-                Some(SourceFailure::Refused {
-                    reason: message.clone(),
-                })
-            }
-            RelayReadPhase::Ended(RelayReadEnd::Authentication { reason }) => {
-                Some(SourceFailure::Refused {
-                    reason: reason.clone(),
-                })
-            }
-            RelayReadPhase::Ended(RelayReadEnd::AuthenticationRefused { message }) => {
-                Some(SourceFailure::Refused {
-                    reason: message
-                        .clone()
-                        .unwrap_or_else(|| "authentication refused".into()),
-                })
-            }
-            RelayReadPhase::Pending
-            | RelayReadPhase::Connecting
-            | RelayReadPhase::Writing
-            | RelayReadPhase::Receiving
-            | RelayReadPhase::Authenticating
-            | RelayReadPhase::Interrupted(_)
-            | RelayReadPhase::Ended(RelayReadEnd::Transport { .. })
-            | RelayReadPhase::Ended(RelayReadEnd::OwnerShutdown)
-            | RelayReadPhase::Ended(RelayReadEnd::Released) => None,
-        });
-    SourceRecord::new(
-        input,
-        state.attempt,
-        SourceKind::Relay { relay },
-        initial_response,
-        interruption,
-        failure,
-        matches!(state.phase, RelayReadPhase::Ended(_)),
+
+/// A NIP-01 event with a placeholder signature, so filters match unsigned
+/// events exactly as they match signed ones.
+fn as_event(id: EventId, unsigned: &UnsignedEvent) -> Event {
+    Event::new(
+        id,
+        unsigned.pubkey,
+        unsigned.created_at,
+        unsigned.kind,
+        unsigned.tags.clone(),
+        unsigned.content.clone(),
+        Signature::from_byte_array([0; 64]),
     )
 }
 
-impl<S: EventStore, C: Clock> Node<S, C> {
-    fn refresh_demand_from_published_level(self: &Arc<Self>) {
-        if self.closed.load(Ordering::Acquire) {
-            return;
+pub(crate) fn matches_unsigned(filters: &[Filter], id: EventId, unsigned: &UnsignedEvent) -> bool {
+    let event = as_event(id, unsigned);
+    filters
+        .iter()
+        .any(|filter| filter.match_event(&event, Default::default()))
+}
+
+impl Core {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CoreState> {
+        self.state.lock().expect("subscription state poisoned")
+    }
+
+    /// Brings results up to date with the current inputs, queueing an item
+    /// for each change to every reader.
+    fn sync(&self) {
+        // Read inputs before taking the lock: they may be derived values that
+        // compute from other subscriptions.
+        let applied = self.request.current();
+        let unsigned = self.unsigned.as_ref().map(Live::snapshot);
+        let mut state = self.lock();
+        if state.applied != applied {
+            match state.watch.refilter(applied.clone()) {
+                Ok(()) => {
+                    state.applied = applied;
+                    state.error = None;
+                }
+                // Tried again on the next read; results keep the last good level.
+                Err(reason) => state.error = Some(reason),
+            }
         }
-        let previous = self.value.snapshot();
-        if !previous
-            .requests
+        for change in state.watch.drain() {
+            match change {
+                Change::Added(record) => {
+                    state.stored.insert(record.event().id, record.event_arc());
+                }
+                Change::Removed(id) => {
+                    state.stored.remove(&id);
+                }
+            }
+        }
+        let pending: BTreeMap<EventId, Match> = unsigned
             .iter()
-            .any(|request| matches!(request.source(), EventSource::Routed(_)))
+            .flat_map(|unsigned| unsigned.iter())
+            .filter(|(id, event)| matches_unsigned(&state.applied, **id, event))
+            .map(|(id, event)| (*id, Match::Unsigned(*id, Arc::clone(event))))
+            .collect();
+        let shown = overlay(&state.stored, pending);
+        let mut items = Vec::new();
+        for (id, current) in &shown {
+            if state.shown.get(id) != Some(current) {
+                items.push(Item::Event(current.clone()));
+            }
+        }
+        for id in state.shown.keys() {
+            if !shown.contains_key(id) {
+                items.push(Item::Removed(*id));
+            }
+        }
+        state.shown = shown;
+        if !items.is_empty() {
+            for queue in state.readers.values_mut() {
+                queue.extend(items.iter().cloned());
+            }
+        }
+    }
+
+    fn results(&self) -> Results {
+        self.sync();
+        let state = self.lock();
+        Results {
+            events: state.shown.clone(),
+            relays: state.relays.clone(),
+            error: state.error.clone(),
+        }
+    }
+
+    /// A reader whose queue starts with every current match.
+    fn add_reader(&self) -> u64 {
+        self.sync();
+        let mut state = self.lock();
+        state.next_reader += 1;
+        let id = state.next_reader;
+        let queue = state.shown.values().cloned().map(Item::Event).collect();
+        state.readers.insert(id, queue);
+        id
+    }
+
+    fn take(&self, reader: u64) -> Vec<Item> {
+        self.sync();
+        self.lock()
+            .readers
+            .get_mut(&reader)
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    fn remove_reader(&self, reader: u64) {
+        self.lock().readers.remove(&reader);
+    }
+
+    fn changes(&self) -> fava_live::Changes {
+        Live::derived(self.inputs.iter().cloned(), || ()).changes()
+    }
+
+    /// Records a relay's reply and queues it after the events it follows.
+    fn reply(&self, relay: &RelayUrl, reply: RelayReply, item: Option<Item>) {
+        self.sync();
         {
-            return;
-        }
-        let app_active = self.app_retainers.load(Ordering::Acquire) != 0;
-        let demand = if app_active {
-            previous.requests.iter().cloned().collect()
-        } else {
-            previous
-                .requests
-                .iter()
-                .filter(|request| !matches!(request.source(), EventSource::Routed(_)))
-                .cloned()
-                .collect()
-        };
-        self.enqueue(NodeWork::DemandRefresh(DemandRefresh {
-            previous,
-            app_active,
-            demand,
-        }));
-    }
-
-    fn register_projection(&self, projection: &Arc<dyn ErasedProjection>) -> bool {
-        let mut projections = self
-            .projections
-            .lock()
-            .expect("subscription projections poisoned");
-        if self.closed.load(Ordering::Acquire) {
-            return false;
-        }
-        projections.retain(|projection| projection.strong_count() > 0);
-        projections.push(Arc::downgrade(projection));
-        true
-    }
-
-    fn remove_app(self: &Arc<Self>) {
-        let previous = self.app_retainers.fetch_sub(1, Ordering::AcqRel);
-        debug_assert!(previous > 0);
-        if previous == 1 {
-            self.refresh_demand_from_published_level();
-        }
-    }
-
-    fn assignments(demand: &DemandEntry) -> Vec<(QueryId, RelayUrl, Filter)> {
-        let query = demand.request.query();
-        match demand.request.source() {
-            EventSource::From(relays) | EventSource::OnlyFrom(relays) => relays
-                .iter()
-                .flat_map(|relay| {
-                    demand
-                        .request
-                        .filters()
-                        .iter()
-                        .cloned()
-                        .map(|filter| (query, relay.clone(), filter))
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
-            EventSource::Routed(_) => demand
-                .route
-                .iter()
-                .flat_map(|demand| {
-                    demand
-                        .route
-                        .snapshot()
-                        .destinations()
-                        .iter()
-                        .flat_map(|destination| {
-                            destination
-                                .filters()
-                                .iter()
-                                .cloned()
-                                .map(|filter| (query, destination.relay().clone(), filter))
-                                .collect::<Vec<_>>()
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
-        }
-    }
-    fn source_levels(&self) -> Arc<[SubscriptionSource]> {
-        let Some(owner) = self.owner.upgrade() else {
-            return Arc::from([]);
-        };
-        let demand: Vec<_> = self
-            .demand
-            .read()
-            .expect("subscription demand poisoned")
-            .values()
-            .cloned()
-            .collect();
-        demand
-            .iter()
-            .map(|demand| {
-                let mut assignments = BTreeMap::<RelayUrl, Vec<(QueryId, Filter)>>::new();
-                for (query, relay, filter) in Self::assignments(demand) {
-                    assignments.entry(relay).or_default().push((query, filter));
-                }
-                let relays: Vec<_> = assignments
-                    .into_iter()
-                    .map(|(relay, assignments)| {
-                        let states: Vec<_> = assignments
-                            .into_iter()
-                            .filter_map(|(query, filter)| {
-                                owner.relay_levels.read_state(
-                                    &relay,
-                                    read_id(self.query.id(), query, &relay, &filter),
-                                )
-                            })
-                            .collect();
-                        SubscriptionRelay {
-                            relay,
-                            state: relay_state(&states),
-                        }
-                    })
-                    .collect();
-                let relay_set = match demand.request.source() {
-                    EventSource::Routed(_) if relays.is_empty() => RelaySetState::Unsettled,
-                    EventSource::From(configured) | EventSource::OnlyFrom(configured)
-                        if configured.is_empty() =>
-                    {
-                        RelaySetState::Settled
-                    }
-                    _ if relays
-                        .iter()
-                        .all(|relay| !matches!(relay.state, SubscriptionRelayState::Pending)) =>
-                    {
-                        RelaySetState::Settled
-                    }
-                    _ => RelaySetState::Unsettled,
-                };
-                SubscriptionSource {
-                    request: demand.request.clone(),
-                    route: demand.route.as_ref().map(|demand| demand.route.downgrade()),
-                    relay_set,
-                    relays: relays.into(),
-                }
-            })
-            .collect()
-    }
-    fn relay_source_records(&self) -> Vec<SourceRecord> {
-        let Some(owner) = self.owner.upgrade() else {
-            return Vec::new();
-        };
-        let demand: Vec<_> = self
-            .demand
-            .read()
-            .expect("subscription demand poisoned")
-            .values()
-            .cloned()
-            .collect();
-        demand
-            .iter()
-            .flat_map(|demand| {
-                Self::assignments(demand)
-                    .into_iter()
-                    .map(|(query, relay, filter)| {
-                        let state = owner
-                            .relay_levels
-                            .read_state(&relay, read_id(self.query.id(), query, &relay, &filter));
-                        source_record(query, relay, state.as_deref())
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-    fn prepare_demand(
-        self: &Arc<Self>,
-        requests: Vec<EventRequest>,
-    ) -> BTreeMap<EventRequest, DemandEntry> {
-        let Some(owner) = self.owner.upgrade() else {
-            return BTreeMap::new();
-        };
-        let mut current = self
-            .demand
-            .read()
-            .expect("subscription demand poisoned")
-            .clone();
-        let mut next = BTreeMap::new();
-        for request in requests {
-            if let Some(existing) = current.remove(&request) {
-                next.insert(request, existing);
-                continue;
-            }
-            let route = match request.source() {
-                EventSource::Routed(routed) => {
-                    let route = owner.routing.route(RouteRequest::read(
-                        request.filters().iter().cloned(),
-                        routed,
-                    ));
-                    let mut changes = route.live().changes();
-                    let node = Arc::downgrade(self);
-                    let future = async move {
-                        loop {
-                            let changed = changes.changed().await;
-                            let Some(node) = node.upgrade() else {
-                                return;
-                            };
-                            node.recompute();
-                            if changed.is_err() {
-                                return;
-                            }
-                        }
-                    };
-                    match owner.tasks.spawn(future) {
-                        Ok(watcher) => Some(Arc::new(RoutedDemand { route, watcher })),
-                        Err(rejected) => {
-                            drop(rejected);
-                            None
-                        }
-                    }
-                }
-                _ => None,
-            };
-            next.insert(request.clone(), DemandEntry { request, route });
-        }
-        next
-    }
-
-    fn install_demand(&self, epoch: u64, mut next: BTreeMap<EventRequest, DemandEntry>) -> bool {
-        let installed = {
-            let transition = self.transition.lock().expect("query transition poisoned");
-            if self.closed.load(Ordering::Acquire) || transition.epoch != epoch {
-                Err(next)
-            } else {
-                let mut retained = self.demand.write().expect("subscription demand poisoned");
-                std::mem::swap(&mut *retained, &mut next);
-                Ok(next)
-            }
-        };
-        match installed {
-            Ok(retired) => {
-                drop(retired);
-                if let Some(owner) = self.owner.upgrade() {
-                    owner.reconcile();
-                }
-                true
-            }
-            Err(rejected) => {
-                drop(rejected);
-                false
-            }
-        }
-    }
-    fn sync_inputs(self: &Arc<Self>, inputs: &[InputDependency]) {
-        let Some(owner) = self.owner.upgrade() else {
-            self.close();
-            return;
-        };
-        let wanted: BTreeMap<_, _> = inputs
-            .iter()
-            .cloned()
-            .map(|input| (input.id(), input))
-            .collect();
-        let existing: BTreeSet<_> = self
-            .input_tasks
-            .lock()
-            .expect("input tasks poisoned")
-            .keys()
-            .copied()
-            .collect();
-        let mut spawned = Vec::new();
-        if !self.closed.load(Ordering::Acquire) {
-            for (id, input) in &wanted {
-                if existing.contains(id) {
-                    continue;
-                }
-                let mut changes = input.changes();
-                let weak = Arc::downgrade(self);
-                let future = async move {
-                    loop {
-                        let changed = changes.changed().await;
-                        let Some(node) = weak.upgrade() else { return };
-                        node.recompute();
-                        if changed.is_err() {
-                            return;
-                        }
-                    }
-                };
-                match owner.tasks.spawn(future) {
-                    Ok(task) => spawned.push((*id, task)),
-                    Err(rejected) => drop(rejected),
-                }
-            }
-        }
-        let (removed, rejected) = {
-            let mut tasks = self.input_tasks.lock().expect("input tasks poisoned");
-            let current = std::mem::take(&mut *tasks);
-            let mut removed = Vec::new();
-            for (id, task) in current {
-                if wanted.contains_key(&id) && !self.closed.load(Ordering::Acquire) {
-                    tasks.insert(id, task);
-                } else {
-                    removed.push(task);
-                }
-            }
-            let mut rejected = Vec::new();
-            if !self.closed.load(Ordering::Acquire) {
-                for (id, task) in spawned {
-                    match tasks.entry(id) {
-                        std::collections::btree_map::Entry::Vacant(entry) => {
-                            entry.insert(task);
-                        }
-                        std::collections::btree_map::Entry::Occupied(_) => rejected.push(task),
-                    }
-                }
-            } else {
-                rejected.extend(spawned.into_iter().map(|(_, task)| task));
-            }
-            (removed, rejected)
-        };
-        for task in removed {
-            task.abort();
-        }
-        for task in rejected {
-            task.abort();
-        }
-    }
-
-    fn register_main_task(&self, task: tokio::task::AbortHandle) {
-        let mut task = Some(task);
-        {
-            let mut retained = self.main_task.lock().expect("subscription task poisoned");
-            if !self.closed.load(Ordering::Acquire) {
-                debug_assert!(retained.is_none());
-                *retained = task.take();
-            }
-        }
-        if let Some(task) = task {
-            task.abort();
-        }
-    }
-    fn close(&self) {
-        let pending = {
-            let mut transition = self.transition.lock().expect("query transition poisoned");
-            if self.closed.swap(true, Ordering::AcqRel) {
+            let mut state = self.lock();
+            if state.relays.get(relay) == Some(&reply) && item.is_none() {
                 return;
             }
-            transition.epoch += 1;
-            transition.pending.take()
-        };
-        drop(pending);
-        let main_task = {
-            let mut main_task = self.main_task.lock().expect("subscription task poisoned");
-            main_task.take()
-        };
-        if let Some(task) = main_task {
-            task.abort();
+            state.relays.insert(relay.clone(), reply);
+            if let Some(item) = item {
+                for queue in state.readers.values_mut() {
+                    queue.push(item.clone());
+                }
+            }
         }
-        let input_tasks = {
-            let mut input_tasks = self.input_tasks.lock().expect("input tasks poisoned");
-            std::mem::take(&mut *input_tasks)
-        };
-        for (_, task) in input_tasks {
-            task.abort();
-        }
-        let demand = {
-            let mut demand = self.demand.write().expect("subscription demand poisoned");
-            std::mem::take(&mut *demand)
-        };
-        drop(demand);
-        self.value.close();
-        let projections = {
-            let mut projections = self
-                .projections
-                .lock()
-                .expect("subscription projections poisoned");
-            std::mem::take(&mut *projections)
-        };
-        for projection in projections
-            .into_iter()
-            .filter_map(|projection| projection.upgrade())
-        {
-            projection.close();
-        }
-        let mut ready = self
-            .initialization
-            .ready
-            .lock()
-            .expect("subscription initialization poisoned");
-        *ready = true;
-        self.initialization.signal.notify_all();
-    }
-    fn wait_until_ready(&self) {
-        let mut ready = self
-            .initialization
-            .ready
-            .lock()
-            .expect("subscription initialization poisoned");
-        while !*ready {
-            ready = self
-                .initialization
-                .signal
-                .wait(ready)
-                .expect("subscription initialization poisoned");
-        }
-    }
-    fn mark_ready(&self) {
-        let mut ready = self
-            .initialization
-            .ready
-            .lock()
-            .expect("subscription initialization poisoned");
-        *ready = true;
-        self.initialization.signal.notify_all();
-    }
-    fn derive(&self) -> Option<NodeEvaluation> {
-        let owner = self.owner.upgrade()?;
-        let relay_revision = owner.relay_levels.revision();
-        let snapshot = owner.events.current().ok();
-        let environment = Environment {
-            snapshot: snapshot.as_ref(),
-            relay_levels: &owner.relay_levels,
-            requests: RefCell::new(BTreeMap::new()),
-            records: RefCell::new(BTreeMap::new()),
-        };
-        let evaluated = self.query.evaluate(&environment);
-        let requests: Vec<_> = environment.requests.into_inner().into_values().collect();
-        let evaluated_sources: Arc<[SourceRecord]> = evaluated.sources.clone().into();
-        let inputs = evaluated.inputs.clone();
-        let records: Vec<_> = environment.records.into_inner().into_values().collect();
-        let pending_level = owner.pending_source.pending_level();
-        let (pending, accepted_publications) =
-            pending_level_for_requests(&requests, &pending_level.projections, &records);
-        let app_active = self.app_retainers.load(Ordering::Acquire) != 0;
-        let demand = if app_active {
-            requests.clone()
-        } else {
-            requests
-                .iter()
-                .filter(|request| !matches!(request.source(), EventSource::Routed(_)))
-                .cloned()
-                .collect()
-        };
-        Some(NodeEvaluation {
-            snapshot,
-            relay_revision,
-            pending_revision: pending_level.revision,
-            evaluated,
-            evaluated_sources,
-            inputs,
-            records,
-            pending,
-            accepted_publications,
-            requests,
-            demand,
-            app_active,
-        })
+        let next = *self.replies.snapshot() + 1;
+        let _ = self.replies.set(next);
     }
 
-    fn evaluation_is_current(
-        &self,
-        evaluation: &NodeEvaluation,
-        relay_revision: Option<u64>,
-    ) -> bool {
-        let Some(owner) = self.owner.upgrade() else {
-            return false;
+    fn forget_relays(&self, keep: &BTreeSet<RelayUrl>) {
+        let changed = {
+            let mut state = self.lock();
+            let before = state.relays.len();
+            state.relays.retain(|relay, _| keep.contains(relay));
+            before != state.relays.len()
         };
-        let events_current = evaluation.snapshot.as_ref().is_none_or(|captured| {
-            owner
-                .events
-                .current()
-                .is_ok_and(|current| current.revision() == captured.revision())
+        if changed {
+            let next = *self.replies.snapshot() + 1;
+            let _ = self.replies.set(next);
+        }
+    }
+}
+
+/// Stored matches with the unsigned ones laid over them: a signed event wins
+/// over an unsigned one with the same id, and within one replaceable or
+/// addressable identity only the winner by Events' rule shows.
+fn overlay(
+    stored: &BTreeMap<EventId, Arc<Event>>,
+    pending: BTreeMap<EventId, Match>,
+) -> BTreeMap<EventId, Match> {
+    let mut shown: BTreeMap<EventId, Match> = stored
+        .iter()
+        .map(|(id, event)| (*id, Match::Signed(Arc::clone(event))))
+        .collect();
+    let mut winners: BTreeMap<(PublicKey, Kind, String), Match> = BTreeMap::new();
+    for (id, unsigned) in pending {
+        if shown.contains_key(&id) {
+            continue;
+        }
+        if let Some(coordinate) = unsigned.coordinate() {
+            match winners.get(&coordinate) {
+                Some(held) if !unsigned.wins_over(held) => continue,
+                _ => {
+                    winners.insert(coordinate, unsigned.clone());
+                }
+            }
+        }
+        shown.insert(id, unsigned);
+    }
+    for (coordinate, unsigned) in winners {
+        let losers: Vec<EventId> = shown
+            .iter()
+            .filter(|(id, candidate)| {
+                **id != unsigned.id()
+                    && candidate.coordinate().as_ref() == Some(&coordinate)
+                    && !candidate.wins_over(&unsigned)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let hidden_by_stored = shown.iter().any(|(id, candidate)| {
+            *id != unsigned.id()
+                && candidate.is_signed()
+                && candidate.coordinate().as_ref() == Some(&coordinate)
+                && candidate.wins_over(&unsigned)
         });
-        let pending_current =
-            owner.pending_source.pending_level().revision == evaluation.pending_revision;
-        let inputs_current = evaluation.inputs.iter().all(InputDependency::is_current);
-        events_current
-            && pending_current
-            && inputs_current
-            && relay_revision.is_none_or(|revision| owner.relay_levels.revision() == revision)
-            && !self.closed.load(Ordering::Acquire)
-            && (self.app_retainers.load(Ordering::Acquire) != 0) == evaluation.app_active
-    }
-
-    fn work_is_current(&self, work: &NodeWork, projected_relay_revision: Option<u64>) -> bool {
-        match work {
-            NodeWork::Evaluation(evaluation) => {
-                self.evaluation_is_current(evaluation, projected_relay_revision)
-            }
-            NodeWork::DemandRefresh(refresh) => {
-                let current_revision = self.value.revision();
-                current_revision == refresh.previous.revision.get()
-                    && !self.closed.load(Ordering::Acquire)
-                    && (self.app_retainers.load(Ordering::Acquire) != 0) == refresh.app_active
-            }
+        for id in losers {
+            shown.remove(&id);
+        }
+        if hidden_by_stored {
+            shown.remove(&unsigned.id());
         }
     }
+    shown
+}
 
-    fn enqueue(self: &Arc<Self>, work: NodeWork) -> bool {
-        let captured_relay_revision = match &work {
-            NodeWork::Evaluation(evaluation) => Some(evaluation.relay_revision),
-            NodeWork::DemandRefresh(_) => None,
-        };
-        if !self.work_is_current(&work, captured_relay_revision) {
-            return false;
-        }
-        let app_active = match &work {
-            NodeWork::Evaluation(evaluation) => evaluation.app_active,
-            NodeWork::DemandRefresh(refresh) => refresh.app_active,
-        };
-        let mut work = Some(work);
-        let admitted = {
-            let mut transition = self.transition.lock().expect("query transition poisoned");
-            if self.closed.load(Ordering::Acquire)
-                || (self.app_retainers.load(Ordering::Acquire) != 0) != app_active
-            {
-                None
-            } else {
-                transition.epoch += 1;
-                let epoch = transition.epoch;
-                let retired = transition.pending.replace(AdmittedWork {
-                    epoch,
-                    work: work.take().expect("admitted query work"),
-                });
-                let run = !transition.running;
-                transition.running = true;
-                Some((epoch, run, retired))
-            }
-        };
-        let Some((epoch, run, retired)) = admitted else {
-            drop(work);
-            return false;
-        };
-        drop(retired);
-        if run { self.run_admitted(epoch) } else { true }
+/// A subscription: its results, and a stream of what changes.
+///
+/// Dropping it, and every value derived from it, releases its REQs and route.
+pub struct Subscription {
+    holder: Arc<Holder>,
+    reader: Option<u64>,
+}
+
+impl Subscription {
+    fn core(&self) -> &Arc<Core> {
+        &self.holder.core
     }
 
-    fn run_admitted(self: &Arc<Self>, requested_epoch: u64) -> bool {
-        let mut published_requested = false;
+    /// The next change: first each current match, then what happens.
+    pub async fn next(&mut self) -> Option<Item> {
+        let reader = match self.reader {
+            Some(reader) => reader,
+            None => {
+                let reader = self.core().add_reader();
+                self.reader = Some(reader);
+                reader
+            }
+        };
+        let mut changes = self.core().changes();
+        let mut pending = Vec::new();
         loop {
-            let Some(owner) = self.owner.upgrade() else {
-                self.close();
-                return false;
-            };
-            let admitted = {
-                let mut transition = self.transition.lock().expect("query transition poisoned");
-                match transition.pending.take() {
-                    Some(admitted) => admitted,
-                    None => {
-                        transition.running = false;
-                        return published_requested;
+            pending.extend(self.core().take(reader));
+            if !pending.is_empty() {
+                let item = pending.remove(0);
+                if !pending.is_empty() {
+                    let mut state = self.core().lock();
+                    if let Some(queue) = state.readers.get_mut(&reader) {
+                        pending.append(queue);
+                        *queue = pending;
                     }
                 }
-            };
-            if !self.work_is_current(&admitted.work, None) {
-                continue;
+                return Some(item);
             }
-            let demand = match &admitted.work {
-                NodeWork::Evaluation(evaluation) => evaluation.demand.clone(),
-                NodeWork::DemandRefresh(refresh) => refresh.demand.clone(),
-            };
-            let prepared = self.prepare_demand(demand);
-            if !self.work_is_current(&admitted.work, None) {
-                drop(prepared);
-                continue;
-            }
-            if !self.install_demand(admitted.epoch, prepared) {
-                continue;
-            }
-
-            let (state, work_current) = match admitted.work {
-                NodeWork::Evaluation(evaluation) => {
-                    let mut evaluation = *evaluation;
-                    self.sync_inputs(&evaluation.inputs);
-                    let projected_relay_revision = owner.relay_levels.revision();
-                    let relay_records = self.relay_source_records();
-                    let sources = self.source_levels();
-                    let work_current =
-                        self.evaluation_is_current(&evaluation, Some(projected_relay_revision));
-                    evaluation.evaluated.sources.extend(relay_records);
-                    let previous = self.value.snapshot();
-                    (
-                        SubscriptionState {
-                            revision: previous.revision.next(),
-                            events_revision: evaluation
-                                .snapshot
-                                .as_ref()
-                                .map_or(previous.events_revision, EventsSnapshot::revision),
-                            publications_revision: evaluation.pending_revision,
-                            accepted: QueryResult::new(
-                                evaluation.evaluated.values,
-                                evaluation.evaluated.sources,
-                            ),
-                            evaluated_sources: evaluation.evaluated_sources,
-                            accepted_records: evaluation.records.into(),
-                            pending: evaluation.pending.into(),
-                            accepted_publications: Arc::new(evaluation.accepted_publications),
-                            sources,
-                            requests: evaluation.requests.into(),
-                        },
-                        work_current,
-                    )
-                }
-                NodeWork::DemandRefresh(refresh) => {
-                    let projected_relay_revision = owner.relay_levels.revision();
-                    let mut accepted_sources = refresh.previous.evaluated_sources.to_vec();
-                    accepted_sources.extend(self.relay_source_records());
-                    let sources = self.source_levels();
-                    let work_current = self.value.revision() == refresh.previous.revision.get()
-                        && owner.relay_levels.revision() == projected_relay_revision
-                        && !self.closed.load(Ordering::Acquire)
-                        && (self.app_retainers.load(Ordering::Acquire) != 0) == refresh.app_active;
-                    (
-                        SubscriptionState {
-                            revision: refresh.previous.revision.next(),
-                            events_revision: refresh.previous.events_revision,
-                            publications_revision: refresh.previous.publications_revision,
-                            accepted: QueryResult::new(
-                                refresh.previous.accepted.values().to_vec(),
-                                accepted_sources,
-                            ),
-                            evaluated_sources: Arc::clone(&refresh.previous.evaluated_sources),
-                            accepted_records: Arc::clone(&refresh.previous.accepted_records),
-                            pending: Arc::clone(&refresh.previous.pending),
-                            accepted_publications: Arc::clone(
-                                &refresh.previous.accepted_publications,
-                            ),
-                            sources,
-                            requests: Arc::clone(&refresh.previous.requests),
-                        },
-                        work_current,
-                    )
-                }
-            };
-            // All external version and payload-bearing checks finish before
-            // the short owner-local transition below.
-            let result = {
-                let transition = self.transition.lock().expect("query transition poisoned");
-                if !work_current
-                    || self.closed.load(Ordering::Acquire)
-                    || transition.epoch != admitted.epoch
-                {
-                    Err(state)
-                } else {
-                    self.value.replace(state)
-                }
-            };
-            match result {
-                Ok(notification) => {
-                    published_requested |= admitted.epoch == requested_epoch;
-                    notification.notify();
-                }
-                Err(rejected) => drop(rejected),
+            if changes.changed().await.is_err() {
+                return None;
             }
         }
     }
 
-    fn recompute(self: &Arc<Self>) -> bool {
-        while !self.closed.load(Ordering::Acquire) {
-            let Some(evaluation) = self.derive() else {
-                self.close();
-                return false;
-            };
-            if self.enqueue(NodeWork::Evaluation(Box::new(evaluation))) {
-                return true;
-            }
-        }
-        false
-    }
-}
-
-struct AppRegistration<S: EventStore, C: Clock> {
-    node: Arc<Node<S, C>>,
-}
-
-impl<S: EventStore, C: Clock> Drop for AppRegistration<S, C> {
-    fn drop(&mut self) {
-        self.node.remove_app();
-    }
-}
-
-struct Projection<S: EventStore, C: Clock, T: Send + Sync + 'static> {
-    source: Arc<Node<S, C>>,
-    value: Value<SubscriptionState<T>>,
-    _app: AppRegistration<S, C>,
-    task: Mutex<Option<tokio::task::AbortHandle>>,
-}
-
-impl<S: EventStore, C: Clock, T: Send + Sync + 'static> Projection<S, C, T> {
-    fn publish(&self) {
-        let state = self
-            .source
-            .value
-            .snapshot()
-            .downcast()
-            .expect("one query identity changed its output type");
-        let _ = self.value.set(state);
-    }
-
-    fn start(self: &Arc<Self>, mut changes: Live<SubscriptionState<ErasedValue>>) {
-        if self.value.is_closed() {
-            return;
-        }
-        let weak = Arc::downgrade(self);
-        let future = async move {
-            loop {
-                let changed = changes.changed().await;
-                let Some(projection) = weak.upgrade() else {
-                    return;
-                };
-                if changed.is_err() {
-                    projection.close_projection();
-                    return;
-                }
-                projection.publish();
-            }
-        };
-        let Some(owner) = self.source.owner.upgrade() else {
-            self.close_projection();
-            return;
-        };
-        let Ok(spawned) = owner.tasks.spawn(future) else {
-            return;
-        };
-        let mut task = self.task.lock().expect("projection task poisoned");
-        if self.value.is_closed() {
-            drop(task);
-            spawned.abort();
-        } else {
-            *task = Some(spawned);
-        }
-    }
-
-    fn close_projection(&self) {
-        let task = {
-            let mut task = self.task.lock().expect("projection task poisoned");
-            task.take()
-        };
-        if let Some(task) = task {
-            task.abort();
-        }
-        self.value.close();
-    }
-
-    fn create(node: Arc<Node<S, C>>) -> Live<SubscriptionState<T>> {
-        let changes = node.value.live();
-        let initial = changes
-            .snapshot()
-            .downcast()
-            .expect("one query identity changed its output type");
-        let projection = Arc::new(Self {
-            source: Arc::clone(&node),
-            value: Value::new(initial),
-            _app: AppRegistration { node },
-            task: Mutex::new(None),
-        });
-        let erased: Arc<dyn ErasedProjection> = projection.clone();
-        if projection.source.register_projection(&erased) {
-            projection.start(changes);
-        } else {
-            erased.close();
-        }
-        projection
-            .value
-            .live()
-            .retain_registration(Arc::clone(&projection))
-    }
-}
-
-impl<S: EventStore, C: Clock, T: Send + Sync + 'static> ErasedProjection for Projection<S, C, T> {
-    fn close(&self) {
-        self.close_projection();
-    }
-}
-
-impl<S: EventStore, C: Clock, T: Send + Sync + 'static> Drop for Projection<S, C, T> {
-    fn drop(&mut self) {
-        self.close_projection();
-    }
-}
-
-pub struct Subscription<T> {
-    query: Query<T>,
-    view: Live<SubscriptionState<T>>,
-}
-impl<T> Subscription<T> {
-    pub fn query(&self) -> &Query<T> {
-        &self.query
-    }
-    pub fn snapshot(&self) -> Arc<SubscriptionState<T>> {
-        self.view.snapshot()
-    }
-    pub fn live(&self) -> Live<SubscriptionState<T>> {
-        self.view.clone()
-    }
-}
-pub struct Subscriptions<S: EventStore, C: Clock = SystemClock> {
-    owner: Weak<Owner<S, C>>,
-    lifetime: Option<Arc<OwnerLifetime<S, C>>>,
-}
-impl<S: EventStore, C: Clock> Clone for Subscriptions<S, C> {
-    fn clone(&self) -> Self {
-        Self {
-            owner: self.owner.clone(),
-            lifetime: self.lifetime.clone(),
-        }
-    }
-}
-impl<S: EventStore, C: Clock> Subscriptions<S, C> {
-    pub fn new(events: Events<S, C>) -> Self {
-        Self::assemble(
-            events,
-            None,
-            Arc::new(NoPendingProjections::new()),
-            Routing::new(),
-        )
-    }
-    pub fn with_accounts(events: Events<S, C>, _accounts: Accounts) -> Self {
-        Self::new(events)
-    }
-    pub fn with_accounts_and_publications<P: PublicationStore>(
-        events: Events<S, C>,
-        _accounts: Accounts,
-        publications: Publications<P, S, C>,
-    ) -> Self {
-        Self::assemble(events, None, Arc::new(publications), Routing::new())
-    }
-    pub fn with_accounts_and_relays(
-        events: Events<S, C>,
-        _accounts: Accounts,
-        relays: Relays,
-    ) -> Self {
-        Self::assemble(
-            events,
-            Some(relays),
-            Arc::new(NoPendingProjections::new()),
-            Routing::new(),
-        )
-    }
-    pub fn with_accounts_publications_and_relays<P: PublicationStore>(
-        events: Events<S, C>,
-        _accounts: Accounts,
-        publications: Publications<P, S, C>,
-        relays: Relays,
-    ) -> Self {
-        Self::assemble(events, Some(relays), Arc::new(publications), Routing::new())
-    }
-    pub fn with_routing<P: PublicationStore>(
-        events: Events<S, C>,
-        publications: Publications<P, S, C>,
-        relays: Relays,
-        routing: Routing,
-    ) -> Self {
-        Self::assemble(events, Some(relays), Arc::new(publications), routing)
-    }
-    pub fn with_relays_and_routing(events: Events<S, C>, relays: Relays, routing: Routing) -> Self {
-        Self::assemble(
-            events,
-            Some(relays),
-            Arc::new(NoPendingProjections::new()),
-            routing,
-        )
-    }
-    fn assemble(
-        events: Events<S, C>,
-        relays: Option<Relays>,
-        pending_source: Arc<dyn PendingProjectionSource>,
-        routing: Routing,
-    ) -> Self {
-        let tasks = OwnedTasks::new();
-        let relay_levels = RelayLevels::new(relays, Arc::clone(&tasks));
-        let owner = Arc::new(Owner {
-            events,
-            relay_levels,
-            tasks,
-            pending_source,
-            registry: Mutex::new(BTreeMap::new()),
-            routing,
-            shutdown: AtomicBool::new(false),
-        });
-        let lifetime = Arc::new(OwnerLifetime {
-            owner: Arc::clone(&owner),
-        });
-        Self {
-            owner: Arc::downgrade(&owner),
-            lifetime: Some(lifetime),
-        }
-    }
-
-    /// Non-owning access for configured routers. Neither this access nor nodes
-    /// retained by its support handles extend the public owner lifetime.
-    pub fn execution_clone(&self) -> Self {
-        Self {
-            owner: self.owner.clone(),
-            lifetime: None,
-        }
-    }
-
-    /// Stops admission and closes every retained subscription resource before
-    /// returning. Awaiting the returned future proves every owned task future
-    /// and its captured values have been dropped.
-    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<S, C> {
-        let tasks = self.owner.upgrade().map(|owner| {
-            owner.shutdown();
-            Arc::clone(&owner.tasks)
-        });
-        async move {
-            if let Some(tasks) = tasks {
-                tasks.completion().await;
-            }
-        }
-    }
-
-    fn shared_node(
-        &self,
-        query: Query<ErasedValue>,
-        app: bool,
-    ) -> Result<Option<Arc<Node<S, C>>>, S::Error> {
-        let Some(owner) = self.owner.upgrade() else {
-            return Ok(None);
-        };
-        if owner.shutdown.load(Ordering::Acquire) {
-            return Ok(None);
-        }
-        let mut event_changes = owner.events.subscribe_changes();
-        let mut relay_changes = owner.relay_levels.subscribe_changes();
-        let mut pending_changes = owner.pending_source.subscribe_changes();
-        event_changes.borrow_and_update();
-        relay_changes.borrow_and_update();
-        pending_changes.borrow_and_update();
-        let node = Arc::new(Node {
-            query: query.clone(),
-            owner: Arc::downgrade(&owner),
-            value: Value::new(SubscriptionState::empty()),
-            demand: RwLock::new(BTreeMap::new()),
-            app_retainers: AtomicUsize::new(0),
-            transition: Mutex::new(NodeTransition::default()),
-            initialization: Initialization {
-                ready: Mutex::new(false),
-                signal: Condvar::new(),
-            },
-            registered: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
-            main_task: Mutex::new(None),
-            input_tasks: Mutex::new(BTreeMap::new()),
-            projections: Mutex::new(Vec::new()),
-        });
-        let (node, initialize) = {
-            let mut registry = owner
-                .registry
-                .lock()
-                .expect("subscriptions registry poisoned");
-            if owner.shutdown.load(Ordering::Acquire) {
-                drop(registry);
-                node.close();
-                return Ok(None);
-            }
-            registry.retain(|_, entry| entry.any.strong_count() > 0);
-            if let Some(existing) = registry
-                .get(&query.id())
-                .and_then(|entry| entry.any.upgrade())
-                .and_then(|node| node.downcast::<Node<S, C>>().ok())
-            {
-                (existing, false)
-            } else {
-                let any: Arc<dyn Any + Send + Sync> = node.clone();
-                let demand: Arc<dyn ErasedNode> = node.clone();
-                registry.insert(
-                    query.id(),
-                    RegistryEntry {
-                        any: Arc::downgrade(&any),
-                        demand: Arc::downgrade(&demand),
-                    },
-                );
-                node.registered.store(true, Ordering::Release);
-                (node, true)
-            }
-        };
-        let activated_app = app && node.app_retainers.fetch_add(1, Ordering::AcqRel) == 0;
-        if initialize {
-            while !node.recompute() {
-                if node.closed.load(Ordering::Acquire) {
-                    break;
-                }
-            }
-            if !node.closed.load(Ordering::Acquire) {
-                let weak = Arc::downgrade(&node);
-                let future = async move {
-                    loop {
-                        tokio::select! {
-                            changed = event_changes.changed() => if changed.is_err() { return },
-                            changed = relay_changes.changed() => if changed.is_err() { return },
-                            changed = pending_changes.changed() => if changed.is_err() { return },
-                        }
-                        let Some(node) = weak.upgrade() else { return };
-                        node.recompute();
-                    }
-                };
-                if let Ok(task) = owner.tasks.spawn(future) {
-                    node.register_main_task(task);
-                }
-            }
-            node.mark_ready();
-        } else {
-            node.wait_until_ready();
-            if activated_app {
-                node.refresh_demand_from_published_level();
-            }
-        }
-        Ok(Some(node))
-    }
-
-    /// Accepted-only fixed-source execution for router-owned discovery.
-    /// Routed sources are rejected before acquisition, including dynamic children
-    /// (reported by SupportingState::failed). Uses the same shared query node.
-    pub fn support<T: Send + Sync + 'static>(
-        &self,
-        query: Query<T>,
-    ) -> Result<SupportingSubscription<T>, SupportError<S::Error>> {
-        if query
-            .declared_event_sources()
-            .iter()
-            .any(|source| matches!(source, EventSource::Routed(_)))
-        {
-            return Err(SupportError::RoutedSource);
-        }
-        let node = self
-            .shared_node(query.erase(), false)
-            .map_err(SupportError::Store)?
-            .ok_or(SupportError::OwnerClosed)?;
-        Ok(SupportingSubscription {
-            node,
-            marker: std::marker::PhantomData,
+    /// The current results, computed when read.
+    pub fn live(&self) -> Live<Results> {
+        let core = Arc::clone(self.core());
+        let holder = Arc::clone(&self.holder);
+        Live::derived(core.inputs.clone(), move || {
+            let _held = &holder;
+            core.results()
         })
     }
 
-    pub fn subscribe<T>(&self, query: Query<T>) -> Result<Subscription<T>, S::Error>
+    /// The set of values that `f` gives for the current matches. A value
+    /// stays while at least one current match gives it.
+    pub fn flat_map<U, I>(
+        self,
+        f: impl Fn(&Match) -> I + Send + Sync + 'static,
+    ) -> Live<BTreeSet<U>>
     where
-        T: Send + Sync + 'static,
+        U: Ord + Clone + Send + Sync + 'static,
+        I: IntoIterator<Item = U>,
     {
-        let Some(node) = self.shared_node(query.clone().erase(), true)? else {
-            let value = Value::new(SubscriptionState::empty());
-            let view = value.live();
-            value.close();
-            return Ok(Subscription { query, view });
-        };
-        let view = Projection::create(node);
-        Ok(Subscription { query, view })
-    }
-    pub fn refresh_relay_document(&self, relay: &RelayUrl) {
-        if let Some(owner) = self.owner.upgrade() {
-            owner.relay_levels.refresh_document(relay);
-        }
-    }
-    pub fn read_demand(&self) -> Vec<ReadDemand> {
-        let Some(owner) = self.owner.upgrade() else {
-            return Vec::new();
-        };
-        let mut registry = owner
-            .registry
-            .lock()
-            .expect("subscriptions registry poisoned");
-        registry.retain(|_, entry| entry.any.strong_count() > 0);
-        registry
-            .values()
-            .filter_map(|entry| entry.demand.upgrade())
-            .flat_map(|node| node.read_demand())
-            .collect()
-    }
-    pub fn subscribe_demand_changes(&self) -> watch::Receiver<u64> {
-        self.owner.upgrade().map_or_else(
-            || {
-                let (signal, _) = watch::channel(0);
-                signal.subscribe()
-            },
-            |owner| owner.relay_levels.subscribe_changes(),
-        )
-    }
-    pub fn active_nodes(&self) -> usize {
-        let Some(owner) = self.owner.upgrade() else {
-            return 0;
-        };
-        owner.cleanup();
-        owner
-            .registry
-            .lock()
-            .expect("subscriptions registry poisoned")
-            .len()
+        let core = Arc::clone(self.core());
+        let reader = Arc::new(ReaderGuard {
+            core: Arc::clone(&core),
+            id: core.add_reader(),
+        });
+        let holder = Arc::clone(&self.holder);
+        let counted = Mutex::new(Contributions::default());
+        Live::derived(core.inputs.clone(), move || {
+            let _held = &holder;
+            let mut counted = counted.lock().expect("contributions poisoned");
+            for item in reader.core.take(reader.id) {
+                match item {
+                    Item::Event(current) => {
+                        let values: Vec<U> = f(&current).into_iter().collect();
+                        counted.replace(current.id(), values);
+                    }
+                    Item::Removed(id) => counted.replace(id, Vec::new()),
+                    Item::Eose(_) | Item::Closed { .. } => {}
+                }
+            }
+            counted.counts.keys().cloned().collect()
+        })
     }
 }
 
-fn pending_level_for_requests(
-    requests: &[EventRequest],
-    projections: &[PendingProjection],
-    accepted: &[EventRecord],
-) -> (
-    Vec<PendingProjection>,
-    BTreeMap<EventId, BTreeSet<PublicationId>>,
-) {
-    let accepted_ids: BTreeSet<_> = accepted.iter().map(|record| record.event().id).collect();
-    let mut pending = Vec::new();
-    let mut accepted_publications = BTreeMap::new();
-    for projection in projections.iter().filter(|projection| {
-        requests
-            .iter()
-            .any(|request| pending_matches_request(request, projection))
-    }) {
-        if let Some(event_id) = projection.event_id().filter(|id| accepted_ids.contains(id)) {
-            accepted_publications
-                .entry(event_id)
-                .or_insert_with(BTreeSet::new)
-                .insert(projection.publication_id());
-        } else {
-            pending.push(projection.clone());
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader {
+            self.core().remove_reader(reader);
         }
     }
-    pending.sort_by_key(PendingProjection::publication_id);
-    (pending, accepted_publications)
 }
-fn pending_matches_request(request: &EventRequest, projection: &PendingProjection) -> bool {
-    !matches!(request.source(), EventSource::OnlyFrom(_))
-        && request
-            .filters()
-            .iter()
-            .any(|filter| pending_matches_filter(filter, projection))
+
+struct ReaderGuard {
+    core: Arc<Core>,
+    id: u64,
 }
-fn pending_matches_filter(filter: &Filter, projection: &PendingProjection) -> bool {
-    if filter
-        .ids
-        .as_ref()
-        .is_some_and(|ids| !projection.event_id().is_some_and(|id| ids.contains(&id)))
-    {
-        return false;
+
+impl Drop for ReaderGuard {
+    fn drop(&mut self) {
+        self.core.remove_reader(self.id);
     }
-    if filter
-        .authors
-        .as_ref()
-        .is_some_and(|authors| !authors.contains(&projection.author()))
-    {
-        return false;
-    }
-    if filter
-        .kinds
-        .as_ref()
-        .is_some_and(|kinds| !kinds.contains(&projection.kind()))
-    {
-        return false;
-    }
-    if filter.since.is_some_and(|since| {
-        projection
-            .created_at()
-            .is_none_or(|created| created < since)
-    }) {
-        return false;
-    }
-    if filter.until.is_some_and(|until| {
-        projection
-            .created_at()
-            .is_none_or(|created| created > until)
-    }) {
-        return false;
-    }
-    filter.generic_tags.iter().all(|(name, values)| {
-        projection.tags().iter().any(|tag| {
-            tag.kind() == name.as_char().to_string()
-                && (values.is_empty()
-                    || tag
-                        .as_slice()
-                        .iter()
-                        .skip(1)
-                        .any(|value| values.contains(value)))
-        })
-    })
 }
-impl<T> fmt::Debug for SubscriptionState<T> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SubscriptionState")
-            .field("revision", &self.revision)
-            .field("events_revision", &self.events_revision)
-            .field("values", &self.accepted.values().len())
-            .field("pending", &self.pending.len())
-            .field("sources", &self.accepted.sources())
-            .finish()
+
+struct Contributions<U> {
+    by_event: BTreeMap<EventId, Vec<U>>,
+    counts: BTreeMap<U, usize>,
+}
+
+impl<U> Default for Contributions<U> {
+    fn default() -> Self {
+        Self {
+            by_event: BTreeMap::new(),
+            counts: BTreeMap::new(),
+        }
     }
+}
+
+impl<U: Ord + Clone> Contributions<U> {
+    fn replace(&mut self, id: EventId, values: Vec<U>) {
+        for old in self.by_event.remove(&id).into_iter().flatten() {
+            if let Some(count) = self.counts.get_mut(&old) {
+                *count -= 1;
+                if *count == 0 {
+                    self.counts.remove(&old);
+                }
+            }
+        }
+        if values.is_empty() {
+            return;
+        }
+        for value in &values {
+            *self.counts.entry(value.clone()).or_default() += 1;
+        }
+        self.by_event.insert(id, values);
+    }
+}
+
+type ReqKey = (RelayUrl, String);
+
+struct OpenReq {
+    relay: RelayUrl,
+    abort: tokio::task::AbortHandle,
+    eose: bool,
+}
+
+/// Keeps the network in step with the subscription's request.
+async fn run_network(
+    core: Arc<Core>,
+    holder: Weak<Holder>,
+    network: Arc<Network>,
+    mut stop: watch::Receiver<bool>,
+    tasks: TaskTracker,
+) {
+    let (items, mut received) = mpsc::unbounded_channel::<(ReqKey, ReqItem)>();
+    let mut open: BTreeMap<ReqKey, OpenReq> = BTreeMap::new();
+    // REQs the relay closed, with its message: not asked again while the
+    // request still wants them.
+    let mut closed: BTreeMap<ReqKey, (RelayUrl, String)> = BTreeMap::new();
+    let mut route: Option<(Vec<Filter>, Route)> = None;
+    // A request with no live field never changes: its cursor is closed.
+    let mut wanted_changes = Some(Live::derived(core.request.inputs(), || ()).changes())
+        .filter(|changes| !changes.is_closed());
+    loop {
+        if holder.strong_count() == 0 {
+            break;
+        }
+        // What the request asks for now, and where.
+        let filters = core.request.current();
+        let mut wanted: BTreeMap<ReqKey, (RelayUrl, Filter)> = BTreeMap::new();
+        let mut want = |relay: &RelayUrl, filter: &Filter| {
+            let key = (relay.clone(), filter_key(filter));
+            wanted.insert(key, (relay.clone(), filter.clone()));
+        };
+        let routed = !matches!(core.request.relays, Where::OnlyFrom(_));
+        if routed && !filters.is_empty() {
+            if let Some(routing) = &network.routing
+                && route
+                    .as_ref()
+                    .is_none_or(|(routed_filters, _)| *routed_filters != filters)
+            {
+                let references = RoutedRead::with_event_references(
+                    core.request.event_references.iter().cloned(),
+                );
+                route = Some((
+                    filters.clone(),
+                    routing.route(RouteRequest::read(filters.clone(), &references)),
+                ));
+            }
+        } else {
+            route = None;
+        }
+        if let Some((_, current)) = &route {
+            for destination in current.snapshot().destinations() {
+                for filter in destination.filters() {
+                    want(destination.relay(), filter);
+                }
+            }
+        }
+        if let Where::From(relays) | Where::OnlyFrom(relays) = &core.request.relays {
+            for relay in relays.snapshot().iter() {
+                for filter in &filters {
+                    want(relay, filter);
+                }
+            }
+        }
+        closed.retain(|key, _| wanted.contains_key(key));
+        // Open what is new before closing what is no longer wanted.
+        let mut touched = BTreeSet::new();
+        for (key, (relay, filter)) in &wanted {
+            if open.contains_key(key) || closed.contains_key(key) {
+                continue;
+            }
+            touched.insert(relay.clone());
+            let req = network.relays.relay(relay.clone()).req([filter.clone()]);
+            let sender = items.clone();
+            let forwarded = key.clone();
+            let handle = tasks.spawn(async move {
+                let mut req = req;
+                while let Some(item) = req.next().await {
+                    if sender.send((forwarded.clone(), item)).is_err() {
+                        break;
+                    }
+                }
+            });
+            open.insert(
+                key.clone(),
+                OpenReq {
+                    relay: relay.clone(),
+                    abort: handle.abort_handle(),
+                    eose: false,
+                },
+            );
+        }
+        let stale: Vec<ReqKey> = open
+            .keys()
+            .filter(|key| !wanted.contains_key(*key))
+            .cloned()
+            .collect();
+        for key in stale {
+            if let Some(closed) = open.remove(&key) {
+                touched.insert(closed.relay.clone());
+                closed.abort.abort();
+            }
+        }
+        let relays_asked: BTreeSet<RelayUrl> = open
+            .values()
+            .map(|req| req.relay.clone())
+            .chain(closed.values().map(|(relay, _)| relay.clone()))
+            .collect();
+        core.forget_relays(&relays_asked);
+        for relay in touched.intersection(&relays_asked) {
+            let mut open_here = open.values().filter(|req| &req.relay == relay).peekable();
+            let eose = open_here.peek().is_some() && open_here.all(|req| req.eose);
+            let message = closed
+                .values()
+                .find(|(closer, _)| closer == relay)
+                .map(|(_, message)| message.clone());
+            core.reply(
+                relay,
+                RelayReply {
+                    eose,
+                    closed: message,
+                },
+                None,
+            );
+        }
+
+        let mut route_changes = route
+            .as_ref()
+            .map(|(_, route)| route.live().changes())
+            .filter(|changes| !changes.is_closed());
+        tokio::select! {
+            biased;
+            _ = stopped(&mut stop) => break,
+            _ = core.released.notified() => {}
+            closed = changed(&mut wanted_changes) => if closed { wanted_changes = None },
+            // A closed route cursor is not waited on again: the next pass
+            // filters it out and keeps the relays already routed.
+            _ = changed(&mut route_changes) => {}
+            received_item = received.recv() => {
+                let Some((key, item)) = received_item else { continue };
+                let Some(req) = open.get_mut(&key) else { continue };
+                let relay = req.relay.clone();
+                match item {
+                    ReqItem::Event(_) => {}
+                    ReqItem::Eose => {
+                        req.eose = true;
+                        let all = open.values().filter(|req| req.relay == relay).all(|req| req.eose);
+                        if all {
+                            let message = closed
+                                .values()
+                                .find(|(closer, _)| *closer == relay)
+                                .map(|(_, message)| message.clone());
+                            core.reply(
+                                &relay,
+                                RelayReply { eose: true, closed: message },
+                                Some(Item::Eose(relay.clone())),
+                            );
+                        }
+                    }
+                    ReqItem::Closed(message) => {
+                        open.remove(&key);
+                        closed.insert(key, (relay.clone(), message.clone()));
+                        core.reply(
+                            &relay,
+                            RelayReply { eose: false, closed: Some(message.clone()) },
+                            Some(Item::Closed { relay: relay.clone(), message }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for (_, req) in open {
+        req.abort.abort();
+    }
+    drop(route);
+}
+
+/// Resolves once `shutdown` is called. Dropping the owner does not stop a
+/// subscription: it lives as long as it is held.
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    loop {
+        if *stop.borrow_and_update() {
+            return;
+        }
+        if stop.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Waits for a change; a closed cursor never wakes again. Returns whether
+/// the cursor closed.
+async fn changed(changes: &mut Option<fava_live::Changes>) -> bool {
+    match changes {
+        Some(changes) => changes.changed().await.is_err(),
+        None => std::future::pending().await,
+    }
+}
+
+/// A filter's identity as a map key: its fields are ordered sets, so equal
+/// filters print alike.
+fn filter_key(filter: &Filter) -> String {
+    format!("{filter:?}")
 }
 
 #[cfg(test)]
 mod tests {
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag};
+
     use super::*;
-    use fava_event_store_memory::MemoryEventStore;
-
-    struct CloseTasksOnDrop {
-        tasks: Arc<OwnedTasks>,
-        dropped: std::sync::mpsc::SyncSender<()>,
-    }
-
-    impl Future for CloseTasksOnDrop {
-        type Output = ();
-
-        fn poll(
-            self: std::pin::Pin<&mut Self>,
-            _context: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Self::Output> {
-            std::task::Poll::Pending
-        }
-    }
-
-    impl Drop for CloseTasksOnDrop {
-        fn drop(&mut self) {
-            self.tasks.close();
-            self.dropped.send(()).unwrap();
-        }
-    }
 
     #[test]
-    fn rejected_task_destructor_can_reenter_the_owner_gate() {
-        let tasks = OwnedTasks::new();
-        let worker_tasks = Arc::clone(&tasks);
-        let (dropped, observed_drop) = std::sync::mpsc::sync_channel(1);
-        let worker = std::thread::spawn(move || {
-            let future = CloseTasksOnDrop {
-                tasks: Arc::clone(&worker_tasks),
-                dropped,
-            };
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = worker_tasks.spawn(future);
-            }));
-            assert!(
-                result.is_err(),
-                "spawning without a Tokio runtime must fail"
-            );
-        });
-
-        observed_drop
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("reentrant task destructor was not blocked by the admission gate");
-        worker.join().unwrap();
-    }
-
-    #[test]
-    fn closing_owner_during_initial_evaluation_installs_no_late_tasks() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+    fn unsigned_events_match_filters_exactly_as_signed_ones() {
+        let alice = Keys::generate();
+        let bob = Keys::generate().public_key();
+        let signed = EventBuilder::new(Kind::TextNote, "Hello Nostr")
+            .tags([Tag::public_key(bob), Tag::hashtag("fava")])
+            .custom_created_at(Timestamp::from_secs(100))
+            .finalize(&alice)
             .unwrap();
-        let _entered = runtime.enter();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
-        let subscriptions = Subscriptions::new(events);
-        let executor = subscriptions.execution_clone();
-        let final_owner = Arc::new(Mutex::new(Some(subscriptions)));
-        let captured_owner = Arc::clone(&final_owner);
-        let evaluations = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&evaluations);
-        let input = Value::new(0_u64);
-        let query = Query::live(input.live()).filter_map(move |value| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            let owner = captured_owner.lock().unwrap().take();
-            drop(owner);
-            Some(*value)
-        });
-
-        let node = executor.shared_node(query.erase(), true).unwrap().unwrap();
-
-        assert!(node.closed.load(Ordering::Acquire));
-        assert!(node.main_task.lock().unwrap().is_none());
-        assert!(node.input_tasks.lock().unwrap().is_empty());
-        input.set(1).unwrap();
-        assert_eq!(evaluations.load(Ordering::SeqCst), 1);
+        let unsigned = UnsignedEvent::from(signed.clone());
+        let filters = [
+            Filter::new(),
+            Filter::new().id(signed.id),
+            Filter::new().author(alice.public_key()),
+            Filter::new().author(bob),
+            Filter::new().kind(Kind::TextNote),
+            Filter::new().kind(Kind::Metadata),
+            Filter::new().since(Timestamp::from_secs(100)),
+            Filter::new().since(Timestamp::from_secs(101)),
+            Filter::new().until(Timestamp::from_secs(99)),
+            Filter::new().pubkey(bob),
+            Filter::new().hashtag("fava"),
+            Filter::new().custom_tag(SingleLetterTag::from_char('t').unwrap(), "other"),
+            Filter::new().search("hello"),
+            Filter::new().search("absent"),
+        ];
+        for filter in filters {
+            assert_eq!(
+                matches_unsigned(std::slice::from_ref(&filter), signed.id, &unsigned),
+                filter.match_event(&signed, Default::default()),
+                "{filter:?}"
+            );
+        }
     }
 }

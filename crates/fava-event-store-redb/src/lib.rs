@@ -229,8 +229,17 @@ mod tests {
         AcceptanceError, ChangesSince, EventStore, EventStoreDecision, Events, ManualClock,
         RelayUrl, Revision,
     };
-    use fava_queries::Query;
-    use fava_subscriptions::Subscriptions;
+    use fava_subscriptions::{Match, Subscription, Subscriptions};
+
+    fn signed(
+        subscription: &Subscription,
+        id: &nostr::prelude::EventId,
+    ) -> Arc<nostr::prelude::Event> {
+        match subscription.live().snapshot().events.get(id) {
+            Some(Match::Signed(event)) => Arc::clone(event),
+            other => panic!("expected the stored event, got {other:?}"),
+        }
+    }
     use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp};
     use redb::{Database, ReadableDatabase, StorageBackend, backends::FileBackend};
 
@@ -279,26 +288,21 @@ mod tests {
         let store = RedbEventStore::open(&path).unwrap();
         let events = Events::with_clock(store.clone(), clock).unwrap();
         let subscriptions = Subscriptions::new(events.clone());
-        let alice_query = Query::events([Filter::new()
+        let alice_filter = Filter::new()
             .kind(Kind::Metadata)
-            .author(alice.public_key())]);
-        let first = subscriptions.subscribe(alice_query.clone()).unwrap();
-        let second = subscriptions.subscribe(alice_query).unwrap();
+            .author(alice.public_key());
+        let first = subscriptions.subscribe(alice_filter.clone()).unwrap();
+        let second = subscriptions.subscribe(alice_filter).unwrap();
         let overlapping = subscriptions
-            .subscribe(Query::events([Filter::new()
-                .kind(Kind::Metadata)
-                .authors([alice.public_key(), bob.public_key()])]))
+            .subscribe(
+                Filter::new()
+                    .kind(Kind::Metadata)
+                    .authors([alice.public_key(), bob.public_key()]),
+            )
             .unwrap();
-        let payload = first.snapshot().accepted().values()[0].value_arc();
-        let same_query_payload = second.snapshot().accepted().values()[0].value_arc();
-        let overlapping_level = overlapping.snapshot();
-        let overlapping_payload = overlapping_level
-            .accepted()
-            .values()
-            .iter()
-            .find(|value| value.value().id == alice_event.id)
-            .unwrap()
-            .value_arc();
+        let payload = signed(&first, &alice_event.id);
+        let same_query_payload = signed(&second, &alice_event.id);
+        let overlapping_payload = signed(&overlapping, &alice_event.id);
         let mut pointers = std::collections::BTreeSet::from([
             Arc::as_ptr(&payload) as usize,
             Arc::as_ptr(&same_query_payload) as usize,
@@ -319,47 +323,34 @@ mod tests {
         assert!(Arc::ptr_eq(&payload, &overlapping_payload));
         assert_eq!(pointers.len(), 1);
         assert_eq!(store.decodes.load(Ordering::Relaxed), 1);
-        assert_eq!(first.snapshot().accepted().values().len(), 1);
-        assert_eq!(overlapping_level.accepted().values().len(), 2);
+        assert_eq!(first.live().snapshot().events.len(), 1);
+        assert_eq!(overlapping.live().snapshot().events.len(), 2);
 
-        let mut first_changes = first.live();
-        let mut overlapping_changes = overlapping.live();
         let replacement = EventBuilder::new(Kind::Metadata, "Alice updated")
             .custom_created_at(Timestamp::from_secs(102))
             .finalize(&alice)
             .unwrap();
         let accepted = events.accept(replacement.clone(), None).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while first.snapshot().accepted().values()[0].value().id != replacement.id {
-                first_changes.changed().await.unwrap();
-            }
-            while !overlapping
-                .snapshot()
-                .accepted()
-                .values()
-                .iter()
-                .any(|value| value.value().id == replacement.id)
+            while !first.live().snapshot().events.contains_key(&replacement.id)
+                || !overlapping
+                    .live()
+                    .snapshot()
+                    .events
+                    .contains_key(&replacement.id)
             {
-                overlapping_changes.changed().await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
         .await
-        .expect("public overlapping queries did not observe the committed replacement");
-        let updated = first.snapshot().accepted().values()[0].value_arc();
-        let broad_updated = overlapping
-            .snapshot()
-            .accepted()
-            .values()
-            .iter()
-            .find(|value| value.value().id == replacement.id)
-            .unwrap()
-            .value_arc();
+        .expect("overlapping subscriptions did not observe the committed replacement");
+        assert!(!first.live().snapshot().events.contains_key(&alice_event.id));
+        let updated = signed(&first, &replacement.id);
+        let broad_updated = signed(&overlapping, &replacement.id);
         assert!(Arc::ptr_eq(&updated, &broad_updated));
         assert!(Arc::ptr_eq(&updated, &accepted.event_arc()));
         assert_eq!(payload.as_ref(), &alice_event);
         assert_eq!(store.decodes.load(Ordering::Relaxed), 1);
-        drop(first_changes);
-        drop(overlapping_changes);
         drop(first);
         drop(second);
         drop(overlapping);
@@ -710,15 +701,15 @@ mod tests {
             ManualClock::new(Timestamp::from_secs(100)),
         )
         .unwrap();
+        // No relays are configured: the cache answers alone.
         let subscriptions = Subscriptions::new(reopened);
-        let query = subscriptions
-            .subscribe(Query::events([Filter::new().kind(Kind::TextNote)]))
+        let notes = subscriptions
+            .subscribe(Filter::new().kind(Kind::TextNote))
             .unwrap();
 
-        assert_eq!(query.snapshot().accepted().values().len(), 1);
-        assert_eq!(query.snapshot().accepted().values()[0].value(), &event);
-        assert!(subscriptions.read_demand().is_empty());
-        drop(query);
+        assert_eq!(notes.live().snapshot().events.len(), 1);
+        assert_eq!(signed(&notes, &event.id).as_ref(), &event);
+        drop(notes);
         drop(subscriptions);
         std::fs::remove_file(path).unwrap();
     }

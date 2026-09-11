@@ -158,50 +158,6 @@ pub enum SignError {
     InvalidSignature,
 }
 
-/// Why an unfinished signing request ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SigningRequestEnd {
-    Released,
-    OwnerShutdown,
-}
-
-/// The current fact reported by an Accounts-owned signing request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SigningRequestPhase {
-    WaitingForSigner,
-    Signing,
-    Signed(Event),
-    Failed(SignError),
-    Ended(SigningRequestEnd),
-}
-
-/// A complete observable signing-request level.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SigningRequestState {
-    id: u64,
-    author: PublicKey,
-    unsigned: UnsignedEvent,
-    phase: SigningRequestPhase,
-}
-
-impl SigningRequestState {
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub fn author(&self) -> PublicKey {
-        self.author
-    }
-
-    pub fn unsigned(&self) -> &UnsignedEvent {
-        &self.unsigned
-    }
-
-    pub fn phase(&self) -> &SigningRequestPhase {
-        &self.phase
-    }
-}
-
 impl fmt::Display for SignError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -257,7 +213,10 @@ struct Inner {
 }
 
 struct SigningControl {
-    value: Value<SigningRequestState>,
+    id: u64,
+    author: PublicKey,
+    unsigned: UnsignedEvent,
+    value: Value<Option<Result<Event, SignError>>>,
     cancelled: AtomicBool,
     started: AtomicBool,
     runtime: Weak<Runtime>,
@@ -282,32 +241,29 @@ impl Drop for Cancellation {
     }
 }
 
-/// A retained observable request for one exact unsigned event and author.
+/// A retained request to sign one exact unsigned event as one author.
+///
+/// It gives `None` while it waits for the signer or signs, then the signed
+/// event or the signing error. A request released or shut down before it
+/// finishes closes with `None`.
 #[derive(Clone)]
 pub struct SigningRequest {
-    id: u64,
-    view: Live<SigningRequestState>,
-    observation: Live<SigningRequestState>,
+    view: Live<Option<Result<Event, SignError>>>,
+    observation: Live<Option<Result<Event, SignError>>>,
 }
 
 impl SigningRequest {
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub fn snapshot(&self) -> Arc<SigningRequestState> {
+    pub fn snapshot(&self) -> Arc<Option<Result<Event, SignError>>> {
         self.view.snapshot()
     }
 
-    pub fn live(&self) -> Live<SigningRequestState> {
+    pub fn live(&self) -> Live<Option<Result<Event, SignError>>> {
         self.view.clone()
     }
 
     /// Stops retaining unfinished work and returns a non-retaining final view.
-    pub fn release(self) -> Live<SigningRequestState> {
-        let Self {
-            view, observation, ..
-        } = self;
+    pub fn release(self) -> Live<Option<Result<Event, SignError>>> {
+        let Self { view, observation } = self;
         drop(view);
         observation
     }
@@ -719,12 +675,10 @@ impl Accounts {
             .next_request_id
             .fetch_add(1, Ordering::Relaxed);
         let control = Arc::new(SigningControl {
-            value: Value::new(SigningRequestState {
-                id,
-                author,
-                unsigned: unsigned.clone(),
-                phase: SigningRequestPhase::WaitingForSigner,
-            }),
+            id,
+            author,
+            unsigned,
+            value: Value::new(None),
             cancelled: AtomicBool::new(false),
             started: AtomicBool::new(false),
             runtime: Arc::downgrade(&self.owner.runtime),
@@ -748,19 +702,12 @@ impl Accounts {
                 .lock()
                 .expect("Accounts controls poisoned")
                 .remove(&id);
-            Self::finish_request(
-                &control,
-                SigningRequestPhase::Ended(SigningRequestEnd::OwnerShutdown),
-            );
+            control.value.close();
         } else {
             self.owner.runtime.wake_workers();
         }
         drop(admission);
-        SigningRequest {
-            id,
-            view,
-            observation,
-        }
+        SigningRequest { view, observation }
     }
 
     /// Stops accepting signing requests and waits for executing signer calls.
@@ -836,11 +783,7 @@ impl Accounts {
                     if scheduler_runtime.shutdown.load(Ordering::Acquire) {
                         for control in controls {
                             if !control.started.load(Ordering::Acquire) {
-                                Self::complete_request(
-                                    &scheduler_runtime,
-                                    &control,
-                                    SigningRequestPhase::Ended(SigningRequestEnd::OwnerShutdown),
-                                );
+                                Self::complete_request(&scheduler_runtime, &control, None);
                             }
                         }
                         break;
@@ -849,21 +792,16 @@ impl Accounts {
                     for control in controls {
                         if control.cancelled.load(Ordering::Acquire) {
                             if !control.started.load(Ordering::Acquire) {
-                                Self::complete_request(
-                                    &scheduler_runtime,
-                                    &control,
-                                    SigningRequestPhase::Ended(SigningRequestEnd::Released),
-                                );
+                                Self::complete_request(&scheduler_runtime, &control, None);
                             }
                             continue;
                         }
                         if control.started.load(Ordering::Acquire) {
                             continue;
                         }
-                        let request = control.value.snapshot();
                         let signer = inner.upgrade().and_then(|inner| {
                             let state = inner.state.lock().expect("Accounts lock poisoned");
-                            state.accounts.get(&request.author).and_then(|account| {
+                            state.accounts.get(&control.author).and_then(|account| {
                                 (account.availability == Some(SignerAvailability::Available))
                                     .then(|| account.signer.as_ref().map(Arc::clone))
                                     .flatten()
@@ -880,25 +818,14 @@ impl Accounts {
                             continue;
                         }
                         let Some(signing_work) = scheduler_runtime.work.begin() else {
-                            Self::complete_request(
-                                &scheduler_runtime,
-                                &control,
-                                SigningRequestPhase::Ended(SigningRequestEnd::OwnerShutdown),
-                            );
+                            Self::complete_request(&scheduler_runtime, &control, None);
                             continue;
                         };
-                        Self::publish_request(&control, SigningRequestPhase::Signing);
                         let signing_runtime = Arc::clone(&scheduler_runtime);
                         std::thread::Builder::new()
-                            .name(format!("fava-sign-{}", request.id))
+                            .name(format!("fava-sign-{}", control.id))
                             .spawn(move || {
-                                Self::run_signing_request(
-                                    signing_runtime,
-                                    control,
-                                    signer,
-                                    request.unsigned.clone(),
-                                    request.author,
-                                );
+                                Self::run_signing_request(signing_runtime, control, signer);
                                 drop(signing_work);
                             })
                             .expect("failed to start Accounts signing worker");
@@ -913,44 +840,31 @@ impl Accounts {
         runtime: Arc<Runtime>,
         control: Arc<SigningControl>,
         signer: Arc<dyn Signer>,
-        unsigned: UnsignedEvent,
-        author: PublicKey,
     ) {
-        let result = Self::sign_with(signer, unsigned, author);
-        let phase = if runtime.shutdown.load(Ordering::Acquire) {
-            SigningRequestPhase::Ended(SigningRequestEnd::OwnerShutdown)
-        } else if control.cancelled.load(Ordering::Acquire) {
-            SigningRequestPhase::Ended(SigningRequestEnd::Released)
-        } else {
-            match result {
-                Ok(event) => SigningRequestPhase::Signed(event),
-                Err(error) => SigningRequestPhase::Failed(error),
-            }
-        };
-        Self::complete_request(&runtime, &control, phase);
+        let result = Self::sign_with(signer, control.unsigned.clone(), control.author);
+        // A request released or shut down while signing ignores the late result.
+        let result = (!runtime.shutdown.load(Ordering::Acquire)
+            && !control.cancelled.load(Ordering::Acquire))
+        .then_some(result);
+        Self::complete_request(&runtime, &control, result);
     }
 
-    fn publish_request(control: &SigningControl, phase: SigningRequestPhase) {
-        let mut state = control.value.snapshot().as_ref().clone();
-        state.phase = phase;
-        if let Ok(notification) = control.value.replace(state) {
-            notification.notify();
-        }
-    }
-
-    fn finish_request(control: &SigningControl, phase: SigningRequestPhase) {
-        Self::publish_request(control, phase);
-        control.value.close();
-    }
-
-    fn complete_request(runtime: &Runtime, control: &SigningControl, phase: SigningRequestPhase) {
-        let id = control.value.snapshot().id;
+    fn complete_request(
+        runtime: &Runtime,
+        control: &SigningControl,
+        result: Option<Result<Event, SignError>>,
+    ) {
         runtime
             .controls
             .lock()
             .expect("Accounts controls poisoned")
-            .remove(&id);
-        Self::finish_request(control, phase);
+            .remove(&control.id);
+        if let Some(result) = result
+            && let Ok(notification) = control.value.replace(Some(result))
+        {
+            notification.notify();
+        }
+        control.value.close();
     }
 
     fn mutate<R>(&self, mutate: impl FnOnce(&mut State) -> (bool, R)) -> R {

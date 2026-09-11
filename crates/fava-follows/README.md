@@ -1,26 +1,31 @@
 # fava-follows
 
-`fava-follows` supplies ordinary NIP-02 follow-list query constructors and
-lossless explicit-base edits. It owns no account selection, subscription, or
-publication lifecycle.
+NIP-02 follow lists as live values, and edits that keep the rest of a list.
 
 ```rust,ignore
-use fava_accounts::Accounts;
-use fava_follows::{follow_list, followed_by, followed_keys};
-use fava_queries::Query;
+use std::collections::BTreeSet;
+use fava_follows::{follow, follow_lists, follows};
 
-let selected = Query::live(accounts.live()).filter_map(|snapshot| snapshot.current());
-let lists = follow_list(selected.clone());
-let authors = followed_by(selected);
+// The current account as a live set.
+let me = fava.accounts().live().map(|a| a.current().into_iter().collect::<BTreeSet<_>>());
 
-// For an already available event, decode only a kind-3 contact list.
-let keys = followed_keys(&contact_list);
+// The keys the current account follows, following every change.
+let following = follows(&fava, me.clone())?;
+
+// Alice's current list, signed or not, to edit it.
+let lists = follow_lists(&fava, me)?;
+if let Some(list) = lists.live().snapshot().events.values().next() {
+    fava.publish(follow(list, [dave]))?;
+}
 ```
 
-The selected-account branch is composed directly from `Accounts::live()`.
-Malformed `p` rows are ignored while readable rows continue to contribute.
-`followed_keys` returns no keys for events that are not kind-3 contact lists,
-so ordinary `p` mentions never become follows.
-`follow` and `unfollow` require an explicit accepted `EventRecord` base and
-preserve its content, unreadable rows, and unrelated tags. They return a fresh
-builder without a timestamp unless the caller explicitly selects one.
+- `follows` changes when a list changes and when `authors` changes. An
+  unsigned list the app just published counts at once, so following Dave while
+  offline shows Dave in the set straight away.
+- Malformed `p` rows are ignored. `followed_keys(event)` reads only kind-3
+  events, so an ordinary `p` mention never becomes a follow.
+- `follow` and `unfollow` take the current list as a `Match` and keep its
+  content, unreadable rows and unrelated tags. They return a builder with no
+  timestamp; publishing sets it.
+
+This crate keeps no state. It opens subscriptions through `fava` like any app.

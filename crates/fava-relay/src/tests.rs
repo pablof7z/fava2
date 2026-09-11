@@ -1,0 +1,1429 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use fava_event_store_memory::MemoryEventStore;
+use fava_events::{Events, RelayUrl};
+use nostr::prelude::{
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+};
+use serde_json::json;
+
+use crate::channel_transport::{ChannelConnection, ChannelTransport, Control};
+use crate::{
+    AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationPolicy, AuthenticationSigner, BoxFuture, Count, DocumentResult, EventAcceptance,
+    EventAcceptor, InboundFrame, OutboundFrame, Relay, RelayContext, ReqItem, Sent,
+};
+
+const BOUND: Duration = Duration::from_secs(2);
+
+fn url() -> RelayUrl {
+    RelayUrl::parse("wss://relay.example").unwrap()
+}
+
+fn note(keys: &Keys, content: &str) -> Event {
+    EventBuilder::new(Kind::TextNote, content)
+        .finalize(keys)
+        .unwrap()
+}
+
+struct Harness {
+    control: Control,
+    context: RelayContext,
+    events: Events<MemoryEventStore>,
+}
+
+fn harness() -> Harness {
+    let (transport, control) = ChannelTransport::new();
+    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let context = RelayContext::with_events(transport, events.clone());
+    Harness {
+        control,
+        context,
+        events,
+    }
+}
+
+struct Accept;
+
+impl EventAcceptor for Accept {
+    fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
+        Box::pin(async { EventAcceptance::Accepted })
+    }
+}
+
+struct Policy(Option<PublicKey>);
+
+impl AuthenticationPolicy for Policy {
+    fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
+        let decision = match (self.0, challenge.required_account) {
+            (_, Some(required)) => AuthenticationDecision::Authenticate { account: required },
+            (Some(account), None) => AuthenticationDecision::Authenticate { account },
+            (None, None) => AuthenticationDecision::Decline,
+        };
+        Box::pin(async move { decision })
+    }
+}
+
+/// Signs AUTH for any key it holds; fails for others.
+struct Signer(Vec<Keys>);
+
+impl AuthenticationSigner for Signer {
+    fn sign(
+        &self,
+        account: PublicKey,
+        relay: RelayUrl,
+        challenge: String,
+    ) -> BoxFuture<Result<Event, String>> {
+        let keys = self
+            .0
+            .iter()
+            .find(|keys| keys.public_key() == account)
+            .cloned();
+        Box::pin(async move {
+            let keys = keys.ok_or("no key for this account")?;
+            EventBuilder::new(Kind::from(22242), "")
+                .tag(Tag::parse(["relay", relay.as_str()]).unwrap())
+                .tag(Tag::parse(["challenge", challenge.as_str()]).unwrap())
+                .finalize(&keys)
+                .map_err(|error| error.to_string())
+        })
+    }
+}
+
+fn authenticating(policy: Option<PublicKey>, keys: Vec<Keys>) -> (Control, RelayContext) {
+    let (transport, control) = ChannelTransport::new();
+    let context = RelayContext::with_authentication(
+        transport,
+        Arc::new(Accept),
+        Arc::new(Policy(policy)),
+        Arc::new(Signer(keys)),
+    );
+    (control, context)
+}
+
+async fn connect(control: &mut Control) -> ChannelConnection {
+    tokio::time::timeout(BOUND, control.connects.recv())
+        .await
+        .expect("no connect")
+        .expect("transport closed")
+        .succeed()
+}
+
+/// The next frame fava writes, with its write completed.
+async fn written(connection: &mut ChannelConnection) -> OutboundFrame {
+    let write = tokio::time::timeout(BOUND, connection.writes.recv())
+        .await
+        .expect("nothing written")
+        .expect("connection closed");
+    let frame = write.frame.clone();
+    write.complete();
+    frame
+}
+
+async fn nothing_written(connection: &mut ChannelConnection) {
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), connection.writes.recv())
+            .await
+            .is_err(),
+        "an unexpected frame was written"
+    );
+}
+
+async fn send(connection: &ChannelConnection, frame: InboundFrame) {
+    connection.incoming.send(Ok(frame)).await.unwrap();
+}
+
+fn req_of(frame: OutboundFrame) -> (String, Vec<Filter>) {
+    match frame {
+        OutboundFrame::Req {
+            subscription_id,
+            filters,
+        } => (subscription_id, filters),
+        other => panic!("expected REQ, got {other:?}"),
+    }
+}
+
+async fn next(req: &mut crate::Req) -> Option<ReqItem> {
+    tokio::time::timeout(BOUND, req.next())
+        .await
+        .expect("REQ yielded nothing")
+}
+
+fn event_of(item: Option<ReqItem>) -> Arc<Event> {
+    match item {
+        Some(ReqItem::Event(event)) => event,
+        other => panic!("expected an event, got {other:?}"),
+    }
+}
+
+async fn wait_for(mut check: impl FnMut() -> bool) {
+    tokio::time::timeout(BOUND, async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("condition never held");
+}
+
+#[tokio::test]
+async fn events_then_eose_with_each_event_stored_when_yielded() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    let alice = Keys::generate();
+    let (a, b) = (note(&alice, "a"), note(&alice, "b"));
+    for event in [&a, &b] {
+        send(
+            &connection,
+            InboundFrame::Event {
+                subscription_id: sub.clone(),
+                event: event.clone(),
+            },
+        )
+        .await;
+    }
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+
+    for expected in [&a, &b] {
+        let event = event_of(next(&mut req).await);
+        assert_eq!(event.id, expected.id);
+        let stored = h.events.current().unwrap().record(&event.id).unwrap();
+        assert!(stored.occurrences().contains(&url()));
+    }
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+}
+
+#[tokio::test]
+async fn events_not_matching_the_filters_are_neither_stored_nor_yielded() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::Metadata)]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    let stray = note(&Keys::generate(), "not a profile");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub.clone(),
+            event: stray.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+    assert!(h.events.current().unwrap().record(&stray.id).is_none());
+}
+
+#[tokio::test]
+async fn a_restricted_close_ends_the_req_with_the_message() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: sub,
+            message: "restricted: members only".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        next(&mut req).await,
+        Some(ReqItem::Closed("restricted: members only".into()))
+    );
+    assert_eq!(next(&mut req).await, None);
+}
+
+#[tokio::test]
+async fn auth_required_is_answered_inside_and_the_req_is_sent_again() {
+    let reader = Keys::generate();
+    let (mut control, context) = authenticating(Some(reader.public_key()), vec![reader.clone()]);
+    let relay = Relay::connect(&context, url());
+    let mut connection = connect(&mut control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, filters) = req_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "c1".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: sub.clone(),
+            message: "auth-required: members only".into(),
+        },
+    )
+    .await;
+    let OutboundFrame::Auth { event: auth } = written(&mut connection).await else {
+        panic!("expected AUTH");
+    };
+    assert_eq!(auth.pubkey, reader.public_key());
+    send(
+        &connection,
+        InboundFrame::Ok {
+            event_id: auth.id,
+            accepted: true,
+            message: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        req_of(written(&mut connection).await),
+        (sub.clone(), filters)
+    );
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+}
+
+#[tokio::test]
+async fn a_challenge_is_answered_when_the_policy_agrees_and_open_reqs_are_asked_again() {
+    let reader = Keys::generate();
+    let (mut control, context) = authenticating(Some(reader.public_key()), vec![reader.clone()]);
+    let relay = Relay::connect(&context, url());
+    let mut connection = connect(&mut control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, filters) = req_of(written(&mut connection).await);
+    // The relay answers without refusing, but may have left events out.
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub.clone(),
+        },
+    )
+    .await;
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "c5".into(),
+        },
+    )
+    .await;
+    let OutboundFrame::Auth { event: auth } = written(&mut connection).await else {
+        panic!("expected AUTH for the challenge");
+    };
+    assert_eq!(auth.pubkey, reader.public_key());
+    send(
+        &connection,
+        InboundFrame::Ok {
+            event_id: auth.id,
+            accepted: true,
+            message: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        req_of(written(&mut connection).await),
+        (sub.clone(), filters),
+        "the open REQ is asked again as the authenticated account"
+    );
+    let private = note(&Keys::generate(), "members only");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub,
+            event: private.clone(),
+        },
+    )
+    .await;
+    assert_eq!(event_of(next(&mut req).await).id, private.id);
+}
+
+#[tokio::test]
+async fn a_reconnect_sends_the_req_again_and_yields_a_new_eose() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, filters) = req_of(written(&mut connection).await);
+    let event = note(&Keys::generate(), "hello");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub.clone(),
+            event: event.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    assert_eq!(event_of(next(&mut req).await).id, event.id);
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+
+    drop(connection);
+    let mut connection = connect(&mut h.control).await;
+    let (sub, again) = req_of(written(&mut connection).await);
+    assert_eq!(again, filters);
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub.clone(),
+            event: event.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    assert_eq!(event_of(next(&mut req).await).id, event.id);
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+}
+
+#[tokio::test]
+async fn a_late_joiner_gets_what_the_relay_already_sent_then_eose() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let filter = Filter::new().kind(Kind::TextNote);
+    let mut first = relay.req([filter.clone()]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    let event = note(&Keys::generate(), "early");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub.clone(),
+            event: event.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub.clone(),
+        },
+    )
+    .await;
+    assert_eq!(event_of(next(&mut first).await).id, event.id);
+    assert_eq!(next(&mut first).await, Some(ReqItem::Eose));
+
+    let mut late = relay.req([filter]);
+    nothing_written(&mut connection).await;
+    assert_eq!(event_of(next(&mut late).await).id, event.id);
+    assert_eq!(next(&mut late).await, Some(ReqItem::Eose));
+
+    let later = note(&Keys::generate(), "later");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub,
+            event: later.clone(),
+        },
+    )
+    .await;
+    assert_eq!(event_of(next(&mut late).await).id, later.id);
+    assert_eq!(event_of(next(&mut first).await).id, later.id);
+}
+
+#[tokio::test]
+async fn search_yields_what_the_relay_returns_even_without_the_text() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let mut search = relay.search("nostr clients", [Filter::new().kind(Kind::TextNote)]);
+    let (sub, filters) = req_of(written(&mut connection).await);
+    assert_eq!(filters[0].search.as_deref(), Some("nostr clients"));
+    let ranked = note(&Keys::generate(), "an app for the protocol");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub,
+            event: ranked.clone(),
+        },
+    )
+    .await;
+    assert_eq!(event_of(next(&mut search).await).id, ranked.id);
+}
+
+#[tokio::test]
+async fn a_growing_req_asks_only_for_what_it_adds() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let keys = Keys::generate();
+    let (a, b, c) = (note(&keys, "a"), note(&keys, "b"), note(&keys, "c"));
+    let mut first = relay.req([Filter::new().ids([a.id, b.id])]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    for event in [&a, &b] {
+        send(
+            &connection,
+            InboundFrame::Event {
+                subscription_id: sub.clone(),
+                event: event.clone(),
+            },
+        )
+        .await;
+    }
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    event_of(next(&mut first).await);
+    event_of(next(&mut first).await);
+    assert_eq!(next(&mut first).await, Some(ReqItem::Eose));
+
+    let mut grown = relay.req([Filter::new().ids([a.id, b.id, c.id])]);
+    drop(first);
+    let (added, filters) = req_of(written(&mut connection).await);
+    assert_eq!(filters, [Filter::new().id(c.id)]);
+    let replayed: Vec<EventId> = vec![
+        event_of(next(&mut grown).await).id,
+        event_of(next(&mut grown).await).id,
+    ];
+    assert!(replayed.contains(&a.id) && replayed.contains(&b.id));
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: added.clone(),
+            event: c.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: added,
+        },
+    )
+    .await;
+    assert_eq!(event_of(next(&mut grown).await).id, c.id);
+    assert_eq!(next(&mut grown).await, Some(ReqItem::Eose));
+}
+
+#[tokio::test]
+async fn fifty_additions_leave_one_req_per_shape_after_eose() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let authors: Vec<Keys> = (0..51).map(|_| Keys::generate()).collect();
+    let filter = |count: usize| {
+        Filter::new()
+            .kind(Kind::TextNote)
+            .authors(authors[..count].iter().map(Keys::public_key))
+    };
+    let mut open: std::collections::BTreeSet<String> = Default::default();
+    let mut req = relay.req([filter(1)]);
+    let mut yielded = Vec::new();
+    let mut eoses = 0;
+    for count in 1..=51 {
+        if count > 1 {
+            let next_req = relay.req([filter(count)]);
+            req = next_req;
+            let unique: std::collections::BTreeSet<_> = yielded.iter().collect();
+            assert_eq!(unique.len(), yielded.len(), "a reader got an event twice");
+            assert!(eoses <= 1, "a reader got a second EOSE");
+            yielded.clear();
+            eoses = 0;
+        }
+        // Answer every frame written until the connection is quiet.
+        loop {
+            let Ok(Some(write)) =
+                tokio::time::timeout(Duration::from_millis(50), connection.writes.recv()).await
+            else {
+                break;
+            };
+            let frame = write.frame.clone();
+            write.complete();
+            match frame {
+                OutboundFrame::Req {
+                    subscription_id,
+                    filters,
+                } => {
+                    open.insert(subscription_id.clone());
+                    if filters[0].since.is_none() {
+                        let author = &authors[count - 1];
+                        send(
+                            &connection,
+                            InboundFrame::Event {
+                                subscription_id: subscription_id.clone(),
+                                event: note(author, &format!("note {count}")),
+                            },
+                        )
+                        .await;
+                    }
+                    send(&connection, InboundFrame::Eose { subscription_id }).await;
+                }
+                OutboundFrame::Close { subscription_id } => {
+                    open.remove(&subscription_id);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        while let Ok(Some(item)) = tokio::time::timeout(Duration::from_millis(20), req.next()).await
+        {
+            match item {
+                ReqItem::Event(event) => yielded.push(event.id),
+                ReqItem::Eose => eoses += 1,
+                ReqItem::Closed(message) => panic!("closed: {message}"),
+            }
+        }
+    }
+    assert_eq!(open.len(), 1, "REQs open after the last EOSE: {open:?}");
+    let unique: std::collections::BTreeSet<_> = yielded.iter().collect();
+    assert_eq!(unique.len(), yielded.len(), "a reader got an event twice");
+    assert_eq!(unique.len(), 51, "the last reader missed an event");
+    assert_eq!(eoses, 1);
+}
+
+#[tokio::test]
+async fn a_notice_or_unknown_message_leaves_the_connection_and_reqs_open() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let mut notices = relay.notices();
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Notice {
+            message: "rate limited".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        tokio::time::timeout(BOUND, notices.next()).await.unwrap(),
+        Some("rate limited".into())
+    );
+    assert_eq!(crate::decode(r#"["NEG-MSG","n1","ab"]"#).unwrap(), None);
+    let event = note(&Keys::generate(), "still here");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub,
+            event: event.clone(),
+        },
+    )
+    .await;
+    assert_eq!(event_of(next(&mut req).await).id, event.id);
+    assert!(*relay.connected().snapshot());
+}
+
+#[tokio::test]
+async fn holding_a_handle_or_a_req_is_the_demand() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let connected = relay.connected();
+    wait_for(|| *connected.snapshot()).await;
+
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    drop(relay);
+    let event = note(&Keys::generate(), "kept");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub,
+            event: event.clone(),
+        },
+    )
+    .await;
+    assert_eq!(event_of(next(&mut req).await).id, event.id);
+    assert!(
+        connection.closed.try_recv().is_err(),
+        "closed while a REQ was held"
+    );
+
+    drop(req);
+    tokio::time::timeout(BOUND, &mut connection.closed)
+        .await
+        .expect("connection not closed after the last user left")
+        .ok();
+}
+
+#[tokio::test]
+async fn connected_follows_drops_and_reconnects() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let connection = connect(&mut h.control).await;
+    let connected = relay.connected();
+    wait_for(|| *connected.snapshot()).await;
+    drop(connection);
+    wait_for(|| !*connected.snapshot()).await;
+    let _connection = connect(&mut h.control).await;
+    wait_for(|| *connected.snapshot()).await;
+}
+
+#[tokio::test]
+async fn counts_answer_close_resend_and_time_out() {
+    let (transport, mut control) = ChannelTransport::new();
+    let context = RelayContext::new(transport, Arc::new(Accept))
+        .with_reply_timeout(Duration::from_millis(300));
+    let relay = Relay::connect(&context, url());
+    let mut connection = connect(&mut control).await;
+    let count_of = |frame: OutboundFrame| match frame {
+        OutboundFrame::Count {
+            subscription_id, ..
+        } => subscription_id,
+        other => panic!("expected COUNT, got {other:?}"),
+    };
+
+    let answered = tokio::spawn(relay.count([Filter::new().kind(Kind::Reaction)]));
+    let sub = count_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Count {
+            subscription_id: sub,
+            count: 12,
+            approximate: false,
+        },
+    )
+    .await;
+    assert_eq!(
+        answered.await.unwrap(),
+        Ok(Count {
+            count: 12,
+            approximate: false
+        })
+    );
+
+    let closed = tokio::spawn(relay.count([Filter::new().kind(Kind::Reaction)]));
+    let sub = count_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: sub,
+            message: "unsupported: no counts".into(),
+        },
+    )
+    .await;
+    assert_eq!(closed.await.unwrap(), Err("unsupported: no counts".into()));
+
+    let resent = tokio::spawn(relay.count([Filter::new().kind(Kind::Reaction)]));
+    written(&mut connection).await;
+    drop(connection);
+    let mut connection = connect(&mut control).await;
+    let sub = count_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Count {
+            subscription_id: sub,
+            count: 3,
+            approximate: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        resent.await.unwrap(),
+        Ok(Count {
+            count: 3,
+            approximate: true
+        })
+    );
+
+    let silent = tokio::spawn(relay.count([Filter::new().kind(Kind::Reaction)]));
+    written(&mut connection).await;
+    assert_eq!(
+        tokio::time::timeout(BOUND, silent).await.unwrap().unwrap(),
+        Err("no answer".into())
+    );
+}
+
+fn event_frame(frame: OutboundFrame) -> Event {
+    match frame {
+        OutboundFrame::Event { event } => event,
+        other => panic!("expected EVENT, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_send_is_written_again_after_a_drop_and_after_no_answer() {
+    let (transport, mut control) = ChannelTransport::new();
+    let context = RelayContext::new(transport, Arc::new(Accept))
+        .with_reply_timeout(Duration::from_millis(300));
+    let relay = Relay::connect(&context, url());
+    let mut connection = connect(&mut control).await;
+    let event = note(&Keys::generate(), "deliver me");
+    let sending = tokio::spawn(relay.send(event.clone()));
+
+    assert_eq!(event_frame(written(&mut connection).await).id, event.id);
+    drop(connection);
+    let mut connection = connect(&mut control).await;
+    assert_eq!(event_frame(written(&mut connection).await).id, event.id);
+    // No answer within the reply timeout: written again on this connection.
+    assert_eq!(event_frame(written(&mut connection).await).id, event.id);
+    send(
+        &connection,
+        InboundFrame::Ok {
+            event_id: event.id,
+            accepted: true,
+            message: Some("".into()),
+        },
+    )
+    .await;
+    assert_eq!(
+        sending.await.unwrap(),
+        Some(Sent::Accepted {
+            message: String::new()
+        })
+    );
+
+    let refused = tokio::spawn(relay.send(note(&Keys::generate(), "spam")));
+    let spam = event_frame(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Ok {
+            event_id: spam.id,
+            accepted: false,
+            message: Some("blocked: spam".into()),
+        },
+    )
+    .await;
+    assert_eq!(
+        refused.await.unwrap(),
+        Some(Sent::Refused {
+            message: "blocked: spam".into()
+        })
+    );
+}
+
+/// The author connection's AUTH, answered with `outcome`.
+async fn send_needing_auth(
+    policy: Arc<dyn AuthenticationPolicy>,
+    signer_keys: Vec<Keys>,
+    author: &Keys,
+    reject_auth: bool,
+) -> Option<Sent> {
+    let (transport, mut control) = ChannelTransport::new();
+    let context = RelayContext::with_authentication(
+        transport,
+        Arc::new(Accept),
+        policy,
+        Arc::new(Signer(signer_keys)),
+    );
+    let relay = Relay::connect(&context, url());
+    let mut main = connect(&mut control).await;
+    let event = note(author, "members only");
+    let sending = tokio::spawn(relay.send(event.clone()));
+    event_frame(written(&mut main).await);
+    send(
+        &main,
+        InboundFrame::Ok {
+            event_id: event.id,
+            accepted: false,
+            message: Some("auth-required: members only".into()),
+        },
+    )
+    .await;
+    let mut authored = connect(&mut control).await;
+    event_frame(written(&mut authored).await);
+    send(
+        &authored,
+        InboundFrame::Auth {
+            challenge: "c2".into(),
+        },
+    )
+    .await;
+    send(
+        &authored,
+        InboundFrame::Ok {
+            event_id: event.id,
+            accepted: false,
+            message: Some("auth-required: members only".into()),
+        },
+    )
+    .await;
+    if let Ok(Some(write)) =
+        tokio::time::timeout(Duration::from_millis(300), authored.writes.recv()).await
+    {
+        let frame = write.frame.clone();
+        write.complete();
+        let OutboundFrame::Auth { event: auth } = frame else {
+            panic!("expected AUTH, got {frame:?}");
+        };
+        assert_eq!(auth.pubkey, author.public_key());
+        send(
+            &authored,
+            InboundFrame::Ok {
+                event_id: auth.id,
+                accepted: !reject_auth,
+                message: Some(
+                    if reject_auth {
+                        "restricted: not a member"
+                    } else {
+                        ""
+                    }
+                    .into(),
+                ),
+            },
+        )
+        .await;
+        if !reject_auth {
+            assert_eq!(event_frame(written(&mut authored).await).id, event.id);
+            send(
+                &authored,
+                InboundFrame::Ok {
+                    event_id: event.id,
+                    accepted: true,
+                    message: None,
+                },
+            )
+            .await;
+        }
+    }
+    tokio::time::timeout(BOUND, sending).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn a_send_the_relay_wants_authenticated_goes_through_its_authors_connection() {
+    let alice = Keys::generate();
+    assert_eq!(
+        send_needing_auth(Arc::new(Policy(None)), vec![alice.clone()], &alice, false).await,
+        Some(Sent::Accepted {
+            message: String::new()
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_unauthenticated_connection_authenticates_as_the_first_sends_author() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let (transport, mut control) = ChannelTransport::new();
+    let context = RelayContext::with_authentication(
+        transport,
+        Arc::new(Accept),
+        Arc::new(Policy(None)),
+        Arc::new(Signer(vec![alice.clone(), bob.clone()])),
+    );
+    let relay = Relay::connect(&context, url());
+    let mut main = connect(&mut control).await;
+    send(
+        &main,
+        InboundFrame::Auth {
+            challenge: "c4".into(),
+        },
+    )
+    .await;
+    let from_alice = note(&alice, "members only");
+    let sending = tokio::spawn(relay.send(from_alice.clone()));
+    event_frame(written(&mut main).await);
+    send(
+        &main,
+        InboundFrame::Ok {
+            event_id: from_alice.id,
+            accepted: false,
+            message: Some("auth-required: members only".into()),
+        },
+    )
+    .await;
+    let OutboundFrame::Auth { event: auth } = written(&mut main).await else {
+        panic!("expected AUTH on the same connection");
+    };
+    assert_eq!(auth.pubkey, alice.public_key());
+    send(
+        &main,
+        InboundFrame::Ok {
+            event_id: auth.id,
+            accepted: true,
+            message: None,
+        },
+    )
+    .await;
+    assert_eq!(event_frame(written(&mut main).await).id, from_alice.id);
+    send(
+        &main,
+        InboundFrame::Ok {
+            event_id: from_alice.id,
+            accepted: true,
+            message: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        sending.await.unwrap(),
+        Some(Sent::Accepted {
+            message: String::new()
+        })
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), control.connects.recv())
+            .await
+            .is_err(),
+        "one author needs one connection"
+    );
+
+    // The connection is Alice's now: Bob's send needs a connection of his own.
+    let from_bob = note(&bob, "also members only");
+    let _bob_sending = tokio::spawn(relay.send(from_bob.clone()));
+    event_frame(written(&mut main).await);
+    send(
+        &main,
+        InboundFrame::Ok {
+            event_id: from_bob.id,
+            accepted: false,
+            message: Some("auth-required: members only".into()),
+        },
+    )
+    .await;
+    let mut bobs = connect(&mut control).await;
+    assert_eq!(event_frame(written(&mut bobs).await).id, from_bob.id);
+}
+
+#[tokio::test]
+async fn a_declined_author_is_refused_without_a_second_connection() {
+    let foreign = Keys::generate();
+    // The policy agrees but nothing can sign for this author.
+    let (mut control, context) = authenticating(None, vec![]);
+    let relay = Relay::connect(&context, url());
+    let mut main = connect(&mut control).await;
+    let event = note(&foreign, "foreign");
+    let sending = tokio::spawn(relay.send(event.clone()));
+    event_frame(written(&mut main).await);
+    send(
+        &main,
+        InboundFrame::Auth {
+            challenge: "c6".into(),
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    send(
+        &main,
+        InboundFrame::Ok {
+            event_id: event.id,
+            accepted: false,
+            message: Some("auth-required: members only".into()),
+        },
+    )
+    .await;
+    assert_eq!(
+        tokio::time::timeout(BOUND, sending).await.unwrap().unwrap(),
+        Some(Sent::Refused {
+            message: "auth-required: members only".into()
+        })
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), control.connects.recv())
+            .await
+            .is_err(),
+        "a declined author gets no connection of their own"
+    );
+}
+
+/// Authenticates for reads; declines any required author after a moment.
+struct ReadsOnly(Keys);
+
+impl AuthenticationPolicy for ReadsOnly {
+    fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
+        let reader = self.0.public_key();
+        Box::pin(async move {
+            match challenge.required_account {
+                Some(_) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    AuthenticationDecision::Decline
+                }
+                None => AuthenticationDecision::Authenticate { account: reader },
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn declining_an_author_leaves_waiting_reqs_to_authenticate() {
+    let (reader, carol) = (Keys::generate(), Keys::generate());
+    let (transport, mut control) = ChannelTransport::new();
+    let context = RelayContext::with_authentication(
+        transport,
+        Arc::new(Accept),
+        Arc::new(ReadsOnly(reader.clone())),
+        Arc::new(Signer(vec![reader.clone()])),
+    );
+    let relay = Relay::connect(&context, url());
+    let mut connection = connect(&mut control).await;
+    let from_carol = note(&carol, "carol's");
+    let sending = tokio::spawn(relay.send(from_carol.clone()));
+    event_frame(written(&mut connection).await);
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, filters) = req_of(written(&mut connection).await);
+    // The challenge is answered as Carol, whose send is on the connection.
+    // While the policy decides, the relay closes the REQ for AUTH.
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "c7".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: sub.clone(),
+            message: "auth-required: members only".into(),
+        },
+    )
+    .await;
+    // The policy declines Carol; the REQ still authenticates, as the account
+    // the policy picks for reads.
+    let OutboundFrame::Auth { event: auth } = written(&mut connection).await else {
+        panic!("expected AUTH for the REQ");
+    };
+    assert_eq!(auth.pubkey, reader.public_key());
+    send(
+        &connection,
+        InboundFrame::Ok {
+            event_id: auth.id,
+            accepted: true,
+            message: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        req_of(written(&mut connection).await),
+        (sub.clone(), filters)
+    );
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+
+    // Carol's send is refused with the relay's message, not moved.
+    send(
+        &connection,
+        InboundFrame::Ok {
+            event_id: from_carol.id,
+            accepted: false,
+            message: Some("auth-required: members only".into()),
+        },
+    )
+    .await;
+    assert_eq!(
+        tokio::time::timeout(BOUND, sending).await.unwrap().unwrap(),
+        Some(Sent::Refused {
+            message: "auth-required: members only".into()
+        })
+    );
+    assert!(control.connects.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_replacement_challenge_is_answered() {
+    let reader = Keys::generate();
+    let (mut control, context) = authenticating(Some(reader.public_key()), vec![reader.clone()]);
+    let relay = Relay::connect(&context, url());
+    let mut connection = connect(&mut control).await;
+    let _req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    req_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "old".into(),
+        },
+    )
+    .await;
+    let OutboundFrame::Auth { event: first } = written(&mut connection).await else {
+        panic!("expected AUTH");
+    };
+    assert!(
+        first
+            .tags
+            .iter()
+            .any(|tag| tag.as_slice() == ["challenge", "old"])
+    );
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "new".into(),
+        },
+    )
+    .await;
+    let OutboundFrame::Auth { event: second } = written(&mut connection).await else {
+        panic!("expected AUTH for the replacement challenge");
+    };
+    assert!(
+        second
+            .tags
+            .iter()
+            .any(|tag| tag.as_slice() == ["challenge", "new"])
+    );
+    send(
+        &connection,
+        InboundFrame::Ok {
+            event_id: second.id,
+            accepted: true,
+            message: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(written(&mut connection).await, OutboundFrame::Req { .. }),
+        "open REQs are asked again once authenticated"
+    );
+}
+
+#[tokio::test]
+async fn a_send_is_refused_with_the_relays_message_when_auth_cannot_be_done() {
+    let alice = Keys::generate();
+    let refused = Some(Sent::Refused {
+        message: "auth-required: members only".into(),
+    });
+    // Our policy declines.
+    assert_eq!(
+        send_needing_auth(Arc::new(crate::Decline), vec![alice.clone()], &alice, false).await,
+        refused
+    );
+    // Signing fails: the signer has no key for Alice.
+    assert_eq!(
+        send_needing_auth(Arc::new(Policy(None)), vec![], &alice, false).await,
+        refused
+    );
+    // The relay rejects the AUTH.
+    assert_eq!(
+        send_needing_auth(Arc::new(Policy(None)), vec![alice.clone()], &alice, true).await,
+        Some(Sent::Refused {
+            message: "restricted: not a member".into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_declined_auth_refuses_with_the_relays_message() {
+    struct Declining;
+    impl AuthenticationPolicy for Declining {
+        fn decide(&self, _: AuthenticationChallenge) -> AuthenticationDecisionFuture {
+            Box::pin(async { AuthenticationDecision::Decline })
+        }
+    }
+    let (transport, mut control) = ChannelTransport::new();
+    let alice = Keys::generate();
+    let context = RelayContext::with_authentication(
+        transport,
+        Arc::new(Accept),
+        Arc::new(Declining),
+        Arc::new(Signer(vec![alice.clone()])),
+    );
+    let relay = Relay::connect(&context, url());
+    let mut connection = connect(&mut control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "c3".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: sub,
+            message: "auth-required: members only".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        next(&mut req).await,
+        Some(ReqItem::Closed("auth-required: members only".into()))
+    );
+}
+
+#[tokio::test]
+async fn nip11_gives_the_document_or_why_not_and_follows_reconnects() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let key = Keys::generate().public_key();
+    let document = relay.nip11();
+    assert_eq!(*document.snapshot(), None);
+    let request = tokio::time::timeout(BOUND, h.control.documents.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    request.complete(DocumentResult::Present(json!({"self": key.to_hex()})));
+    wait_for(|| document.snapshot().is_some()).await;
+    let present = document.snapshot();
+    assert_eq!(
+        present
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .self_key,
+        Some(key)
+    );
+
+    // A new connection fetches the document again.
+    let connection = connect(&mut h.control).await;
+    drop(connection);
+    let _connection = connect(&mut h.control).await;
+    let changed = Keys::generate().public_key();
+    tokio::time::timeout(BOUND, h.control.documents.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .complete(DocumentResult::Present(json!({"self": changed.to_hex()})));
+    wait_for(|| {
+        document.snapshot().as_ref().as_ref().is_some_and(|result| {
+            result
+                .as_ref()
+                .is_ok_and(|doc| doc.self_key == Some(changed))
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_relay_asked_for_again_fetches_its_document_again() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let document = relay.nip11();
+    tokio::time::timeout(BOUND, h.control.documents.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .complete(DocumentResult::Missing);
+    let first = connect(&mut h.control).await;
+    wait_for(|| document.snapshot().is_some()).await;
+    drop(relay);
+    drop(first);
+
+    let key = Keys::generate().public_key();
+    let again = Relay::connect(&h.context, url());
+    let _connection = connect(&mut h.control).await;
+    tokio::time::timeout(BOUND, h.control.documents.recv())
+        .await
+        .expect("the new connection did not fetch the document again")
+        .unwrap()
+        .complete(DocumentResult::Present(json!({"self": key.to_hex()})));
+    let current = again.nip11();
+    wait_for(|| {
+        current
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .is_some_and(|result| result.as_ref().is_ok_and(|doc| doc.self_key == Some(key)))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_later_fetch_keeps_the_document() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let key = Keys::generate().public_key();
+    let document = relay.nip11();
+    tokio::time::timeout(BOUND, h.control.documents.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .complete(DocumentResult::Present(json!({"self": key.to_hex()})));
+    wait_for(|| document.snapshot().is_some()).await;
+    let connection = connect(&mut h.control).await;
+    drop(connection);
+    let _connection = connect(&mut h.control).await;
+    tokio::time::timeout(BOUND, h.control.documents.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .fail("unreachable");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(matches!(
+        document.snapshot().as_ref(),
+        Some(Ok(doc)) if doc.self_key == Some(key)
+    ));
+}
+
+#[tokio::test]
+async fn nip11_missing_and_failed_give_the_reason() {
+    for (answer, reason) in [
+        (
+            Some(DocumentResult::Missing),
+            "relay serves no NIP-11 document",
+        ),
+        (None, "unreachable"),
+    ] {
+        let mut h = harness();
+        let relay = Relay::connect(&h.context, url());
+        let document = relay.nip11();
+        let request = tokio::time::timeout(BOUND, h.control.documents.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match answer {
+            Some(result) => request.complete(result),
+            None => request.fail("unreachable"),
+        }
+        wait_for(|| document.snapshot().is_some()).await;
+        assert_eq!(*document.snapshot(), Some(Err(reason.to_owned())));
+    }
+}
+
+#[tokio::test]
+async fn holding_only_the_document_keeps_no_connection() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connect_request = tokio::time::timeout(BOUND, h.control.connects.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let document = relay.nip11();
+    drop(relay);
+    tokio::time::timeout(BOUND, connect_request.cancelled())
+        .await
+        .expect("the connect attempt outlived every handle");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), h.control.connects.recv())
+            .await
+            .is_err(),
+        "a connection was opened for the document alone"
+    );
+    drop(document);
+}
+
+#[tokio::test]
+async fn shutdown_ends_reqs_and_sends() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    written(&mut connection).await;
+    let sending = tokio::spawn(relay.send(note(&Keys::generate(), "late")));
+    written(&mut connection).await;
+    tokio::time::timeout(BOUND, h.context.shutdown())
+        .await
+        .unwrap();
+    assert_eq!(next(&mut req).await, None);
+    assert_eq!(sending.await.unwrap(), None);
+    let _ = Timestamp::now();
+}

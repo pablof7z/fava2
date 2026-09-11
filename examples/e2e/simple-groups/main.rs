@@ -5,28 +5,27 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::Fava;
+use fava::{Fava, Match, RelayDocument, ReqItem, Results, Subscription};
 use fava_accounts::Accounts;
 use fava_event_store_memory::MemoryEventStore;
-use fava_events::{EventRecord, Events, RelayUrl};
+use fava_events::{Events, RelayUrl};
+use fava_live::{Live, Value};
 use fava_publications::{
     DeliveryState, MemoryPublicationStore, Publication, PublicationInput, PublicationState,
     Publications,
 };
-use fava_queries::{InitialResponse, InitialResponseOutcome, Query, QueryValue, SourceKind};
-use fava_relays::{
+use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
-    AuthenticationPolicy, RelayDocumentRead, RelayDocumentState,
+    AuthenticationPolicy,
 };
 use fava_signer_local::LocalSigner;
 use fava_simple_groups::{
     GroupId, GroupUser, METADATA, MetadataEdit, SimpleGroup, SimpleGroupState, apply, create_group,
     edit_metadata, events_in, put_users, saved_by, state_of,
 };
-use fava_subscriptions::{Subscription, SubscriptionState};
 use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+    EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -170,57 +169,29 @@ fn group(id: String, relay: RelayUrl) -> Result<SimpleGroup, Box<dyn Error>> {
     Ok(SimpleGroup::new(id, relay))
 }
 
-fn accepted_record(value: &QueryValue<Event>) -> Result<&EventRecord, io::Error> {
-    value
-        .associations()
-        .iter()
-        .find_map(|association| association.accepted_record())
-        .ok_or_else(|| io::Error::other("accepted event has no factual record association"))
+fn groups(groups: &[&SimpleGroup]) -> Live<BTreeSet<SimpleGroup>> {
+    Live::fixed(groups.iter().map(|group| (*group).clone()).collect())
 }
 
-fn source_failure<T>(state: &SubscriptionState<T>) -> Option<String> {
-    state.accepted().sources().iter().find_map(|source| {
-        source
-            .failure()
-            .map(|failure| format!("{failure:?}"))
-            .or_else(|| {
-                source
-                    .interruption()
-                    .map(|interruption| interruption.reason.clone())
-            })
-            .or_else(|| {
-                (source.is_closed() && source.is_unfinished())
-                    .then(|| "source closed before its initial response".to_owned())
-            })
-            .or_else(|| match source.initial_response() {
-                InitialResponse::Processed { outcome, .. }
-                    if *outcome != InitialResponseOutcome::Succeeded =>
-                {
-                    Some(format!("initial response ended as {outcome:?}"))
-                }
-                _ => None,
-            })
-    })
-}
-
-async fn wait_subscription<T>(
-    subscription: &Subscription<T>,
+/// Waits until `live` satisfies `predicate`, rereading it on each wake.
+async fn wait_live<T: Send + Sync + 'static>(
+    live: &Live<T>,
     description: &str,
-    predicate: impl Fn(&SubscriptionState<T>) -> bool,
-) -> Result<Arc<SubscriptionState<T>>, Box<dyn Error>> {
-    let mut live = subscription.live();
+    predicate: impl Fn(&T) -> Result<bool, String>,
+) -> Result<Arc<T>, Box<dyn Error>> {
+    let mut changes = live.changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
-            let state = subscription.snapshot();
-            if let Some(failure) = source_failure(&state) {
-                return Err(io::Error::other(format!("{description}: {failure}")));
+            let value = live.snapshot();
+            match predicate(&value) {
+                Ok(true) => return Ok(value),
+                Ok(false) => {}
+                Err(failure) => return Err(io::Error::other(format!("{description}: {failure}"))),
             }
-            if predicate(&state) {
-                return Ok(state);
-            }
-            live.changed()
+            changes
+                .changed()
                 .await
-                .map_err(|_| io::Error::other(format!("{description}: subscription closed")))?;
+                .map_err(|_| io::Error::other(format!("{description}: observation closed")))?;
         }
     })
     .await
@@ -228,52 +199,91 @@ async fn wait_subscription<T>(
     .map_err(Into::into)
 }
 
-fn relay_initial_response_complete<T>(state: &SubscriptionState<T>, relay: &RelayUrl) -> bool {
-    let sources = state
-        .accepted()
-        .sources()
-        .iter()
-        .filter(|source| {
-            matches!(source.kind(), SourceKind::Relay { relay: source_relay } if source_relay == relay)
+/// A relay that closed the subscription's REQ, or a failed cache read.
+fn results_failure(results: &Results) -> Option<String> {
+    results.error.clone().or_else(|| {
+        results.relays.iter().find_map(|(relay, reply)| {
+            reply
+                .closed
+                .as_ref()
+                .map(|message| format!("{relay} closed the REQ: {message}"))
         })
-        .collect::<Vec<_>>();
-    !sources.is_empty()
-        && sources.iter().all(|source| {
-            matches!(
-                source.initial_response(),
-                InitialResponse::Processed {
-                    outcome: InitialResponseOutcome::Succeeded,
-                    ..
-                }
-            )
-        })
-}
-
-fn document_source_ready<T>(state: &SubscriptionState<T>, relay: &RelayUrl) -> bool {
-    state.accepted().sources().iter().any(|source| {
-        matches!(source.kind(), SourceKind::Document { relay: source_relay } if source_relay == relay)
-            && matches!(source.initial_response(), InitialResponse::NotApplicable)
-            && source.failure().is_none()
     })
 }
 
-async fn wait_event_ids(
-    subscription: &Subscription<Event>,
-    relay: &RelayUrl,
-    expected: BTreeSet<EventId>,
+async fn wait_results(
+    subscription: &Subscription,
     description: &str,
-) -> Result<Arc<SubscriptionState<Event>>, Box<dyn Error>> {
-    wait_subscription(subscription, description, |state| {
-        relay_initial_response_complete(state, relay)
-            && state
-                .accepted()
-                .values()
-                .iter()
-                .map(|value| value.value().id)
-                .collect::<BTreeSet<_>>()
-                == expected
+    predicate: impl Fn(&Results) -> bool,
+) -> Result<Arc<Results>, Box<dyn Error>> {
+    wait_live(
+        &subscription.live(),
+        description,
+        |results| match results_failure(results) {
+            Some(failure) => Err(failure),
+            None => Ok(predicate(results)),
+        },
+    )
+    .await
+}
+
+async fn wait_states(
+    states: &Live<Vec<SimpleGroupState>>,
+    description: &str,
+    predicate: impl Fn(&[SimpleGroupState]) -> bool,
+) -> Result<Arc<Vec<SimpleGroupState>>, Box<dyn Error>> {
+    wait_live(states, description, |states| Ok(predicate(states))).await
+}
+
+/// What `relay` sends for `filter`, up to its EOSE.
+async fn sent_by(
+    fava: &App,
+    relay: &RelayUrl,
+    filter: Filter,
+) -> Result<BTreeSet<EventId>, Box<dyn Error>> {
+    let mut req = fava.relays().relay(relay.clone()).req([filter]);
+    let mut ids = BTreeSet::new();
+    tokio::time::timeout(OPERATION_TIMEOUT, async {
+        loop {
+            match req.next().await {
+                Some(ReqItem::Event(event)) => {
+                    ids.insert(event.id);
+                }
+                Some(ReqItem::Eose) => return Ok(()),
+                Some(ReqItem::Closed(message)) => {
+                    return Err(io::Error::other(format!(
+                        "{relay} closed the REQ: {message}"
+                    )));
+                }
+                None => return Err(io::Error::other(format!("{relay} REQ ended"))),
+            }
+        }
     })
     .await
+    .map_err(|_| io::Error::other(format!("{relay} sent no EOSE in fifteen seconds")))??;
+    Ok(ids)
+}
+
+/// Whether this `Fava` holds an open connection to `relay`. A relay stays
+/// connected only while something made from it is held; this probe handle
+/// is dropped at once.
+fn connected(fava: &App, relay: &RelayUrl) -> bool {
+    *fava.relays().relay(relay.clone()).connected().snapshot()
+}
+
+async fn wait_connected(
+    fava: &App,
+    relay: &RelayUrl,
+    wanted: bool,
+    description: &str,
+) -> Result<(), Box<dyn Error>> {
+    tokio::time::timeout(OPERATION_TIMEOUT, async {
+        while connected(fava, relay) != wanted {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| io::Error::other(format!("{description} exceeded fifteen seconds")).into())
 }
 
 fn delivery_summary(state: &PublicationState) -> String {
@@ -300,19 +310,16 @@ async fn wait_publication(
                 .map(|delivery| delivery.relay().clone())
                 .collect::<BTreeSet<_>>();
             if &actual == expected_relays && state.all_destinations_accepted() {
-                return state.materialization().event_id().ok_or_else(|| {
+                return state.event().map(|event| event.id).ok_or_else(|| {
                     io::Error::other(format!(
                         "{description}: accepted publication has no event id"
                     ))
                 });
             }
             if state.is_terminal()
-                || state.deliveries().any(|delivery| {
-                    matches!(
-                        delivery.state(),
-                        DeliveryState::Refused | DeliveryState::Stopped
-                    )
-                })
+                || state
+                    .deliveries()
+                    .any(|delivery| matches!(delivery.state(), DeliveryState::Refused { .. }))
             {
                 return Err(io::Error::other(format!(
                     "{description}: real relay delivery failed: {}",
@@ -353,56 +360,54 @@ async fn publish_to_group(
     .await
 }
 
+/// Waits until `relay`'s NIP-11 document satisfies `predicate`. Holding the
+/// document does not keep the relay connected.
 async fn wait_document(
-    document: &RelayDocumentRead,
+    fava: &App,
+    relay: &RelayUrl,
     description: &str,
-    predicate: impl Fn(&RelayDocumentState) -> bool,
-) -> Result<Arc<RelayDocumentState>, Box<dyn Error>> {
-    let mut live = document.live();
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            let state = document.snapshot();
-            match state.as_ref() {
-                RelayDocumentState::Failed { reason } => {
-                    return Err(io::Error::other(format!("{description}: {reason}")));
-                }
-                _ if predicate(&state) => return Ok(state),
-                _ => {}
-            }
-            live.changed()
-                .await
-                .map_err(|_| io::Error::other(format!("{description}: observation closed")))?;
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other(format!("{description} exceeded fifteen seconds")))?
-    .map_err(Into::into)
-}
-
-async fn present_self(fava: &App, relay: &RelayUrl) -> Result<PublicKey, Box<dyn Error>> {
-    let document = fava.relay_document(relay.clone());
-    let state = wait_document(&document, "NIP-11 self", |state| {
-        matches!(state, RelayDocumentState::Present(document) if document.self_key.is_some())
+    predicate: impl Fn(&RelayDocument) -> bool,
+) -> Result<RelayDocument, Box<dyn Error>> {
+    let document = fava.relays().relay(relay.clone()).nip11();
+    let state = wait_live(&document, description, |state| match state {
+        None => Ok(false),
+        Some(Err(reason)) => Err(reason.clone()),
+        Some(Ok(document)) => Ok(predicate(document)),
     })
     .await?;
     match state.as_ref() {
-        RelayDocumentState::Present(document) => Ok(document
-            .self_key
-            .ok_or_else(|| io::Error::other("NIP-11 document has no self"))?),
-        _ => unreachable!(),
+        Some(Ok(document)) => Ok(document.clone()),
+        _ => unreachable!("wait_live returns only a matching document"),
     }
 }
 
-fn states(state: &SubscriptionState<SimpleGroupState>) -> impl Iterator<Item = &SimpleGroupState> {
-    state.accepted().values().iter().map(|value| value.value())
+async fn present_self(fava: &App, relay: &RelayUrl) -> Result<PublicKey, Box<dyn Error>> {
+    wait_document(fava, relay, "NIP-11 self", |document| {
+        document.self_key.is_some()
+    })
+    .await?
+    .self_key
+    .ok_or_else(|| io::Error::other("NIP-11 document has no self").into())
+}
+
+fn state_for<'a>(
+    states: &'a [SimpleGroupState],
+    group: &SimpleGroup,
+) -> Result<&'a SimpleGroupState, io::Error> {
+    states
+        .iter()
+        .find(|state| state.group == *group)
+        .ok_or_else(|| io::Error::other(format!("{} state disappeared", group.id)))
 }
 
 async fn wait_created_group(
-    state: &Subscription<SimpleGroupState>,
+    states: &Live<Vec<SimpleGroupState>>,
     group: &SimpleGroup,
 ) -> Result<(), Box<dyn Error>> {
-    wait_subscription(state, "created group state", |snapshot| {
-        states(snapshot).any(|value| value.group == *group && value.metadata.is_some())
+    wait_states(states, "created group state", |states| {
+        states
+            .iter()
+            .any(|state| state.group == *group && state.metadata.is_some())
     })
     .await?;
     Ok(())
@@ -413,15 +418,9 @@ async fn management_scenario(
     group_a: &SimpleGroup,
     group_b: &SimpleGroup,
     bob: PublicKey,
-) -> Result<
-    (
-        Subscription<SimpleGroupState>,
-        Subscription<SimpleGroupState>,
-    ),
-    Box<dyn Error>,
-> {
-    let state_a = fava.subscribe(state_of(Query::fixed(group_a.clone())))?;
-    let state_b = fava.subscribe(state_of(Query::fixed(group_b.clone())))?;
+) -> Result<(Live<Vec<SimpleGroupState>>, Live<Vec<SimpleGroupState>>), Box<dyn Error>> {
+    let state_a = state_of(fava, groups(&[group_a]))?;
+    let state_b = state_of(fava, groups(&[group_b]))?;
 
     publish_to_group(fava, group_a, create_group(group_a), "create group A").await?;
     publish_to_group(fava, group_b, create_group(group_b), "create group B").await?;
@@ -442,9 +441,9 @@ async fn management_scenario(
         "edit group metadata",
     )
     .await?;
-    let metadata = wait_subscription(&state_a, "metadata management effect", |snapshot| {
-        states(snapshot).any(|value| {
-            value.metadata.as_ref().is_some_and(|metadata| {
+    let metadata = wait_states(&state_a, "metadata management effect", |states| {
+        states.iter().any(|state| {
+            state.metadata.as_ref().is_some_and(|metadata| {
                 metadata.value.name.as_deref() == Some("fava e2e managed group")
             })
         })
@@ -458,9 +457,9 @@ async fn management_scenario(
         "put group member",
     )
     .await?;
-    let members = wait_subscription(&state_a, "membership management effect", |snapshot| {
-        states(snapshot).any(|value| {
-            value
+    let members = wait_states(&state_a, "membership management effect", |states| {
+        states.iter().any(|state| {
+            state
                 .members
                 .as_ref()
                 .is_some_and(|members| members.value.contains(&bob))
@@ -470,28 +469,25 @@ async fn management_scenario(
 
     let host_a = present_self(fava, &group_a.relay).await?;
     let host_b = present_self(fava, &group_b.relay).await?;
-    for (snapshot, host) in [(&metadata, host_a), (&members, host_a)] {
-        let value = states(snapshot)
-            .find(|value| value.group == *group_a)
-            .ok_or_else(|| io::Error::other("group A state disappeared"))?;
-        let record = value
+    for states in [&metadata, &members] {
+        let state = state_for(states, group_a)?;
+        let metadata = state
             .metadata
             .as_ref()
             .ok_or_else(|| io::Error::other("group A metadata disappeared"))?;
-        assert_eq!(record.record.event().pubkey, host);
-        assert_eq!(
-            record.record.occurrences(),
-            &BTreeSet::from([group_a.relay.clone()])
+        assert_eq!(metadata.event.pubkey, host_a);
+        // Relay A sent the state event and relay B did not.
+        let by_id = Filter::new().id(metadata.event.id);
+        assert!(
+            sent_by(fava, &group_a.relay, by_id.clone())
+                .await?
+                .contains(&metadata.event.id)
         );
+        assert!(sent_by(fava, &group_b.relay, by_id).await?.is_empty());
     }
     let snapshot_b = state_b.snapshot();
-    let value_b = states(&snapshot_b)
-        .find(|value| value.group == *group_b)
-        .ok_or_else(|| io::Error::other("group B state disappeared"))?;
-    assert_eq!(
-        value_b.metadata.as_ref().unwrap().record.event().pubkey,
-        host_b
-    );
+    let value_b = state_for(&snapshot_b, group_b)?;
+    assert_eq!(value_b.metadata.as_ref().unwrap().event.pubkey, host_b);
 
     println!(
         "scenario=management group={} metadata=changed member={} host_self={} result=observed",
@@ -506,8 +502,8 @@ async fn multi_group_content_scenario(
     group_b: &SimpleGroup,
 ) -> Result<(), Box<dyn Error>> {
     let filter = Filter::new().kind(Kind::TextNote);
-    let content_a = fava.subscribe(events_in(Query::fixed(group_a.clone()), filter.clone()))?;
-    let content_b = fava.subscribe(events_in(Query::fixed(group_b.clone()), filter))?;
+    let content_a = events_in(fava, groups(&[group_a]), filter.clone())?;
+    let content_b = events_in(fava, groups(&[group_b]), filter)?;
 
     let first = group_input(
         group_a,
@@ -524,28 +520,30 @@ async fn multi_group_content_scenario(
     )
     .await?;
 
-    let content_observed = |state: &SubscriptionState<Event>, relay: &RelayUrl| {
-        relay_initial_response_complete(state, relay)
-            && state.accepted().values().len() == 1
-            && state.accepted().values()[0].value().id == event_id
-            && accepted_record(&state.accepted().values()[0])
-                .is_ok_and(|record| record.occurrences().contains(relay))
+    // The group's relay has answered its REQ, and the one match is the
+    // stored, signed event.
+    let content_observed = |results: &Results, relay: &RelayUrl| {
+        results.relays.get(relay).is_some_and(|reply| reply.eose)
+            && results.events.len() == 1
+            && results.events.get(&event_id).is_some_and(Match::is_signed)
     };
-    let a = wait_subscription(&content_a, "group A content", |state| {
-        content_observed(state, &group_a.relay)
+    let a = wait_results(&content_a, "group A content", |results| {
+        content_observed(results, &group_a.relay)
     })
     .await?;
-    let b = wait_subscription(&content_b, "group B content", |state| {
-        content_observed(state, &group_b.relay)
+    let b = wait_results(&content_b, "group B content", |results| {
+        content_observed(results, &group_b.relay)
     })
     .await?;
-    for (snapshot, relay) in [(&a, &group_a.relay), (&b, &group_b.relay)] {
-        let value = snapshot.accepted().values().first().unwrap();
-        assert_eq!(value.value().id, event_id);
-        assert!(accepted_record(value)?.occurrences().contains(relay));
-        let h = value
-            .value()
-            .tags
+    for (results, relay) in [(&a, &group_a.relay), (&b, &group_b.relay)] {
+        let event = results.events.get(&event_id).unwrap();
+        assert!(
+            sent_by(fava, relay, Filter::new().id(event_id))
+                .await?
+                .contains(&event_id)
+        );
+        let h = event
+            .tags()
             .iter()
             .filter(|tag| tag.as_slice().first().is_some_and(|name| name == "h"))
             .filter_map(|tag| tag.as_slice().get(1))
@@ -578,23 +576,14 @@ fn saved_builder(
     Ok(builder)
 }
 
-fn saved_values(state: &SubscriptionState<SimpleGroup>) -> BTreeSet<SimpleGroup> {
-    state
-        .accepted()
-        .values()
-        .iter()
-        .map(|value| value.value().clone())
-        .collect()
-}
-
 async fn saved_groups_scenario(
     fava: &App,
     author: PublicKey,
     group_a: &SimpleGroup,
     group_b: &SimpleGroup,
 ) -> Result<(), Box<dyn Error>> {
-    let saved = fava.subscribe(saved_by(Query::fixed(author)))?;
-    let initial_revision = saved.snapshot().revision();
+    let saved = saved_by(fava, Live::fixed(BTreeSet::from([author])))?;
+    let initial_revision = saved.revision();
     let base = Timestamp::now().as_secs();
 
     let first = fava.to([group_a.relay.clone()]).publish(saved_builder(
@@ -607,11 +596,12 @@ async fn saved_groups_scenario(
         "first saved-groups winner",
     )
     .await?;
-    let first_state = wait_subscription(&saved, "first saved-groups projection", |state| {
-        saved_values(state) == BTreeSet::from([group_a.clone()])
+    wait_live(&saved, "first saved-groups projection", |saved| {
+        Ok(*saved == BTreeSet::from([group_a.clone()]))
     })
     .await?;
-    assert!(first_state.revision() > initial_revision);
+    let first_revision = saved.revision();
+    assert!(first_revision > initial_revision);
 
     let second = fava
         .to([group_a.relay.clone()])
@@ -622,17 +612,15 @@ async fn saved_groups_scenario(
         "newer saved-groups winner",
     )
     .await?;
-    let second_state = wait_subscription(&saved, "newer saved-groups projection", |state| {
-        saved_values(state) == BTreeSet::from([group_b.clone()])
+    wait_live(&saved, "newer saved-groups projection", |saved| {
+        Ok(*saved == BTreeSet::from([group_b.clone()]))
     })
     .await?;
-    assert!(second_state.revision() > first_state.revision());
+    let second_revision = saved.revision();
+    assert!(second_revision > first_revision);
     println!(
-        "scenario=reactive-saved-groups author={} before={} after={} same_query={}",
-        author,
-        group_a.id,
-        group_b.id,
-        saved.query().id().get()
+        "scenario=reactive-saved-groups author={} before={} after={} same_value_revisions={}>{}>{}",
+        author, group_a.id, group_b.id, second_revision, first_revision, initial_revision
     );
     Ok(())
 }
@@ -642,11 +630,16 @@ async fn qualification_scenario(fava: &App, fixture: &Fixture) -> Result<(), Box
         format!("qualification-{}", std::process::id()),
         fixture.qualification.clone(),
     )?;
-    let state = fava.subscribe(state_of(Query::fixed(group.clone())))?;
-    let document = fava.relay_document(fixture.qualification.clone());
-    wait_document(&document, "initial qualification NIP-11", |state| {
-        matches!(state, RelayDocumentState::Present(document) if document.self_key.is_none())
-    })
+    // The groups the app shows. The app stops showing the group and shows it
+    // again below; the same `state_of` value follows.
+    let shown = Value::new(BTreeSet::from([group.clone()]));
+    let state = state_of(fava, shown.live())?;
+    wait_document(
+        fava,
+        &fixture.qualification,
+        "initial qualification NIP-11",
+        |document| document.self_key.is_none(),
+    )
     .await?;
 
     let host_event = EventBuilder::new(METADATA, "")
@@ -672,67 +665,71 @@ async fn qualification_scenario(fava: &App, fixture: &Fixture) -> Result<(), Box
         .await?;
     }
 
-    let raw = fava.subscribe(Query::only_from(
-        [Filter::new().ids([host_id, foreign_id])],
-        [fixture.qualification.clone()],
-    ))?;
-    wait_event_ids(
-        &raw,
+    // The relay sends both events, and each is stored before the REQ yields
+    // it. Group state is computed from the cache when read, so an empty state
+    // now means both were refused for want of a host key.
+    let raw = sent_by(
+        fava,
         &fixture.qualification,
-        BTreeSet::from([host_id, foreign_id]),
-        "raw host and foreign metadata",
+        Filter::new().ids([host_id, foreign_id]),
     )
     .await?;
-    let unqualified = wait_subscription(&state, "initial unqualified metadata", |snapshot| {
-        snapshot.accepted().values().is_empty()
-            && relay_initial_response_complete(snapshot, &fixture.qualification)
-            && document_source_ready(snapshot, &fixture.qualification)
-    })
-    .await?;
-    let same_query = state.query().id();
+    assert_eq!(raw, BTreeSet::from([host_id, foreign_id]));
+    let unqualified = state.level();
+    assert!(unqualified.value().is_empty());
     let before_revision = unqualified.revision();
 
     fixture.enable_qualification_self()?;
-    fava.subscriptions()
-        .refresh_relay_document(&fixture.qualification);
-    let qualified = wait_subscription(&state, "metadata requalification", |snapshot| {
-        states(snapshot).any(|value| {
-            value.metadata.as_ref().is_some_and(|metadata| {
-                metadata.record.event().id == host_id
+    // A relay's document is fetched again when the relay connects anew. The
+    // app stops showing the group, which releases the relay's connection, and
+    // then shows it again.
+    shown.set(BTreeSet::new())?;
+    wait_states(&state, "group hidden", <[SimpleGroupState]>::is_empty).await?;
+    wait_connected(
+        fava,
+        &fixture.qualification,
+        false,
+        "qualification relay release",
+    )
+    .await?;
+    shown.set(BTreeSet::from([group.clone()]))?;
+    let qualified = wait_states(&state, "metadata requalification", |states| {
+        states.iter().any(|state| {
+            state.metadata.as_ref().is_some_and(|metadata| {
+                metadata.event.id == host_id
                     && metadata.value.name.as_deref() == Some("host-qualified metadata")
             })
         })
     })
     .await?;
-    assert_eq!(state.query().id(), same_query);
-    assert!(qualified.revision() > before_revision);
-    let value = states(&qualified).next().unwrap();
-    let metadata = value.metadata.as_ref().unwrap();
+    assert!(state.revision() > before_revision);
+    let metadata = state_for(&qualified, &group)?.metadata.as_ref().unwrap();
     assert_eq!(
-        metadata.record.event().pubkey,
+        metadata.event.pubkey,
         fixture.qualification_host.public_key()
     );
-    assert_ne!(metadata.record.event().id, foreign_id);
-    assert_eq!(
-        metadata.record.occurrences(),
-        &BTreeSet::from([fixture.qualification.clone()])
+    assert_ne!(metadata.event.id, foreign_id);
+    assert!(
+        sent_by(fava, &fixture.qualification, Filter::new().id(host_id))
+            .await?
+            .contains(&host_id)
     );
 
-    document.refresh();
-    let actual = wait_document(&document, "refreshed qualification NIP-11", |state| {
-        matches!(state, RelayDocumentState::Present(document) if document.self_key == Some(fixture.qualification_host.public_key()))
-    })
+    let refreshed = wait_document(
+        fava,
+        &fixture.qualification,
+        "refreshed qualification NIP-11",
+        |document| document.self_key == Some(fixture.qualification_host.public_key()),
+    )
     .await?;
-    let RelayDocumentState::Present(actual) = actual.as_ref() else {
-        unreachable!()
-    };
-    assert_eq!(actual.self_key, Some(metadata.record.event().pubkey));
+    assert_eq!(refreshed.self_key, Some(metadata.event.pubkey));
     println!(
-        "scenario=host-qualification group={} raw_events=2 typed_events=1 foreign_rejected={} refreshed_self={} same_query={}",
+        "scenario=host-qualification group={} raw_events=2 typed_events=1 foreign_rejected={} refreshed_self={} same_value_revisions={}>{}",
         group.id,
         foreign_id,
-        metadata.record.event().pubkey,
-        same_query.get()
+        metadata.event.pubkey,
+        state.revision(),
+        before_revision
     );
     Ok(())
 }

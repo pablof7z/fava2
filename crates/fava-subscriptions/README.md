@@ -1,29 +1,41 @@
 # fava-subscriptions
 
-`fava-subscriptions` owns retained query state, the one query evaluator, relay-level compatible-filter grouping, and concrete read demand. It consumes the shared Routing engine directly.
-
-## Subscribe to text notes from one explicit relay
+Subscriptions over the event cache. A subscription gives the matching events
+fava has, then each event that starts or stops matching, and keeps the right
+relays asked.
 
 ```rust,ignore
-let subscriptions = Subscriptions::with_accounts_and_relays(
-    events,
-    accounts,
-    relays,
-);
-let notes = subscriptions.subscribe(
-    Query::only_from([Filter::new().kind(Kind::TextNote)], [relay])
-)?;
+use fava_subscriptions::{Item, LiveFilter, Request};
 
-let current = notes.snapshot();
-let mut live = notes.live();
-let changed = live.changed().await;
+let mut reactions = fava.subscribe(
+    Request::new([LiveFilter::from(Filter::new().kind(Kind::Reaction)).authors(following)]),
+)?;
+while let Some(item) = reactions.next().await {
+    match item {
+        Item::Event(reaction) => {}          // signed, or the app's unsigned publication
+        Item::Removed(id) => {}              // deleted, expired, replaced, or no longer selected
+        Item::Eose(relay) => {}              // that relay sent what it had
+        Item::Closed { relay, message } => {}
+    }
+}
+let results = reactions.live().snapshot(); // events, per-relay EOSE and CLOSED, last cache error
 ```
 
-The owner itself converts its selected concrete read set into retained `RelayRead` handles. It reads only their public snapshots and releases them when the last semantic contributor disappears. Relay-author predicates retain `RelayDocumentRead` handles and qualify already accepted raw events from the document's public `self_key`; an explicit document refresh reevaluates those results. Relays never receives Subscriptions or a callback that scans its demand.
+- Results come from a cache watch plus `Publications::unsigned()`. Relays only
+  bring events into the cache.
+- `ids`, `authors`, `kinds` and single-letter tags can be live sets. When one
+  changes, the subscription yields the added matches and the removals. An
+  empty live set matches nothing.
+- `Request::from(relays)` adds relays to the route. `Request::only_from(relays)`
+  asks only those relays and no router. Neither decides which cached events
+  match.
+- One task per subscription routes the request again when its filters change,
+  opens the new REQs, then closes the ones no longer needed.
+- A filter with NIP-50 search text is refused with `SubscribeError::Search`.
+- `flat_map(f)` keeps the set of values that current matches give.
+- Dropping the subscription, and every value derived from it, closes its REQs
+  and drops its route.
 
-Signals are wake-only: callers reread the complete current level after `changed()`. `accepted().values()` is the single typed result path; accepted-event associations carry factual records and occurrences. The existing `pending()` slice remains separately observable and never enters typed callbacks or router inputs. Subscriptions does not accept events, persist publications, open sockets itself, or interpret transport internals.
-
-Built-in discovery routers keep only weak Subscriptions access and use the
-accepted-only fixed-source support entry point. Their support shares evaluator
-nodes with equivalent app queries, excludes pending Publications, and cannot
-recursively request routed sources.
+`Subscriptions::new(events).with_relays(routing, pool).with_unsigned(unsigned)`
+builds the owner; `Fava` does this. See
+[subscriptions](../../docs/architecture/subscriptions.md).

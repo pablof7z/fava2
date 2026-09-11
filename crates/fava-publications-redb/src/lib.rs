@@ -121,9 +121,14 @@ mod tests {
     use fava_event_store_memory::MemoryEventStore;
     use fava_events::{Events, RelayUrl};
     use fava_publications::{DeliveryState, PublicationInput, Publications, WriteRelays};
-    use fava_routing::{RoutePortion, Router, RouterOutput, Routers, Routing};
+    use fava_relay::{
+        BoxFuture, EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelayContext,
+        channel_transport::ChannelTransport,
+    };
+    use fava_relay_pools::RelayPool;
+    use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
     use fava_signer_local::LocalSigner;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
+    use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
 
     use redb::{Database, ReadableDatabase};
 
@@ -135,8 +140,21 @@ mod tests {
     }
 
     impl Router for TestRouter {
-        fn request(&self, _: &RoutePortion) -> fava_live::Live<RouterOutput> {
-            RouterOutput::fixed(self.destinations.iter().cloned())
+        fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
+            Box::new(self.clone())
+        }
+    }
+
+    impl RouterWork for TestRouter {
+        fn routes(&self, _: &[Destination]) -> Vec<Destination> {
+            self.destinations
+                .iter()
+                .map(|relay| Destination {
+                    relay: relay.clone(),
+                    filters: Vec::new(),
+                    covers: Default::default(),
+                })
+                .collect()
         }
     }
 
@@ -211,7 +229,7 @@ mod tests {
         let snapshot = recovered.current();
         let state = snapshot.publication(id).unwrap();
         assert_eq!(state.author(), event.pubkey);
-        assert_eq!(state.materialization().event_id(), Some(event.id));
+        assert_eq!(state.event().map(|event| event.id), Some(event.id));
         drop(recovered);
         std::fs::remove_file(path).unwrap();
     }
@@ -261,20 +279,22 @@ mod tests {
             events.clone(),
         )
         .unwrap();
-        assert!(matches!(
-            owner.current().publication(id).unwrap().materialization(),
-            fava_publications::MaterializationState::WaitingForSigner
-        ));
+        let waiting = owner.current().publication(id).unwrap().clone();
+        assert!(
+            waiting.event().is_none() && waiting.error().is_none(),
+            "the reopened publication waits for its signer"
+        );
         let mut changes = owner.subscribe_changes();
         owner.advance_signing();
         accounts
             .replace_signer(std::sync::Arc::new(LocalSigner::new(keys.clone())))
             .unwrap();
         let event_id = loop {
-            if let fava_publications::MaterializationState::Accepted { event_id } =
-                owner.current().publication(id).unwrap().materialization()
+            let state = owner.current().publication(id).unwrap().clone();
+            if let Some(event) = state.event()
+                && !state.pending_projection()
             {
-                break *event_id;
+                break event.id;
             }
             tokio::time::timeout(std::time::Duration::from_secs(2), changes.changed())
                 .await
@@ -296,9 +316,9 @@ mod tests {
             Events::new(MemoryEventStore::new()).unwrap(),
         )
         .unwrap();
-        assert!(
-            matches!(final_owner.current().publication(id).unwrap().materialization(), fava_publications::MaterializationState::Accepted { event_id: accepted } if *accepted == event_id)
-        );
+        let recovered = final_owner.current().publication(id).unwrap().clone();
+        assert_eq!(recovered.event().map(|event| event.id), Some(event_id));
+        assert!(!recovered.pending_projection());
         drop(final_owner);
         std::fs::remove_file(path).unwrap();
     }
@@ -345,7 +365,7 @@ mod tests {
         let snapshot = recovered.current();
         let state = snapshot.publication(id).unwrap();
         assert_eq!(state.author(), event.pubkey);
-        assert_eq!(state.materialization().event_id(), Some(event.id));
+        assert_eq!(state.event().map(|event| event.id), Some(event.id));
         assert!(!state.pending_projection());
         drop(recovered);
         std::fs::remove_file(path).unwrap();
@@ -411,7 +431,7 @@ mod tests {
                 .next()
                 .unwrap()
                 .state(),
-            DeliveryState::Waiting
+            &DeliveryState::Waiting
         );
         assert!(!snapshot.publication(id).unwrap().is_terminal());
         drop(recovered);
@@ -472,7 +492,7 @@ mod tests {
             .unwrap();
             let state = recovered.current();
             let publication = state.publication(id).unwrap();
-            assert_eq!(publication.materialization().event_id(), Some(event.id));
+            assert_eq!(publication.event().map(|event| event.id), Some(event.id));
             assert_eq!(
                 publication
                     .destinations()
@@ -483,7 +503,7 @@ mod tests {
             assert_eq!(publication.deliveries().count(), 1);
             assert_eq!(
                 publication.deliveries().next().unwrap().state(),
-                DeliveryState::Waiting
+                &DeliveryState::Waiting
             );
 
             recovered
@@ -514,5 +534,104 @@ mod tests {
             drop(final_owner);
             std::fs::remove_file(path).unwrap();
         }
+    }
+
+    struct AcceptRelayEvents;
+
+    impl EventAcceptor for AcceptRelayEvents {
+        fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
+            Box::pin(async { EventAcceptance::Accepted })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relay_refusal_and_its_message_survive_a_reopen() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-refusal-{}.redb",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let event = EventBuilder::new(Kind::TextNote, "spam")
+            .finalize(&Keys::generate())
+            .unwrap();
+        let relay = RelayUrl::parse("wss://strict.example").unwrap();
+        let owner = Publications::new(
+            RedbPublicationStore::create(&path).unwrap(),
+            Accounts::new(),
+            Events::new(MemoryEventStore::new()).unwrap(),
+        )
+        .unwrap();
+        let (transport, mut control) = ChannelTransport::new();
+        let relays = RelayPool::new(RelayContext::new(transport, Arc::new(AcceptRelayEvents)));
+        owner.install_relays(relays.clone());
+        let publication = owner
+            .publish(PublicationInput::signed(
+                event.clone(),
+                WriteRelays::to([relay.clone()]),
+            ))
+            .unwrap();
+        let id = publication.id();
+        owner.advance_event_acceptance();
+
+        let bound = std::time::Duration::from_secs(2);
+        let mut connection = tokio::time::timeout(bound, control.connects.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .succeed();
+        let write = tokio::time::timeout(bound, connection.writes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            write.frame,
+            OutboundFrame::Event {
+                event: event.clone()
+            }
+        );
+        write.complete();
+        connection
+            .incoming
+            .send(Ok(InboundFrame::Ok {
+                event_id: event.id,
+                accepted: false,
+                message: Some("blocked: spam".into()),
+            }))
+            .await
+            .unwrap();
+        let refused = DeliveryState::Refused {
+            message: "blocked: spam".into(),
+        };
+        let delivery = |owner: &Publications<RedbPublicationStore, MemoryEventStore>| {
+            owner
+                .current()
+                .publication(id)
+                .and_then(|publication| publication.deliveries().next().cloned())
+                .map(|delivery| delivery.state().clone())
+        };
+        tokio::time::timeout(bound, async {
+            while delivery(&owner).as_ref() != Some(&refused) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the relay's refusal was not recorded");
+        drop(publication);
+        owner.shutdown().await;
+        relays.shutdown().await;
+        drop(owner);
+
+        let recovered = Publications::new(
+            RedbPublicationStore::open(&path).unwrap(),
+            Accounts::new(),
+            Events::new(MemoryEventStore::new()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(delivery(&recovered), Some(refused));
+        assert!(recovered.current().publication(id).unwrap().is_terminal());
+        drop(recovered);
+        std::fs::remove_file(path).unwrap();
     }
 }

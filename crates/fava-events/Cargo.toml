@@ -8,6 +8,7 @@ license.workspace = true
 description = "Accepted Nostr event ownership and semantic event persistence"
 
 [dependencies]
+fava-live.workspace = true
 nostr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -16,7 +17,12 @@ tokio-util.workspace = true
 
 [dev-dependencies]
 fava-event-store-memory.workspace = true
+fava-event-store-redb.workspace = true
 
 [[test]]
 name = "owner_transitions"
 path = "tests/owner_transitions.rs"
+
+[[test]]
+name = "watch"
+path = "tests/watch.rs"

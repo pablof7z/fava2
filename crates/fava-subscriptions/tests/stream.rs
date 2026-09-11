@@ -1,0 +1,758 @@
+//! Subscriptions as streams over the cache, and the REQs that feed it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use fava_event_store_memory::MemoryEventStore;
+use fava_events::{Events, RelayUrl};
+use fava_live::{Live, Value};
+use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
+use fava_relay::{InboundFrame, OutboundFrame, RelayContext};
+use fava_relay_pools::RelayPool;
+use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
+use fava_subscriptions::{
+    Item, LiveFilter, Match, Request, SubscribeError, Subscription, Subscriptions,
+};
+use nostr::prelude::{
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+};
+
+const BOUND: Duration = Duration::from_secs(2);
+
+fn at(keys: &Keys, kind: Kind, time: u64, content: &str, tags: Vec<Tag>) -> Event {
+    EventBuilder::new(kind, content)
+        .tags(tags)
+        .custom_created_at(Timestamp::from_secs(time))
+        .finalize(keys)
+        .unwrap()
+}
+
+fn events() -> Events<MemoryEventStore> {
+    Events::new(MemoryEventStore::new()).unwrap()
+}
+
+async fn next(subscription: &mut Subscription) -> Item {
+    tokio::time::timeout(BOUND, subscription.next())
+        .await
+        .expect("the subscription yielded nothing")
+        .expect("the subscription ended")
+}
+
+async fn quiet(subscription: &mut Subscription) {
+    if let Ok(item) = tokio::time::timeout(Duration::from_millis(100), subscription.next()).await {
+        panic!("unexpected {item:?}");
+    }
+}
+
+fn added(item: Item) -> EventId {
+    match item {
+        Item::Event(event) => event.id(),
+        other => panic!("expected an event, got {other:?}"),
+    }
+}
+
+fn set<T: Ord>(values: impl IntoIterator<Item = T>) -> BTreeSet<T> {
+    values.into_iter().collect()
+}
+
+#[tokio::test]
+async fn cached_matches_first_then_new_events() {
+    let events = events();
+    let bob = Keys::generate();
+    let (one, two) = (
+        at(&bob, Kind::TextNote, 1, "one", vec![]),
+        at(&bob, Kind::TextNote, 2, "two", vec![]),
+    );
+    events.accept(one.clone(), None).unwrap();
+    events.accept(two.clone(), None).unwrap();
+    let mut notes = Subscriptions::new(events.clone())
+        .subscribe(Filter::new().kind(Kind::TextNote).author(bob.public_key()))
+        .unwrap();
+
+    let first = set([added(next(&mut notes).await), added(next(&mut notes).await)]);
+    assert_eq!(first, set([one.id, two.id]));
+    let three = at(&bob, Kind::TextNote, 3, "three", vec![]);
+    events.accept(three.clone(), None).unwrap();
+    assert_eq!(added(next(&mut notes).await), three.id);
+}
+
+#[tokio::test]
+async fn an_event_sent_by_two_relays_is_yielded_once() {
+    let events = events();
+    let mut notes = Subscriptions::new(events.clone())
+        .subscribe(Filter::new().kind(Kind::TextNote))
+        .unwrap();
+    let note = at(&Keys::generate(), Kind::TextNote, 1, "n", vec![]);
+    for relay in ["wss://r.example", "wss://s.example"] {
+        events
+            .accept(note.clone(), Some(RelayUrl::parse(relay).unwrap()))
+            .unwrap();
+    }
+    assert_eq!(added(next(&mut notes).await), note.id);
+    quiet(&mut notes).await;
+}
+
+#[tokio::test]
+async fn a_replaced_profile_yields_the_new_one_then_the_removal() {
+    let events = events();
+    let bob = Keys::generate();
+    let old = at(&bob, Kind::Metadata, 1, "{}", vec![]);
+    events.accept(old.clone(), None).unwrap();
+    let mut profile = Subscriptions::new(events.clone())
+        .subscribe(Filter::new().kind(Kind::Metadata).author(bob.public_key()))
+        .unwrap();
+    assert_eq!(added(next(&mut profile).await), old.id);
+
+    let new = at(&bob, Kind::Metadata, 2, r#"{"name":"bob"}"#, vec![]);
+    events.accept(new.clone(), None).unwrap();
+    assert_eq!(added(next(&mut profile).await), new.id);
+    assert_eq!(next(&mut profile).await, Item::Removed(old.id));
+}
+
+#[tokio::test]
+async fn live_authors_add_and_remove_matches() {
+    let events = events();
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let from_alice = at(&alice, Kind::TextNote, 1, "alice", vec![]);
+    let from_bob = at(&bob, Kind::TextNote, 2, "bob", vec![]);
+    events.accept(from_alice.clone(), None).unwrap();
+    events.accept(from_bob.clone(), None).unwrap();
+    let follows = Value::new(set([alice.public_key()]));
+    let mut notes = Subscriptions::new(events)
+        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()))
+        .unwrap();
+    assert_eq!(added(next(&mut notes).await), from_alice.id);
+
+    follows
+        .set(set([alice.public_key(), bob.public_key()]))
+        .unwrap();
+    assert_eq!(added(next(&mut notes).await), from_bob.id);
+
+    follows.set(set([bob.public_key()])).unwrap();
+    assert_eq!(next(&mut notes).await, Item::Removed(from_alice.id));
+    let results = notes.live().snapshot();
+    assert_eq!(
+        results.events.keys().copied().collect::<Vec<_>>(),
+        [from_bob.id]
+    );
+}
+
+#[tokio::test]
+async fn an_empty_live_set_matches_nothing() {
+    let events = events();
+    events
+        .accept(at(&Keys::generate(), Kind::TextNote, 1, "n", vec![]), None)
+        .unwrap();
+    let liked = Value::new(BTreeSet::<EventId>::new());
+    let mut feed = Subscriptions::new(events)
+        .subscribe(LiveFilter::from(Filter::new()).ids(liked.live()))
+        .unwrap();
+    quiet(&mut feed).await;
+    assert!(feed.live().snapshot().events.is_empty());
+}
+
+fn liked_id(reaction: &Match) -> Option<EventId> {
+    if reaction.content() == "-" {
+        return None;
+    }
+    reaction.tags().event_ids().last()
+}
+
+#[tokio::test]
+async fn per_event_mappings_count_contributions() {
+    let events = events();
+    let (carol, bob) = (Keys::generate(), Keys::generate());
+    let target = at(&Keys::generate(), Kind::TextNote, 1, "x", vec![]);
+    for reactor in [&carol, &bob] {
+        events
+            .accept(
+                at(reactor, Kind::Reaction, 2, "+", vec![Tag::event(target.id)]),
+                None,
+            )
+            .unwrap();
+    }
+    let follows = Value::new(set([carol.public_key(), bob.public_key()]));
+    let liked = Subscriptions::new(events)
+        .subscribe(LiveFilter::from(Filter::new().kind(Kind::Reaction)).authors(follows.live()))
+        .unwrap()
+        .flat_map(liked_id);
+    assert_eq!(*liked.snapshot(), set([target.id]));
+
+    follows.set(set([bob.public_key()])).unwrap();
+    assert_eq!(*liked.snapshot(), set([target.id]), "Bob still likes it");
+    follows.set(set([Keys::generate().public_key()])).unwrap();
+    assert!(liked.snapshot().is_empty());
+}
+
+#[test]
+fn search_is_refused() {
+    let refused = Subscriptions::new(events()).subscribe(Filter::new().search("nostr"));
+    assert!(matches!(refused, Err(SubscribeError::Search)));
+}
+
+// ---- The network ----
+
+fn relay_of(name: &str) -> RelayUrl {
+    RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
+}
+
+/// Routes each author to the relay the test assigned it.
+#[derive(Clone)]
+struct ByAuthor {
+    relays: Arc<BTreeMap<PublicKey, RelayUrl>>,
+    opened: Arc<AtomicUsize>,
+}
+
+struct ByAuthorWork {
+    relays: Arc<BTreeMap<PublicKey, RelayUrl>>,
+    request: RouteRequest,
+}
+
+impl Router for ByAuthor {
+    fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        Box::new(ByAuthorWork {
+            relays: Arc::clone(&self.relays),
+            request: request.clone(),
+        })
+    }
+}
+
+impl RouterWork for ByAuthorWork {
+    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
+        let Some(read) = self.request.as_read() else {
+            return Vec::new();
+        };
+        let mut by_relay: BTreeMap<RelayUrl, BTreeSet<PublicKey>> = BTreeMap::new();
+        for filter in read.filters() {
+            for author in filter.authors.iter().flatten() {
+                if let Some(relay) = self.relays.get(author) {
+                    by_relay.entry(relay.clone()).or_default().insert(*author);
+                }
+            }
+        }
+        by_relay
+            .into_iter()
+            .map(|(relay, authors)| Destination {
+                relay,
+                filters: read
+                    .filters()
+                    .iter()
+                    .map(|filter| {
+                        let mut narrowed = filter.clone();
+                        narrowed.authors = Some(authors.clone());
+                        narrowed
+                    })
+                    .collect(),
+                covers: authors,
+            })
+            .collect()
+    }
+}
+
+struct Net {
+    events: Events<MemoryEventStore>,
+    subscriptions: Subscriptions,
+    control: Control,
+    router: ByAuthor,
+    _routing: Routing,
+}
+
+fn network(relays: BTreeMap<PublicKey, RelayUrl>) -> Net {
+    let events = events();
+    let (transport, control) = ChannelTransport::new();
+    let pool = RelayPool::new(RelayContext::with_events(transport, events.clone()));
+    let router = ByAuthor {
+        relays: Arc::new(relays),
+        opened: Arc::new(AtomicUsize::new(0)),
+    };
+    let routing = Routing::new();
+    routing
+        .install(Routers::new().with(router.clone()))
+        .unwrap();
+    let subscriptions = Subscriptions::new(events.clone()).with_relays(Some(routing.clone()), pool);
+    Net {
+        events,
+        subscriptions,
+        control,
+        router,
+        _routing: routing,
+    }
+}
+
+async fn connect(control: &mut Control) -> (RelayUrl, ChannelConnection) {
+    let request = tokio::time::timeout(BOUND, control.connects.recv())
+        .await
+        .expect("no connect")
+        .unwrap();
+    let relay = request.relay.clone();
+    (relay, request.succeed())
+}
+
+async fn written(connection: &mut ChannelConnection) -> OutboundFrame {
+    let write = tokio::time::timeout(BOUND, connection.writes.recv())
+        .await
+        .expect("nothing written")
+        .expect("connection closed");
+    let frame = write.frame.clone();
+    write.complete();
+    frame
+}
+
+fn req(frame: OutboundFrame) -> (String, Vec<Filter>) {
+    match frame {
+        OutboundFrame::Req {
+            subscription_id,
+            filters,
+        } => (subscription_id, filters),
+        other => panic!("expected REQ, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_relays_eose_follows_the_events_it_sent() {
+    let alice = Keys::generate();
+    let mut net = network([(alice.public_key(), relay_of("a"))].into());
+    let mut notes = net
+        .subscriptions
+        .subscribe(
+            Filter::new()
+                .kind(Kind::TextNote)
+                .author(alice.public_key()),
+        )
+        .unwrap();
+    let (relay, mut connection) = connect(&mut net.control).await;
+    assert_eq!(relay, relay_of("a"));
+    let (sub, _) = req(written(&mut connection).await);
+    let note = at(&alice, Kind::TextNote, 1, "hi", vec![]);
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Event {
+            subscription_id: sub.clone(),
+            event: note.clone(),
+        }))
+        .await
+        .unwrap();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: sub,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(added(next(&mut notes).await), note.id);
+    assert_eq!(next(&mut notes).await, Item::Eose(relay_of("a")));
+    assert!(notes.live().snapshot().relays[&relay_of("a")].eose);
+    assert!(net.events.current().unwrap().record(&note.id).is_some());
+}
+
+#[tokio::test]
+async fn a_relay_that_closes_a_req_is_not_asked_again_and_its_message_stays() {
+    let alice = Keys::generate();
+    let mut net = network([(alice.public_key(), relay_of("a"))].into());
+    let mut notes = net
+        .subscriptions
+        .subscribe(
+            Filter::new()
+                .kind(Kind::TextNote)
+                .author(alice.public_key()),
+        )
+        .unwrap();
+    let (_, mut connection) = connect(&mut net.control).await;
+    let (sub, _) = req(written(&mut connection).await);
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Closed {
+            subscription_id: sub,
+            message: "restricted: members only".into(),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut notes).await,
+        Item::Closed {
+            relay: relay_of("a"),
+            message: "restricted: members only".into()
+        }
+    );
+    if let Ok(Some(write)) =
+        tokio::time::timeout(Duration::from_millis(200), connection.writes.recv()).await
+    {
+        panic!("the closed REQ was asked again: {:?}", write.frame);
+    }
+    assert_eq!(
+        notes.live().snapshot().relays[&relay_of("a")]
+            .closed
+            .as_deref(),
+        Some("restricted: members only")
+    );
+}
+
+#[tokio::test]
+async fn another_reqs_eose_keeps_a_relays_closed_message() {
+    let alice = Keys::generate();
+    let mut net = network([(alice.public_key(), relay_of("a"))].into());
+    let notes = net
+        .subscriptions
+        .subscribe(Request::new([
+            Filter::new()
+                .kind(Kind::TextNote)
+                .author(alice.public_key()),
+            Filter::new()
+                .kind(Kind::Metadata)
+                .author(alice.public_key()),
+        ]))
+        .unwrap();
+    let (_, mut connection) = connect(&mut net.control).await;
+    let mut subs = BTreeMap::new();
+    for _ in 0..2 {
+        let (sub, filters) = req(written(&mut connection).await);
+        subs.insert(filters[0].kinds.clone(), sub);
+    }
+    let notes_sub = subs[&Some(set([Kind::TextNote]))].clone();
+    let profile_sub = subs[&Some(set([Kind::Metadata]))].clone();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Closed {
+            subscription_id: notes_sub,
+            message: "restricted: no notes".into(),
+        }))
+        .await
+        .unwrap();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: profile_sub,
+        }))
+        .await
+        .unwrap();
+    let results = notes.live();
+    wait_for(|| {
+        results
+            .snapshot()
+            .relays
+            .get(&relay_of("a"))
+            .is_some_and(|reply| reply.eose)
+    })
+    .await;
+    assert_eq!(
+        results.snapshot().relays[&relay_of("a")].closed.as_deref(),
+        Some("restricted: no notes")
+    );
+}
+
+#[tokio::test]
+async fn following_dave_opens_his_relay_and_unused_relays_close_after() {
+    let (alice, dave) = (Keys::generate(), Keys::generate());
+    let mut net = network(
+        [
+            (alice.public_key(), relay_of("a")),
+            (dave.public_key(), relay_of("d")),
+        ]
+        .into(),
+    );
+    let follows = Value::new(set([alice.public_key()]));
+    let notes = net
+        .subscriptions
+        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()))
+        .unwrap();
+    let (_, mut on_a) = connect(&mut net.control).await;
+    req(written(&mut on_a).await);
+
+    follows.set(set([dave.public_key()])).unwrap();
+    let (relay, mut on_d) = connect(&mut net.control).await;
+    assert_eq!(relay, relay_of("d"));
+    let (_, filters) = req(written(&mut on_d).await);
+    assert_eq!(filters[0].authors, Some(set([dave.public_key()])));
+    // Alice's relay is no longer used: its connection closes, only after
+    // Dave's REQ was opened.
+    tokio::time::timeout(BOUND, &mut on_a.closed)
+        .await
+        .expect("an unused relay stayed connected")
+        .ok();
+    drop(notes);
+}
+
+#[tokio::test]
+async fn a_relays_eose_resets_when_the_request_grows_on_it() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let mut net = network(
+        [
+            (alice.public_key(), relay_of("r")),
+            (bob.public_key(), relay_of("r")),
+        ]
+        .into(),
+    );
+    let follows = Value::new(set([alice.public_key()]));
+    let notes = net
+        .subscriptions
+        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()))
+        .unwrap();
+    let results = notes.live();
+    let (_, mut connection) = connect(&mut net.control).await;
+    let (sub, _) = req(written(&mut connection).await);
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: sub,
+        }))
+        .await
+        .unwrap();
+    wait_for(|| {
+        results
+            .snapshot()
+            .relays
+            .get(&relay_of("r"))
+            .is_some_and(|r| r.eose)
+    })
+    .await;
+
+    follows
+        .set(set([alice.public_key(), bob.public_key()]))
+        .unwrap();
+    let (added_sub, filters) = req(written(&mut connection).await);
+    assert_eq!(filters[0].authors, Some(set([bob.public_key()])));
+    wait_for(|| {
+        results
+            .snapshot()
+            .relays
+            .get(&relay_of("r"))
+            .is_some_and(|r| !r.eose)
+    })
+    .await;
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: added_sub,
+        }))
+        .await
+        .unwrap();
+    wait_for(|| {
+        results
+            .snapshot()
+            .relays
+            .get(&relay_of("r"))
+            .is_some_and(|r| r.eose)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_from_asks_no_router_and_dropping_closes_the_reqs() {
+    let mut net = network(BTreeMap::new());
+    let hosts = Live::fixed(set([relay_of("h")]));
+    let notes = net
+        .subscriptions
+        .subscribe(Request::new([Filter::new().kind(Kind::TextNote)]).only_from(hosts))
+        .unwrap();
+    let (relay, mut connection) = connect(&mut net.control).await;
+    assert_eq!(relay, relay_of("h"));
+    req(written(&mut connection).await);
+    assert_eq!(net.router.opened.load(Ordering::SeqCst), 0);
+
+    drop(notes);
+    tokio::time::timeout(BOUND, &mut connection.closed)
+        .await
+        .expect("the relay stayed connected after the subscription was dropped")
+        .ok();
+}
+
+#[tokio::test]
+async fn an_empty_live_set_opens_no_req() {
+    let mut net = network(BTreeMap::new());
+    let liked = Value::new(BTreeSet::<EventId>::new());
+    let _feed = net
+        .subscriptions
+        .subscribe(
+            Request::new([LiveFilter::from(Filter::new()).ids(liked.live())])
+                .from(Live::fixed(set([relay_of("f")]))),
+        )
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), net.control.connects.recv())
+            .await
+            .is_err(),
+        "a relay was asked for nothing"
+    );
+}
+
+async fn wait_for(mut check: impl FnMut() -> bool) {
+    tokio::time::timeout(BOUND, async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("condition never held");
+}
+
+// ---- Unsigned publications ----
+
+use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
+use fava_publications::{MemoryPublicationStore, PublicationInput, Publications, WriteRelays};
+use fava_signer_local::LocalSigner;
+use nostr::prelude::UnsignedEvent;
+
+struct Offline(Keys);
+
+impl Signer for Offline {
+    fn public_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Unavailable
+    }
+    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
+        Err(SignerError::new("offline"))
+    }
+}
+
+struct Refusing(Keys);
+
+impl Signer for Refusing {
+    fn public_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Available
+    }
+    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
+        Err(SignerError::new("refused"))
+    }
+}
+
+struct Local {
+    events: Events<MemoryEventStore>,
+    accounts: Accounts,
+    publications: Publications<MemoryPublicationStore, MemoryEventStore>,
+    subscriptions: Subscriptions,
+}
+
+fn offline(alice: &Keys) -> Local {
+    let events = events();
+    let accounts = Accounts::new();
+    accounts
+        .add_signer(Arc::new(Offline(alice.clone())))
+        .unwrap();
+    accounts.select_account(alice.public_key()).unwrap();
+    let publications = Publications::new(
+        MemoryPublicationStore::new(),
+        accounts.clone(),
+        events.clone(),
+    )
+    .unwrap();
+    let subscriptions = Subscriptions::new(events.clone()).with_unsigned(publications.unsigned());
+    Local {
+        events,
+        accounts,
+        publications,
+        subscriptions,
+    }
+}
+
+fn draft(kind: Kind, content: &str, tags: Vec<Tag>) -> PublicationInput {
+    PublicationInput::builder(
+        EventBuilder::new(kind, content).tags(tags),
+        WriteRelays::to([]),
+    )
+}
+
+fn unsigned_id(item: Item) -> EventId {
+    match item {
+        Item::Event(Match::Unsigned(id, _)) => id,
+        other => panic!("expected an unsigned event, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_offline_note_shows_unsigned_then_signed_with_the_same_id() {
+    let alice = Keys::generate();
+    let local = offline(&alice);
+    let mut notes = local
+        .subscriptions
+        .subscribe(
+            Filter::new()
+                .kind(Kind::TextNote)
+                .author(alice.public_key()),
+        )
+        .unwrap();
+    local
+        .publications
+        .publish(draft(Kind::TextNote, "written offline", vec![]))
+        .unwrap();
+    let id = unsigned_id(next(&mut notes).await);
+
+    local
+        .accounts
+        .replace_signer(Arc::new(LocalSigner::new(alice.clone())))
+        .unwrap();
+    local.publications.advance_signing();
+    match next(&mut notes).await {
+        Item::Event(Match::Signed(event)) => assert_eq!(event.id, id),
+        other => panic!("expected the signed note, got {other:?}"),
+    }
+    quiet(&mut notes).await;
+    assert!(local.events.current().unwrap().record(&id).is_some());
+}
+
+async fn follow_list_offline(signer_after: impl FnOnce(&Keys) -> Option<Arc<dyn Signer>>) {
+    let alice = Keys::generate();
+    let local = offline(&alice);
+    let signer_after = signer_after(&alice);
+    let stored = at(&alice, Kind::ContactList, 10, "", vec![]);
+    local.events.accept(stored.clone(), None).unwrap();
+    let mut list = local
+        .subscriptions
+        .subscribe(
+            Filter::new()
+                .kind(Kind::ContactList)
+                .author(alice.public_key()),
+        )
+        .unwrap();
+    assert_eq!(added(next(&mut list).await), stored.id);
+
+    let dave = Keys::generate().public_key();
+    local
+        .publications
+        .publish(draft(Kind::ContactList, "", vec![Tag::public_key(dave)]))
+        .unwrap();
+    let new = unsigned_id(next(&mut list).await);
+    assert_eq!(next(&mut list).await, Item::Removed(stored.id));
+    assert_eq!(
+        list.live()
+            .snapshot()
+            .events
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [new]
+    );
+
+    if let Some(signer) = signer_after {
+        local.accounts.replace_signer(signer).unwrap();
+        local.publications.advance_signing();
+        let mut restored = BTreeSet::new();
+        for _ in 0..2 {
+            match next(&mut list).await {
+                Item::Removed(id) => assert_eq!(id, new),
+                Item::Event(Match::Signed(event)) => {
+                    restored.insert(event.id);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(restored, set([stored.id]), "the stored list shows again");
+    }
+}
+
+#[tokio::test]
+async fn an_offline_contact_list_hides_the_stored_one() {
+    follow_list_offline(|_| None).await;
+}
+
+#[tokio::test]
+async fn a_signing_failure_removes_the_unsigned_event_and_restores_what_it_hid() {
+    follow_list_offline(|alice| Some(Arc::new(Refusing(alice.clone())) as Arc<dyn Signer>)).await;
+}

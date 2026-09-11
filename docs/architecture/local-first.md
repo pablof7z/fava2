@@ -1,85 +1,70 @@
 # Local-first operation
-After Fava accepts an app action, its local consequences become visible immediately; network availability determines only when outside work can progress.
-Local-first is not another owner. It is the consequence of each owner committing its own truth before depending on another owner or an outside effect.
+After Fava accepts an app action, its local results show at once. Being offline only decides when outside work can go on.
+Local-first is not another owner. It follows from each owner committing its own state before it depends on another owner or on the network.
 
 
 ## Accepting a publication offline
-`publish` asks Publications to accept one app intention. Acceptance mints its stable publication id and attempts to commit the complete intention in one local transaction. `Committed` makes it available to Subscriptions and returns its handle; no connection, route, signature or relay answer is required.
-An aborted store transaction proves nothing was accepted and makes nothing visible. An indeterminate transaction returns the attempted id but cannot say whether the complete acceptance is durable; the current Publications owner fails without exposing that unconfirmed intention. After the app reopens the store and constructs another owner, lookup by that id reveals whether acceptance survived. Storage uncertainty is never called local acceptance.
-Being offline does not itself make a publication unsigned. A local signer may
-still sign. A selected account with no attached signer is rejected before
-publication admission; if its attached signer is unavailable because it needs
-the network, the publication remains accepted and awaiting that signer.
+`publish` asks Publications to accept one app intention. Acceptance mints a publication id, sets `created_at` if the builder has none, and commits the whole intention in one local transaction. `Committed` returns the handle. No connection, route, signature or relay answer is needed.
+An aborted store transaction proves nothing was accepted and shows nothing. An indeterminate transaction returns the attempted id but cannot say whether the acceptance is durable; the Publications owner fails without showing that intention. After the app reopens the store and builds another owner, looking up that id shows whether the acceptance survived.
+Being offline does not make a publication unsigned. A local signer can still sign. A selected account with no attached signer is refused before admission. If the attached signer is unavailable, the publication is accepted and waits for it.
+
 
 ## Immediate visibility
-Subscriptions derive matching results from Publications as well as Events. An accepted kind `1` with a `p` tag therefore appears immediately in every open subscription whose known filters match it.
+Subscriptions read the app's unsigned publications as well as the event cache. Alice's note tagging Bob shows at once in every open subscription whose filters match it.
 ```rust
-// Illustrative only.
-let notes = fava.subscribe(
-    Query::events([Filter::new().kind(Kind::TextNote).pubkey(bob)]),
-)?;
-let mut note_changes = notes.live();
-let publication = fava.publish(
-    EventBuilder::new(1).tag(["p", bob]),
-).await?;
-// No network round trip is needed.
-notes.snapshot().accepted().values();
-publication.snapshot();
+let mut notes = fava.subscribe(Filter::new().kind(Kind::TextNote).pubkey(bob))?;
+let publication = fava.publish(EventBuilder::text_note("hi").tag(Tag::public_key(bob)))?;
+// No network round trip is needed:
+// notes.next() yields Item::Event(Match::Unsigned(id, note)).
 ```
-Before signing, the subscription entry is a pending projection of the publication. It carries the known author, kind, tags and content, its publication id, and the fact that no event id or signature exists yet. It is not copied into Events and is not presented as a verified Nostr event.
-Only known fields can satisfy a filter. A filter by event id cannot match before signing creates that id.
-When signing succeeds, Publications records the signed materialization and candidate event id. An already signed `Event` enters the same state directly: Publications durably records its exact bytes and starts at Events acceptance without asking Accounts to sign. Its signature fixes the author, regardless of the current account or any account later selected for other work. The pending projection remains visible and is still not an accepted event. Events then verifies and commits the signed event independently, without waiting for a relay.
-That commit may briefly overlap with the still-eligible pending projection. Subscriptions correlates the two through Publications' stable publication id and current materialized event id, exposes the Events-owned match and suppresses the Publication match. After Events returns committed acceptance, Publications retires the projection in its next local transition. If Events instead refuses a bad id or signature, or cannot commit its store, Publications records that materialization ending and keeps the pending projection visible. No send demand exists. The app never sees both the pending and accepted forms as two actions and never sees a gap.
-Local Events acceptance records no relay occurrence. An `only_from` selection therefore excludes every pending stage and the locally accepted event until Events records an occurrence at the required relay. A later winner for the same replaceable coordinate may remove that event from current Subscription results, but it neither restores the retired pending projection nor changes the Publication's exact event id or delivery obligation.
+Before Events accepts it, the entry is `Match::Unsigned(id, event)`. Because `created_at` was fixed at publish, the id is the final event id, and a filter by id, author, kind, tag or time matches it as it would match the signed event. It is not copied into Events and is not presented as a verified event.
+When signing succeeds, Publications records the signed event. An already signed `Event` starts here: Publications stores its exact bytes and goes straight to Events acceptance without asking Accounts to sign. Events then verifies and stores the signed event, without waiting for a relay.
+For a moment a subscription can see both the stored event and the unsigned entry. They have the same id, and the signed one wins. Publications then removes the unsigned entry. The app sees the note change from unsigned to signed, with no removal in between.
+If signing fails, or Events refuses or cannot store the signed event, Publications records that ending. The unsigned entry leaves, subscriptions yield its removal, and no delivery exists.
+Where a subscription asks (`from`, `only_from`) does not change which cached or unsigned events match it. A later winner for the same replaceable identity can remove the event from current results, but it does not change the Publication's event id or its deliveries.
 
 
 ## Work continues from current state
 Acceptance exposes facts and needs. It does not run a publishing pipeline.
-For the offline kind `1` example:
+For Alice's offline note tagging Bob and Carol:
 ```text
 Publications accepts the intention
-→ matching Subscriptions show its pending projection
-Routing immediately exposes r1 from the app router
-→ r2 from the event author's cached kind 10002
-→ r3 from the first recipient's cached kind 10002
-→ another recipient has no accepted list and remains unresolved
-Publications atomically acquires r1, r2 and r3
-→ while the publication is unsigned, no RelaySend exists
-Accounts later reports the signer available
+→ matching subscriptions show it as unsigned, with its event id
+Routing picks r1 from the app router
+→ r2 from Alice's cached relay list
+→ r3 from Bob's cached relay list
+→ Carol has no cached list; Outbox holds a REQ on the indexer for it
+Publications durably acquires r1, r2 and r3
+→ no send exists while the note is unsigned
+Accounts later reports Alice's signer available
 → Publications asks Accounts to sign
-→ Publications records the signed candidate; its pending projection remains visible
-→ Events independently verifies and commits the signed event locally
-→ matching Subscriptions prefer the Events-owned match during any overlap
-→ Events returns committed acceptance to Publications
-→ Publications retires the pending projection in its next transition
-→ Publications retains one RelaySend for each of r1, r2 and r3
-→ Relays translates it into EVENT wire work
-→ it reuses compatible Connections or creates them and sends when each permits
-→ an authentication challenge changes one exact physical Connection state
-→ the one app policy decides whether and as whom to authenticate
-→ accepted authentication wakes compatible wire work without Publications retrying
-→ relay answers return as relay state and event-qualified publication delivery state
-The discovery indexer later becomes reachable
-→ the supporting explicit subscription receives the later recipient's kind 10002
-→ Events accepts the list naming r4
-→ Routing adds r4 and wakes Publications
-→ Publications durably acquires r4 under the existing publication id
-→ because the signed event already exists, Publications retains a RelaySend for r4
-→ Relays sends that same event id to r4
+→ Events verifies and stores the signed note
+→ subscriptions show the signed note, same id
+→ Publications removes the unsigned entry and records Waiting deliveries for r1, r2, r3
+→ Publications calls fava.relays().relay(r).send(note) for each and holds the futures
+→ each relay connects if needed and writes the EVENT
+→ a relay that sends an AUTH challenge is answered through the app's policy
+→ each relay's OK is recorded as Accepted or Refused
+The indexer later becomes reachable
+→ it sends Carol's relay list naming r4, which is stored
+→ Outbox's cache watch wakes; Routing adds r4
+→ Publications durably acquires r4 under the same publication id
+→ the note is already accepted, so Publications sends it to r4
 ```
-Independent transitions may overlap, but their declared gates remain ordered: a destination must be committed, Events must accept the signed candidate, and Publications must consume that result before send demand exists. The exact `r1`, `r2` and `r3` deliveries can become terminal while discovery is unreachable; their outcomes survive the later acquisition of `r4`. That does not make the routed Publication terminal while its Route may still add work. No root loop advances the sequence, and Publications does not fetch relay lists, open sockets, implement authentication or classify connection failures.
+The order that matters holds throughout: a destination is committed, Events accepts the signed event, and Publications records that acceptance before any send starts. The r1, r2 and r3 deliveries can be answered while the indexer is unreachable, and their answers survive the later r4. A routed publication is never terminal while its route can still add relays. Publications does not fetch relay lists, open sockets or implement AUTH.
 
 
 ## Failure boundaries
-A missing kind `10002` remains unresolved while any required discovery relay is `Pending`. Other current destinations continue without waiting for it.
-An accepted kind `10002` that selects no applicable relay is known-empty. No accepted list after an exact indexer becomes `Live` is only absence from that relay's stored-event phase. It is not an empty list or proof of global absence, and the live subscription may still receive a list later.
-A connection failure belongs to Relays. It ends one physical Connection and changes affected wire work, not the accepted publication or its local visibility. Other Connections and relay destinations continue independently. Only unfinished work returns to connection waiting; work already stopped, accepted or refused is not recreated merely because a socket changes. Continuing unfinished demand may create a replacement Connection and wire work; stale `EOSE`, `CLOSED`, `OK` or authentication results naming the ended Connection can settle nothing. The first design keeps trying after awaited backoff while that demand remains. It has no finite attempt ceiling that could misstate local exhaustion as a relay answer.
-An app decline, relay refusal of AUTH or local failure to answer ends only exact wire work blocked on that challenge occasion. A Publication records that exact event delivery as locally stopped, so its durable demand does not immediately recreate the same work. It is not a relay-wide failure or a rejected Publication.
-A signing refusal, Events refusal or Events store failure ends only the current materialization. The pending projection remains visible with that inspectable ending, no delivery exists, and no automatic retry begins. None rewrites the original app intention into a claim that the local publication never existed.
-Relay silence is not acceptance, rejection or a local stop. A live read stays before `EOSE` or `Live` after it; a live send stays awaiting `OK`. The publication retains each destination and every event-qualified outcome so the app can read what is true now. No `Cancelled` outcome exists until an explicit app cancellation transition is designed.
-A PublicationStore error after acceptance is owner-wide because further progress cannot be committed. The failed owner keeps every last committed Publication fact and pending projection readable but exposes no further signing, acceptance, routing or send effect. Its condition wakes dependants; it does not make any Publication terminal. Recovery requires closing and reopening the store and constructing another owner, never polling or retrying inside the failed instance.
+A pubkey with no cached relay list is covered by a later router, such as `Fallback` if the app lists it, until its list arrives. Other destinations go on without waiting.
+A dropped connection belongs to the relay. The relay reconnects while something holds it, and writes again each send that has not been answered. A late answer for work already dropped settles nothing. There is no attempt limit that could turn local exhaustion into a relay answer.
+A relay that asks for AUTH is answered through the app's policy. If the policy declines, signing fails, or the relay rejects the AUTH, the relay's `OK` refusal is recorded as `Refused` for that exact event. That is not a relay-wide failure or a rejected Publication.
+A signing refusal, an Events refusal or an Events store failure ends the publication with its `error()` set. The unsigned entry leaves, no delivery exists, and nothing retries.
+Relay silence is not acceptance, refusal or a stop. A REQ stays open; a send stays `Waiting`. The publication keeps each destination and every answer so the app can read what is true now. There is no `Cancelled` outcome until an explicit cancellation is designed.
+A PublicationStore error after acceptance fails the whole owner, because no further progress can be committed. The failed owner keeps its last committed facts readable and drops its sends. It starts no further signing, acceptance, routing or send. It does not make any Publication terminal. Recovery means closing and reopening the store and building another owner.
+
 
 ## Restart
-Durable Publications reconstructs accepted work, acquired destinations, materialization state, pending-projection eligibility and recorded event-qualified outcomes after restart. This includes the exact bytes of an already signed input. When Events acceptance had already been consumed, it resumes only unfinished delivery without waiting for routing to rediscover those destinations. When a signed candidate still awaits that result, Publications exposes no send demand and may replay Events acceptance idempotently. A recorded materialization refusal or failure remains stopped and is not replayed. Subscriptions reads both current owner states: it immediately derives the pending projection when no accepted Event exists, or prefers the accepted Event during an overlap. Implicit Routing and unresolved discovery are rebuilt from the publication description.
-A Publications instance that failed on its store never resumes in place. Reopening and reconstructing may reveal an indeterminate transition as completely present or absent. The attempted `PublicationId` returned from indeterminate initial acceptance lets the app reconcile that exact case; old handles remain failed. Unfinished delivery reconstructed from durable state may send the same immutable event id again when the prior relay answer was not recorded.
-Nothing polls for another owner or store to catch up. Signals wake dependants; dependants reread current state.
+Durable Publications rebuilds accepted work, acquired destinations, how far signing and acceptance got, and recorded answers with their messages, including the exact bytes of an already signed input and the builder's fixed `created_at`. A recovered builder therefore signs to the same event id, and subscriptions show it unsigned with that id until Events accepts it.
+When Events acceptance was already recorded, Publications sends only the `Waiting` deliveries, without waiting for routing to find those destinations again. When a signed event still awaits Events, Publications offers it to Events again; that is safe to repeat. A recorded signing or event failure stays as it is. Routing is rebuilt from the publication description.
+A Publications instance that failed on its store never resumes in place. Reopening may show an indeterminate transition as fully present or absent. The attempted `PublicationId` from an indeterminate acceptance lets the app check that case. A delivery whose answer was not recorded may send the same event again.
+Nothing polls for another owner or store to catch up. Signals wake dependants; dependants read current state again.

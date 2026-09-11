@@ -1099,15 +1099,14 @@ dependencies = [
  "fava-live",
  "fava-publications",
  "fava-publications-redb",
- "fava-queries",
- "fava-relays",
+ "fava-relay",
+ "fava-relay-pools",
  "fava-router-app",
  "fava-router-fallback",
  "fava-router-hints",
  "fava-router-outbox",
  "fava-routing",
  "fava-signer-local",
- "fava-simple-groups",
  "fava-subscriptions",
  "fava-transport-websocket",
  "futures-util",
@@ -1151,7 +1150,6 @@ name = "fava-event-store-redb"
 version = "0.1.0"
 dependencies = [
  "fava-events",
- "fava-queries",
  "fava-subscriptions",
  "nostr 0.45.3",
  "redb",
@@ -1163,6 +1161,8 @@ name = "fava-events"
 version = "0.1.0"
 dependencies = [
  "fava-event-store-memory",
+ "fava-event-store-redb",
+ "fava-live",
  "nostr 0.45.3",
  "serde",
  "serde_json",
@@ -1174,12 +1174,12 @@ dependencies = [
 name = "fava-follows"
 version = "0.1.0"
 dependencies = [
+ "fava",
  "fava-accounts",
  "fava-event-store-memory",
  "fava-events",
  "fava-live",
- "fava-queries",
- "fava-subscriptions",
+ "fava-publications",
  "nostr 0.45.3",
  "tokio",
 ]
@@ -1199,7 +1199,8 @@ dependencies = [
  "fava-event-store-memory",
  "fava-events",
  "fava-live",
- "fava-relays",
+ "fava-relay",
+ "fava-relay-pools",
  "fava-routing",
  "fava-signer-local",
  "nostr 0.45.3",
@@ -1218,6 +1219,8 @@ dependencies = [
  "fava-events",
  "fava-live",
  "fava-publications",
+ "fava-relay",
+ "fava-relay-pools",
  "fava-routing",
  "fava-signer-local",
  "nostr 0.45.3",
@@ -1226,28 +1229,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "fava-queries"
-version = "0.1.0"
-dependencies = [
- "fava-events",
- "fava-live",
- "nostr 0.45.3",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "fava-relays"
+name = "fava-relay"
 version = "0.1.0"
 dependencies = [
  "fava-accounts",
  "fava-event-store-memory",
  "fava-events",
  "fava-live",
+ "futures-util",
  "nostr 0.45.3",
  "serde_json",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "fava-relay-pools"
+version = "0.1.0"
+dependencies = [
+ "fava-event-store-memory",
+ "fava-events",
+ "fava-relay",
+ "nostr 0.45.3",
+ "tokio",
 ]
 
 [[package]]
@@ -1265,19 +1269,22 @@ version = "0.1.0"
 dependencies = [
  "fava-events",
  "fava-live",
+ "fava-router-app",
  "fava-routing",
+ "nostr 0.45.3",
 ]
 
 [[package]]
 name = "fava-router-hints"
 version = "0.1.0"
 dependencies = [
+ "fava",
  "fava-accounts",
  "fava-event-store-memory",
  "fava-events",
  "fava-live",
- "fava-queries",
- "fava-relays",
+ "fava-publications",
+ "fava-relay",
  "fava-router-app",
  "fava-router-fallback",
  "fava-router-outbox",
@@ -1285,21 +1292,24 @@ dependencies = [
  "fava-subscriptions",
  "nostr 0.45.3",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
 name = "fava-router-outbox"
 version = "0.1.0"
 dependencies = [
+ "fava",
+ "fava-accounts",
+ "fava-event-store-memory",
  "fava-events",
  "fava-live",
- "fava-queries",
+ "fava-publications",
+ "fava-relay",
+ "fava-relay-pools",
+ "fava-router-fallback",
  "fava-routing",
- "fava-subscriptions",
  "nostr 0.45.3",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -1308,7 +1318,6 @@ version = "0.1.0"
 dependencies = [
  "fava-events",
  "fava-live",
- "fava-queries",
  "nostr 0.45.3",
  "tokio",
  "tokio-util",
@@ -1326,13 +1335,13 @@ dependencies = [
 name = "fava-simple-groups"
 version = "0.1.0"
 dependencies = [
+ "fava",
  "fava-accounts",
  "fava-event-store-memory",
  "fava-events",
+ "fava-live",
  "fava-publications",
- "fava-queries",
- "fava-relays",
- "fava-subscriptions",
+ "fava-relay",
  "nostr 0.45.3",
  "serde_json",
  "tokio",
@@ -1347,9 +1356,10 @@ dependencies = [
  "fava-events",
  "fava-live",
  "fava-publications",
- "fava-queries",
- "fava-relays",
+ "fava-relay",
+ "fava-relay-pools",
  "fava-routing",
+ "fava-signer-local",
  "nostr 0.45.3",
  "tokio",
  "tokio-util",
@@ -1360,7 +1370,7 @@ name = "fava-transport-websocket"
 version = "0.1.0"
 dependencies = [
  "fava-events",
- "fava-relays",
+ "fava-relay",
  "futures-util",
  "nostr 0.45.3",
  "reqwest",
@@ -1377,10 +1387,9 @@ dependencies = [
  "fava-accounts",
  "fava-event-store-memory",
  "fava-events",
+ "fava-live",
  "fava-publications",
- "fava-queries",
- "fava-relays",
- "fava-subscriptions",
+ "fava-relay",
  "nostr 0.45.3",
  "tokio",
 ]
@@ -1407,12 +1416,9 @@ dependencies = [
  "fava-live",
  "fava-publications",
  "fava-publications-redb",
- "fava-queries",
  "fava-routing",
- "fava-subscriptions",
  "nostr 0.45.3",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -1424,10 +1430,8 @@ dependencies = [
  "fava-event-store-memory",
  "fava-events",
  "fava-publications",
- "fava-queries",
- "fava-relays",
+ "fava-relay",
  "fava-signer-local",
- "fava-subscriptions",
  "fava-transport-websocket",
  "nostr 0.45.3",
  "tokio",
@@ -1442,12 +1446,11 @@ dependencies = [
  "fava-event-store-memory",
  "fava-events",
  "fava-follows",
+ "fava-live",
  "fava-publications",
- "fava-queries",
  "fava-router-fallback",
  "fava-routing",
  "fava-simple-groups",
- "fava-subscriptions",
  "nostr 0.45.3",
  "tokio",
 ]
@@ -1461,10 +1464,8 @@ dependencies = [
  "fava-event-store-memory",
  "fava-events",
  "fava-publications",
- "fava-queries",
- "fava-relays",
+ "fava-relay",
  "fava-signer-local",
- "fava-subscriptions",
  "fava-transport-websocket",
  "nostr 0.45.3",
  "tokio",
@@ -1481,12 +1482,9 @@ dependencies = [
  "fava-follows",
  "fava-live",
  "fava-publications",
- "fava-queries",
- "fava-relays",
  "fava-router-fallback",
  "fava-router-outbox",
  "fava-routing",
- "fava-subscriptions",
  "nostr 0.45.3",
  "tokio",
 ]
@@ -1500,12 +1498,11 @@ dependencies = [
  "fava-event-store-memory",
  "fava-events",
  "fava-follows",
+ "fava-live",
  "fava-publications",
- "fava-queries",
  "fava-router-fallback",
  "fava-routing",
  "fava-signer-local",
- "fava-subscriptions",
  "nostr 0.45.3",
  "tokio",
 ]
@@ -1518,12 +1515,11 @@ dependencies = [
  "fava-accounts",
  "fava-event-store-memory",
  "fava-events",
+ "fava-live",
  "fava-publications",
- "fava-queries",
- "fava-relays",
+ "fava-relay",
  "fava-signer-local",
  "fava-simple-groups",
- "fava-subscriptions",
  "fava-transport-websocket",
  "nostr 0.45.3",
  "tokio",

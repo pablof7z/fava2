@@ -2,12 +2,12 @@
 
 ## Boundary
 
-The explorer uses public Fava, query, routing and router APIs. It does not
-construct route answers, execute router support work itself, inspect private
-router state, read stores directly or reproduce engine composition.
+The explorer uses public Fava, subscription, routing and router APIs. It does
+not construct route answers, run router lookups itself, inspect private router
+state, read stores directly or reproduce engine composition.
 
 All fixture writes target disposable loopback relays. Optional public inputs
-remain bounded read-only kind-1 queries and are not part of routing proof.
+remain bounded read-only kind-1 REQs and are not part of routing proof.
 
 ## Controlled data
 
@@ -22,42 +22,53 @@ satisfy it.
 
 ## Cases
 
+Routers run in the order the app lists them: `Outbox`, then `Fallback`.
+
 ```text
 accepted kind-10002 ordinary hit
-  Outbox fixed-source query -> RouterOutput { ordinary }
-  Routing                  -> SelectedDestination { ordinary, exact filter }
-  Subscriptions            -> actual note occurrence from ordinary
+  route opens      Outbox covers no one (empty cache); Fallback covers the author
+                   -> Results::relays = { fallback }
+  list arrives     Outbox covers the author on its write relay
+                   -> ordinary added to Results::relays
+                   -> fallback stays: routes only grow
+  Subscription     -> both relays EOSE; the note's occurrence is ordinary only
 
-successful empty indexer response
-  Outbox fixed-source query -> RouterOutput { empty, Succeeded }
-  Routing fallback gate     -> SelectedDestination { fallback, exact filter }
-  Subscriptions             -> actual note occurrence from fallback
+no relay list at the indexer
+  route opens      Fallback covers the author
+                   -> Results::relays = { fallback }
+  Subscription     -> fallback EOSE; the note's occurrence is fallback
 ```
 
-The app prints only case, selected relay/filter, event role/id/timestamp and
-factual occurrences. Router names, router counts, policy reasons and internal
-checking state are not consumer observations.
+Both cases check that the first relays the subscription asks are the fallback
+alone, then wait until it asks exactly the final relay set and each of those
+relays has sent EOSE. A CLOSED message from any relay fails the case.
+
+The app prints only case, the relays asked when the route opened, each final
+relay's reply, event role/id/timestamp, factual occurrences and the number of
+kind-1 notes in the cache. That count must be one: a relay asked with anything
+broader than the exact author filter would send the other author's note (the
+ordinary relay also holds the earlier scenarios' notes, and fallback holds the
+other case's note). Router names, router counts, route revisions and
+router-internal state are not consumer observations.
 
 ## Ownership proved
 
-- `Fava::install_routers` installs ordinary and fallback routers into one shared
-  `Routing` engine after routers receive weak access to Subscriptions.
-- Outbox owns its fixed-indexer discovery subscription.
-- Routing owns fragmentation, ordinary/fallback composition, accumulated
-  selection and Route lifetime.
-- Subscriptions consumes only selected relay/filter fragments and obtains query
-  results from Events/Relays.
-- `RouteState` exposes only id, revision and selected destinations.
+- `Fava::new(..).routers(..)` hands the Fava being built to the router list
+  and installs Outbox then Fallback into one shared `Routing` engine.
+- Outbox owns its indexer lookup and reads relay lists from the local cache.
+- Routing owns ordered passes, grow-only selection and Route lifetime.
+- The subscription asks only routed relays and reports each one's EOSE and
+  CLOSED in `Results::relays`; its events come from the cache, which the
+  relays fill.
 - `EventRecord::occurrences` remains the source of factual relay provenance.
 
-Failed discovery must not count as successful empty discovery. That distinction
-is proven in `fava-routing` engine tests, where router outputs are controlled
-without sleeps. It is intentionally absent from the consumer-facing Route.
+Fallback does not wait for discovery, so failed and empty discovery produce the
+same route. Neither case needs to tell them apart.
 
 ## Verification
 
 The directory launcher retains its bounded process ownership, deadline and
-cleanup checks. Local/public run logs remain evidence for the prior live runs;
-the current source-level gates compile this explorer with the new API. A fresh
-external-relay rerun is operational evidence, not required to expose routing
-engine internals through the public consumer model.
+cleanup checks. The retained run logs predate ordered routers and the
+streaming subscriptions and show the earlier fallback-after-discovery cases;
+`tools/cargow nextest run -p fava2-relay-query-routing-explorer` with the
+owned fixtures runs the current source.

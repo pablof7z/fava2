@@ -12,7 +12,6 @@ path = "src/lib.rs"
 [dependencies]
 fava-events.workspace = true
 fava-live.workspace = true
-fava-queries.workspace = true
 nostr.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

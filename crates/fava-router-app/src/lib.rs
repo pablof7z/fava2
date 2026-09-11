@@ -1,8 +1,10 @@
-//! Static configured relay candidates; installation assigns their routing role.
+//! Relays the app always wants included.
 use fava_events::RelayUrl;
-use fava_live::Live;
-use fava_routing::{RoutePortion, Router, RouterOutput};
+use fava_routing::{Destination, RouteRequest, Router, RouterWork};
 use std::collections::BTreeSet;
+
+/// Includes the app's relays in every route. They cover no one specific, so
+/// they never stop a later router from covering a pubkey.
 pub struct AppRelays(BTreeSet<RelayUrl>);
 impl AppRelays {
     pub fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self {
@@ -10,7 +12,26 @@ impl AppRelays {
     }
 }
 impl Router for AppRelays {
-    fn request(&self, _: &RoutePortion) -> Live<RouterOutput> {
-        RouterOutput::fixed(self.0.iter().cloned())
+    fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
+        let filters = request
+            .as_read()
+            .map(|read| read.filters().to_vec())
+            .unwrap_or_default();
+        Box::new(Include(
+            self.0
+                .iter()
+                .map(|relay| Destination {
+                    relay: relay.clone(),
+                    filters: filters.clone(),
+                    covers: BTreeSet::new(),
+                })
+                .collect(),
+        ))
+    }
+}
+struct Include(Vec<Destination>);
+impl RouterWork for Include {
+    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
+        self.0.clone()
     }
 }

@@ -1,9 +1,9 @@
-//! Production WebSocket and NIP-11 adapter for `fava-relays` contracts.
+//! Production WebSocket and NIP-11 adapter for `fava-relay` contracts.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use fava_relays::{
+use fava_relay::{
     BoxFuture, DocumentResult, OutboundFrame, Transport, TransportError, TransportSession,
     TransportWriter, decode, encode,
 };
@@ -144,10 +144,11 @@ impl Transport for WebSocketTransport {
                     let item = tokio::select! {
                         _ = wait_signal(&mut reader_cancelled) => break,
                         message = stream.next() => match message {
-                            Some(Ok(Message::Text(text))) => Some(match decode(text.as_str()) {
-                                Ok(frame) => Ok(frame),
-                                Err(error) => Err(TransportError::new(error.to_string())),
-                            }),
+                            // A message type fava does not handle is skipped.
+                            Some(Ok(Message::Text(text))) => match decode(text.as_str()) {
+                                Ok(frame) => frame.map(Ok),
+                                Err(error) => Some(Err(TransportError::new(error.to_string()))),
+                            },
                             Some(Ok(Message::Close(frame))) => {
                                 let reason = frame
                                     .map(|frame| frame.reason.to_string())
@@ -242,7 +243,7 @@ async fn fetch_document(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_relays::{InboundFrame, Transport};
+    use fava_relay::{InboundFrame, Transport};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;
@@ -285,15 +286,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unknown_messages_are_skipped_and_notices_delivered() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            for text in [
+                "[\"NEG-MSG\",\"n1\",\"abcd\"]",
+                "[\"NOTICE\",\"rate limited\"]",
+                "[\"EOSE\",\"r1\"]",
+            ] {
+                socket.send(Message::Text(text.into())).await.unwrap();
+            }
+            socket.next().await;
+        });
+        let transport = WebSocketTransport::new();
+        let mut session = transport
+            .connect(format!("ws://{address}").parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            session.incoming.recv().await.unwrap().unwrap(),
+            InboundFrame::Notice {
+                message: "rate limited".into()
+            }
+        );
+        assert_eq!(
+            session.incoming.recv().await.unwrap().unwrap(),
+            InboundFrame::Eose {
+                subscription_id: "r1".into()
+            }
+        );
+        session.writer.close().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn relay_shutdown_completion_releases_real_socket_with_read_view_retained() {
         struct Accept;
-        impl fava_relays::EventAcceptor for Accept {
+        impl fava_relay::EventAcceptor for Accept {
             fn accept(
                 &self,
                 _: fava_events::RelayUrl,
                 _: nostr::prelude::Event,
-            ) -> BoxFuture<fava_relays::EventAcceptance> {
-                Box::pin(async { fava_relays::EventAcceptance::Accepted })
+            ) -> BoxFuture<fava_relay::EventAcceptance> {
+                Box::pin(async { fava_relay::EventAcceptance::Accepted })
             }
         }
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -313,25 +351,22 @@ mod tests {
                     None | Some(Err(_)) | Some(Ok(Message::Close(_)))
                 ));
             });
-            let relays =
-                fava_relays::Relays::new(Arc::new(WebSocketTransport::new()), Arc::new(Accept));
-            let read = relays.read(
-                format!("ws://{address}").parse().unwrap(),
-                [nostr::prelude::Filter::new()],
+            let context = fava_relay::RelayContext::new(
+                Arc::new(WebSocketTransport::new()),
+                Arc::new(Accept),
             );
-            let view = read.live();
+            let relay =
+                fava_relay::Relay::connect(&context, format!("ws://{address}").parse().unwrap());
+            let mut read = relay.req([nostr::prelude::Filter::new()]);
+            drop(relay);
             request_seen.await.unwrap();
-            // The exported opaque completion must outlive the owner's lexical
-            // scope, including when shutdown is called from another thread.
-            tokio::task::spawn_blocking(move || relays.shutdown())
+            // The opaque completion must outlive the context's lexical scope,
+            // including when shutdown is called from another thread.
+            tokio::task::spawn_blocking(move || context.shutdown())
                 .await
                 .unwrap()
                 .await;
-            assert!(view.is_closed());
-            assert_eq!(
-                read.snapshot().phase,
-                fava_relays::RelayReadPhase::Ended(fava_relays::RelayReadEnd::OwnerShutdown)
-            );
+            assert_eq!(read.next().await, None, "shutdown ended the retained REQ");
             server.await.unwrap();
         })
         .await

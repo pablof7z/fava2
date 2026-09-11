@@ -7,7 +7,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     aliases = aliases(),
-    deps = all_crate_deps(normal = True) + ["//crates/fava-events:lib", "//crates/fava-relays:lib"],
+    deps = all_crate_deps(normal = True) + ["//crates/fava-events:lib", "//crates/fava-relay:lib"],
     compile_data = ["Cargo.toml"],
     visibility = ["//visibility:public"],
 )
@@ -18,6 +18,6 @@ rust_test(
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     aliases = aliases(normal_dev = True),
-    deps = all_crate_deps(normal = True, normal_dev = True) + ["//crates/fava-events:lib", "//crates/fava-relays:lib"],
+    deps = all_crate_deps(normal = True, normal_dev = True) + ["//crates/fava-events:lib", "//crates/fava-relay:lib"],
     compile_data = ["Cargo.toml"],
 )

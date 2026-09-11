@@ -1,310 +1,295 @@
 # Provisional API
-An app can subscribe, publish and inspect current state through one predictable set of handles while each crate retains its own state and effects.
-This is a plausibility sketch, not an exhaustive symbol inventory. Names and exact Rust types remain provisional. The important shape is what an app can ask for, what it gets back, and which owner answers.
+The public Rust shapes an app uses, and which owner answers each call. Names can
+still change. This is not a complete symbol list.
 
 
-## Shared shape
-Every long-lived operation returns a handle with the same two operations:
+## Shared shape: live values
+Long-lived state is read through `fava_live::Live<T>`:
 ```rust
-handle.snapshot();
-let mut live = handle.live();
-live.changed().await?;
+let now: Arc<T> = live.snapshot();   // the current value
+let mut changes = live.changes();
+changes.changed().await?;            // a wake only: read again
 ```
-`snapshot()` reads the handle owner's latest complete committed state. Each `live()` view has an independent cursor; `changed()` only wakes the caller to read the level again. No handle requires replaying notifications to discover what is true, and no read waits for every dependency to become globally quiet.
-Opening a subscription is synchronous and immediately returns locally known matches. Accepting a publication may be asynchronous because its owner must commit it before returning success. Neither waits for network work.
-Dropping a `Subscription` releases its demand. Dropping a `Publication` handle does not cancel the durable publication.
+A wake carries no value. Readers never replay notifications to learn what is
+true. Derived values come from `map`, `zip`, `all` and `fixed`; they are
+computed when read and never combine an old input with a new one. See
+[fava-live](../../crates/fava-live/README.md).
+
+Subscribing is synchronous and returns at once with what the cache holds.
+Publishing is synchronous: it returns once Publications has stored the
+intention. Neither waits for the network. Dropping a `Subscription` releases
+its REQs. Dropping a `Publication` handle does not cancel the publication.
 
 
 ## `fava`
-`fava` assembles the chosen owners and delegates app calls. It owns no domain state and offers no second implementation path.
+`fava` assembles the owners and delegates to them.
 ```rust
-// Illustrative only.
-let fava = Fava::new(events, publications, relays)
-    .router(AppRelays::new([app_relay]))
-    .router(Outbox::new([indexer]))
-    .router(RelayHints::new())
-    .authentication_policy(authentication);
-let notes = fava.subscribe(
-    Query::events([Filter::new().kind(Kind::TextNote)])
-        .authors([Query::fixed(alice)]),
-);
-let publication = fava.publish(note).await?;
+let fava = Fava::new(accounts, events, publications).routers(|fava| {
+    Routers::new()
+        .with(AppRelays::new([app_relay]))
+        .with(RelayHints::new(fava, []))
+        .with(Outbox::new(fava, [indexer]))
+        .with(Fallback::new([fallback]))
+});
+let notes = fava.subscribe(Filter::new().kind(Kind::TextNote).author(alice))?;
+let publication = fava.publish(EventBuilder::text_note("gm"))?;
 ```
-The main app-facing operations are provisionally:
 ```rust
 impl Fava {
-    fn subscribe<T>(&self, query: Query<T>) -> Result<Subscription<T>, StoreError>;
-    async fn publish(
-        &self,
-        publication: impl Into<PublicationInput>,
-    ) -> Result<Publication, PublishError>;
-    async fn sign(&self, event: EventBuilder) -> Result<Event, SignError>;
+    fn new(accounts: Accounts, events: Events, publications: Publications) -> Self;
+    fn with_transport_and_authentication(
+        accounts: Accounts,
+        events: Events,
+        publications: Publications,
+        transport: Arc<dyn Transport>,
+        policy: Arc<dyn AuthenticationPolicy>,
+    ) -> Self;
+    fn routers(self, build: impl FnOnce(&Self) -> Routers) -> Self;
+
+    fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError>;
+    fn publish(&self, publication: impl Into<PublicationInput>) -> Result<Publication, PublishError>;
     fn to(&self, relays: impl IntoIterator<Item = RelayUrl>) -> WriteAt<'_>;
     fn with_account(&self, account: PublicKey) -> ActingAs<'_>;
-    async fn log_in(&self, signer: Arc<dyn Signer>) -> Result<PublicKey, SignerError>;
-    fn switch_account(&self, account: PublicKey);
-    fn log_out(&self, account: PublicKey);
-    fn current_account(&self) -> Option<PublicKey>;
-    fn can_sign_as(&self, account: PublicKey) -> bool;
+    fn sign(&self, event: EventBuilder) -> Result<Event, SignError>;
+
+    fn relays(&self) -> &RelayPool;
+    fn events(&self) -> &Events;
+    fn accept(&self, event: Event, source: Option<RelayUrl>) -> Result<EventRecord, AcceptanceError>;
     fn accounts(&self) -> Accounts;
     fn publications(&self) -> Publications;
     fn publication(&self, id: PublicationId) -> Option<Publication>;
-    fn relay(&self, relay: RelayUrl) -> Relay;
-    fn relays(&self) -> Vec<Relay>;
+
+    fn log_in(&self, signer: Arc<dyn Signer>) -> Result<PublicKey, AccountError>;
+    fn switch_account(&self, account: PublicKey) -> Result<(), AccountError>;
+    fn log_out(&self, account: PublicKey) -> Result<(), AccountError>;
+    fn current_account(&self) -> Option<PublicKey>;
+    fn can_sign_as(&self, account: PublicKey) -> bool;
+    // also: add_account, add_signer, replace_signer, remove_account,
+    // select_account, clear_current_account, account_state
+
+    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
 }
 ```
-`publications()` exposes the Publications owner's current process condition; `publication(id)` delegates lookup to that same owner and is the reconciliation door for an attempted acceptance whose store commit was indeterminate. Neither operation creates, resumes or retries work.
-The one-call wrappers only bind one publication choice and delegate to the same primitive:
+`Fava::new` uses the WebSocket transport and declines every AUTH challenge.
+`with_transport_and_authentication` takes another transport and an AUTH
+policy; AUTH events are signed through Accounts. Dropping `Fava` runs
+`shutdown`.
+
+The one-call wrappers bind one choice and call the same owner:
 ```rust
-fava.subscribe(Query::from([Filter::new().kind(Kind::TextNote)], [relay]))?;
-fava.to([relay]).publish(note).await?;      // bypasses every publication router
-fava.with_account(alice).publish(note).await?;
-let signed = fava.with_account(alice).sign(builder).await?;
+fava.to([relay]).publish(note)?;          // only these relays; no router runs
+fava.with_account(alice).publish(note)?;  // sign as Alice, not the current account
+let signed = fava.with_account(alice).sign(builder)?;
 ```
-An account override does not change the current account. Direct `sign` returns a signed event without creating a Publication, accepted Event or relay work; passing that Event to `publish` later creates ordinary durable publication work. Its signature fixes its author, and that author is the account required by the retained relay send. Accounts supplies the same signing owner used by Publications and NIP-42. Explicit relays do not merge with routed relays. Read source policy lives only in Query; there is no second `Fava::from` representation that could disagree with nested selection source policies.
+An account override does not change the current account. `sign` returns a
+signed event without creating a publication, an accepted event or relay work.
+`fava.to([]).publish(..)` is refused with `PublishError::EmptyDestinations`.
+
+`fava` re-exports `Subscription`, `Request`, `LiveFilter`, `Match`, `Item`,
+`Results`, `RelayReply` and `SubscribeError` from `fava-subscriptions`;
+`Relay`, `Req`, `ReqItem`, `Count`, `Sent` and `RelayDocument` from
+`fava-relay`; and `RelayPool` from `fava-relay-pools`.
 
 
-## `fava-queries` and `fava-subscriptions`
-
-`fava-queries` owns the one inert public description and accepted-result
-language. `fava-subscriptions` owns its ordinary retained execution.
-
+## `fava-subscriptions`
 ```rust
-pub struct Query<T>;
-pub struct QueryResult<T>;
-pub struct QueryValue<T>;
-pub enum EventSource { Routed(RoutedRead), From(BTreeSet<RelayUrl>), OnlyFrom(BTreeSet<RelayUrl>) }
+pub struct LiveFilter; // a Filter whose set fields may be live
+impl From<Filter> for LiveFilter {}
+impl LiveFilter {
+    pub fn ids(self, ids: Live<BTreeSet<EventId>>) -> Self;
+    pub fn authors(self, authors: Live<BTreeSet<PublicKey>>) -> Self;
+    pub fn kinds(self, kinds: Live<BTreeSet<Kind>>) -> Self;
+    pub fn tag(self, tag: SingleLetterTag, values: Live<BTreeSet<String>>) -> Self;
+}
 
-impl Query<Event> {
-    fn events(filters: impl IntoIterator<Item = Filter>) -> Self;
-    fn from(filters: impl IntoIterator<Item = Filter>, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
-    fn only_from(filters: impl IntoIterator<Item = Filter>, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
-    fn authors(self, authors: impl IntoIterator<Item = Query<PublicKey>>) -> Self;
-    fn authored_by_relay_document(self, relay: RelayUrl) -> Self;
+pub struct Request; // filters, and where to ask
+impl Request {
+    pub fn new(filters: impl IntoIterator<Item = impl Into<LiveFilter>>) -> Self;
+    pub fn from(self, relays: Live<BTreeSet<RelayUrl>>) -> Self;      // routed, plus these
+    pub fn only_from(self, relays: Live<BTreeSet<RelayUrl>>) -> Self; // only these, no router
+    pub fn event_references(self, references: impl IntoIterator<Item = Nip19Event>) -> Self;
 }
-impl<T> Query<T> {
-    fn fixed(value: T) -> Self;
-    fn live(value: Live<T>) -> Self;
-    fn filter_map<U>(self, f: impl Fn(&T) -> Option<U> + Send + Sync + 'static) -> Query<U>;
-    fn flat_map<U, I>(self, f: impl Fn(&T) -> I + Send + Sync + 'static) -> Query<U>
-    where I: IntoIterator<Item = U>;
-    fn union(queries: impl IntoIterator<Item = Query<T>>) -> Self;
+// Request also comes from a Filter, a LiveFilter, [F; N] or Vec<F>.
+
+impl Subscription {
+    pub async fn next(&mut self) -> Option<Item>;
+    pub fn live(&self) -> Live<Results>;
+    pub fn flat_map<U: Ord + Clone + Send + Sync + 'static, I: IntoIterator<Item = U>>(
+        self,
+        f: impl Fn(&Match) -> I + Send + Sync + 'static,
+    ) -> Live<BTreeSet<U>>;
 }
-impl<T> QueryResult<T> {
-    fn values(&self) -> &[QueryValue<T>];
-    fn iter(&self) -> impl Iterator<Item = &QueryValue<T>>;
-    fn sources(&self) -> &[SourceRecord];
+
+pub enum Match {
+    Signed(Arc<Event>),
+    Unsigned(EventId, Arc<UnsignedEvent>),
+} // id(), pubkey(), kind(), created_at(), tags(), content(), is_signed()
+
+pub enum Item {
+    Event(Match),
+    Removed(EventId),
+    Eose(RelayUrl),
+    Closed { relay: RelayUrl, message: String },
 }
-impl<T> QueryValue<T> {
-    fn value(&self) -> &T;
-    fn value_arc(&self) -> Arc<T>;
-    fn associations(&self) -> &[ValueAssociation];
+
+pub struct Results {
+    pub events: BTreeMap<EventId, Match>,
+    pub relays: BTreeMap<RelayUrl, RelayReply>,
+    pub error: Option<String>,
 }
-impl Subscriptions {
-    fn subscribe<T>(&self, query: Query<T>) -> Result<Subscription<T>, StoreError>;
-}
-impl<T> Subscription<T> {
-    fn snapshot(&self) -> Arc<SubscriptionState<T>>;
-    fn live(&self) -> Live<SubscriptionState<T>>;
-}
+pub struct RelayReply { pub eose: bool, pub closed: Option<String> }
+
+pub enum SubscribeError { Search, Store(String) }
 ```
-
-Every event leaf preserves its complete native filter and independent captured
-source. Fixed, live, event, and relay-document inputs retain typed associations
-through `filter_map`, `flat_map`, nested queries, and protocol aggregation.
-Author-producing branches union and deduplicate public keys; no values means no
-event request, never an unrestricted filter.
-
-`SubscriptionState::accepted()` is the immutable `QueryResult<T>`.
-`QueryResult::sources()` keeps unfinished input, processed EOSE, acceptance
-failure, refusal, and later interruption as distinct facts. The existing
-pending-publication observation remains separately available through
-`SubscriptionState::pending()`; drafts never become typed callback or router
-inputs. See [queries](queries.md) and [subscriptions](subscriptions.md).
+`Subscriptions` opens subscriptions; `Fava` builds it over Events, the relay
+pool, Routing and `Publications::unsigned()`. See
+[subscriptions](subscriptions.md).
 
 
 ## `fava-events`
-This crate owns accepted signed events, relay occurrences, replacement winners, deletions and expiry.
+This crate owns accepted signed events, the relays that sent them, replaceable
+winners, deletions and expiry.
 ```rust
-pub struct Events { /* private */ }
-pub trait EventStore: Send + Sync {
-    /* one coherent read door and one Events-decided atomic transaction door */
-}
-pub struct EventRecord {
-    event: Event,
-    relays: Arc<[RelayUrl]>,
-}
-pub enum EventArrival {
-    Local,
-    Relay(RelayUrl),
-}
-pub struct EventRevision(u64);
-pub enum EventRefusal {
-    BadId,
-    BadSignature,
-}
-pub enum EventAcceptanceError {
-    Refused(EventRefusal),
-    Store { reason: String },
-}
-pub struct EventSnapshot {
-    pub revision: EventRevision,
-    pub events: Arc<[EventRecord]>,
-}
-pub enum EventChanges {
-    Available {
-        through: EventRevision,
-        ids: Arc<[EventId]>,
-        coordinates: Arc<[EventCoordinate]>,
-    },
-    SnapshotRequired {
-        current: EventRevision,
-    },
-}
 impl Events {
-    fn new(store: Arc<dyn EventStore>) -> Self;
-    async fn accept(
-        &self,
-        event: Event,
-        arrival: EventArrival,
-    ) -> Result<EventRecord, EventAcceptanceError>;
-    fn event(&self, id: EventId) -> Option<EventRecord>;
-    fn winner(&self, coordinate: EventCoordinate) -> Option<EventRecord>;
-    fn current(&self) -> Result<EventSnapshot, StoreError>;
-    fn changes_since(&self, revision: EventRevision) -> EventChanges;
-    async fn changed(&self);
+    fn new(store: S) -> Result<Self, S::Error>;
+    fn with_clock(store: S, clock: C) -> Result<Self, S::Error>;
+    fn accept(&self, event: Event, source: Option<RelayUrl>) -> Result<EventRecord, AcceptanceError>;
+    fn watch(&self, filters: Vec<Filter>) -> Result<Watch, S::Error>;
+    fn current(&self) -> Result<EventsSnapshot, S::Error>;
+    fn changes_since(&self, revision: Revision) -> Result<ChangesSince, S::Error>;
+    fn subscribe_changes(&self) -> watch::Receiver<Revision>;
+    fn now(&self) -> Timestamp;
+    fn recover_expiry(&self) -> Result<(), ExpiryRecoveryError>;
+    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
 }
+impl Watch {
+    fn current(&self) -> &[EventRecord];  // the first matches, newest first
+    fn drain(&self) -> Vec<Change>;       // what changed since the last drain
+    fn changes(&self) -> Changes;
+    fn refilter(&self, filters: Vec<Filter>) -> Result<(), String>;
+}
+pub enum Change { Added(EventRecord), Removed(EventId) }
 impl EventRecord {
     fn event(&self) -> &Event;
-    fn relays(&self) -> &[RelayUrl];
+    fn occurrences(&self) -> &BTreeSet<RelayUrl>;
 }
 ```
-`Events::new` requires an EventStore; omitting one cannot create an Events owner. `MemoryEventStore` is the MVP choice and loses accepted events on process exit. It retains every accepted event fact until then and has no capacity or eviction operation. Its change descriptions are bounded independently, so an old revision receives `SnapshotRequired` rather than forcing event eviction. Its `read` and `transact` operations return no operational store failure: it performs no I/O or protocol validation, has no capacity refusal and does not convert allocation or internal invariant failure into `EventAcceptanceError::Store`. Future SQLite, document or key-value implementations satisfy the same Events-owned transaction, read and bounded-change contract without exposing database operations to apps or Subscriptions; a fallible implementation still needs a settled non-polling transition for autonomous expiry failure before it can claim complete expiry liveness.
-The store contract has two semantic doors even though the exact Rust borrowing and transaction types remain provisional. `read` exposes one coherent revision with the exact lookups, ordered candidate reads and bounded changes Events needs. `transact` runs an Events-supplied decision against one coherent read and commits its event, occurrence, lifecycle, revision, change-description and derived-index mutation together or commits nothing. An empty mutation advances no revision. The store neither interprets a protocol nor signals dependants; Events alone decides and publishes the committed current level.
-`accept` is the only event-validity door. It verifies a new id and signature once. Equal bytes under an already accepted id return the existing `EventRecord` without another signature check; a local replay changes no state or revision, while a new relay occurrence commits that occurrence and advances the revision. Different bytes claiming the known id are `BadId`. `BadId` and `BadSignature` are the only event refusals; malformed protocol-specific fields remain accepted raw material. `Store` means Events could not commit its invariants and therefore accepted nothing. A locally signed Publication enters through this operation before it can become send demand; local acceptance records no relay occurrence. Events returns that exact result to Publications without storing the publication id or lifecycle.
-`select` returns accepted current truth and the revision it came from. For matching, Events derives one occurrence predicate from the selection: `Routed` and `From` accept any matching local event, while `OnlyFrom(relays)` requires a recorded occurrence at one of those relays. Events does not route or acquire from the listed relays. `changes_since` returns affected ids and coordinates through a newer revision, or requires a new snapshot when that history is no longer retained. `changed()` only wakes Subscriptions to call one of those level reads; it is never the change record itself.
-Apps ordinarily reach Events through a `Subscription`. Direct reads exist for other owners that need a specific accepted event or current winner, not as a competing subscription API.
+`Events::new` needs an `EventStore`; there is no store-free constructor.
+`accept` is the only way in. It verifies a new id and signature once. Equal
+bytes under a known id return the existing record; a new relay occurrence is
+recorded. Different bytes under a known id are `BadId`. `BadId` and
+`BadSignature` are the only refusals; malformed protocol fields stay as raw
+material. `Store` means nothing was committed. `Indeterminate` means the store
+cannot say whether it committed.
+
+A watch reads only the local store. It queues each matching event that becomes
+visible and the removal of each reported event that stops being visible:
+deleted, expired or replaced. See [events](events.md#watching-the-cache).
+
+`MemoryEventStore` keeps every accepted event for the life of the process and
+returns no store failure. `fava-event-store-redb` persists complete levels.
+The store has two doors: `read` gives one coherent revision, and `transact`
+commits one Events decision completely or not at all. Events alone decides
+what an event means.
+
+
+## `fava-relay` and `fava-relay-pools`
+```rust
+impl RelayPool {
+    pub fn new(context: RelayContext) -> Self;
+    pub fn relay(&self, url: RelayUrl) -> Relay;
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
+}
+
+impl Relay {
+    pub fn url(&self) -> &RelayUrl;
+    pub fn connected(&self) -> Live<bool>;
+    pub fn req(&self, filters: impl IntoIterator<Item = Filter>) -> Req;
+    pub fn search(&self, text: &str, filters: impl IntoIterator<Item = Filter>) -> Req;
+    pub fn count(&self, filters: impl IntoIterator<Item = Filter>)
+        -> impl Future<Output = Result<Count, String>>;
+    pub fn send(&self, event: Event) -> impl Future<Output = Option<Sent>>; // None: fava shut down
+    pub fn nip11(&self) -> Live<Option<Result<RelayDocument, String>>>;
+    pub fn notices(&self) -> Notices; // yields String
+}
+pub enum ReqItem { Event(Arc<Event>), Eose, Closed(String) } // Req::next().await
+pub struct Count { pub count: u64, pub approximate: bool }
+pub enum Sent { Accepted { message: String }, Refused { message: String } }
+pub struct RelayDocument { pub fields: JsonValue, pub self_key: Option<PublicKey> }
+```
+Holding a `Relay`, or anything made from it, keeps that relay connected. A REQ
+yields each event after it is offered to the cache, then `Eose`, and ends after
+`Closed`. A send settles only on the relay's `OK`. `RelayContext` holds what
+every relay shares: the transport, the event cache, the AUTH policy and signer,
+and NIP-11 documents. `fava-relay` also owns the frames, their codec and the
+`Transport` contract. See [relays](relays.md).
 
 
 ## `fava-publications`
-This crate owns durable app intentions, signing progress, at most one event id per Publication, destinations, relay-and-event-qualified outcomes and whether this process can still advance them.
+This crate owns durable app intentions, their event ids, destinations, and each
+relay's answer.
 ```rust
-pub struct Publications { /* private */ }
-pub trait PublicationStore: Send + Sync {
-    /* provisional queue snapshot and atomic-transition operations */
-}
-pub enum PublicationCommit {
-    Committed,
-    Failed(PublicationCommitFailure),
-}
-pub enum PublicationCommitFailure {
-    Aborted { reason: String },
-    Indeterminate { reason: String },
-}
-pub struct Publication;
-pub struct PublicationId;
-pub struct PublicationInput {
-    pub change: PublicationChange,
-    pub relays: WriteRelays,
-}
-pub enum PublicationChange {
-    Draft(EventBuilder),
-    Signed(Event),
-}
-pub enum WriteRelays {
-    Routed,
-    To(Arc<[RelayUrl]>),
-}
-pub enum PublicationsCondition {
-    Running,
-    Failed(PublicationStoreFailure),
-}
-pub struct PublicationStoreFailure {
-    pub publication_id: PublicationId,
-    pub commit: PublicationCommitFailure,
-}
-pub struct PublicationsState {
-    pub condition: PublicationsCondition,
-    pub publications: Arc<[PublicationState]>,
-}
 impl Publications {
-    fn new(store: Arc<dyn PublicationStore>) -> Result<Self, PublicationStoreOpenError>;
-    async fn publish(
-        &self,
-        publication: PublicationInput,
-        account: Option<PublicKey>,
-    ) -> Result<Publication, PublishError>;
-    fn publication(&self, id: PublicationId) -> Option<Publication>;
-    fn current(&self) -> PublicationsState;
-    async fn changed(&self);
+    fn new(store: P, accounts: Accounts, events: Events) -> Result<Self, StoreFailure>;
+    fn publish(&self, input: PublicationInput) -> Result<Publication, PublishError>;
+    fn publish_as(&self, input: PublicationInput, account: Option<PublicKey>)
+        -> Result<Publication, PublishError>;
+    fn unsigned(&self) -> Live<BTreeMap<EventId, Arc<UnsignedEvent>>>;
+    fn current(&self) -> PublicationsSnapshot;
+    fn publication(&self, id: PublicationId) -> Publication;
+    fn install_relays(&self, relays: RelayPool);
+    fn install_routing(&self, routing: Routing);
+    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
+}
+impl PublicationInput {
+    fn builder(event: EventBuilder, relays: WriteRelays) -> Self; // From<EventBuilder>: Routed
+    fn signed(event: Event, relays: WriteRelays) -> Self;         // From<Event>: Routed
+}
+pub enum WriteRelays { Routed, To(BTreeSet<RelayUrl>) }
+impl PublicationState {
+    fn event(&self) -> Option<&Event>;             // the signed event, once it exists
+    fn error(&self) -> Option<&PublicationError>;  // signing or the event failed
+    fn deliveries(&self) -> impl Iterator<Item = &Delivery>;
+}
+pub enum PublicationError { Signing(String), Event(String) }
+pub enum DeliveryState {
+    Waiting,
+    Accepted { message: String }, // the relay's message, possibly empty
+    Refused { message: String },
 }
 impl Publication {
     fn id(&self) -> PublicationId;
-    fn current(&self) -> PublicationState;
-    fn route(&self) -> Option<Route>;
-    async fn changed(&self);
+    fn current(&self) -> Option<PublicationState>;
+    fn route(&self) -> Option<Route>; // None for explicit destinations
+    async fn changed(&self) -> bool;
 }
 ```
-`Publications::new` requires an opened PublicationStore and reconstructs only its durable contents. The MVP supplies a redb-backed implementation, while Publications remains unaware of redb. `PublicationCommit::Committed` means the complete transition is durable. `PublicationCommitFailure::Aborted` means it is absent and the same store remains usable. `Indeterminate` means it is atomically complete or absent but requires close and reopen to discover which. A store that cannot prove absence and continued usability must return `Indeterminate`.
-`Draft` and `Signed` are the complete `PublicationChange` variants. A draft contains one complete unsigned event body and needs signing; a signed event has one immutable author and event id and starts at Events acceptance without invoking Accounts. `PublicationInput` carries that change and exactly one `WriteRelays` value. `Routed` creates a Route; `To` records the exact set, including an empty set, and invokes no Router. `Fava::to` and protocol extensions such as NIP-29 group binding write this same value rather than passing a second relay argument. One `publish` operation accepts either change and returns the same `Publication` lifecycle. `with_account` selects the author only for input that still needs signing; it cannot override `Signed`.
-A replaceable update is an ordinary `Draft`. Before `publish`, a pure protocol constructor receives the app-selected accepted `EventRecord`, preserves source fields it does not change and returns one complete `EventBuilder`. Publications stores that builder, produces at most one event id and never asks Events for a newer base. A concurrent winner may make the update stale; it does not mutate this Publication, and incorporating it requires another builder and another Publication. Concurrent Publications for one coordinate remain independent, each with one event and delivery ledger, while Events alone chooses the current NIP-01 winner.
-```rust
-pub struct PublicationState {
-    pub condition: PublicationsCondition,
-    pub relays: WriteRelays,
-    pub materialization: MaterializationState,
-    pub destinations: Arc<[DestinationState]>,
-}
-pub enum MaterializationState {
-    WaitingForSigner,
-    Signing,
-    AwaitingEventAcceptance { event_id: EventId },
-    Accepted { event_id: EventId },
-    SigningRefused { reason: String },
-    EventRefused { event_id: EventId, reason: EventRefusal },
-    EventAcceptanceFailed { event_id: EventId, reason: String },
-}
-pub struct DestinationState {
-    pub relay: RelayUrl,
-    pub delivery: Option<EventDelivery>,
-}
-pub struct EventDelivery {
-    pub event_id: EventId,
-    pub state: DeliveryState,
-}
-pub enum DeliveryState {
-    Waiting,
-    Accepted { message: String },
-    Refused { message: String },
-    Stopped { reason: RelaySendStop },
-}
-impl PublicationState {
-    fn is_terminal(&self) -> bool;
-    fn all_destinations_accepted(&self) -> bool;
-}
-```
-Each `PublicationState` carries the same owner condition so a waiter needs only its existing handle. A post-acceptance store failure wakes that handle after `Failed` and the frozen last committed publication fields are readable. It starts no more sends and rejects new publication acceptance. It is neither a materialization ending nor terminality. There is no in-place recovery operation; a new owner is constructed from a reopened store, while old handles remain failed. `publication(id)` lets the app reconcile an indeterminate initial acceptance using the id returned in that error.
-Connection state is not copied into `PublicationState`; the app reads the corresponding `Relay`. `relays` is the immutable destination mode accepted with the Publication, not a second current route projection. Each destination has no delivery until Events acceptance and then exactly one `EventDelivery` for the Publication's event id. An unanswered delivery remains `Waiting` rather than becoming failure. `Stopped` records that exact wire work ended locally, such as after authentication decline; it does not rewrite the whole Publication as rejected.
-`is_terminal()` is derived from the durable fields and does not store another outcome. It is true only for `WriteRelays::To(D)`, when materialization has ended as `SigningRefused`, `EventRefused` or `EventAcceptanceFailed`, or when materialization is `Accepted` and every relay in `D` has an exact terminal delivery for that event id. `Accepted`, `Refused` and `Stopped` deliveries are terminal; `Waiting` is not. An explicit empty set is terminal once materialization is accepted. `all_destinations_accepted()` is true only for a non-empty `To(D)` whose materialization is accepted and whose exact deliveries are all `Accepted`. Both methods remain false for `Routed`; current Route settlement and current terminal deliveries cannot close a live destination set. `PublicationsCondition::Failed` changes neither predicate.
-`Waiting` does not imply that a send exists. An acquired destination has no `EventDelivery` while the publication is unsigned or while its signed candidate awaits Events acceptance. No `RelaySend` is created until Events has committed that signed event and Publications has consumed the result in its next owner-local transition.
-`route()` returns the retained publication route for routed work and `None` for explicit work. Its current state exposes selected relays and, for reads, exact filter fragments. Router identities and policy reasons are deliberately absent from publication state.
-For routed work, `Publications` durably accumulates relays from the live Route. After Events accepts the signed event, Publications directly retains one `RelaySend` per unfinished destination and records its owner-reported terminal phase. Later Route revisions can add destinations but cannot remove a destination, erase an event-qualified outcome or create another publication. A newer accepted winner for the same replaceable coordinate changes Events' current result but never changes this Publication or its event id.
-Signing and Events acceptance remain separate transitions. Publications keeps the pending projection eligible after recording a signed candidate. Events independently verifies and commits it. During the possible overlap, Subscriptions correlates the candidate using Publications' stable `PublicationId` and current event id, exposes the Events-owned match and suppresses the pending projection. Only after Events returns committed acceptance does Publications retire that projection and begin retained relay sends.
-An Events refusal moves the current materialization to `EventRefused`; inability to commit Events state moves it to `EventAcceptanceFailed`. Both retain the pending projection, create no relay send and remain inspectable after restart. They do not become relay refusals or reject the already accepted Publication. Neither retries automatically. For explicit work they make `is_terminal()` true; another attempt is a new Publication. A crash while acceptance is still `AwaitingEventAcceptance`, including the overlap after Events committed, is recovered by reading both current owner states and replaying the same acceptance idempotently; no cross-owner transaction or repair poll is used.
-For explicit work, acceptance records exactly the relays in `WriteRelays::To`, including an empty list. No `Route` exists, no supporting discovery runs and later router changes cannot add destinations. A successful Publications transaction records a terminal materialization or delivery before the corresponding work is withdrawn and before `changed()` wakes the app.
-`Publications` does not fetch kind `10002`, manage connections or authenticate. It asks Accounts for retained signing work, Routing for a retained Route, and Relays for retained sends, then persists the meaningful results reported by those owners.
-### Signed authors outside Accounts
-`PublicationChange::Signed` has no Account lookup or signer precondition. Publications durably accepts the supplied bytes, Events alone verifies them, and accepted bytes may be sent under their signature-fixed author even when that author is absent from Accounts. `with_account` and the current account are irrelevant.
-That author still binds the Connection. If its send is blocked by NIP-42, `AuthenticationChallenge.required_account` names it; another Account cannot answer. A relay that does not require authentication can accept the event without Fava ever possessing its signing key.
+- Publishing sets `created_at` when the builder has none, before storing it.
+  The event id is therefore known before signing, stays the same when signed,
+  and survives a restart.
+- `unsigned()` holds each publication that Events has not accepted and that
+  has not failed, with its final id. An entry leaves once Events accepts the
+  signed event, or once signing or acceptance fails. Subscriptions lay these
+  over the cache.
+- After Events accepts the signed event, Publications calls
+  `pool.relay(url).send(event)` for each destination still `Waiting` and
+  records `Accepted` or `Refused` with the relay's message. A send that gets no
+  answer stays `Waiting`, through dropped connections, until the relay answers.
+- A store failure stops the owner: every later call that needs a write
+  returns it as `PublishError::Failed`.
+- `Routed` opens a route from the unsigned event, so destinations exist before
+  signing. A route only adds destinations. `To` records the exact set and runs
+  no router.
+- `is_terminal()` and `all_destinations_accepted()` are derived from the stored
+  fields, and are always false for `Routed`.
+
+See [publications](publications.md).
 
 
 ## `fava-accounts`
-This crate owns live known accounts, the current account, signer attachment and signer availability. Applications persist their account records and reconstruct this state explicitly.
+This crate owns known accounts, the current account, signers and whether they
+are available. Apps persist their account records and rebuild this state.
 ```rust
-pub struct Accounts;
-pub struct Account;
-pub struct AccountsSnapshot;
-pub struct AccountsRevision(u64);
 impl Accounts {
     fn add_account(&self, public_key: PublicKey) -> Result<(), AccountError>;
     fn add_signer(&self, signer: Arc<dyn Signer>) -> Result<PublicKey, AccountError>;
@@ -314,356 +299,148 @@ impl Accounts {
     fn current_account(&self) -> Option<PublicKey>;
     fn can_sign_as(&self, account: PublicKey) -> bool;
     fn snapshot(&self) -> Arc<AccountsSnapshot>;
-    fn live(&self) -> fava_live::Live<AccountsSnapshot>;
-    fn sign(
-        &self,
-        builder: EventBuilder,
-        account: Option<PublicKey>,
-    ) -> Result<Event, SignError>;
+    fn live(&self) -> Live<AccountsSnapshot>;
+    fn sign(&self, builder: EventBuilder, account: Option<PublicKey>) -> Result<Event, SignError>;
     fn wait_and_sign(&self, builder: EventBuilder, author: PublicKey) -> SigningRequest;
 }
-```
-Direct and live reads return the same shared immutable snapshot. Each live view
-has an independent cursor; reads do not consume wakes. Producer closure returns
-the common `fava_live::Closed` result while leaving the final snapshot readable.
-The snapshot contains only public keys, selection, revision and signer
-availability—not signer implementations or signing access. Idempotent input
-that leaves this public level unchanged does not invent another revision.
-
-The signer contract lives at this boundary because local keys, browser extensions and remote signers have genuinely different behavior:
-```rust
 pub trait Signer: Send + Sync {
     fn public_key(&self) -> PublicKey;
-    fn availability(&self) -> SignerAvailability;
+    fn availability(&self) -> SignerAvailability; // Available or Unavailable
     fn sign(&self, event: UnsignedEvent) -> Result<Event, SignerError>;
 }
-pub enum SignerAvailability {
-    Unavailable,
-    Available,
-}
 ```
-A recovered account may have no attached signer. `wait_and_sign` owns that wait, wakes on signer availability and reports `WaitingForSigner`, `Signing`, `Signed`, `Failed` or `Ended`. Publications and relay authentication observe that resource instead of implementing their own signer polling. Publishing an already signed `Event` bypasses Accounts because its signature already fixes its author.
-
-This delivery does not rename other owners' observation APIs or turn fallible
-store reads into cached successes. Whole-owner and store-backed live adaptation
-requires its own contract.
+The snapshot holds public keys, the current account, a revision and signer
+availability, not signers. The current account as a live set is
+`accounts.live().map(|a| a.current().into_iter().collect())`.
+`wait_and_sign` gives `Option<Result<Event, SignError>>`: `None` while it
+waits for the signer or signs, then the signed event or the error. A request
+released or shut down before it finishes closes with `None`. Publications and
+relay AUTH both use it. See [accounts](accounts.md).
 
 
 ## `fava-routing`
-
-`fava-routing` owns the shared engine and retained `Route` resources. Router crates own any discovery work they need; consumers see only accumulated relay/filter assignments.
-
+The app lists its routers in order. Each sees the whole request and the
+destinations earlier routers picked. Consumers see only the accumulated
+relays and filters.
 ```rust
 pub enum RouteRequest {
-    Read(ReadRouteRequest),
-    Publication(PublicationRouteRequest),
+    Read(ReadRouteRequest),               // filters(), event_references()
+    Publication(PublicationRouteRequest), // author(), kind(), tags(), content(), recipients()
 }
-
+impl RouteRequest {
+    pub fn read(filters: impl IntoIterator<Item = Filter>, routed: &RoutedRead) -> Self;
+}
 pub trait Router: Send + Sync + 'static {
-    fn request(&self, portion: &RoutePortion) -> Live<RouterOutput>;
-    fn shutdown(&self) -> impl Future<Output = ()>;
+    fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork>;
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>; // default: no work
 }
-
-pub struct Routers;
-impl Routers {
-    pub fn new() -> Self;
-    pub fn with<R: Router>(self, router: R) -> Self;
-    pub fn fallback<R: Router>(self, router: R) -> Self;
+pub trait RouterWork: Send + Sync {
+    fn routes(&self, earlier: &[Destination]) -> Vec<Destination>;
+    fn changes(&self) -> Option<Changes>; // default None: never changes
 }
-
-pub enum InitialCheck { Checking, Succeeded, Failed }
-pub struct RouterOutput {
-    pub candidates: BTreeSet<RelayUrl>,
-    pub check: InitialCheck,
+pub struct Destination {
+    pub relay: RelayUrl,
+    pub filters: Vec<Filter>,        // reads: the filters to send there
+    pub covers: BTreeSet<PublicKey>, // empty: covers no one, included anyway
 }
-
-pub struct RouteState;
-impl RouteState {
-    pub fn id(&self) -> RouteId;
-    pub fn revision(&self) -> RouteRevision;
-    pub fn destinations(&self) -> &[SelectedDestination];
-}
-
-pub struct Routing;
 impl Routing {
-    pub fn new() -> Self;
     pub fn install(&self, routers: Routers) -> Result<(), InstallError>;
     pub fn route(&self, request: RouteRequest) -> Route;
     pub fn shutdown(&self) -> impl Future<Output = ()>;
 }
-
-pub struct Route;
 impl Route {
-    pub fn snapshot(&self) -> Arc<RouteState>;
+    pub fn snapshot(&self) -> Arc<RouteState>; // id(), revision(), destinations()
     pub fn live(&self) -> Live<RouteState>;
 }
 ```
+`RoutedRead` carries a read's NIP-19 event references. On `Routing::route` and
+whenever a router's `changes` fires, the engine asks every router in order and
+adds every pick. `routes` answers from memory. A router starts its lookups in
+`open`. A route only grows while held; dropping its last handle drops each
+router's work. Router lookups name their relays, or read only the cache, and
+are never routed. See [routing](routing.md).
 
-The engine fragments unlimited multi-author read filters into independent portions, runs every installed ordinary router, and waits for all ordinary checks for a portion to report `Succeeded` before allowing fallback. `Checking` and `Failed` do not authorize fallback. Selected assignments accumulate for the Route lifetime; a later ordinary route adds to an already acquired fallback. Dropping the last Route handle releases each router's work. Router-owned fixed-relay discovery must not route itself, and routers that retain Subscriptions do so weakly to avoid ownership cycles.
 
 ## `fava-follows`
-
 ```rust
-pub fn follow_list(authors: Query<PublicKey>) -> Query<Event>;
-pub fn followed_by(authors: Query<PublicKey>) -> Query<PublicKey>;
+pub fn follow_lists(fava: &Fava, authors: Live<BTreeSet<PublicKey>>)
+    -> Result<Subscription, SubscribeError>;
+pub fn follows(fava: &Fava, authors: Live<BTreeSet<PublicKey>>)
+    -> Result<Live<BTreeSet<PublicKey>>, SubscribeError>;
 pub fn followed_keys(event: &Event) -> Vec<PublicKey>;
-pub fn follow(base: &EventRecord, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder;
-pub fn unfollow(base: &EventRecord, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder;
+pub fn follow(base: &Match, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder;
+pub fn unfollow(base: &Match, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder;
 ```
+`follows` gives the keys the authors follow and follows every change of their
+lists and of `authors`, including an unsigned list. `followed_keys` reads only
+kind-3 events and ignores malformed `p` rows. `follow` and `unfollow` take the
+current list, signed or not, keep its content and every other tag, and return
+a builder with no timestamp.
 
-Follow queries are ordinary `Query` composition: fixed keys use `Query::fixed`,
-and an application represents its selected account directly as
-`Query::live(accounts.live()).filter_map(|level| level.current())`, then passes
-that query to either constructor. There is no mirrored selection value or
-account-query API. `followed_by` and `followed_keys` read readable `p` tags
-only from kind-3 winners and ignore malformed or unrelated rows; the latter is
-the pure decoder for an already available event. Explicit-base edits preserve
-content and every unrelated or unreadable tag, but return a normal fresh
-builder with no timestamp unless the caller explicitly sets one.
 
-Read requests retain exact filters and reference hints; publication requests retain author, kind, tags, and recipients. `reads` may return zero or multiple queries of the router's associated input type. `choose` receives one `QueryResult<T>` per declaration in the same order. It runs without an executor and does no I/O.
-
-`RouterState` groups the contributor identity, its ordered `RouteInputState` facts, and its proposal. Input inspection publishes source records, revisions, and accepted-record associations, not arbitrary custom typed values. `compose` selects ordinary proposals request-wide when any exist, otherwise fallback proposals. Equal selected relays retain every router/reason attribution; suppressed fallback remains only on its contributor. No routing value reports aggregate publication completion.
-
-Subscriptions validates all declared support before opening it, rejects nested routed acquisition, executes allowed support through ordinary `subscribe`, shares equal query nodes, and publishes recomputations through `Live<RouteState>`. Every empty-outcome constructor requires its `ContributionMode`, so fallback priority survives `NoApplicableRelay`, `NotSeenInResponses`, and `Unresolved`. `SubscriptionSource::route()` exposes the exact retained routed-read view. Failed and unfinished facts remain present, so fallback selection cannot turn failed discovery into successful emptiness. Explicit reads and publications bypass routers; Fava still rejects an explicit-empty publication at its app boundary.
+## `fava-simple-groups`
+```rust
+pub fn saved_by(fava: &Fava, authors: Live<BTreeSet<PublicKey>>)
+    -> Result<Live<BTreeSet<SimpleGroup>>, SubscribeError>;
+pub fn events_in(fava: &Fava, groups: Live<BTreeSet<SimpleGroup>>, filter: Filter)
+    -> Result<Subscription, SubscribeError>;
+pub fn state_of(fava: &Fava, groups: Live<BTreeSet<SimpleGroup>>)
+    -> Result<Live<Vec<SimpleGroupState>>, SubscribeError>;
+pub fn apply(group: &SimpleGroup, input: PublicationInput)
+    -> Result<PublicationInput, ApplyGroupError>;
+```
+Management builders (`put_users`, `edit_metadata`, `create_invite` and so on)
+return authorless `EventBuilder`s. See [NIP-29](nip29.md).
 
 
 ## Router crates
-Each Router is independently imported and satisfies the same pure contract:
+Each router is an ordinary crate the app lists, in order, inside
+`Fava::routers`:
 ```rust
 AppRelays::new([relay]);
-Outbox::new([indexer]);
-RelayHints::new([hint]);
+RelayHints::new(fava, [hint]);
+Outbox::new(fava, [indexer]);
 Fallback::new([relay]);
 ```
-- `fava-router-app` contributes every configured app relay with no supporting Query.
-- `fava-router-outbox` declares an explicit kind `10002` Query over every relevant author and configured indexer, then chooses from its ordered typed results.
-- `fava-router-hints` contributes normalized reference hints and may use local-only Queries for accepted relay occurrences.
-- `fava-router-fallback` contributes relays only while ordinary contributions currently choose none.
-These are examples, not the complete set of possible Routers. No Router opens a connection, sees a Subscription handle, judges another Router or depends on upstream Route state.
+- `fava-router-app` includes its relays, with every read filter, covering no
+  one.
+- `fava-router-hints` includes its relays, `nevent` and `e`/`a` tag relay
+  hints, and the relays where the local cache saw referenced events. It reads
+  only the cache and covers no one.
+- `fava-router-outbox` watches every cached kind 10002, keeps up to 1000 parsed
+  lists, and asks its indexers only about pubkeys with no cached list. Reads go
+  to authors' write relays, two per author, picked across all authors.
+  Publications go to the author's write relays and each recipient's read
+  relays.
+- `fava-router-fallback`, listed last, covers on its relays every pubkey no
+  earlier destination covers, at once.
 
 
-## `fava-relays`
-This crate owns retained autonomous reads, sends, relay-document fetches, Nostr frames, retry/protocol deadlines, authentication orchestration, and operation teardown.
-
-```rust,ignore
-pub struct Relays;
-pub struct RelayRead;
-pub struct RelaySend;
-pub struct RelayDocumentRead;
-pub struct OperationId(u64);
-
-impl Relays {
-    pub fn new(
-        transport: Arc<dyn Transport>,
-        events: Arc<dyn EventAcceptor>,
-    ) -> Self;
-    pub fn with_authentication(
-        transport: Arc<dyn Transport>,
-        events: Arc<dyn EventAcceptor>,
-        policy: Arc<dyn AuthenticationPolicy>,
-        signer: Arc<dyn AuthenticationSigner>,
-    ) -> Self;
-    pub fn read(
-        &self,
-        relay: RelayUrl,
-        filters: impl IntoIterator<Item = Filter>,
-    ) -> RelayRead;
-    pub fn send(&self, relay: RelayUrl, event: Event) -> RelaySend;
-    pub fn document(&self, relay: RelayUrl) -> RelayDocumentRead;
-    pub fn shutdown(&self);
-}
-
-impl RelayRead {
-    pub fn id(&self) -> OperationId;
-    pub fn snapshot(&self) -> Arc<RelayReadState>;
-    pub fn live(&self) -> Live<RelayReadState>;
-}
-impl RelaySend {
-    pub fn id(&self) -> OperationId;
-    pub fn snapshot(&self) -> Arc<RelaySendState>;
-    pub fn live(&self) -> Live<RelaySendState>;
-}
-impl RelayDocumentRead {
-    pub fn id(&self) -> OperationId;
-    pub fn snapshot(&self) -> Arc<RelayDocumentState>;
-    pub fn live(&self) -> Live<RelayDocumentState>;
-    pub fn refresh(&self);
-}
-```
-
-A returned handle starts and retains one operation. Handle clones and live views share its identity and work. Snapshot reads do not retain work. Last-view release cancels unfinished work without affecting other retained operations; explicit shutdown or dropping the last `Relays` clone closes all outstanding observations even when operation handles survive and leaves their final immutable snapshots readable.
-
-```rust,ignore
-pub struct RelayReadState {
-    pub id: OperationId,
-    pub relay: RelayUrl,
-    pub filters: Arc<[Filter]>,
-    pub attempt: u64,
-    pub phase: RelayReadPhase,
-    pub current_response: RelayReadResponse,
-    pub previous_attempt: Option<RelayReadAttemptResponse>,
-    pub processed_initial_response: Option<RelayProcessedInitialResponse>,
-    pub last_interruption: Option<RelayInterruption>,
-}
-pub enum RelayReadPhase {
-    Connecting,
-    Writing,
-    Receiving,
-    Authenticating,
-    Interrupted(RelayInterruption),
-    Ended(RelayReadEnd),
-}
-pub enum RelayOperationStage {
-    Connecting,
-    Writing,
-    Receiving,
-    AwaitingReply,
-}
-pub struct RelayInterruption {
-    pub attempt: u64,
-    pub stage: RelayOperationStage,
-    pub reason: String,
-}
-pub enum RelayEventAcceptanceFailure {
-    Failed { reason: String },
-    Indeterminate { reason: String },
-}
-pub struct RelayReadResponse {
-    pub eose_received: bool,
-    pub accepted_events: u64,
-    pub invalid_events: u64,
-    pub acceptance_failure: Option<RelayEventAcceptanceFailure>,
-}
-pub struct RelayReadAttemptResponse {
-    pub attempt: u64,
-    pub response: RelayReadResponse,
-}
-pub enum RelayInitialResponseOutcome {
-    Succeeded,
-    AcceptanceFailed(RelayEventAcceptanceFailure),
-}
-pub struct RelayProcessedInitialResponse {
-    pub attempt: u64,
-    pub response: RelayReadResponse,
-    pub outcome: RelayInitialResponseOutcome,
-}
-pub enum RelayReadEnd {
-    Closed { message: String },
-    Transport { reason: String },
-    Authentication { reason: String },
-    AuthenticationRefused { message: Option<String> },
-    OwnerShutdown,
-    Released,
-}
-
-pub struct RelaySendState {
-    pub id: OperationId,
-    pub relay: RelayUrl,
-    pub event_id: EventId,
-    pub attempt: u64,
-    pub phase: RelaySendPhase,
-    pub last_interruption: Option<RelayInterruption>,
-}
-pub enum RelaySendPhase {
-    Connecting,
-    Writing,
-    AwaitingReply,
-    Authenticating,
-    Interrupted(RelayInterruption),
-    Accepted { message: Option<String> },
-    Refused { message: Option<String> },
-    Ended(RelaySendEnd),
-}
-pub enum RelaySendEnd {
-    Unconfirmed { reason: String },
-    Authentication { reason: String },
-    AuthenticationRefused { message: Option<String> },
-    OwnerShutdown,
-    Released,
-}
-
-pub enum RelayDocumentState {
-    Loading,
-    Present(RelayDocument),
-    Missing,
-    Failed { reason: String },
-}
-```
-
-`Receiving` starts when the REQ socket write completes and describes acquisition only. Initial-response processing is an independent result: EOSE is recorded immediately in the current attempt, then its ordered boundary settles after only preceding Events acceptance. The single retained `RelayProcessedInitialResponse` names its attempt and snapshots exact facts through that boundary, including a successful or typed failed/indeterminate outcome; subsequent live events cannot delay or rewrite it. `previous_attempt` preserves one exact superseded response instead of OR-reducing unrelated histories, so EOSE interrupted by pending acceptance remains distinguishable after reconnect. A retryable transport loss first publishes `Interrupted`; `last_interruption` retains one attributable attempt/stage/cause when the next attempt starts. Socket/write/store/signing work runs outside relay locks, so one delayed acceptance does not block an unrelated operation. A completed EVENT write followed by socket loss or the absolute reply deadline is `Unconfirmed`; unrelated frames do not renew that deadline.
-
-`Authenticating` means an authentication-required REQ or EVENT response has suspended ordinary protocol progress. The validated AUTH event ID becomes the current expected acknowledgement before its frame is handed to `TransportWriter`, so an immediately returned `OK` cannot overtake identity registration. AUTH socket-write completion is not relay acceptance. Only the positive `OK` naming the current AUTH event resumes the retained REQ or exact EVENT; superseded acknowledgements are ignored and a negative current acknowledgement is `AuthenticationRefused`, distinct from local policy/signing failure.
-
-Document observations preserve the received JSON and expose a tolerant parsed `self_key`. Present, missing, and failed fetches are distinct. `refresh()` starts another fetch on the same retained operation; there is no periodic refresh.
-
-Frame vocabulary and codecs live here. The injected `Transport` and `TransportWriter` contracts report real connection, socket-write, inbound, close, and document completion. `fava-transport-websocket` implements them and depends on this crate; dependency never points back to the concrete adapter. Separate cancellation-aware socket-writer and incoming-delivery tasks preserve bidirectional progress under backpressure and let close interrupt either blocked direction. Its NIP-11 request uses the async `reqwest` client for HTTP/TLS, redirects, and framing, with a real deadline, streamed bounded response body, and cancellation when the request future is dropped.
-
-Each read or send currently opens its own WebSocket. `R` reads plus `S` sends to one relay therefore cost up to `R + S` connections, versus the previous implementation's potentially shared connection. This packet does not add pooling or multiplexing.
-
-Subscriptions reconciles its own selected read/document set into concrete handles and reads only these public states. The Fava delivery attachment creates a send only after Publications commits the destination and exact signed event, then retains its terminal result until delivery recording commits. Relays receives neither owner, no upstream-demand callback, and no mutable internal-state observer.
-
-Authentication uses an explicitly injected policy and signer. The challenge contains relay, text, attempt, and the exact required author for a send. Accounts signer availability wakes the pending operation without polling. A valid kind 22242 answer is emitted only as an `AUTH` frame, never as a Publication or accepted Event. Late results for cancelled or obsolete attempts are ignored. This API adds no session, consent-memory, signing-admission, or Publication retirement policy.
-
-Production `Fava::new(accounts, events, publications)` injects the WebSocket transport and decline policy. `Fava::with_transport_and_authentication` is the deterministic/platform seam. Ordinary `subscribe` and `to(...).publish(...)` paths retain the needed relay work; direct `relay_read`, `relay_send`, and `relay_document` expose the same operation types. There is no public effect drain, whole-owner relay sync, manual relay clock, or completion-injection API.
-
-
-## Storage implementations
-`fava-events` defines the required `EventStore` contract. The app must supply exactly one implementation when constructing Events. `fava-event-store-memory` supplies the MVP implementation:
-```rust
-pub struct MemoryEventStore { /* private */ }
-impl MemoryEventStore {
-    fn new() -> Self;
-}
-```
-`MemoryEventStore` has no returned operational failure from `read` or `transact`, so the MVP expiry state machine has no failed-store transition. Later SQLite, document or key-value implementations may replace it without changing Events, Subscriptions or protocol APIs. The store's single coherent `read` door includes the earliest not-yet-processed NIP-40 expiration deadline. Events, not the store, awaits that exact deadline and submits the due-time decision through `transact`; no implementation needs a maintenance poll. A fallible implementation cannot yet be adopted: the Events-visible blocked state and non-polling recovery input for a failed autonomous transaction remain unsettled.
-`fava-publications` defines the required `PublicationStore` contract. `fava-publications-redb` is the MVP's durable implementation; an in-memory implementation is useful for owner tests. Publications owns queue meaning and transitions, while the store owns persistence mechanics. The redb implementation explicitly requests immediate durability before returning `Committed`. It returns `Aborted` only after a proved rollback that leaves the store usable; an ordinary commit error is `Indeterminate`, fails the owner and requires reconstruction from a reopened store.
-
-
-## Signer implementations
-`fava-signer-*` crates implement `Signer` and carry only dependencies intrinsic to that signer:
-```rust
-LocalSigner::new(secret_key);
-BrowserSigner::new(...);
-RemoteSigner::new(...);
-```
-The exact implementation crate names remain open. Apps using one signer do not need dependencies for another.
+## Signers
+`fava-signer-*` crates implement `Signer` and carry only their own
+dependencies. `fava-signer-local` signs with a local key.
 
 
 ## Protocol packages
-A protocol package constructs `Query<T>`, typed callbacks, complete `EventBuilder` values and tolerant decoded values. It does not register runtime behavior or add another subscription lifecycle.
+A protocol package builds live values from `fava.subscribe`, decodes events,
+and returns complete `EventBuilder`s. It keeps no state of its own and
+registers nothing.
 ```rust
-let articles = articles::by(alice);          // Query<Article>
-let follow = follows::add(current_follow.record(), bob); // EventBuilder
-let group_note = groups::note(group, text);  // EventBuilder
-let article_subscription = fava.subscribe(articles);
-fava.with_account(current_follow.record().event().pubkey)
-    .publish(follow).await?;
-fava.publish(group_note).await?;
-```
-Nested protocol combinators remain ordinary expressions:
-```rust
-let selected = Query::live(accounts.live()).filter_map(|level| level.current());
-let groups = simple_groups::saved_by(follows::followed_by(selected));
-let states: Query<SimpleGroupState> = simple_groups::state_of(groups);
-let group_subscription = fava.subscribe(states);
-for group in group_subscription.snapshot().accepted().iter() {
-    if let Some(metadata) = group.metadata() {
-        println!("{:?}", metadata.name());
+let me = fava.accounts().live().map(|a| a.current().into_iter().collect());
+let follows = fava_follows::follows(&fava, me)?;
+let groups = fava_simple_groups::saved_by(&fava, follows)?;
+for state in fava_simple_groups::state_of(&fava, groups)?.snapshot().iter() {
+    if let Some(metadata) = &state.metadata {
+        println!("{:?}", metadata.value.name);
     }
 }
 ```
-The exact function names are illustrative. The single `subscribe` operation and typed current result are not: an app does not manually open intermediate subscriptions or pass an untyped event snapshot into a decoder that cannot say which query produced it.
-Unknown kinds and malformed unrelated tags remain available as raw event material. Protocol packages read what they understand and preserve what they do not author.
+Unknown kinds and malformed unrelated tags stay available as raw event data.
 
 
 ## Deliberately unsettled
-This sketch does not settle:
-- exact ownership of shared value types such as `Query`, `EventBuilder` and Nostr identifiers;
-- concrete collection, borrowing or async trait types;
-- exact Rust spellings and storage layout for the settled closed query plan, typed selection families and bound-match projection input;
-- future query operations beyond the current account root, tolerant field or same-row extraction, compatible set algebra, per-value selection instantiation and relay-author qualification;
+- which crate owns shared value types such as `EventBuilder` and Nostr ids;
+- exact collection, borrowing and async trait types;
 - every refusal and protocol failure type;
 - foreign-language bindings;
 - the final crate count.
-Those details should change when exercising this shape exposes awkwardness. The ownership boundaries, explicit-relay bypass, current-state handles and single app verbs `subscribe` and `publish` are the constraints the next revision must preserve.

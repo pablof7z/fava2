@@ -1,8 +1,11 @@
 # fava
 
-`fava` constructs Accounts, Events, Publications, Subscriptions, Relays, the shared Routing engine, and the production WebSocket adapter. It delegates API calls and composes shutdown; domain owners execute their own work.
+`fava` builds Accounts, Events, Publications, Subscriptions, the relay pool,
+Routing and the WebSocket transport, and gives the app one entry point. It
+delegates each call to its owner and joins their shutdown. It holds no domain
+state.
 
-## Production assembly
+## Build it
 
 ```rust,ignore
 let accounts = Accounts::new();
@@ -12,29 +15,47 @@ let publications = Publications::new(
     accounts.clone(),
     events.clone(),
 )?;
-let fava = Fava::new(accounts, events, publications);
-
-let publication = fava.to([relay.clone()]).publish(signed_event)?;
-let subscription = fava.subscribe(Query::only_from([filter], [relay])?)?;
+let fava = Fava::new(accounts, events, publications).routers(|fava| {
+    Routers::new()
+        .with(RelayHints::new(fava, []))
+        .with(Outbox::new(fava, [indexer]))
+        .with(Fallback::new([fallback]))
+});
 ```
 
-Implicit routing uses a heterogeneous ordered configuration without app-side erasure:
+The `routers` closure receives the otherwise complete `Fava`, so routers use it
+like app code. Call `routers` once. Without it, `Fava` routes nothing;
+explicit relays and destinations still work.
+
+## Use it
 
 ```rust,ignore
-let fava = Fava::new(accounts, events, publications);
-let routers = Routers::new()
-    .with(Outbox::new(fava.subscriptions(), [indexer]))
-    .fallback(Fallback::new([fallback]));
-fava.install_routers(routers)?;
-let subscription = fava.subscribe(Query::events([filter]))?;
-let route = subscription.snapshot().sources()[0].route().unwrap();
-let state = route.snapshot();
+// Bob's notes: the cached ones at once, then what relays send.
+let mut notes = fava.subscribe(Filter::new().kind(Kind::TextNote).author(bob))?;
+while let Some(item) = notes.next().await { /* Item::Event, Removed, Eose, Closed */ }
+
+// Publish: routed, or to exact relays.
+let publication = fava.publish(EventBuilder::text_note("gm"))?;
+fava.to([relay.clone()]).publish(signed_event)?;
+
+// One relay, for what only that relay says.
+let relay = fava.relays().relay(relay);
+let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+let count = relay.count([Filter::new().kind(Kind::Reaction)]).await;
+let document = relay.nip11();
 ```
 
-The Route exposes selected relay/filter assignments. Router identity, order and reason remain private policy. Explicit destinations bypass routers; `fava.to([]).publish(...)` remains an app-boundary error.
+`fava` re-exports the subscription types (`Subscription`, `Request`,
+`LiveFilter`, `Match`, `Item`, `Results`, `RelayReply`, `SubscribeError`), the
+relay types (`Relay`, `Req`, `ReqItem`, `Count`, `Sent`, `RelayDocument`) and
+`RelayPool`.
 
-No application relay driver is required. Subscriptions retains read/document resources; Publications retains sends; Relays owns connection, AUTH and wire execution. Dropping an app Publication view does not remove durable intent.
+`Fava::new` declines every AUTH challenge.
+`with_transport_and_authentication` takes another transport and an AUTH
+policy; AUTH events are signed through Accounts. `fava.to([]).publish(..)` is
+refused with `PublishError::EmptyDestinations`. Dropping a `Publication`
+handle does not cancel the publication.
 
-For protocol-level use, `relay_read`, `relay_send`, and `relay_document` return the same public retained operations. `with_transport_and_authentication` is the assembly seam for platform transports and deterministic fixtures. `shutdown` stops relay work; it does not invent a relay refusal for an uncommitted in-memory delivery receipt.
-
-Fava does not translate owner messages, scan demand, advance work, inspect internal relay state, or decide publication/connection policy.
+Dropping `Fava` runs `shutdown`. Awaiting `fava.shutdown()` proves every
+owner's tasks have finished. See [the architecture](../../docs/architecture/README.md)
+and [the API](../../docs/architecture/API.md).

@@ -1,9 +1,9 @@
 # fava-events
 
 `fava-events` owns accepted Nostr event truth: validation, deduplication,
-provenance occurrences, replaceable winners, expiration, indexed queries, and
-bounded transition history. An `EventStore` supplies persistence, but this
-crate assigns all event meaning.
+provenance occurrences, replaceable winners, expiration, indexed queries,
+watches, and bounded transition history. An `EventStore` supplies persistence,
+but this crate assigns all event meaning.
 
 ## Responsibilities and owned state
 
@@ -37,6 +37,31 @@ assert_eq!(notes.len(), 1);
 Passing `Some(relay)` records a factual occurrence. Passing `None` is suitable
 for a locally accepted event that has no observed relay occurrence.
 
+## Watch the cache
+
+```rust,ignore
+use fava_events::Change;
+
+let lists = events.watch(vec![Filter::new().kind(Kind::RelayList)])?;
+for record in lists.current() { /* the matches now, newest first */ }
+let mut changes = lists.changes();
+changes.changed().await?;
+for change in lists.drain() {
+    match change {
+        Change::Added(record) => {} // a matching event became visible
+        Change::Removed(id) => {}   // deleted, expired, or replaced
+    }
+}
+```
+
+A watch reads only the local store and asks no relay. When Alice's newer relay
+list is stored, the watch queues it and then the removal of her older list. An
+older list that arrives late is never queued. Nothing is lost between
+`current()` and the first `drain()`. `refilter` switches the watch to other
+filters. `limit` applies only when the store is read: at creation and on
+`refilter`. Dropping a watch unregisters
+it.
+
 ## Persist a complete snapshot in another storage implementation
 
 ```rust,ignore
@@ -52,6 +77,6 @@ event rules themselves.
 
 ## Boundary
 
-Events does not own queries retained by consumers, signing, publication
-intent, relay connections, or retry policy. An indeterminate store failure is
+Events does not own subscriptions, signing, publication intent, relay
+connections, or retry policy. An indeterminate store failure is
 not an event rejection: callers reread durable truth or retry idempotently.

@@ -25,6 +25,8 @@ rust_test(
         "//crates/fava-events:lib",
         "//crates/fava-live:lib",
         "//crates/fava-publications:lib",
+        "//crates/fava-relay:lib",
+        "//crates/fava-relay-pools:lib",
         "//crates/fava-routing:lib",
         "//crates/fava-signer-local:lib",
     ],

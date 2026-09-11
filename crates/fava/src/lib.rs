@@ -9,22 +9,25 @@ use fava_publications::{
     Publication, PublicationId, PublicationInput, PublicationStore, Publications, PublishError,
     WriteRelays,
 };
-use fava_queries::Query;
-use fava_relays::{
-    AuthenticationPolicy, RelayDocumentRead, RelayRead, RelaySend, Relays, Transport,
-};
-use fava_routing::{InstallError, Routers, Routing};
-use fava_subscriptions::{Subscription, Subscriptions};
+use fava_relay::{AuthenticationPolicy, RelayContext, Transport};
+use fava_routing::{Routers, Routing};
+use fava_subscriptions::Subscriptions;
 use fava_transport_websocket::WebSocketTransport;
-use nostr::prelude::{Event, EventBuilder, Filter, PublicKey};
+use nostr::prelude::{Event, EventBuilder, PublicKey};
+
+pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqItem, Sent};
+pub use fava_relay_pools::RelayPool;
+pub use fava_subscriptions::{
+    Item, LiveFilter, Match, RelayReply, Request, Results, SubscribeError, Subscription,
+};
 
 /// Assembly and delegation only; each domain owner retains its own truth.
 pub struct Fava<P: PublicationStore, S: EventStore, C: Clock = SystemClock> {
     accounts: Accounts,
     events: Events<S, C>,
-    subscriptions: Subscriptions<S, C>,
+    subscriptions: Subscriptions,
     publications: Publications<P, S, C>,
-    relays: Relays,
+    relays: RelayPool,
     routing: Routing,
 }
 
@@ -42,7 +45,10 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
         events: Events<S, C>,
         publications: Publications<P, S, C>,
     ) -> Self {
-        let relays = Relays::with_events(Arc::new(WebSocketTransport::new()), events.clone());
+        let relays = RelayPool::new(RelayContext::with_events(
+            Arc::new(WebSocketTransport::new()),
+            events.clone(),
+        ));
         Self::assemble(accounts, events, publications, relays)
     }
 
@@ -54,12 +60,12 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
         transport: Arc<dyn Transport>,
         policy: Arc<dyn AuthenticationPolicy>,
     ) -> Self {
-        let relays = Relays::with_events_and_authentication(
+        let relays = RelayPool::new(RelayContext::with_events_and_authentication(
             transport,
             events.clone(),
             policy,
             accounts.clone(),
-        );
+        ));
         Self::assemble(accounts, events, publications, relays)
     }
 
@@ -67,15 +73,12 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
         accounts: Accounts,
         events: Events<S, C>,
         publications: Publications<P, S, C>,
-        relays: Relays,
+        relays: RelayPool,
     ) -> Self {
         let routing = Routing::new();
-        let subscriptions = Subscriptions::with_routing(
-            events.clone(),
-            publications.clone(),
-            relays.clone(),
-            routing.clone(),
-        );
+        let subscriptions = Subscriptions::new(events.clone())
+            .with_relays(Some(routing.clone()), relays.clone())
+            .with_unsigned(publications.unsigned());
         publications.install_relays(relays.clone());
         publications.install_routing(routing.clone());
         Self {
@@ -88,22 +91,20 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
         }
     }
 
-    pub fn with_routing(
-        accounts: Accounts,
-        events: Events<S, C>,
-        publications: Publications<P, S, C>,
-        routers: Routers,
-    ) -> Self {
-        let fava = Self::new(accounts, events, publications);
-        fava.install_routers(routers)
-            .expect("fresh Fava routing engine is installable once");
-        fava
+    /// The app's relays: holding a relay from it keeps that relay connected.
+    pub fn relays(&self) -> &RelayPool {
+        &self.relays
     }
 
-    /// Installs the application's routers once, after routers that need weak
-    /// access to this owner's Subscriptions have been constructed.
-    pub fn install_routers(&self, routers: Routers) -> Result<(), InstallError> {
-        self.routing.install(routers)
+    /// Lists the app's routers, in the order they run, while this `Fava` is
+    /// being built. `build` receives this otherwise complete `Fava`, so routers
+    /// use it like any app code. Call it once.
+    pub fn routers(self, build: impl FnOnce(&Self) -> Routers) -> Self {
+        let routers = build(&self);
+        self.routing
+            .install(routers)
+            .expect("a Fava being built installs its routers once");
+        self
     }
 
     pub fn accounts(&self) -> Accounts {
@@ -174,9 +175,6 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
     pub fn events(&self) -> &Events<S, C> {
         &self.events
     }
-    pub fn subscriptions(&self) -> &Subscriptions<S, C> {
-        &self.subscriptions
-    }
     pub fn publications(&self) -> Publications<P, S, C> {
         self.publications.clone()
     }
@@ -193,26 +191,11 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Fava<P, S, C> {
     ) -> Result<EventRecord, AcceptanceError<S::Error>> {
         self.events.accept(event, source)
     }
-    pub fn subscribe<T>(&self, query: Query<T>) -> Result<Subscription<T>, S::Error>
-    where
-        T: Send + Sync + 'static,
-    {
-        self.subscriptions.subscribe(query)
-    }
-
-    /// Direct retained operation APIs for protocol-level consumers.
-    pub fn relay_read(
-        &self,
-        relay: RelayUrl,
-        filters: impl IntoIterator<Item = Filter>,
-    ) -> RelayRead {
-        self.relays.read(relay, filters)
-    }
-    pub fn relay_send(&self, relay: RelayUrl, event: Event) -> RelaySend {
-        self.relays.send(relay, event)
-    }
-    pub fn relay_document(&self, relay: RelayUrl) -> RelayDocumentRead {
-        self.relays.document(relay)
+    /// Subscribes to events: the matching events the cache holds and the
+    /// app's unsigned publications, then everything that starts or stops
+    /// matching. The request is routed, and relays are asked for it.
+    pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
+        self.subscriptions.subscribe(request)
     }
     /// Stops admission synchronously. Await the owned future for all assembly
     /// and domain tasks, including started blocking jobs, to release resources.
@@ -301,30 +284,30 @@ fn validate_app_publication(publication: &PublicationInput) -> Result<(), Publis
 mod tests {
     use super::*;
     use fava_event_store_memory::MemoryEventStore;
+    use fava_live::Live;
     use fava_publications::{
-        DeliveryState, MemoryPublicationStore, PublicationStore, PublicationStoreState,
-        PublicationsCondition, StoreCommit, StoreFailure,
+        DeliveryState, MemoryPublicationStore, PublicationInput, PublicationStore,
+        PublicationStoreState, StoreCommit, StoreFailure, WriteRelays,
     };
-    use fava_queries::{InitialResponse, Query};
-    use fava_relays::{Decline, InboundFrame, OutboundFrame, channel_transport::ChannelTransport};
-    use fava_router_fallback::Fallback;
-    use fava_router_outbox::Outbox;
-    use fava_routing::{RoutePortion, Router, RouterOutput};
-    use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Tag};
+    use fava_relay::{
+        Decline, InboundFrame, OutboundFrame,
+        channel_transport::{ChannelConnection, ChannelTransport, Control},
+    };
+    use fava_routing::{Destination, RouteRequest, Router, RouterWork};
+    use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind};
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
-    #[tokio::test]
-    async fn assembly_exposes_retained_read_send_and_document_operations() {
+    const BOUND: Duration = Duration::from_secs(1);
+
+    type App<P = MemoryPublicationStore> = Fava<P, MemoryEventStore>;
+
+    fn app_with<P: PublicationStore>(store: P) -> (App<P>, Control) {
         let accounts = Accounts::new();
         let events = Events::new(MemoryEventStore::new()).unwrap();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
-        let (transport, mut fixture) = ChannelTransport::new();
+        let publications = Publications::new(store, accounts.clone(), events.clone()).unwrap();
+        let (transport, control) = ChannelTransport::new();
         let fava = Fava::with_transport_and_authentication(
             accounts,
             events,
@@ -332,124 +315,150 @@ mod tests {
             transport,
             Arc::new(Decline),
         );
-        let relay: RelayUrl = "wss://relay.example".parse().unwrap();
-        let read = fava.relay_read(relay.clone(), [Filter::new()]);
-        let send = fava.relay_send(
-            relay.clone(),
-            EventBuilder::new(Kind::TextNote, "handoff")
-                .finalize(&Keys::generate())
-                .unwrap(),
+        (fava, control)
+    }
+
+    fn app() -> (App, Control) {
+        app_with(MemoryPublicationStore::new())
+    }
+
+    fn relay() -> RelayUrl {
+        "wss://relay.example".parse().unwrap()
+    }
+
+    async fn connect(control: &mut Control) -> ChannelConnection {
+        tokio::time::timeout(BOUND, control.connects.recv())
+            .await
+            .expect("no connection was opened")
+            .unwrap()
+            .succeed()
+    }
+
+    async fn written(connection: &mut ChannelConnection) -> OutboundFrame {
+        let write = tokio::time::timeout(BOUND, connection.writes.recv())
+            .await
+            .expect("nothing was written")
+            .unwrap();
+        let frame = write.frame.clone();
+        write.complete();
+        frame
+    }
+
+    /// Whether the publication owner stopped after a store failure: a call
+    /// that needs a write returns the error.
+    fn owner_failed<P: PublicationStore>(publications: &Publications<P, MemoryEventStore>) -> bool {
+        let probe = EventBuilder::new(Kind::TextNote, "probe")
+            .finalize(&Keys::generate())
+            .unwrap();
+        matches!(
+            publications.publish(PublicationInput::signed(probe, WriteRelays::to([]))),
+            Err(PublishError::Failed { .. })
+        )
+    }
+
+    async fn delivery_is(
+        publication: &Publication<impl PublicationStore, MemoryEventStore>,
+        state: DeliveryState,
+    ) {
+        tokio::time::timeout(BOUND, async {
+            loop {
+                if publication
+                    .current()
+                    .unwrap()
+                    .deliveries()
+                    .any(|delivery| delivery.state() == &state)
+                {
+                    break;
+                }
+                assert!(publication.changed().await);
+            }
+        })
+        .await
+        .expect("the delivery never reached the expected state");
+    }
+
+    #[tokio::test]
+    async fn one_relay_handle_gives_req_send_and_nip11() {
+        let (fava, mut control) = app();
+        let relay = fava.relays().relay(relay());
+        let _req = relay.req([Filter::new()]);
+        let _send = tokio::spawn(
+            relay.send(
+                EventBuilder::new(Kind::TextNote, "handoff")
+                    .finalize(&Keys::generate())
+                    .unwrap(),
+            ),
         );
-        let document = fava.relay_document(relay);
-        assert_ne!(read.id(), send.id());
-        assert_ne!(read.id(), document.id());
-        assert_eq!(
-            fixture.connects.recv().await.unwrap().relay.as_str(),
-            "wss://relay.example"
+        let _document = relay.nip11();
+        let mut connection = connect(&mut control).await;
+        assert!(matches!(
+            written(&mut connection).await,
+            OutboundFrame::Req { .. }
+        ));
+        assert!(matches!(
+            written(&mut connection).await,
+            OutboundFrame::Event { .. }
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), control.connects.recv())
+                .await
+                .is_err(),
+            "the REQ and the send share one connection"
         );
         assert_eq!(
-            fixture.connects.recv().await.unwrap().relay.as_str(),
-            "wss://relay.example"
-        );
-        assert_eq!(
-            fixture.documents.recv().await.unwrap().relay.as_str(),
-            "wss://relay.example"
+            tokio::time::timeout(BOUND, control.documents.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .relay,
+            relay.url().clone()
         );
     }
 
     #[tokio::test]
     async fn ordinary_explicit_publish_and_subscribe_need_no_relay_driver() {
-        let accounts = Accounts::new();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
-        let (transport, mut fixture) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events,
-            publications,
-            transport,
-            Arc::new(Decline),
-        );
-        let relay: RelayUrl = "wss://relay.example".parse().unwrap();
-
+        let (fava, mut control) = app();
         let subscription = fava
-            .subscribe(Query::only_from(
-                [Filter::new().kind(Kind::TextNote)],
-                [relay.clone()],
-            ))
+            .subscribe(
+                Request::new([Filter::new().kind(Kind::TextNote)])
+                    .only_from(Live::fixed(BTreeSet::from([relay()]))),
+            )
             .unwrap();
-        let mut read_connection =
-            tokio::time::timeout(std::time::Duration::from_secs(1), fixture.connects.recv())
-                .await
-                .expect("subscription did not open a read")
-                .unwrap()
-                .succeed();
-        let read_write = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            read_connection.writes.recv(),
-        )
-        .await
-        .expect("read did not request a socket write")
-        .unwrap();
-        let subscription_id = match &read_write.frame {
-            OutboundFrame::Req {
-                subscription_id, ..
-            } => subscription_id.clone(),
-            other => panic!("expected REQ, got {other:?}"),
+        let mut connection = connect(&mut control).await;
+        let OutboundFrame::Req {
+            subscription_id, ..
+        } = written(&mut connection).await
+        else {
+            panic!("expected REQ");
         };
-        read_write.complete();
-        read_connection
+        connection
             .incoming
             .send(Ok(InboundFrame::Eose { subscription_id }))
             .await
             .unwrap();
-        let mut read_changes = subscription.live();
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            loop {
-                if read_changes
-                    .snapshot()
-                    .accepted()
-                    .sources()
-                    .iter()
-                    .any(|source| {
-                        matches!(source.initial_response(), InitialResponse::Processed { .. })
-                    })
-                {
-                    break;
-                }
-                read_changes.changed().await.unwrap();
+        let results = subscription.live();
+        tokio::time::timeout(BOUND, async {
+            while !results
+                .snapshot()
+                .relays
+                .get(&relay())
+                .is_some_and(|reply| reply.eose)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
-        .expect("read response was not processed");
+        .expect("the relay's EOSE was not reported");
 
         let event = EventBuilder::new(Kind::TextNote, "ordinary explicit publish")
             .finalize(&Keys::generate())
             .unwrap();
-        let publication = fava.to([relay]).publish(event.clone()).unwrap();
-        let mut send_connection =
-            tokio::time::timeout(std::time::Duration::from_secs(1), fixture.connects.recv())
-                .await
-                .expect("publication did not open a send")
-                .unwrap()
-                .succeed();
-        let send_write = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            send_connection.writes.recv(),
-        )
-        .await
-        .expect("send did not request a socket write")
-        .unwrap();
-        assert!(
-            matches!(&send_write.frame, OutboundFrame::Event { event: written } if written.id == event.id)
-        );
-        send_write.complete();
-        send_connection
+        let publication = fava.to([relay()]).publish(event.clone()).unwrap();
+        assert!(matches!(
+            written(&mut connection).await,
+            OutboundFrame::Event { event: written } if written.id == event.id
+        ));
+        connection
             .incoming
             .send(Ok(InboundFrame::Ok {
                 event_id: event.id,
@@ -458,22 +467,14 @@ mod tests {
             }))
             .await
             .unwrap();
-        let mut changes = publication.subscribe_changes();
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            loop {
-                if publication
-                    .current()
-                    .unwrap()
-                    .deliveries()
-                    .any(|delivery| delivery.state() == DeliveryState::Accepted)
-                {
-                    break;
-                }
-                changes.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("accepted relay outcome was not durably recorded");
+        delivery_is(
+            &publication,
+            DeliveryState::Accepted {
+                message: String::new(),
+            },
+        )
+        .await;
+        assert!(results.snapshot().events.contains_key(&event.id));
     }
 
     struct CountingRouter {
@@ -482,36 +483,34 @@ mod tests {
     }
 
     impl Router for CountingRouter {
-        fn request(&self, _: &RoutePortion) -> fava_live::Live<RouterOutput> {
+        fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            RouterOutput::fixed([self.relay.clone()])
+            Box::new(Fixed(Destination {
+                relay: self.relay.clone(),
+                filters: Vec::new(),
+                covers: BTreeSet::new(),
+            }))
+        }
+    }
+
+    struct Fixed(Destination);
+
+    impl RouterWork for Fixed {
+        fn routes(&self, _: &[Destination]) -> Vec<Destination> {
+            vec![self.0.clone()]
         }
     }
 
     #[tokio::test]
     async fn explicit_publication_bypasses_routing_and_empty_selection_stays_invalid() {
-        let accounts = Accounts::new();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
-        let (transport, _fixture) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events,
-            publications,
-            transport,
-            Arc::new(Decline),
-        );
         let calls = Arc::new(AtomicUsize::new(0));
-        fava.install_routers(Routers::new().with(CountingRouter {
-            calls: Arc::clone(&calls),
-            relay: "wss://implicit.example".parse().unwrap(),
-        }))
-        .unwrap();
+        let (fava, _control) = app();
+        let fava = fava.routers(|_| {
+            Routers::new().with(CountingRouter {
+                calls: Arc::clone(&calls),
+                relay: "wss://implicit.example".parse().unwrap(),
+            })
+        });
 
         let explicit: RelayUrl = "wss://explicit.example".parse().unwrap();
         let event = EventBuilder::new(Kind::TextNote, "explicit bypass")
@@ -537,126 +536,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
-    async fn engine_owned_route_changes_feed_durable_publication_acquisition() {
-        let accounts = Accounts::new();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
-        let (transport, mut fixture) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events.clone(),
-            publications,
-            transport,
-            Arc::new(Decline),
-        );
-        let indexer: RelayUrl = "wss://indexer.example".parse().unwrap();
-        let fallback: RelayUrl = "wss://fallback.example".parse().unwrap();
-        let ordinary: RelayUrl = "wss://ordinary.example".parse().unwrap();
-        fava.install_routers(
-            Routers::new()
-                .with(Outbox::new(fava.subscriptions(), [indexer.clone()]))
-                .fallback(Fallback::new([fallback.clone()])),
-        )
-        .unwrap();
-        let author = Keys::generate();
-        let publication = fava
-            .publish(
-                EventBuilder::new(Kind::TextNote, "staged route")
-                    .finalize(&author)
-                    .unwrap(),
-            )
-            .unwrap();
-        let retained_route = publication
-            .route()
-            .expect("routed publication retains route");
-        assert!(
-            retained_route.snapshot().destinations().is_empty(),
-            "publication fallback waits for successful ordinary discovery"
-        );
-        assert_eq!(publication.current().unwrap().destinations().count(), 0);
-        let connect = fixture.connects.recv().await.unwrap();
-        assert_eq!(connect.relay, indexer);
-        let mut discovery = connect.succeed();
-        let request = discovery.writes.recv().await.unwrap();
-        let subscription_id = match &request.frame {
-            OutboundFrame::Req {
-                subscription_id,
-                filters,
-            } => {
-                assert_eq!(
-                    filters,
-                    &[Filter::new()
-                        .kind(Kind::RelayList)
-                        .author(author.public_key())]
-                );
-                subscription_id.clone()
-            }
-            frame => panic!("expected relay-list discovery, got {frame:?}"),
-        };
-        request.complete();
-        discovery
-            .incoming
-            .send(Ok(InboundFrame::Eose { subscription_id }))
-            .await
-            .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            loop {
-                if publication
-                    .current()
-                    .unwrap()
-                    .destinations()
-                    .any(|destination| destination.relay() == &fallback)
-                {
-                    break;
-                }
-                assert!(publication.changed().await);
-            }
-        })
-        .await
-        .expect("successful empty discovery enables durable fallback");
-        events
-            .accept(
-                EventBuilder::new(Kind::RelayList, "")
-                    .tag(Tag::parse(["r", ordinary.as_str(), "write"]).unwrap())
-                    .finalize(&author)
-                    .unwrap(),
-                Some(indexer),
-            )
-            .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            loop {
-                let selected = publication
-                    .current()
-                    .unwrap()
-                    .destinations()
-                    .map(|destination| destination.relay().clone())
-                    .collect::<BTreeSet<_>>();
-                if selected == BTreeSet::from([fallback.clone(), ordinary.clone()]) {
-                    break;
-                }
-                assert!(publication.changed().await);
-            }
-        })
-        .await
-        .expect("durable publication retains fallback alongside late ordinary destination");
-        assert_eq!(
-            retained_route
-                .snapshot()
-                .destinations()
-                .iter()
-                .map(|destination| destination.relay().clone())
-                .collect::<BTreeSet<_>>(),
-            BTreeSet::from([fallback, ordinary])
-        );
-        fava.shutdown().await;
-    }
-
     #[derive(Clone)]
     struct FailThirdCommit {
         durable: MemoryPublicationStore,
@@ -678,42 +557,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publication_failure_withdraws_a_held_send_without_stopping_unrelated_read() {
-        let accounts = Accounts::new();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+    async fn publication_failure_withdraws_its_send_without_stopping_an_unrelated_req() {
         let store = MemoryPublicationStore::new();
-        let publications =
-            Publications::new(store.clone(), accounts.clone(), events.clone()).unwrap();
-        let (transport, mut fixture) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events,
-            publications.clone(),
-            transport,
-            Arc::new(Decline),
-        );
-        let relay: RelayUrl = "wss://relay.example".parse().unwrap();
-        let read = fava.relay_read(relay.clone(), [Filter::new().kind(Kind::Metadata)]);
-        let mut read_connection = fixture.connects.recv().await.unwrap().succeed();
-        let read_write = read_connection.writes.recv().await.unwrap();
-        let subscription_id = match &read_write.frame {
-            OutboundFrame::Req {
-                subscription_id, ..
-            } => subscription_id.clone(),
-            other => panic!("expected REQ, got {other:?}"),
+        let (fava, mut control) = app_with(store.clone());
+        let relay = fava.relays().relay(relay());
+        let mut req = relay.req([Filter::new().kind(Kind::Metadata)]);
+        let mut connection = connect(&mut control).await;
+        let OutboundFrame::Req {
+            subscription_id, ..
+        } = written(&mut connection).await
+        else {
+            panic!("expected REQ");
         };
-        read_write.complete();
 
-        let event = EventBuilder::new(Kind::TextNote, "withdraw while writing")
+        let event = EventBuilder::new(Kind::TextNote, "withdraw while waiting")
             .finalize(&Keys::generate())
             .unwrap();
-        let publication = fava.to([relay.clone()]).publish(event.clone()).unwrap();
+        let publication = fava
+            .to([relay.url().clone()])
+            .publish(event.clone())
+            .unwrap();
         let id = publication.id();
         drop(publication); // UI lifetime does not withdraw the durable demand.
-        let mut send_connection = fixture.connects.recv().await.unwrap().succeed();
-        let held_write = send_connection.writes.recv().await.unwrap();
         assert!(matches!(
-            &held_write.frame,
+            written(&mut connection).await,
             OutboundFrame::Event { event: written } if written.id == event.id
         ));
 
@@ -724,123 +591,65 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap();
         assert!(matches!(
-            fava.to([relay.clone()]).publish(another),
+            fava.to([relay.url().clone()]).publish(another),
             Err(PublishError::Indeterminate { .. })
         ));
-        assert!(matches!(
-            publications.current().condition(),
-            PublicationsCondition::Failed(_)
-        ));
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            &mut send_connection.closed,
-        )
-        .await
-        .expect("withdrawn publication demand retained its send connection")
-        .unwrap();
-        held_write.complete(); // Late write completion cannot recreate demand.
+        let publications = fava.publications();
+        assert!(owner_failed(&publications));
 
-        let mut read_changes = read.live();
-        read_connection
+        connection
             .incoming
             .send(Ok(InboundFrame::Eose { subscription_id }))
             .await
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while read.snapshot().processed_initial_response.is_none() {
-                read_changes.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("publication withdrawal stopped an unrelated read");
-        assert!(read_connection.closed.try_recv().is_err());
+        assert_eq!(
+            tokio::time::timeout(BOUND, req.next()).await.unwrap(),
+            Some(ReqItem::Eose),
+            "publication withdrawal stopped an unrelated REQ"
+        );
         let state = publications.current();
         let delivery = state.publication(id).unwrap().deliveries().next().unwrap();
         assert_eq!(delivery.event_id(), event.id);
-        assert_eq!(delivery.relay(), &relay);
-        assert_eq!(delivery.state(), DeliveryState::Waiting);
-        assert!(fixture.connects.try_recv().is_err());
+        assert_eq!(delivery.state(), &DeliveryState::Waiting);
+        assert!(control.connects.try_recv().is_err());
     }
 
     #[tokio::test]
-    async fn actual_relay_outcomes_finish_publication_demand_without_state_assignment() {
-        for outcome in [
-            DeliveryState::Accepted,
-            DeliveryState::Refused,
-            DeliveryState::Stopped,
-        ] {
-            let accounts = Accounts::new();
-            let events = Events::new(MemoryEventStore::new()).unwrap();
-            let publications = Publications::new(
-                MemoryPublicationStore::new(),
-                accounts.clone(),
-                events.clone(),
-            )
-            .unwrap();
-            let (transport, mut fixture) = ChannelTransport::new();
-            let fava = Fava::with_transport_and_authentication(
-                accounts,
-                events,
-                publications,
-                transport,
-                Arc::new(Decline),
-            );
-            let relay: RelayUrl = "wss://relay.example".parse().unwrap();
+    async fn the_relays_answer_finishes_a_delivery_and_releases_its_connection() {
+        for accepted in [true, false] {
+            let (fava, mut control) = app();
             let event = EventBuilder::new(Kind::TextNote, "ordinary relay result")
                 .finalize(&Keys::generate())
                 .unwrap();
-            let publication = fava.to([relay]).publish(event.clone()).unwrap();
-            let mut connection = fixture.connects.recv().await.unwrap().succeed();
-            let write = connection.writes.recv().await.unwrap();
-            assert!(
-                matches!(&write.frame, OutboundFrame::Event { event: written } if written.id == event.id)
-            );
-            write.complete();
-            if outcome == DeliveryState::Stopped {
-                connection
-                    .incoming
-                    .send(Err(fava_relays::TransportError::new(
-                        "connection lost after submission",
-                    )))
-                    .await
-                    .unwrap();
-            } else {
-                connection
-                    .incoming
-                    .send(Ok(InboundFrame::Ok {
-                        event_id: event.id,
-                        accepted: outcome == DeliveryState::Accepted,
-                        message: Some("ordinary response".into()),
-                    }))
-                    .await
-                    .unwrap();
-            }
-            tokio::time::timeout(std::time::Duration::from_secs(1), async {
-                loop {
-                    if publication
-                        .current()
-                        .unwrap()
-                        .deliveries()
-                        .next()
-                        .unwrap()
-                        .state()
-                        == outcome
-                    {
-                        break;
-                    }
-                    assert!(publication.changed().await);
-                }
-            })
-            .await
-            .expect("publications records the actual relay result");
-            tokio::time::timeout(std::time::Duration::from_secs(1), &mut connection.closed)
+            let publication = fava.to([relay()]).publish(event.clone()).unwrap();
+            let mut connection = connect(&mut control).await;
+            assert!(matches!(
+                written(&mut connection).await,
+                OutboundFrame::Event { event: written } if written.id == event.id
+            ));
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: event.id,
+                    accepted,
+                    message: Some("ordinary response".into()),
+                }))
                 .await
-                .expect("completed send released socket")
                 .unwrap();
-            assert_eq!(publication.condition(), PublicationsCondition::Running);
+            let message = "ordinary response".to_string();
+            let expected = if accepted {
+                DeliveryState::Accepted { message }
+            } else {
+                DeliveryState::Refused { message }
+            };
+            delivery_is(&publication, expected).await;
+            tokio::time::timeout(BOUND, &mut connection.closed)
+                .await
+                .expect("a finished send kept its connection")
+                .unwrap();
             assert!(
-                fixture.connects.try_recv().is_err(),
-                "finished or unconfirmed sends do not replay"
+                control.connects.try_recv().is_err(),
+                "finished sends do not repeat"
             );
             fava.shutdown().await;
         }
@@ -848,37 +657,22 @@ mod tests {
 
     #[tokio::test]
     async fn ack_survives_failed_delivery_record_without_resend_or_false_nonacceptance() {
-        let accounts = Accounts::new();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
         let store = FailThirdCommit {
             durable: MemoryPublicationStore::new(),
             attempted: MemoryPublicationStore::new(),
             commits: Arc::new(AtomicUsize::new(0)),
         };
         let attempted = store.attempted.clone();
-        let publications = Publications::new(store, accounts.clone(), events.clone()).unwrap();
-        let (transport, mut fixture) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events,
-            publications,
-            transport,
-            Arc::new(Decline),
-        );
-        let relay: RelayUrl = "wss://relay.example".parse().unwrap();
+        let commits = Arc::clone(&store.commits);
+        let (fava, mut control) = app_with(store);
         let event = EventBuilder::new(Kind::TextNote, "record failure")
             .finalize(&Keys::generate())
             .unwrap();
-        let publication = fava.to([relay.clone()]).publish(event.clone()).unwrap();
+        let publication = fava.to([relay()]).publish(event.clone()).unwrap();
         let id = publication.id();
         drop(publication); // transient observation is unrelated to durable intent
-        let mut connection =
-            tokio::time::timeout(std::time::Duration::from_secs(1), fixture.connects.recv())
-                .await
-                .unwrap()
-                .unwrap()
-                .succeed();
-        connection.writes.recv().await.unwrap().complete();
+        let mut connection = connect(&mut control).await;
+        written(&mut connection).await;
         connection
             .incoming
             .send(Ok(InboundFrame::Ok {
@@ -890,19 +684,20 @@ mod tests {
             .unwrap();
         let publications = fava.publications();
         let mut changes = publications.subscribe_changes();
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while !matches!(
-                publications.current().condition(),
-                PublicationsCondition::Failed(_)
-            ) {
+        tokio::time::timeout(BOUND, async {
+            while commits.load(Ordering::SeqCst) < 3 {
                 changes.changed().await.unwrap();
             }
         })
         .await
-        .expect("delivery recording failure was not surfaced");
-        tokio::time::timeout(std::time::Duration::from_secs(1), &mut connection.closed)
+        .expect("the delivery was never recorded");
+        assert!(
+            owner_failed(&publications),
+            "delivery recording failure was not surfaced"
+        );
+        tokio::time::timeout(BOUND, &mut connection.closed)
             .await
-            .expect("terminal fact retention kept its send connection alive")
+            .expect("the answered send kept its connection")
             .unwrap();
         // Inspect the actual rejected commit through the public store/owner
         // boundary, independently of the durable state that remained Waiting.
@@ -916,20 +711,24 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(attempted_delivery.event_id(), event.id);
-        assert_eq!(attempted_delivery.relay(), &relay);
-        assert_eq!(attempted_delivery.state(), DeliveryState::Accepted);
-        let durable = publications.current();
-        let delivery = durable
+        assert_eq!(
+            attempted_delivery.state(),
+            &DeliveryState::Accepted {
+                message: String::new()
+            }
+        );
+        let delivery = publications
+            .current()
             .publication(id)
             .unwrap()
             .deliveries()
             .next()
-            .unwrap();
-        assert_eq!(delivery.state(), DeliveryState::Waiting);
+            .unwrap()
+            .clone();
+        assert_eq!(delivery.state(), &DeliveryState::Waiting);
         assert_eq!(delivery.event_id(), event.id);
-        assert_eq!(delivery.relay(), &relay);
         assert!(
-            fixture.connects.try_recv().is_err(),
+            control.connects.try_recv().is_err(),
             "failed recording started a new send"
         );
         fava.shutdown().await;
@@ -942,7 +741,8 @@ mod tests {
                 .next()
                 .unwrap()
                 .state(),
-            DeliveryState::Waiting
+            &DeliveryState::Waiting,
+            "shutdown leaves the failed owner's unrecorded delivery Waiting"
         );
     }
 }

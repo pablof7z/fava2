@@ -2,7 +2,7 @@
 
 A Publication is one durable intention to deliver one exact Nostr event. The
 `fava-publications` crate owns that intention from admission through signing,
-local Events acceptance, route acquisition, relay sends, and durable outcomes.
+local Events acceptance, route acquisition, relay sends, and each relay's answer.
 `fava` does not advance or translate this work.
 
 ## Owned state
@@ -11,50 +11,76 @@ local Events acceptance, route acquisition, relay sends, and durable outcomes.
 PublicationId
 author
 complete EventBuilder | exact signed Event
-materialization state
-optional accepted EventId
+the signed event, once it exists
+the error, if signing or the event failed
 monotonic set of destination relay URLs
-one delivery state per (PublicationId, relay, EventId)
-pending-projection eligibility
+one delivery per (PublicationId, relay, EventId), with the relay's message
+whether it still shows as unsigned
 ```
+
+A caller reads three things from `PublicationState`: `event()`, the signed
+event once it exists; `error()`, a `PublicationError` if signing failed or
+Events refused or could not store the event; and `deliveries()`. Each delivery
+is `Waiting`, `Accepted { message }` or `Refused { message }`, where the
+message is the relay's, possibly empty.
 
 The publication ID is not the event ID. Router identity and destination reasons
 are not publication state.
 
-## Admission and materialization
+## Admission, signing and acceptance
 
 One store transaction admits the complete intent. `Committed` makes it visible;
 `Aborted` proves it absent; `Indeterminate` fails the owner until the store is
 reopened because the intent may or may not exist.
 
+Admission sets the builder's `created_at` from the Events clock when the app
+left it empty, before storing it. The event id is therefore known before
+signing, stays the same once signed, and survives a restart: a recovered
+builder signs to the same event.
+
 ```text
-EventBuilder
-  WaitingForSigner
+EventBuilder                       event() = None, error() = None
        |
        | Accounts::wait_and_sign(exact builder, fixed author)
+       +---- rejection/wrong result ------> error() = Signing(message)
        v
-    Signing -------- rejection/wrong result ------> SigningRefused
-       |
-       v
-AwaitingEventAcceptance
+signed event                       event() = Some
        |
        | Events::accept(exact signed event)
-       +---- bad id/signature ---------------------> EventRefused
-       +---- storage failure ----------------------> EventAcceptanceFailed
+       +---- bad id/signature ------------> error() = Event(message)
+       +---- storage failure -------------> error() = Event(message)
        v
-    Accepted { event_id }
+accepted: one Waiting delivery per destination
 ```
 
-An already signed Event starts at `AwaitingEventAcceptance`. Publications retains
-the Accounts signing request; Accounts owns signer waiting, validation, blocking
-work, cancellation, and shutdown accounting. A recovered unsigned Publication
-starts another request for its stored author without an app nudge.
+An already signed Event starts with `event()` set, waiting for Events. Where
+each publication is in these steps is stored privately, so a restart resumes
+signing or acceptance where it stopped. Publications retains the Accounts
+signing request; Accounts owns signer waiting, validation, blocking work,
+cancellation, and shutdown accounting. A recovered unsigned Publication starts
+another request for its stored author without an app nudge.
 
 Events remains the sole accepted-event owner. After Events commits, Publications
-retires its pending projection and creates delivery entries. The short overlap
-between those commits is intentional and restart-safe; Subscriptions correlates
-the accepted event to its PublicationId without duplicating the event in each
-query observation.
+removes the publication from `unsigned()` and creates one `Waiting` delivery per
+destination, in one transaction.
+
+## Unsigned publications
+
+`Publications::unsigned()` is a live map from event id to `UnsignedEvent`. It
+holds each publication that Events has not accepted yet and whose signing or
+acceptance has not failed, with its final id. Subscriptions lay it over the
+event cache and show each entry as `Match::Unsigned(id, event)`.
+
+- Alice publishes a note while her signer is offline. A subscription to her
+  notes shows it at once, unsigned, with its event id.
+- Once it is signed and Events accepts it, the subscription shows the signed
+  note with the same id. Events accepts before Publications removes the entry,
+  so the subscription briefly holds both; the signed event wins on the same id.
+  The app sees no removal in between.
+- If signing fails, or Events refuses or cannot store the signed event, the
+  entry leaves `unsigned()` and the subscription yields its removal.
+- An unsigned replaceable event, such as a new contact list, hides the stored
+  version it would replace, in that subscription only.
 
 ## Routing and destinations
 
@@ -74,55 +100,48 @@ Acquired work is history, while the Route is current discovery state.
 Explicit `WriteRelays::To` bypasses Routing. The Fava boundary rejects an empty
 explicit set.
 
-## Direct relay sends
+## Relay sends
 
-Send eligibility is owner-local:
+A send starts only when both are true:
 
 ```text
-Events-accepted exact event
+Events has accepted the exact event
              x
-durably acquired destination with Waiting delivery
+a durably acquired destination whose delivery is Waiting
              |
              v
-      Relays::send(relay, event)
+  fava.relays().relay(url).send(event)   (Publications holds the future)
              |
              v
- Publications rereads RelaySendState and commits its interpretation
+  the relay's OK -> Publications records Accepted or Refused, with its message
 ```
 
-Publications retains one RelaySend handle per eligible delivery. It does not
-export `SendDemand`, accept caller-chosen delivery states, or rely on a Fava
-attachment scanning all Publications.
+Publications holds one send per `Waiting` delivery. The first answer settles
+the delivery; a later answer for it changes nothing, and a settled delivery is
+never sent again. Holding it keeps that
+relay connected; dropping it after the answer lets the connection close if
+nothing else holds the relay.
 
-Relay outcomes map as follows:
+The send settles only on the relay's `OK`. After a dropped connection, or when
+no answer comes within the reply timeout, the relay writes the same event
+again. The delivery stays `Waiting` until the relay answers. A relay that asks
+for AUTH is answered through the app's policy; if AUTH cannot be done, the send
+is refused with the relay's message and the delivery becomes `Refused`. See
+[relays](relays.md#send).
 
-| `RelaySendPhase` | Durable `DeliveryState` |
-|---|---|
-| `Accepted` | `Accepted` |
-| `Refused` | `Refused` |
-| terminal `Ended` other than local `Released` | `Stopped` |
-| connecting/writing/awaiting/authenticating/interrupted | remains `Waiting` |
-| `Released` caused by withdrawing demand | no new durable outcome |
+If recording the relay's answer fails in the store, the owner stops: every
+later call that needs a write returns the store's failure, as
+`PublishError::Failed`. It does not retry the write or pretend the relay
+refused. A failed or shut-down owner drops its sends.
 
-The original raw `RelaySendState` remains readable from the Publication. After a
-terminal result is captured, Publications releases the send handle so the relay
-connection demand can disappear; it retains only a non-demanding observation.
-If recording the relay fact is indeterminate, Publications truthfully becomes
-`Failed`, while the raw relay result remains readable. It does not retry the
-durable write or pretend the relay send failed.
-
-Post-submission connection loss or reply timeout is still an unconfirmed terminal
-relay outcome and therefore becomes durable `Stopped`. This policy is unchanged
-by the ownership refactor; redesigning delivery uncertainty requires a separate
-decision.
-
-Restart reconstructs only unfinished Waiting deliveries. Accepted, Refused, and
-Stopped deliveries are not resent.
+Restart resumes only `Waiting` deliveries. Answered deliveries are not sent
+again. A delivery whose answer was not recorded before a crash sends the same
+event again.
 
 ## Terminality
 
-For fixed explicit destinations, `is_terminal()` is true when materialization has
-ended or every exact delivery is Accepted, Refused, or Stopped.
+For fixed explicit destinations, `is_terminal()` is true when `error()` is set
+or every exact delivery is Accepted or Refused.
 `all_destinations_accepted()` is stricter and requires a non-empty set whose every
 delivery is Accepted. Routed Publications are not terminal because their retained
 Route can still add a destination.
@@ -133,11 +152,11 @@ ending or Publications shutdown.
 
 ## Persistence migration
 
-Older records contain numeric destination reasons `0..4`. The decoder accepts
-and discards that optional legacy field. New writes keep the compatible private
-wire field empty; no public type or consumer interprets it. Opening alone does not
-rewrite a ledger. Downgrades require restoring a backup made for the older binary;
-old-binary compatibility is not promised.
+The stored format keeps each delivery's relay message and each publication's
+private step and error. Records written before this format do not decode, and
+there is no migration: nothing stored needed to be kept. The decoder still
+accepts and discards the optional legacy destination `reasons` field; new writes
+leave it empty. Old-binary compatibility is not promised.
 
 ## Ownership summary
 
@@ -146,6 +165,6 @@ old-binary compatibility is not promised.
 | Accounts | wait for signer, sign exact unsigned event, validate result |
 | Events | validate and store accepted events |
 | Routing | stream selected relay/filter assignments |
-| Publications | durable intent, acquired relays, send handles, durable delivery interpretation |
-| Relays | connection demand, AUTH, wire attempt, raw outcome |
+| Publications | durable intent, acquired relays, the sends it holds, each relay's recorded answer |
+| Relays | connection while held, EVENT writes and resends, AUTH, the relay's `OK` |
 | Fava | construction, API delegation, composed shutdown only |

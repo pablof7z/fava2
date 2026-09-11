@@ -1,9 +1,16 @@
 //! Shared observation of one current immutable value.
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::task::Poll;
 
 use tokio::sync::watch;
+
+mod derived;
+
+pub use derived::Input;
 
 /// The producer has closed, so no later value can be published.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,9 +239,11 @@ impl<T> Value<T> {
         };
         receiver.borrow_and_update();
         Live {
-            shared: Arc::clone(&self.producer.shared),
-            receiver,
-            retention: None,
+            view: View::Source {
+                shared: Arc::clone(&self.producer.shared),
+                receiver,
+                retention: None,
+            },
         }
     }
 
@@ -316,10 +325,25 @@ impl<T> Value<T> {
 }
 
 /// An independently attached view of one current immutable value.
+///
+/// A view either follows a [`Value`] or is derived from other views
+/// ([`Live::map`], [`Live::zip`], [`Live::all`], [`Live::derived`]). A derived
+/// view computes its value when read and reuses it until an input changes.
 pub struct Live<T> {
-    shared: Arc<Shared<T>>,
-    receiver: watch::Receiver<()>,
-    retention: Option<Arc<RetentionSlot>>,
+    view: View<T>,
+}
+
+enum View<T> {
+    Source {
+        shared: Arc<Shared<T>>,
+        receiver: watch::Receiver<()>,
+        retention: Option<Arc<RetentionSlot>>,
+    },
+    Derived {
+        node: Arc<dyn derived::Node<T>>,
+        changes: Changes,
+        retention: Option<Arc<Retained>>,
+    },
 }
 
 /// One coherent captured level of a live value.
@@ -364,34 +388,154 @@ impl<T> Shared<T> {
 
 /// A type-erased, wake-only cursor for a live value.
 ///
-/// Query descriptions retain this cursor without retaining or exposing the
-/// value's concrete type. Creating it starts no task and consumes no wake.
+/// Creating it starts no task and consumes no wake. A wake means only "this
+/// may have changed, read again"; it carries no value.
 #[derive(Clone)]
 pub struct Changes {
-    receiver: watch::Receiver<()>,
+    kind: ChangesKind,
 }
 
+#[derive(Clone)]
+enum ChangesKind {
+    Watch(watch::Receiver<()>),
+    Any(Vec<Changes>),
+    /// Inputs chosen from the value of `outer`: when `outer` wakes, the
+    /// inner cursors are taken again from `inners_now`.
+    Collected {
+        outer: Box<Changes>,
+        inners: Vec<Changes>,
+        inners_now: Arc<dyn Fn() -> Vec<Changes> + Send + Sync>,
+    },
+}
+
+type Wait<'a> = Pin<Box<dyn Future<Output = Result<(), Closed>> + Send + 'a>>;
+
 impl Changes {
-    /// Awaits this cursor's next wake.
-    pub async fn changed(&mut self) -> Result<(), Closed> {
-        self.receiver.changed().await.map_err(|_| Closed)
+    fn watch(receiver: watch::Receiver<()>) -> Self {
+        Self {
+            kind: ChangesKind::Watch(receiver),
+        }
     }
 
-    /// Reports whether the producing value has closed.
-    pub fn is_closed(&self) -> bool {
-        self.receiver.has_changed().is_err()
+    pub(crate) fn any(changes: Vec<Changes>) -> Self {
+        Self {
+            kind: ChangesKind::Any(changes),
+        }
     }
+
+    pub(crate) fn collected(
+        outer: Changes,
+        inners_now: Arc<dyn Fn() -> Vec<Changes> + Send + Sync>,
+    ) -> Self {
+        Self {
+            kind: ChangesKind::Collected {
+                outer: Box::new(outer),
+                inners: inners_now(),
+                inners_now,
+            },
+        }
+    }
+
+    /// Awaits this cursor's next wake.
+    pub async fn changed(&mut self) -> Result<(), Closed> {
+        self.wait().await
+    }
+
+    fn wait(&mut self) -> Wait<'_> {
+        match &mut self.kind {
+            ChangesKind::Watch(receiver) => {
+                Box::pin(async move { receiver.changed().await.map_err(|_| Closed) })
+            }
+            ChangesKind::Any(changes) => Box::pin(async move {
+                first(changes.iter_mut().map(Changes::wait).collect())
+                    .await
+                    .map(|_| ())
+                    .ok_or(Closed)
+            }),
+            ChangesKind::Collected {
+                outer,
+                inners,
+                inners_now,
+            } => Box::pin(async move {
+                let woke = {
+                    let mut waits = vec![outer.wait()];
+                    waits.extend(inners.iter_mut().map(Changes::wait));
+                    first(waits).await
+                };
+                match woke {
+                    None => Err(Closed),
+                    Some(0) => {
+                        *inners = inners_now();
+                        Ok(())
+                    }
+                    Some(_) => Ok(()),
+                }
+            }),
+        }
+    }
+
+    /// Reports whether no further wake can come.
+    pub fn is_closed(&self) -> bool {
+        match &self.kind {
+            ChangesKind::Watch(receiver) => receiver.has_changed().is_err(),
+            ChangesKind::Any(changes) => changes.iter().all(Changes::is_closed),
+            ChangesKind::Collected { outer, inners, .. } => {
+                outer.is_closed() && inners.iter().all(Changes::is_closed)
+            }
+        }
+    }
+}
+
+/// Resolves with the index of the first wait that wakes, or `None` once every
+/// wait has closed.
+async fn first(mut waits: Vec<Wait<'_>>) -> Option<usize> {
+    let mut closed = vec![false; waits.len()];
+    std::future::poll_fn(|context| {
+        let mut open = false;
+        for (index, wait) in waits.iter_mut().enumerate() {
+            if closed[index] {
+                continue;
+            }
+            match wait.as_mut().poll(context) {
+                Poll::Ready(Ok(())) => return Poll::Ready(Some(index)),
+                Poll::Ready(Err(Closed)) => closed[index] = true,
+                Poll::Pending => open = true,
+            }
+        }
+        if open {
+            Poll::Pending
+        } else {
+            Poll::Ready(None)
+        }
+    })
+    .await
 }
 
 impl<T> Clone for Live<T> {
     fn clone(&self) -> Self {
-        let mut receiver = self.receiver.clone();
-        receiver.borrow_and_update();
-        Self {
-            shared: Arc::clone(&self.shared),
-            receiver,
-            retention: self.retention.clone(),
-        }
+        let view = match &self.view {
+            View::Source {
+                shared,
+                receiver,
+                retention,
+            } => {
+                let mut receiver = receiver.clone();
+                receiver.borrow_and_update();
+                View::Source {
+                    shared: Arc::clone(shared),
+                    receiver,
+                    retention: retention.clone(),
+                }
+            }
+            View::Derived {
+                node, retention, ..
+            } => View::Derived {
+                node: Arc::clone(node),
+                changes: node.changes(),
+                retention: retention.clone(),
+            },
+        };
+        Self { view }
     }
 }
 
@@ -407,25 +551,43 @@ impl<T> Live<T> {
     }
 
     /// Captures the value, revision, and closure fact from one coherent level.
+    ///
+    /// For a derived view this computes the value if an input changed since
+    /// it was last computed.
     pub fn level(&self) -> Level<T> {
-        self.shared.level()
+        match &self.view {
+            View::Source { shared, .. } => shared.level(),
+            View::Derived { node, .. } => node.read().0,
+        }
     }
 
     /// Creates a type-erased wake-only cursor without reading the value.
     pub fn changes(&self) -> Changes {
-        let mut receiver = self.receiver.clone();
-        receiver.borrow_and_update();
-        Changes { receiver }
+        match &self.view {
+            View::Source { receiver, .. } => {
+                let mut receiver = receiver.clone();
+                receiver.borrow_and_update();
+                Changes::watch(receiver)
+            }
+            View::Derived { node, .. } => node.changes(),
+        }
     }
 
     /// Awaits the next wake for this view's independent cursor.
     pub async fn changed(&mut self) -> Result<(), Closed> {
-        self.receiver.changed().await.map_err(|_| Closed)
+        match &mut self.view {
+            View::Source { receiver, .. } => receiver.changed().await.map_err(|_| Closed),
+            View::Derived { changes, .. } => changes.changed().await,
+        }
     }
 
-    /// Reports producer closure as a readable current fact.
+    /// Reports producer closure as a readable current fact. A derived view is
+    /// closed once all of its inputs are.
     pub fn is_closed(&self) -> bool {
-        self.shared.is_closed()
+        match &self.view {
+            View::Source { shared, .. } => shared.is_closed(),
+            View::Derived { node, .. } => node.is_closed(),
+        }
     }
 
     /// Retains an existing work registration until this view is dropped or the
@@ -438,8 +600,34 @@ impl<T> Live<T> {
         R: Send + Sync + 'static,
     {
         let registration: Arc<Retained> = registration;
-        self.retention = Some(self.shared.retain(registration));
+        match &mut self.view {
+            View::Source {
+                shared, retention, ..
+            } => *retention = Some(shared.retain(registration)),
+            View::Derived { retention, .. } => *retention = Some(registration),
+        }
         self
+    }
+
+    /// The leaf revisions this view's current value was computed from.
+    pub(crate) fn stamp(&self) -> derived::Stamp {
+        match &self.view {
+            View::Source { shared, .. } => {
+                vec![(
+                    Arc::as_ptr(shared) as *const () as usize,
+                    shared.level().revision,
+                )]
+            }
+            View::Derived { node, .. } => node.read().1,
+        }
+    }
+
+    #[cfg(test)]
+    fn receiver(&self) -> &watch::Receiver<()> {
+        match &self.view {
+            View::Source { receiver, .. } => receiver,
+            View::Derived { .. } => panic!("derived views have no single receiver"),
+        }
     }
 }
 
@@ -578,7 +766,7 @@ mod tests {
         };
 
         assert_eq!(value.snapshot().revision, 1);
-        assert!(!live.receiver.has_changed().unwrap());
+        assert!(!live.receiver().has_changed().unwrap());
         assert!(matches!(
             observed_drop.try_recv(),
             Err(mpsc::TryRecvError::Empty)
@@ -586,7 +774,7 @@ mod tests {
 
         notification.notify();
 
-        assert!(live.receiver.has_changed().unwrap());
+        assert!(live.receiver().has_changed().unwrap());
         observed_drop
             .recv_timeout(Duration::from_secs(1))
             .expect("retired value was not released by notification");
@@ -718,7 +906,7 @@ mod tests {
             }))
             .unwrap();
         let mut live = value.live();
-        *receiver.lock().expect("receiver holder lock poisoned") = Some(live.receiver.clone());
+        *receiver.lock().expect("receiver holder lock poisoned") = Some(live.receiver().clone());
         let waker = Waker::from(Arc::new(ClosingPayloadWake {
             value: value.clone(),
             ran: AtomicBool::new(false),

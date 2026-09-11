@@ -1,12 +1,11 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use fava::Fava;
+use fava::{Fava, Results};
 use fava_event_store_memory::MemoryEventStore;
 use fava_events::{AcceptanceError, Events, ManualClock, RelayUrl};
+use fava_live::Live;
 use fava_publications::{MemoryPublicationStore, Publications};
-use fava_queries::Query;
-use fava_subscriptions::SubscriptionState;
 use nostr::prelude::{Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 
 const REPLACEABLE_KIND: Kind = Kind::Custom(10_001);
@@ -23,18 +22,32 @@ fn keys(number: u8) -> Keys {
     Keys::parse(&format!("{number:064x}")).expect("fixed valid proof key")
 }
 
-fn ids(state: &SubscriptionState<Event>) -> BTreeSet<String> {
-    state
-        .accepted()
-        .values()
-        .iter()
-        .map(|value| value.value().id.to_hex())
-        .collect()
+fn ids(results: &Results) -> BTreeSet<String> {
+    results.events.keys().map(|id| id.to_hex()).collect()
+}
+
+/// Reads the results until `done` holds, waking on each change.
+async fn wait_for(
+    live: &mut Live<Results>,
+    done: impl Fn(&Results) -> bool,
+    description: &str,
+) -> Results {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let results = live.snapshot();
+            if done(&results) {
+                return (*results).clone();
+            }
+            live.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{description} was not observed"))
 }
 
 async fn run() {
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
-    let wrong_relay = RelayUrl::parse("wss://elsewhere.example").unwrap();
+    let other_relay = RelayUrl::parse("wss://elsewhere.example").unwrap();
     let clock = ManualClock::new(Timestamp::from_secs(100));
     let accounts = fava_accounts::Accounts::new();
     let events =
@@ -45,62 +58,67 @@ async fn run() {
         events.clone(),
     )
     .unwrap();
+    // No routers are installed, so the subscription asks no relay: relay
+    // URLs below are only the source each event is accepted from.
     let fava = Fava::new(accounts, events, publications);
-    let handle = fava
-        .subscribe(Query::only_from(
-            [Filter::new().kind(REPLACEABLE_KIND)],
-            [relay.clone()],
-        ))
+    let subscription = fava
+        .subscribe(Filter::new().kind(REPLACEABLE_KIND))
         .unwrap();
-    let mut live = handle.live();
+    let mut live = subscription.live();
+    let events_revision = || fava.events().current().unwrap().revision();
 
-    let initial = handle.snapshot();
-    assert!(initial.accepted().values().is_empty());
+    let initial = live.snapshot();
+    assert!(initial.events.is_empty());
+    assert!(initial.relays.is_empty());
     println!(
-        "initial events_revision={} subscription_revision={} ids={:?}",
-        initial.events_revision().get(),
-        initial.revision().get(),
+        "initial events_revision={} ids={:?}",
+        events_revision().get(),
         ids(&initial)
     );
 
+    // Results come from the event cache, whatever relay (or none) an event
+    // was accepted from.
     let alice = keys(1);
     let old = signed(&alice, 101, "old winner", vec![]);
     fava.accept(old.clone(), None).unwrap();
-    assert!(handle.snapshot().accepted().values().is_empty());
+    let accepted = wait_for(
+        &mut live,
+        |results| ids(results) == BTreeSet::from([old.id.to_hex()]),
+        "acceptance without a relay",
+    )
+    .await;
     println!(
-        "acceptance events_revision={} subscription_revision={} ids={:?}",
-        fava.events().current().unwrap().revision().get(),
-        handle.snapshot().revision().get(),
-        ids(&handle.snapshot())
+        "acceptance events_revision={} ids={:?}",
+        events_revision().get(),
+        ids(&accepted)
     );
 
-    let before_duplicate = fava.events().current().unwrap().revision();
+    let before_duplicate = events_revision();
     fava.accept(old.clone(), None).unwrap();
-    assert_eq!(
-        fava.events().current().unwrap().revision(),
-        before_duplicate
-    );
+    assert_eq!(events_revision(), before_duplicate);
+    assert_eq!(ids(&live.snapshot()), BTreeSet::from([old.id.to_hex()]));
 
+    // Seeing the same event on a relay adds no second match.
     fava.accept(old.clone(), Some(relay.clone())).unwrap();
-    live.changed().await.unwrap();
-    let occurred = handle.snapshot();
+    let occurred = live.snapshot();
     assert_eq!(ids(&occurred), BTreeSet::from([old.id.to_hex()]));
     println!(
-        "occurrence events_revision={} subscription_revision={} ids={:?}",
-        occurred.events_revision().get(),
-        occurred.revision().get(),
+        "occurrence events_revision={} ids={:?}",
+        events_revision().get(),
         ids(&occurred)
     );
 
     let newer = signed(&alice, 102, "new winner", vec![]);
     fava.accept(newer.clone(), Some(relay.clone())).unwrap();
-    live.changed().await.unwrap();
-    let replaced = handle.snapshot();
-    assert_eq!(ids(&replaced), BTreeSet::from([newer.id.to_hex()]));
+    let replaced = wait_for(
+        &mut live,
+        |results| ids(results) == BTreeSet::from([newer.id.to_hex()]),
+        "replacement",
+    )
+    .await;
     println!(
-        "replacement events_revision={} subscription_revision={} ids={:?}",
-        replaced.events_revision().get(),
-        replaced.revision().get(),
+        "replacement events_revision={} ids={:?}",
+        events_revision().get(),
         ids(&replaced)
     );
 
@@ -110,13 +128,10 @@ async fn run() {
         .finalize(&alice)
         .unwrap();
     fava.accept(deletion, Some(relay.clone())).unwrap();
-    live.changed().await.unwrap();
-    let deleted = handle.snapshot();
-    assert!(deleted.accepted().values().is_empty());
+    let deleted = wait_for(&mut live, |results| results.events.is_empty(), "deletion").await;
     println!(
-        "deletion events_revision={} subscription_revision={} ids={:?}",
-        deleted.events_revision().get(),
-        deleted.revision().get(),
+        "deletion events_revision={} ids={:?}",
+        events_revision().get(),
         ids(&deleted)
     );
 
@@ -128,65 +143,47 @@ async fn run() {
         vec![Tag::parse(["expiration", "110"]).unwrap()],
     );
     fava.accept(expiring.clone(), Some(relay.clone())).unwrap();
-    live.changed().await.unwrap();
-    assert_eq!(
-        ids(&handle.snapshot()),
-        BTreeSet::from([expiring.id.to_hex()])
-    );
+    let ready = wait_for(
+        &mut live,
+        |results| ids(results) == BTreeSet::from([expiring.id.to_hex()]),
+        "expiring event",
+    )
+    .await;
     println!(
-        "expiry-ready events_revision={} subscription_revision={} ids={:?}",
-        handle.snapshot().events_revision().get(),
-        handle.snapshot().revision().get(),
-        ids(&handle.snapshot())
+        "expiry-ready events_revision={} ids={:?}",
+        events_revision().get(),
+        ids(&ready)
     );
 
-    let wrong_source = signed(&keys(3), 105, "wrong source", vec![]);
-    let accepted_before = ids(&handle.snapshot());
-    let before_wrong_source_revision = fava.events().current().unwrap().revision();
-    fava.accept(wrong_source, Some(wrong_relay)).unwrap();
-    let wrong_source_revision = fava.events().current().unwrap().revision();
-    let wrong_source = tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            live.changed().await.unwrap();
-            let state = handle.snapshot();
-            if state.events_revision() == wrong_source_revision {
-                return state;
-            }
-        }
-    })
-    .await
-    .expect("wrong-source Events revision");
-    assert!(wrong_source_revision > before_wrong_source_revision);
-    assert_eq!(wrong_source.events_revision(), wrong_source_revision);
-    assert_eq!(ids(&wrong_source), accepted_before);
+    // An event the filter does not select advances Events and leaves the
+    // results alone.
+    let unselected = EventBuilder::new(Kind::TextNote, "not selected")
+        .custom_created_at(Timestamp::from_secs(105))
+        .finalize(&keys(3))
+        .unwrap();
+    let ids_before = ids(&live.snapshot());
+    let before_unselected = events_revision();
+    fava.accept(unselected, Some(other_relay)).unwrap();
+    assert!(events_revision() > before_unselected);
+    assert_eq!(ids(&live.snapshot()), ids_before);
 
     let mut invalid_signature = signed(&keys(4), 106, "invalid", vec![]);
     invalid_signature.sig = signed(&keys(5), 106, "other", vec![]).sig;
-    let events_before = fava.events().current().unwrap().revision();
+    let events_before = events_revision();
     assert!(matches!(
         fava.accept(invalid_signature, None),
         Err(AcceptanceError::BadSignature)
     ));
-    assert_eq!(fava.events().current().unwrap().revision(), events_before);
+    assert_eq!(events_revision(), events_before);
+    assert_eq!(ids(&live.snapshot()), ids_before);
 
-    let expected_expiry_revision = fava.events().current().unwrap().revision().get() + 1;
+    let expected_expiry_revision = events_revision().get() + 1;
     clock.set(Timestamp::from_secs(110));
-    let expired = tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            live.changed().await.unwrap();
-            let state = handle.snapshot();
-            if state.events_revision().get() == expected_expiry_revision {
-                return state;
-            }
-        }
-    })
-    .await
-    .expect("expiry update");
-    assert!(expired.accepted().values().is_empty());
+    let expired = wait_for(&mut live, |results| results.events.is_empty(), "expiry").await;
+    assert_eq!(events_revision().get(), expected_expiry_revision);
     println!(
-        "expiry events_revision={} subscription_revision={} ids={:?}",
-        expired.events_revision().get(),
-        expired.revision().get(),
+        "expiry events_revision={} ids={:?}",
+        events_revision().get(),
         ids(&expired)
     );
 }
@@ -201,9 +198,8 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use fava_queries::InitialResponse;
-    use fava_relays::{Decline, InboundFrame, OutboundFrame, channel_transport::ChannelTransport};
-    use fava_subscriptions::SubscriptionRelayState;
+    use fava::{RelayReply, Request};
+    use fava_relay::{Decline, InboundFrame, OutboundFrame, channel_transport::ChannelTransport};
 
     #[tokio::test]
     async fn public_lifecycle() {
@@ -211,7 +207,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_from_relay_progress_wakes_without_changing_accepted_records() {
+    async fn only_from_relay_eose_wakes_without_changing_results() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let accounts = fava_accounts::Accounts::new();
         let events = Events::with_clock(
@@ -233,18 +229,16 @@ mod tests {
             transport,
             Arc::new(Decline),
         );
-        let handle = fava
-            .subscribe(Query::only_from(
-                [Filter::new().kind(REPLACEABLE_KIND)],
-                [relay],
-            ))
+        let subscription = fava
+            .subscribe(
+                Request::new([Filter::new().kind(REPLACEABLE_KIND)])
+                    .only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
+            )
             .unwrap();
-        let before = handle.snapshot();
-        assert!(before.accepted().values().is_empty());
-        assert!(matches!(
-            before.sources()[0].relays()[0].state(),
-            SubscriptionRelayState::Pending
-        ));
+        let mut live = subscription.live();
+        let before = live.snapshot();
+        assert!(before.events.is_empty());
+        assert!(before.relays.get(&relay).is_none_or(|reply| !reply.eose));
 
         let mut connection = fixture.connects.recv().await.unwrap().succeed();
         let write = connection.writes.recv().await.unwrap();
@@ -255,42 +249,33 @@ mod tests {
             other => panic!("expected REQ, got {other:?}"),
         };
         write.complete();
-        let mut live = handle.live();
+        // The REQ is out and the relay has not answered yet.
+        assert_eq!(
+            live.snapshot().relays.get(&relay),
+            Some(&RelayReply::default())
+        );
         let events_revision = fava.events().current().unwrap().revision();
-        let accepted_before = ids(&before);
+        let ids_before = ids(&before);
         connection
             .incoming
             .send(Ok(InboundFrame::Eose { subscription_id }))
             .await
             .unwrap();
 
-        let after = tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                live.changed().await.unwrap();
-                let state = live.snapshot();
-                if matches!(
-                    state.sources()[0].relays()[0].state(),
-                    SubscriptionRelayState::Live
-                ) && state.accepted().sources().iter().any(|source| {
-                    matches!(source.initial_response(), InitialResponse::Processed { .. })
-                }) {
-                    return state;
-                }
-            }
-        })
-        .await
-        .expect("OnlyFrom source did not reach Processed/Live");
-        assert_eq!(after.events_revision(), events_revision);
-        assert_eq!(ids(&after), accepted_before);
-        assert!(matches!(
-            after.sources()[0].relays()[0].state(),
-            SubscriptionRelayState::Live
-        ));
-        assert!(
-            after.accepted().sources().iter().any(|source| matches!(
-                source.initial_response(),
-                InitialResponse::Processed { .. }
-            ))
+        let after = wait_for(
+            &mut live,
+            |results| results.relays.get(&relay).is_some_and(|reply| reply.eose),
+            "the only_from relay's EOSE",
+        )
+        .await;
+        assert_eq!(
+            after.relays.get(&relay),
+            Some(&RelayReply {
+                eose: true,
+                closed: None
+            })
         );
+        assert_eq!(fava.events().current().unwrap().revision(), events_revision);
+        assert_eq!(ids(&after), ids_before);
     }
 }

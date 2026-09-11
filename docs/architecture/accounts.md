@@ -21,7 +21,7 @@ transitions only.
 - an account is removed;
 - signer availability changes.
 Changing the current account does not rewrite subscriptions or publications. Projections that depend on the current account change, and their dependent work follows.
-A recovered account may have no attached signer. `Accounts::wait_and_sign` owns waiting, signing, validation and its observable ending; Publications and relay AUTH retain that same resource. Publishing an already signed `Event` does not ask Accounts to act: its signature fixes its author, and Relays applies that author as the retained send's required Connection account.
+A recovered account may have no attached signer. `Accounts::wait_and_sign` owns waiting, signing and validation. Its request gives `None` while it waits for the signer or signs, then the signed event or the `SignError`; a request released or shut down first closes with `None`. Publications and relay AUTH retain that same resource. Publishing an already signed `Event` does not ask Accounts to act: its signature fixes its author, and Relays applies that author as the retained send's required Connection account.
 
 ## Signed authors outside Accounts
 Publishing an already signed `Event` has no Account precondition. Publications first accepts it according to its own durability rule, then Events alone decides whether its id and signature are valid. An author absent from Accounts can therefore be delivered unchanged to a relay that does not require authentication. The current account, known-account set and signer attachment neither authorize nor refuse that path.
@@ -65,7 +65,7 @@ The app never has to reconstruct account state from login notifications.
 ## Does not own
 - private keys or their storage;
 - durable account membership, selection, or signer restoration data;
-- signing request progress;
+- what a publication does with a signing result;
 - relay authentication state;
 - publication state;
 - event authorship before an app asks Fava to act.

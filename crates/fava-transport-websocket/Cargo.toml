@@ -8,7 +8,7 @@ description = "WebSocket Nostr frame codec and transport boundary for Fava"
 
 [dependencies]
 fava-events.workspace = true
-fava-relays.workspace = true
+fava-relay.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true

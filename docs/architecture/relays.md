@@ -1,113 +1,227 @@
 # Relays
 
-Relays owns autonomous, retained operations against concrete Nostr relay URLs. A caller requests a read, send, or NIP-11 document and retains the returned handle for as long as that work is needed.
+`fava-relay` is one relay: its connection while something needs it, and the
+NIP-01 verbs on it. `fava-relay-pools` keeps one `Relay` per URL. Apps get it
+from `fava.relays()`.
 
-This page describes shared connections, REQ grouping and awaited shutdown in
-`380716b` / `04df027`. The [resource-demand plan](resource-demand-plan.md#final-integrated-acceptance)
-records final stable acceptance and separate remaining policy work.
+## Holding a relay is the demand
 
-## Public operations
-
-```rust,ignore
-let read = relays.read(relay.clone(), filters);
-let send = relays.send(relay.clone(), signed_event);
-let document = relays.document(relay);
-
-let current = read.snapshot();
-let mut changes = read.live();
-changes.changed().await?;
+```rust
+let relay = fava.relays().relay("wss://relay.damus.io".parse()?);
 ```
 
-Each handle has one stable `OperationId`. Cloning it or attaching another live view observes and retains the same operation. A snapshot is a non-retaining immutable value. Releasing the last retaining view stops unfinished work without affecting other retained operations. Explicit shutdown or dropping the last `Relays` owner cancels connections, backoff/deadline waits, and document fetches even when operation handles survive; observations close and their final snapshots remain readable.
+- While a `Relay`, or anything made from it, is held, fava keeps that relay
+  connected. It connects if needed and reconnects after a drop, waiting a
+  little longer after each failed attempt, up to a few seconds.
+- Things made from a relay: a REQ, a search, a notice stream, and a count or
+  send that has not settled.
+- Every handle for one URL shares one relay and one connection.
+- When the last of them is dropped, the connection closes.
 
-For reads, that handle identifies a consumer, not necessarily a unique wire REQ.
-`RelayReadState.id` / `filters` describe the consumer; `provider` /
-`provider_filters` describe shared physical work. Attempt and processed-response
-facts belong to that provider. Narrow consumers never relabel broad response
-history as a newly executed narrow response.
+Say an app makes a REQ from a handle and then drops the handle. The relay
+stays connected while the REQ is held.
 
-## Per-relay REQ ownership
+`relay.connected()` is a live `bool`: true while the connection is open.
 
-`req.rs` owns `ReadGroups` and each retained `ReadGroup`:
+## REQ
 
-```text
-new RelayRead claim
-  -> active compatible coverage? attach
-  -> compatible pending group? merge authors, keep original deadline
-  -> otherwise create pending group
-  -> generic connection demand immediately
+```rust
+use fava::ReqItem;
 
-original deadline reached -> seal filters (even offline)
-sealed + connection ready -> send REQ
-first consumer released   -> retain provider unchanged for remaining consumers
-last consumer released    -> retire provider; ordered CLOSE / connection teardown
+let mut req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
+while let Some(item) = req.next().await {
+    match item {
+        ReqItem::Event(note) => {}     // already offered to the cache
+        ReqItem::Eose => {}            // the relay sent what it had stored
+        ReqItem::Closed(message) => {} // the relay closed the REQ; nothing follows
+    }
+}
 ```
 
-The initial grouping window is 20 ms. With other fields equal and neither
-filter limited, pending author sets can union and active author supersets cover
-narrow consumers. Equal limited filters may share; broader limited coverage is
-not inferred. An uncovered arrival after sealing gets another group. Sent filters
-never shrink or expand; there is no active-request reoptimizer.
+`Req` is also a `futures_util::Stream`.
 
-The REQ owner supplies an opaque CLOSE finalizer. Connection management orders
-it after any admitted REQ write, or tears down a zero-demand socket; connectivity
-does not infer subscription cleanup from a dispatch key.
+- Items come in the order the relay sent them.
+- Each event is offered to the event cache before it is yielded. When the REQ
+  yields note A, a reader of the cache already sees A.
+- `Eose` comes only after every event sent before it was offered to the cache.
+- Events with a bad id or signature, and events that do not match the filters,
+  are neither stored nor yielded.
+- An event already yielded on the current connection is not yielded again.
+- A REQ does not report connection steps.
 
-A read records connection and socket-write progress, its attempt number, current-attempt response facts, and the exact immediately superseded attempt rather than a synthetic aggregate. Transport failures first publish `Interrupted` with the attempt, operation stage, and cause; the same bounded fact remains in `last_interruption` when retry begins. It is independent of the one retained `RelayProcessedInitialResponse` across reconnects. That response record names its attempt, snapshots only response facts through the ordered EOSE boundary, and reports either success or a typed failed/indeterminate acceptance outcome. A late reader can therefore distinguish a processed response from a prior attempt where EOSE arrived but acceptance was still pending when the connection ended.
+When the connection drops and comes back, the REQ is sent again. It yields
+what the relay sends, including events it sends again, and a new `Eose`.
 
-Relays submits every incoming event to the shared Events acceptance boundary outside relay locks. After the REQ write, `RelayReadPhase::Receiving` describes acquisition only; consumers cannot infer initial-response success from it. EOSE arrival becomes visible on the current attempt immediately, while the boundary result is processed only after acceptances for events preceding that EOSE settle. A failed or indeterminate preceding acceptance produces a settled failure result, not a permanently pending phase. Events ordered after EOSE are live input: their acceptance may block or fail without delaying or changing the already processed initial-response record.
+A relay may close a REQ with an `auth-required:` message. If fava can still
+authenticate that connection, it does, sends the REQ again, and the REQ does
+not yield `Closed`. Otherwise the REQ yields `Closed` with the relay's message.
+See [authentication](#authentication) below.
 
-A send records connection, completed socket write, authentication suspension, waiting for a reply, relay acceptance/refusal, or an unconfirmed ending. Once the EVENT write is submitted, a write error, socket loss or the real reply deadline is Unconfirmed: a transport error does not prove that zero bytes were sent. Only pre-write connection failure can retry without a new delivery decision. Its bounded interruption record attributes transport loss separately from the terminal outcome. Connection and operation generations keep obsolete asynchronous results from changing current work.
+## Sharing REQs
 
-A document operation exposes `Loading`, `Present`, `Missing`, and `Failed`. The present value preserves the JSON and parses a usable `self` public key. `refresh()` performs another fetch on the same retained identity. No periodic refresh or polling is used.
+REQs on one relay share what is on the wire.
 
-## Consumer ownership
+- **Same filters.** A new REQ joins the open one. It first yields the matching
+  events that relay already sent, read from the cache. Then `Eose`, if it was
+  already sent. Then whatever comes next.
+- **More values in one set field** (`ids`, `authors`, `kinds` or a tag). The
+  relay is asked only for the added values. Say a REQ for `ids: [A, B]` has
+  sent `EOSE`, and a REQ for `ids: [A, B, C]` is made. The relay is asked only
+  for C. The new REQ yields A and B, then C when it arrives, then `Eose`.
+- **Merge after EOSE.** Some REQs on a connection differ only in one set
+  field, and all have sent `EOSE`. The relay replaces them with one REQ for
+  all their values, with `since` set to the time of the merge. Readers see no
+  repeated events and no second `Eose`. So the number of REQs stays bounded by
+  the number of filter shapes, not by the number of changes.
 
-Subscriptions owns query meaning and selected read demand. It reconciles its own current selection into concrete retained read/document handles and observes only their public snapshots. Publications owns durable destination admission and signed event identity. Fava's delivery attachment creates a concrete send only after those facts commit, then retains the send result until delivery recording commits.
+Only a single filter with no `limit`, `until` or search text grows or merges:
+those fields change what the relay returns.
 
-That attachment reconciles removals as well as additions. `RelaySend::release`
-returns a non-retaining live view of the same final-outcome state, closing the
-snapshot/drop race without keeping resource demand alive. Local release is not
-a new durable publication cancellation verdict.
+A REQ closes on the wire when its last reader is dropped.
 
-Relays never receives Subscriptions, Publications, their owner graphs, or a callback that scans upstream demand. Routing never supplies wire work. Releasing relay work does not retire a Publication.
+## Search
 
-## Transport direction
+`relay.search("nostr clients", filters)` is a REQ with NIP-50 search text on
+each filter. It yields what the relay returns, even an event whose content
+lacks the text. Which events answer a search is the relay's call.
 
-Frame vocabulary and codecs live in `fava-relays` with injected asynchronous contracts for connection opening, socket-write completion, incoming frames, close, and document fetches. `fava-transport-websocket` implements those contracts and depends on Relays; Relays has no dependency on the concrete adapter. Its NIP-11 implementation uses the asynchronous `reqwest` client for HTTP/TLS, redirects, and framing, with a real deadline and streamed bounded response body; dropping the operation cancels its request future.
+## Count
 
-`connection.rs` owns physical connect, retry, receive dispatch, session AUTH and
-teardown. Read/send operations retain generic claims and own their protocol
-progress. The first claim starts connection establishment immediately. Releasing
-one leaves other claims intact; the final claim ends attempts/backoff or releases
-the session. No zero-demand idle timer keeps an otherwise unneeded socket alive.
+```rust
+let answer = relay.count([Filter::new().kind(Kind::Reaction).event(x)]).await;
+// Ok(Count { count: 12, approximate: false })
+```
 
-Explicitly non-authenticating `Relays::new` work shares compatible connections.
-Opaque custom authentication policies stay isolated through that same owner
-implementation; equal URLs or absent required-account values do not imply consent.
-Independent sends of the same event use different sessions because wire `OK`
-identifies an event, not a local delivery episode. Used send identities are never
-reused on that session. At its finite history limit, new sends acquire another
-owner while retained reads/work continue.
+- The relay's `CLOSED` gives `Err(message)`.
+- If the connection drops first, the COUNT is sent again on the next
+  connection.
+- If no answer comes within the reply timeout (30 s by default), it gives
+  `Err("no answer")`. A relay without NIP-45 may never answer.
 
-Each operation drives I/O from readiness notifications and real retry/protocol deadlines. Socket, document, signing, and store futures execute outside owner locks. The production adapter drives socket writes and incoming delivery in separate cancellation-aware tasks: either direction can progress while the other is backpressured, and close interrupts both a blocked socket write and a blocked incoming-channel send. Separate operations can progress independently when one event acceptance or authentication decision is delayed. The channel-backed fixture exposes the same explicit connect, write-completion, incoming, close, failure, and document controls used by production.
+## Send
+
+```rust
+match relay.send(signed_note).await {
+    Some(Sent::Accepted { message }) => {}
+    Some(Sent::Refused { message }) => {} // e.g. "blocked: spam"
+    None => {}                            // fava shut down first
+}
+```
+
+A send settles only on the relay's `OK`.
+
+- The connection dies after the EVENT was written: the send stays open, and
+  the EVENT is written again when the relay reconnects.
+- No answer within the reply timeout: the EVENT is written again.
+- The relay answers `auth-required:`: fava authenticates as the event's
+  author and sends it again (see [authentication](#authentication)). If the
+  policy declines, signing fails, or the relay rejects the AUTH, the send is
+  refused with the relay's message.
+
+Dropping the send's future stops it.
+
+## NIP-11 document
+
+`relay.nip11()` is a live `Option<Result<RelayDocument, String>>`:
+
+- `None` while it is first fetched;
+- `Some(Ok(document))`: the JSON as sent, and `self_key`, the relay's `self`
+  public key when it parses;
+- `Some(Err(reason))`: why there is no document, including a relay that
+  serves none.
+
+The document is fetched the first time anyone asks for it. After that, every
+new connection to that URL fetches it again: a reconnect after a drop, and a
+new `Relay` made after the old one was dropped. There is no timer. If a later
+fetch cannot reach the relay, the document already fetched stays. If the relay
+now serves no document, the document is replaced with that reason. Holding the
+document does not keep the relay connected. The pool keeps one document per
+URL.
+
+Say a relay's document names key A. The relay changes its `self` key to B, and
+the connection drops and comes back. The document now shows B.
+
+## Notices
+
+`relay.notices()` streams the text of each `NOTICE` the relay sends from then
+on. A `NOTICE`, or a message of a type fava does not handle (such as NIP-77
+`NEG-MSG`), leaves the connection and its REQs open. A message fava cannot
+parse ends the connection, and fava reconnects.
 
 ## Authentication
 
-An inbound NIP-42 challenge is passed to the explicitly supplied `AuthenticationPolicy` with the relay, challenge text, attempt, and the send author's required account when applicable. The chosen account must match that requirement. Signing waits on Accounts' availability notification, not a poll, while the operation continues receiving frames. After validation, Relays installs the AUTH event ID as the current expected acknowledgement before giving the frame to the transport. A newer challenge replaces that identity and pending write, making the older acknowledgement irrelevant; a disconnect cancels it. Socket-write completion of the kind 22242 AUTH event is not authentication success. Relays waits for the matching current `OK`, distinguishes remote refusal from local policy/signing failure, and only then resumes a REQ or EVENT that the relay rejected as authentication-required. The authentication event is not a Publication and is never accepted into Events.
+`Fava::new` declines every AUTH challenge.
+`Fava::with_transport_and_authentication` takes an `AuthenticationPolicy` and
+signs AUTH events through Accounts. The AUTH event is never stored or
+published. See also [authentication](authentication.md).
 
-Session AUTH is one connection-owned exchange. Each operation retains its own
-resumption generation: completing an older original write cannot clear a newer
-auth-required rejection. Readiness and AUTH success are not broadcast permission
-to replay completed sends.
+A relay's challenge is answered as soon as the policy agrees, not only after
+the relay refuses something. Some relays (Verse, for private groups) quietly
+leave events out for a connection that has not authenticated, without saying
+`auth-required:`.
 
-## Boundaries
+- **As whom.** On the shared connection, fava answers as the author of a send
+  on it, if there is one and that author was not declined. Otherwise, if the
+  connection has REQs or COUNTs open, the policy chooses the account. A
+  connection that carries only sends never asks without an account. If the
+  policy declines to choose, it is not asked that again on this connection; a
+  later send can still authenticate the connection as its author.
+- **Waiting for `OK`.** Fava writes `AUTH` and waits for the relay's `OK` for
+  that AUTH event. Writing it is not success.
+- **After success.** Every open REQ on the connection is sent again, because
+  its earlier answer may have left out what only an authenticated connection
+  may see. A REQ does not yield an event twice, or a second `Eose`. COUNTs and
+  sends that waited for AUTH are sent again. A later challenge on that
+  connection is not answered: it is already authenticated.
+- **A send refused with `auth-required:`.** If the shared connection has a
+  challenge and no identity yet, or is authenticating as this send's author,
+  fava authenticates it as the author and sends again. A send by a different
+  author gets its own connection, which authenticates as that author. So a
+  relay has one connection, plus one for each additional author a send must
+  authenticate as.
+- **A declined author.** If the policy declines an author, or signing as that
+  author fails, that author's sends to this relay are refused with the relay's
+  `auth-required:` message. They do not move to another connection, and the
+  policy is not asked about that author again until the relay reconnects. The
+  decline covers only that author: the shared connection can still
+  authenticate for its REQs or as another author. On an author's own
+  connection, a decline leaves that connection unauthenticated until it
+  reconnects.
+- **A new challenge.** A new challenge replaces the one being answered. An
+  AUTH being prepared or already sent for the old challenge is dropped, and
+  the new challenge is answered.
+- **When AUTH fails.** What ends depends on what failed. Each ending carries
+  the relay's message: a REQ yields `Closed`, a COUNT gives `Err`, and a send
+  is refused.
+  - The policy declines an author, or signing as that author fails: only that
+    author's waiting sends end. Waiting REQs and COUNTs keep waiting and
+    authenticate on the next pass, as the account the policy picks for reads.
+  - The policy declines to choose an account for reads: the waiting REQs and
+    COUNTs end.
+  - The relay answers `OK` false: everything waiting on that connection ends,
+    and the connection answers no further challenge until it reconnects.
 
-Calling `shutdown()` stops admission and withdraws owned work synchronously.
-Awaiting the returned non-borrowing future proves tracked task/future destruction.
-`TransportWriter::close` completes only after actual adapter I/O resources are
-released. Closed operation views and snapshots remain readable without keeping
-the runtime alive; an independently retained domain owner can still retain its
-own dependencies.
+Say Alice's app holds a REQ for her private group on relay V, and V sends a
+challenge. The policy picks Alice. Fava authenticates as Alice, then sends the
+REQ again, and V now sends the group's events.
 
-Relays does not own query interpretation, routing choices, publication admission/retirement, event storage, Accounts/session policy, or consent. Fava assembles these owners and the production adapter; applications retain operations and observe state without pumping effects or injecting completions.
+## Frames and transport
+
+`fava-relay` owns the frames (`InboundFrame`, `OutboundFrame`), their JSON
+codec (`encode`, `decode`) and the `Transport` contract. `decode` gives
+`Ok(None)` for a message type fava does not handle.
+`fava-transport-websocket` implements `Transport` and depends on `fava-relay`.
+
+## Shutdown
+
+`fava.shutdown()` shuts the pool down. Every REQ ends, pending counts give
+`Err("fava shut down")`, and pending sends give `None`. The returned future
+finishes when every relay task has stopped.
+
+## Does not own
+
+- the event cache: relays store into [Events](events.md);
+- which relays to ask: [routing](routing.md) and
+  [subscriptions](subscriptions.md) choose;
+- publication state: [Publications](publications.md) records each send's
+  answer.

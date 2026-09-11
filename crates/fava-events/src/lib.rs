@@ -9,8 +9,9 @@ use std::str::FromStr;
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
+use fava_live::{Changes, Live, Notification, Value};
 use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, Timestamp};
 pub use nostr::types::RelayUrl;
 use serde::{Deserialize, Serialize};
@@ -735,6 +736,7 @@ struct EventsInner<S: EventStore, C: Clock> {
     expiry_changed: watch::Sender<u64>,
     stopped: AtomicBool,
     tasks: TaskTracker,
+    watches: Mutex<Vec<Weak<WatchShared>>>,
     #[cfg(test)]
     verification_attempts: AtomicU64,
 }
@@ -764,6 +766,7 @@ struct Installed<T> {
     output: T,
     revision: Revision,
     next_expiry: Option<Timestamp>,
+    visible: VisibleChange,
 }
 
 impl<T> Installed<T> {
@@ -772,7 +775,165 @@ impl<T> Installed<T> {
             output,
             revision: snapshot.revision(),
             next_expiry: snapshot.earliest_expiration(),
+            visible: VisibleChange::default(),
         }
+    }
+}
+
+/// Which events became visible and which stopped being visible in one commit.
+#[derive(Default)]
+struct VisibleChange {
+    added: Vec<EventRecord>,
+    removed: Vec<EventId>,
+}
+
+impl VisibleChange {
+    fn between(before: &BTreeSet<EventId>, after: &EventsSnapshot) -> Self {
+        Self {
+            added: after
+                .visible
+                .difference(before)
+                .filter_map(|id| after.events.get(id).map(|stored| stored.record.clone()))
+                .collect(),
+            removed: before.difference(&after.visible).copied().collect(),
+        }
+    }
+}
+
+/// A change reported by a [`Watch`].
+#[derive(Debug, Clone)]
+pub enum Change {
+    /// A matching event became visible.
+    Added(EventRecord),
+    /// A previously reported event stopped being visible: it was deleted,
+    /// expired, or replaced by a newer version.
+    Removed(EventId),
+}
+
+struct WatchState {
+    reported: BTreeSet<EventId>,
+    queue: Vec<Change>,
+    queued: u64,
+}
+
+struct WatchShared {
+    filters: Mutex<Vec<Filter>>,
+    state: Mutex<WatchState>,
+    signal: Value<u64>,
+    owner: Weak<dyn Refilter>,
+}
+
+/// Rereads the store for a watch whose filters change, in commit order.
+trait Refilter: Send + Sync {
+    fn refilter(&self, watch: &WatchShared, filters: Vec<Filter>) -> Result<(), String>;
+}
+
+impl<S: EventStore, C: Clock> Refilter for EventsInner<S, C> {
+    fn refilter(&self, watch: &WatchShared, filters: Vec<Filter>) -> Result<(), String> {
+        let wake = {
+            let _transition = self.transition.lock().expect("Events lock poisoned");
+            let matching = self
+                .store
+                .read()
+                .map_err(|_| "reading the event store failed".to_owned())?
+                .query(&filters, None);
+            *watch.filters.lock().expect("watch lock poisoned") = filters;
+            let mut state = watch.state.lock().expect("watch lock poisoned");
+            let before = state.queue.len();
+            let ids: BTreeSet<EventId> = matching.iter().map(|record| record.event.id).collect();
+            let gone: Vec<EventId> = state.reported.difference(&ids).copied().collect();
+            for id in gone {
+                state.reported.remove(&id);
+                state.queue.push(Change::Removed(id));
+            }
+            for record in matching {
+                if state.reported.insert(record.event.id) {
+                    state.queue.push(Change::Added(record));
+                }
+            }
+            let queued = (state.queue.len() - before) as u64;
+            (queued > 0)
+                .then(|| {
+                    state.queued += queued;
+                    watch.signal.replace(state.queued).ok()
+                })
+                .flatten()
+        };
+        if let Some(wake) = wake {
+            wake.notify();
+        }
+        Ok(())
+    }
+}
+
+impl WatchShared {
+    /// Queues what `visible` means for this watch. Returns the wake to send
+    /// once the caller's locks are released.
+    fn offer(&self, visible: &VisibleChange) -> Option<Notification<u64>> {
+        let filters = self.filters.lock().expect("watch lock poisoned");
+        let mut state = self.state.lock().expect("watch lock poisoned");
+        let before = state.queue.len();
+        for record in &visible.added {
+            if filters
+                .iter()
+                .any(|filter| filter.match_event(record.event(), Default::default()))
+            {
+                state.reported.insert(record.event.id);
+                state.queue.push(Change::Added(record.clone()));
+            }
+        }
+        for id in &visible.removed {
+            if state.reported.remove(id) {
+                state.queue.push(Change::Removed(*id));
+            }
+        }
+        if state.queue.len() == before {
+            return None;
+        }
+        state.queued += (state.queue.len() - before) as u64;
+        self.signal.replace(state.queued).ok()
+    }
+}
+
+/// Stored events matching some filters, then each matching event that becomes
+/// visible and each reported event that stops being visible.
+///
+/// Watching reads only the local store. Dropping the watch unregisters it.
+pub struct Watch {
+    shared: Arc<WatchShared>,
+    current: Vec<EventRecord>,
+}
+
+impl Watch {
+    /// The stored matches when the watch was created, newest first. A
+    /// filter's `limit` applies here only.
+    pub fn current(&self) -> &[EventRecord] {
+        &self.current
+    }
+
+    /// Takes every change queued since the last drain, in commit order.
+    pub fn drain(&self) -> Vec<Change> {
+        std::mem::take(&mut self.shared.state.lock().expect("watch lock poisoned").queue)
+    }
+
+    /// The number of changes queued so far, as a live value that wakes when
+    /// more are queued.
+    pub fn live(&self) -> Live<u64> {
+        self.shared.signal.live()
+    }
+
+    /// A cursor that wakes when changes are queued.
+    pub fn changes(&self) -> Changes {
+        self.live().changes()
+    }
+
+    /// Watches `filters` instead: queues the stored matches it did not report
+    /// yet and the removal of reported events that no longer match.
+    pub fn refilter(&self, filters: Vec<Filter>) -> Result<(), String> {
+        let Some(owner) = self.shared.owner.upgrade() else {
+            return Err("Events owner is closed".into());
+        };
+        owner.refilter(&self.shared, filters)
     }
 }
 
@@ -831,13 +992,66 @@ impl<S: EventStore, C: Clock> Events<S, C> {
                 expiry_changed,
                 stopped: AtomicBool::new(false),
                 tasks: TaskTracker::new(),
+                watches: Mutex::new(Vec::new()),
                 #[cfg(test)]
                 verification_attempts: AtomicU64::new(0),
             }),
         };
         let registration = events.prepare_expiry(initial.earliest_expiration(), false);
-        events.dispatch(None, false, registration);
+        events.dispatch(Vec::new(), None, false, registration);
         Ok(events)
+    }
+
+    /// Watches the stored events matching `filters`.
+    ///
+    /// The watch starts with the current matches and then queues every later
+    /// matching event that becomes visible and the removal of every reported
+    /// event that stops being visible, with nothing lost in between.
+    pub fn watch(&self, filters: Vec<Filter>) -> Result<Watch, S::Error> {
+        let _transition = self.inner.transition.lock().expect("Events lock poisoned");
+        let current = self.inner.store.read()?.query(&filters, None);
+        let owner: Weak<dyn Refilter> = Arc::downgrade(&self.inner) as Weak<EventsInner<S, C>>;
+        let shared = Arc::new(WatchShared {
+            filters: Mutex::new(filters),
+            owner,
+            state: Mutex::new(WatchState {
+                reported: current.iter().map(|record| record.event.id).collect(),
+                queue: Vec::new(),
+                queued: 0,
+            }),
+            signal: Value::new(0),
+        });
+        if self.inner.stopped.load(Ordering::Acquire) {
+            shared.signal.close();
+        } else {
+            let mut watches = self.inner.watches.lock().expect("watch registry poisoned");
+            watches.retain(|watch| watch.strong_count() != 0);
+            watches.push(Arc::downgrade(&shared));
+        }
+        Ok(Watch { shared, current })
+    }
+
+    /// Queues a commit's visible change on every watch. Runs under the
+    /// transition lock so watches see commits in order; the returned wakes
+    /// are sent after it is released.
+    fn offer(&self, visible: &VisibleChange) -> Vec<Notification<u64>> {
+        if visible.added.is_empty() && visible.removed.is_empty() {
+            return Vec::new();
+        }
+        let watches: Vec<_> = {
+            let mut watches = self.inner.watches.lock().expect("watch registry poisoned");
+            watches.retain(|watch| watch.strong_count() != 0);
+            watches.iter().filter_map(Weak::upgrade).collect()
+        };
+        watches
+            .iter()
+            .filter_map(|watch| watch.offer(visible))
+            .collect()
+    }
+
+    /// The time on this owner's clock.
+    pub fn now(&self) -> Timestamp {
+        self.inner.clock.now()
     }
 
     /// Reads the complete current Events level from storage.
@@ -887,7 +1101,12 @@ impl<S: EventStore, C: Clock> Events<S, C> {
                 *condition = EventsCondition::Closed;
             }
         }
-        self.dispatch(None, true, None);
+        self.dispatch(Vec::new(), None, true, None);
+        let watches =
+            std::mem::take(&mut *self.inner.watches.lock().expect("watch registry poisoned"));
+        for watch in watches.iter().filter_map(Weak::upgrade) {
+            watch.signal.close();
+        }
         self.inner.tasks.close();
         let tasks = self.inner.tasks.clone();
         async move { tasks.wait().await }
@@ -913,7 +1132,7 @@ impl<S: EventStore, C: Clock> Events<S, C> {
         event: Event,
         source: Option<RelayUrl>,
     ) -> Result<EventRecord, AcceptanceError<S::Error>> {
-        let (result, notification, condition_changed, registration) = {
+        let (result, wakes, notification, condition_changed, registration) = {
             let _transition = self.inner.transition.lock().expect("Events lock poisoned");
             if self.inner.stopped.load(Ordering::Acquire) {
                 return Err(AcceptanceError::Closed);
@@ -959,23 +1178,33 @@ impl<S: EventStore, C: Clock> Events<S, C> {
                 Ok(installed) => {
                     let notification = self.notification_for(installed.revision);
                     let registration = self.prepare_expiry(installed.next_expiry, false);
-                    (Ok(installed.output), notification, false, registration)
+                    let wakes = self.offer(&installed.visible);
+                    (
+                        Ok(installed.output),
+                        wakes,
+                        notification,
+                        false,
+                        registration,
+                    )
                 }
                 Err(EventStoreTransactionError::NotCommitted(error)) => {
                     return Err(AcceptanceError::Store(error));
                 }
                 Err(EventStoreTransactionError::Indeterminate(error)) => {
-                    let (notification, condition_changed, registration) =
-                        match self.reconcile_indeterminate() {
-                            Some((revision, next_expiry)) => {
-                                let notification = self.notification_for(revision);
-                                let registration = self.prepare_expiry(next_expiry, false);
-                                (notification, self.restore_expiry(), registration)
+                    let (wakes, notification, condition_changed, registration) =
+                        match self.reconcile_indeterminate(&before.visible) {
+                            Some((after, visible)) => {
+                                let notification = self.notification_for(after.revision());
+                                let registration =
+                                    self.prepare_expiry(after.earliest_expiration(), false);
+                                let wakes = self.offer(&visible);
+                                (wakes, notification, self.restore_expiry(), registration)
                             }
-                            None => (None, self.block_expiry(), None),
+                            None => (Vec::new(), None, self.block_expiry(), None),
                         };
                     (
                         Err(AcceptanceError::Indeterminate(error)),
+                        wakes,
                         notification,
                         condition_changed,
                         registration,
@@ -983,7 +1212,7 @@ impl<S: EventStore, C: Clock> Events<S, C> {
                 }
             }
         };
-        self.dispatch(notification, condition_changed, registration);
+        self.dispatch(wakes, notification, condition_changed, registration);
         result
     }
 
@@ -991,7 +1220,7 @@ impl<S: EventStore, C: Clock> Events<S, C> {
     /// store. This is the only recovery input; Events never polls or retries an
     /// autonomous failure on its own.
     pub fn recover_expiry(&self) -> Result<(), ExpiryRecoveryError<S::Error>> {
-        let (result, notification, condition_changed, registration) = {
+        let (result, wakes, notification, condition_changed, registration) = {
             let _transition = self.inner.transition.lock().expect("Events lock poisoned");
             if self.inner.stopped.load(Ordering::Acquire) {
                 return Err(ExpiryRecoveryError::Closed);
@@ -1000,25 +1229,31 @@ impl<S: EventStore, C: Clock> Events<S, C> {
                 return Ok(());
             }
             let now = self.inner.clock.now();
-            match self
-                .inner
-                .store
-                .transact(|current| decide_expire(current, now))
-            {
+            let mut before = None;
+            match self.inner.store.transact(|current| {
+                before = Some(current.visible.clone());
+                decide_expire(current, now)
+            }) {
                 Ok(installed) => {
                     let notification = self.notification_for(installed.revision);
                     let registration = self.prepare_expiry(installed.next_expiry, true);
-                    (Ok(()), notification, self.restore_expiry(), registration)
+                    let wakes = self.offer(&installed.visible);
+                    (
+                        Ok(()),
+                        wakes,
+                        notification,
+                        self.restore_expiry(),
+                        registration,
+                    )
                 }
                 Err(EventStoreTransactionError::NotCommitted(error)) => {
                     return Err(ExpiryRecoveryError::Store(error));
                 }
                 Err(EventStoreTransactionError::Indeterminate(error)) => {
-                    let notification = self
-                        .reconcile_indeterminate()
-                        .and_then(|(revision, _)| self.notification_for(revision));
+                    let (wakes, notification) = self.reconcile_indeterminate_after(before);
                     (
                         Err(ExpiryRecoveryError::Indeterminate(error)),
+                        wakes,
                         notification,
                         self.block_expiry(),
                         None,
@@ -1026,7 +1261,7 @@ impl<S: EventStore, C: Clock> Events<S, C> {
                 }
             }
         };
-        self.dispatch(notification, condition_changed, registration);
+        self.dispatch(wakes, notification, condition_changed, registration);
         result
     }
 
@@ -1058,9 +1293,31 @@ impl<S: EventStore, C: Clock> Events<S, C> {
         }
     }
 
-    fn reconcile_indeterminate(&self) -> Option<(Revision, Option<Timestamp>)> {
+    /// Rereads the durable level after an indeterminate commit, with the
+    /// visible change from `before` to it.
+    fn reconcile_indeterminate(
+        &self,
+        before: &BTreeSet<EventId>,
+    ) -> Option<(EventsSnapshot, VisibleChange)> {
         let after = self.inner.store.read().ok()?;
-        Some((after.revision(), after.earliest_expiration()))
+        let visible = VisibleChange::between(before, &after);
+        Some((after, visible))
+    }
+
+    fn reconcile_indeterminate_after(
+        &self,
+        before: Option<BTreeSet<EventId>>,
+    ) -> (Vec<Notification<u64>>, Option<Revision>) {
+        let Some((after, visible)) = before
+            .as_ref()
+            .and_then(|before| self.reconcile_indeterminate(before))
+        else {
+            return (Vec::new(), None);
+        };
+        (
+            self.offer(&visible),
+            self.notification_for(after.revision()),
+        )
     }
 
     fn notification_for(&self, revision: Revision) -> Option<Revision> {
@@ -1139,10 +1396,14 @@ impl<S: EventStore, C: Clock> Events<S, C> {
 
     fn dispatch(
         &self,
+        wakes: Vec<Notification<u64>>,
         notification: Option<Revision>,
         condition_changed: bool,
         registration: Option<ExpiryRegistration>,
     ) {
+        for wake in wakes {
+            wake.notify();
+        }
         let generation = self
             .inner
             .expiry
@@ -1177,48 +1438,54 @@ impl<S: EventStore, C: Clock> Events<S, C> {
     }
 
     fn complete_expiry(&self, generation: u64, deadline: Timestamp) {
-        let (notification, condition_changed, registration) = {
+        let (wakes, notification, condition_changed, registration) = {
             let _transition = self.inner.transition.lock().expect("Events lock poisoned");
             self.complete_expiry_locked(generation, deadline)
         };
-        self.dispatch(notification, condition_changed, registration);
+        self.dispatch(wakes, notification, condition_changed, registration);
     }
 
     fn complete_expiry_locked(
         &self,
         generation: u64,
         deadline: Timestamp,
-    ) -> (Option<Revision>, bool, Option<ExpiryRegistration>) {
+    ) -> (
+        Vec<Notification<u64>>,
+        Option<Revision>,
+        bool,
+        Option<ExpiryRegistration>,
+    ) {
         if self.inner.stopped.load(Ordering::Acquire) {
-            return (None, false, None);
+            return (Vec::new(), None, false, None);
         }
         {
             let mut expiry = self.inner.expiry.lock().expect("expiry lock poisoned");
             if expiry.generation != generation || expiry.deadline != Some(deadline) {
-                return (None, false, None);
+                return (Vec::new(), None, false, None);
             }
             expiry.deadline = None;
         }
         if self.condition() == EventsCondition::ExpiryBlocked {
-            return (None, false, None);
+            return (Vec::new(), None, false, None);
         }
         let now = self.inner.clock.now();
-        match self
-            .inner
-            .store
-            .transact(|current| decide_expire(current, now))
-        {
+        let mut before = None;
+        match self.inner.store.transact(|current| {
+            before = Some(current.visible.clone());
+            decide_expire(current, now)
+        }) {
             Ok(installed) => {
                 let notification = self.notification_for(installed.revision);
                 let registration = self.prepare_expiry(installed.next_expiry, true);
-                (notification, false, registration)
+                let wakes = self.offer(&installed.visible);
+                (wakes, notification, false, registration)
             }
-            Err(EventStoreTransactionError::NotCommitted(_)) => (None, self.block_expiry(), None),
+            Err(EventStoreTransactionError::NotCommitted(_)) => {
+                (Vec::new(), None, self.block_expiry(), None)
+            }
             Err(EventStoreTransactionError::Indeterminate(_)) => {
-                let notification = self
-                    .reconcile_indeterminate()
-                    .and_then(|(revision, _)| self.notification_for(revision));
-                (notification, self.block_expiry(), None)
+                let (wakes, notification) = self.reconcile_indeterminate_after(before);
+                (wakes, notification, self.block_expiry(), None)
             }
         }
     }
@@ -1288,7 +1555,8 @@ fn decide_accept(
     }
     rebuild_indexes(&mut next);
     affected_ids.extend(old_visible.symmetric_difference(&next.visible).copied());
-    commit_snapshot(next, affected_ids, affected_coordinates, event.id)
+    let visible = VisibleChange::between(&old_visible, &next);
+    commit_snapshot(next, affected_ids, affected_coordinates, event.id, visible)
 }
 
 fn decide_expire(current: &EventsSnapshot, now: Timestamp) -> EventStoreDecision<Installed<()>> {
@@ -1321,8 +1589,10 @@ fn decide_expire(current: &EventsSnapshot, now: Timestamp) -> EventStoreDecision
     }
     rebuild_indexes(&mut next);
     affected_ids.extend(old_visible.symmetric_difference(&next.visible).copied());
+    let visible = VisibleChange::between(&old_visible, &next);
     finish_commit(&mut next, affected_ids, affected_coordinates);
-    let output = Installed::from_snapshot((), &next);
+    let mut output = Installed::from_snapshot((), &next);
+    output.visible = visible;
     EventStoreDecision::Commit {
         mutation: Box::new(EventStoreMutation::new(next)),
         output,
@@ -1334,9 +1604,11 @@ fn commit_snapshot(
     affected_ids: BTreeSet<EventId>,
     affected_coordinates: BTreeSet<EventCoordinate>,
     output_id: EventId,
+    visible: VisibleChange,
 ) -> EventStoreDecision<Installed<EventRecord>> {
     finish_commit(&mut next, affected_ids, affected_coordinates);
-    let output = Installed::from_snapshot(next.events[&output_id].record.clone(), &next);
+    let mut output = Installed::from_snapshot(next.events[&output_id].record.clone(), &next);
+    output.visible = visible;
     EventStoreDecision::Commit {
         mutation: Box::new(EventStoreMutation::new(next)),
         output,

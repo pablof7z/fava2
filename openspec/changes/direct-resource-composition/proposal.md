@@ -1,3 +1,5 @@
+> **Superseded in part by `ordered-routers`.** That change replaces these `retained-routing-resources` requirements: "Routers own live discovery", "Fallback waits for successful empty checks per portion", "Discovery never recursively routes" and "Startup and release have no ownership cycles". Routers now answer from memory given earlier picks and declare `covers`; `RouterOutput`, `InitialCheck`, `RoutePortion`, `Routers::fallback`, `Subscriptions::support`/`SupportingState`/`execution_clone` and `Fava::install_routers`/`Fava::with_routing` are removed; fallback is the last router and covers uncovered pubkeys immediately; routers take `&Fava` and `Routing::shutdown` drops them to break the ownership loop. Relay grouping, active coverage and sharing requirements are unchanged. Text below that describes the replaced mechanisms is historical.
+
 ## Why
 
 Fava still executes other owners' work through adapters, exported demand snapshots and translated delivery states. Replace this second execution layer with consumers directly retaining routing, signing and relay resources, so each owner decides only its own progress.

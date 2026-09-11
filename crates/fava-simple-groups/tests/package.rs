@@ -1,48 +1,73 @@
-use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fava::Fava;
 use fava_accounts::Accounts;
 use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, ManualClock, RelayUrl};
-use fava_queries::Query;
-use fava_relays::{
-    BoxFuture, DocumentResult, EventAcceptance, EventAcceptor, Relays, Transport, TransportError,
-    TransportSession,
+use fava_events::{Events, RelayUrl};
+use fava_live::Live;
+use fava_publications::{MemoryPublicationStore, Publications};
+use fava_relay::{
+    BoxFuture, Decline, DocumentResult, InboundFrame, OutboundFrame, Transport, TransportError,
+    TransportSession, TransportWriter,
 };
 use fava_simple_groups::{
-    GroupId, GroupPin, GroupReference, GroupUser, METADATA, MetadataEdit, SimpleGroup, apply,
-    create_group, create_invite, delete_event, delete_group, edit_metadata, join_request,
-    leave_request, put_users, remove_users, saved_by, state_of, update_pin_list,
+    GroupId, GroupPin, GroupReference, GroupUser, METADATA, MetadataEdit, SimpleGroup,
+    SimpleGroupState, apply, create_group, create_invite, delete_event, delete_group,
+    edit_metadata, join_request, leave_request, put_users, remove_users, saved_by, state_of,
+    update_pin_list,
 };
-use fava_subscriptions::Subscriptions;
-use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag};
 use serde_json::json;
+use tokio::sync::mpsc;
 
-#[derive(Clone)]
-struct RelayAuthors {
-    keys: Arc<RwLock<BTreeMap<RelayUrl, nostr::prelude::PublicKey>>>,
-    subscriptions: Subscriptions<MemoryEventStore, ManualClock>,
+type App = Fava<MemoryPublicationStore, MemoryEventStore>;
+type Incoming = mpsc::Sender<Result<InboundFrame, TransportError>>;
+
+/// Relays that accept every write and serve the NIP-11 `self` key the test
+/// sets. Dropping their connections makes them reconnect and fetch again.
+#[derive(Clone, Default)]
+struct Hosts {
+    keys: Arc<Mutex<BTreeMap<RelayUrl, PublicKey>>>,
+    connections: Arc<Mutex<Vec<Incoming>>>,
 }
 
-impl RelayAuthors {
-    fn set(&self, relay: RelayUrl, key: nostr::prelude::PublicKey) {
-        self.keys.write().unwrap().insert(relay.clone(), key);
-        self.subscriptions.refresh_relay_document(&relay);
+impl Hosts {
+    fn set(&self, relay: &RelayUrl, key: PublicKey) {
+        self.keys.lock().unwrap().insert(relay.clone(), key);
+    }
+
+    fn drop_connections(&self) {
+        self.connections.lock().unwrap().clear();
     }
 }
 
-struct RelayDocuments {
-    keys: Arc<RwLock<BTreeMap<RelayUrl, nostr::prelude::PublicKey>>>,
+struct Accepting;
+
+impl TransportWriter for Accepting {
+    fn write(&self, _: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn close(&self) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
 }
 
-impl Transport for RelayDocuments {
+impl Transport for Hosts {
     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        Box::pin(std::future::pending())
+        let (incoming, receiver) = mpsc::channel(16);
+        self.connections.lock().unwrap().push(incoming);
+        Box::pin(async move {
+            Ok(TransportSession {
+                writer: Arc::new(Accepting),
+                incoming: receiver,
+            })
+        })
     }
 
     fn document(&self, relay: RelayUrl) -> BoxFuture<Result<DocumentResult, TransportError>> {
-        let key = self.keys.read().unwrap().get(&relay).copied();
+        let key = self.keys.lock().unwrap().get(&relay).copied();
         Box::pin(async move {
             Ok(match key {
                 Some(key) => DocumentResult::Present(json!({ "self": key.to_hex() })),
@@ -52,60 +77,39 @@ impl Transport for RelayDocuments {
     }
 }
 
-struct AcceptEvents;
-
-impl EventAcceptor for AcceptEvents {
-    fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
-        Box::pin(async { EventAcceptance::Accepted })
-    }
-}
-
 fn relay(value: &str) -> RelayUrl {
     RelayUrl::parse(value).unwrap()
 }
 fn group(id: &str, host: RelayUrl) -> SimpleGroup {
     SimpleGroup::new(GroupId::new(id).unwrap(), host)
 }
-fn signed(keys: &Keys, builder: EventBuilder) -> nostr::prelude::Event {
+fn signed(keys: &Keys, builder: EventBuilder) -> Event {
     builder.finalize(keys).unwrap()
 }
-fn fixture() -> (
-    Events<MemoryEventStore, ManualClock>,
-    Accounts,
-    Subscriptions<MemoryEventStore, ManualClock>,
-    RelayAuthors,
-    Keys,
-) {
-    let events = Events::with_clock(
-        MemoryEventStore::new(),
-        ManualClock::new(Timestamp::from_secs(1)),
-    )
-    .unwrap();
+fn fixture() -> (App, Events<MemoryEventStore>, Hosts, Keys) {
+    let events = Events::new(MemoryEventStore::new()).unwrap();
     let accounts = Accounts::new();
     let me = Keys::generate();
     accounts.add_account(me.public_key()).unwrap();
     accounts.select_account(me.public_key()).unwrap();
-    let keys = Arc::new(RwLock::new(BTreeMap::new()));
-    let relays = Relays::new(
-        Arc::new(RelayDocuments {
-            keys: Arc::clone(&keys),
-        }),
-        Arc::new(AcceptEvents),
+    let publications = Publications::new(
+        MemoryPublicationStore::new(),
+        accounts.clone(),
+        events.clone(),
+    )
+    .unwrap();
+    let hosts = Hosts::default();
+    let fava = Fava::with_transport_and_authentication(
+        accounts,
+        events.clone(),
+        publications,
+        Arc::new(hosts.clone()),
+        Arc::new(Decline),
     );
-    let subscriptions =
-        Subscriptions::with_accounts_and_relays(events.clone(), accounts.clone(), relays);
-    let authorities = RelayAuthors {
-        keys,
-        subscriptions: subscriptions.clone(),
-    };
-    (events, accounts, subscriptions, authorities, me)
+    (fava, events, hosts, me)
 }
 
-fn saved_groups(
-    events: &Events<MemoryEventStore, ManualClock>,
-    me: &Keys,
-    groups: &[SimpleGroup],
-) -> Query<SimpleGroup> {
+fn save(events: &Events<MemoryEventStore>, me: &Keys, groups: &[SimpleGroup]) {
     let builder = groups.iter().fold(
         EventBuilder::new(Kind::Custom(10009), ""),
         |builder, group| {
@@ -113,101 +117,127 @@ fn saved_groups(
         },
     );
     events.accept(signed(me, builder), None).unwrap();
-    saved_by(Query::fixed(me.public_key()))
 }
 
-#[tokio::test]
-async fn equal_ids_at_different_relays_remain_two_groups() {
-    let (events, _, subscriptions, authorities, me) = fixture();
-    let r1 = relay("wss://one.example");
-    let r2 = relay("wss://two.example");
-    let groups = [group("same", r1.clone()), group("same", r2.clone())];
-    let values = saved_groups(&events, &me, &groups);
-    let host1 = Keys::generate();
-    let host2 = Keys::generate();
-    authorities.set(r1.clone(), host1.public_key());
-    authorities.set(r2.clone(), host2.public_key());
-    for (group, host) in groups.iter().zip([host1, host2]) {
-        events
-            .accept(
-                signed(
-                    &host,
-                    EventBuilder::new(METADATA, "")
-                        .tag(Tag::parse(["d", group.id.as_str()]).unwrap()),
-                ),
-                Some(group.relay.clone()),
-            )
-            .unwrap();
-    }
-    let state = subscriptions.subscribe(state_of(values)).unwrap();
-    let mut live = state.live();
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while live.snapshot().accepted().values().len() != 2 {
-            live.changed().await.unwrap();
+fn metadata(host: &Keys, id: &str, name: &str) -> Event {
+    signed(
+        host,
+        EventBuilder::new(METADATA, "")
+            .tag(Tag::parse(["d", id]).unwrap())
+            .tag(Tag::parse(["name", name]).unwrap()),
+    )
+}
+
+async fn until(states: &Live<Vec<SimpleGroupState>>, check: impl Fn(&[SimpleGroupState]) -> bool) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !check(&states.snapshot()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .unwrap();
-    assert_eq!(state.snapshot().accepted().values().len(), 2);
-    assert_ne!(
-        state.snapshot().accepted().values()[0].value().group.relay,
-        state.snapshot().accepted().values()[1].value().group.relay
+    .expect("the group state did not reach the expected value");
+}
+
+fn name(state: &SimpleGroupState) -> Option<&str> {
+    state
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.value.name.as_deref())
+}
+
+#[tokio::test]
+async fn equal_ids_at_different_relays_remain_two_groups_with_their_own_state() {
+    let (fava, events, hosts, me) = fixture();
+    let r1 = relay("wss://one.example");
+    let r2 = relay("wss://two.example");
+    let groups = [group("same", r1.clone()), group("same", r2.clone())];
+    save(&events, &me, &groups);
+    let (host1, host2) = (Keys::generate(), Keys::generate());
+    hosts.set(&r1, host1.public_key());
+    hosts.set(&r2, host2.public_key());
+    events
+        .accept(metadata(&host1, "same", "on one"), Some(r1.clone()))
+        .unwrap();
+    events
+        .accept(metadata(&host2, "same", "on two"), Some(r2.clone()))
+        .unwrap();
+
+    let saved = saved_by(&fava, Live::fixed(BTreeSet::from([me.public_key()]))).unwrap();
+    assert_eq!(*saved.snapshot(), BTreeSet::from(groups.clone()));
+    let states = state_of(&fava, saved).unwrap();
+    until(&states, |states| states.len() == 2).await;
+    let by_host: BTreeMap<RelayUrl, Option<String>> = states
+        .snapshot()
+        .iter()
+        .map(|state| (state.group.relay.clone(), name(state).map(str::to_owned)))
+        .collect();
+    assert_eq!(
+        by_host,
+        BTreeMap::from([
+            (r1, Some("on one".to_owned())),
+            (r2, Some("on two".to_owned())),
+        ]),
+        "each host's state comes only from that host's key"
     );
 }
 
 #[tokio::test]
 async fn foreign_state_never_becomes_authoritative() {
-    let (events, _, subscriptions, authorities, me) = fixture();
+    let (fava, events, hosts, _) = fixture();
     let host = relay("wss://host.example");
-    let group = group("raw", host.clone());
-    let values = saved_groups(&events, &me, &[group]);
-    authorities.set(host.clone(), Keys::generate().public_key());
-    let foreign = Keys::generate();
-    let foreign = signed(
-        &foreign,
-        EventBuilder::new(METADATA, "").tag(Tag::parse(["d", "raw"]).unwrap()),
-    );
-    events.accept(foreign, Some(host)).unwrap();
-    let state = subscriptions.subscribe(state_of(values)).unwrap();
-    assert!(state.snapshot().accepted().values().is_empty());
-}
-
-#[tokio::test]
-async fn late_or_changed_nip11_key_reevaluates_accepted_events() {
-    let (events, _, subscriptions, authorities, me) = fixture();
-    let host = relay("wss://host.example");
-    let group = group("late", host.clone());
-    let values = saved_groups(&events, &me, &[group]);
-    let first = Keys::generate();
-    let second = Keys::generate();
+    hosts.set(&host, Keys::generate().public_key());
     events
         .accept(
-            signed(
-                &first,
-                EventBuilder::new(METADATA, "").tag(Tag::parse(["d", "late"]).unwrap()),
-            ),
+            metadata(&Keys::generate(), "raw", "forged"),
             Some(host.clone()),
         )
         .unwrap();
-    let state = subscriptions.subscribe(state_of(values)).unwrap();
-    assert!(state.snapshot().accepted().values().is_empty());
-    let mut live = state.live();
-    authorities.set(host.clone(), first.public_key());
+    let states = state_of(&fava, Live::fixed(BTreeSet::from([group("raw", host)]))).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(states.snapshot().is_empty());
+}
+
+#[tokio::test]
+async fn the_hosts_key_change_switches_whose_events_count() {
+    let (fava, events, hosts, _) = fixture();
+    let host = relay("wss://host.example");
+    let (first, second) = (Keys::generate(), Keys::generate());
+    events
+        .accept(
+            metadata(&first, "late", "by the first key"),
+            Some(host.clone()),
+        )
+        .unwrap();
+    events
+        .accept(
+            metadata(&second, "late", "by the second key"),
+            Some(host.clone()),
+        )
+        .unwrap();
+    let states = state_of(
+        &fava,
+        Live::fixed(BTreeSet::from([group("late", host.clone())])),
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
-        tokio::time::timeout(Duration::from_secs(1), live.changed())
-            .await
-            .unwrap()
-            .is_ok()
+        states.snapshot().is_empty(),
+        "no key yet, no authoritative state"
     );
-    assert_eq!(state.snapshot().accepted().values().len(), 1);
-    authorities.set(host, second.public_key());
-    assert!(
-        tokio::time::timeout(Duration::from_secs(1), live.changed())
-            .await
-            .unwrap()
-            .is_ok()
-    );
-    assert!(state.snapshot().accepted().values().is_empty());
+
+    hosts.set(&host, first.public_key());
+    hosts.drop_connections();
+    until(&states, |states| {
+        states.first().and_then(name) == Some("by the first key")
+    })
+    .await;
+
+    hosts.set(&host, second.public_key());
+    hosts.drop_connections();
+    until(&states, |states| {
+        states.first().and_then(name) == Some("by the second key")
+    })
+    .await;
 }
 
 #[test]

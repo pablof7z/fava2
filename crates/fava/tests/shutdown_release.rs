@@ -12,15 +12,13 @@ use fava_events::{
     EventsSnapshot, ManualClock, RelayUrl,
 };
 use fava_publications::{
-    DeliveryState, MemoryPublicationStore, PublicationInput, Publications, PublicationsCondition,
-    PublishError, StoreCommit, StoreFailure, WriteRelays,
+    DeliveryState, MemoryPublicationStore, PublicationInput, Publications, PublishError,
+    StoreCommit, StoreFailure, WriteRelays,
 };
 use fava_publications_redb::RedbPublicationStore;
-use fava_queries::Query;
-use fava_relays::{
+use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
-    AuthenticationPolicy, InboundFrame, RelayReadEnd, RelayReadPhase,
-    channel_transport::ChannelTransport,
+    AuthenticationPolicy, InboundFrame, OutboundFrame, channel_transport::ChannelTransport,
 };
 use fava_router_app::AppRelays;
 use fava_routing::Routers;
@@ -87,14 +85,20 @@ async fn publications_shutdown_tracks_started_signing_and_preserves_failed_facts
                 ));
             }
             let done = publications.shutdown();
-            assert_eq!(
-                publication.condition(),
-                if failed {
-                    PublicationsCondition::Failed(failure)
-                } else {
-                    PublicationsCondition::Closed
-                }
-            );
+            let after = publications.publish(PublicationInput::signed(
+                EventBuilder::new(Kind::TextNote, "after shutdown")
+                    .finalize(&keys)
+                    .unwrap(),
+                WriteRelays::to([]),
+            ));
+            if failed {
+                assert!(
+                    matches!(&after, Err(PublishError::Failed { error, .. }) if *error == failure),
+                    "shutdown keeps the store failure"
+                );
+            } else {
+                assert!(matches!(after, Err(PublishError::Closed { .. })));
+            }
             tokio::pin!(done);
             assert!(matches!(
                 done.as_mut().poll(&mut Context::from_waker(Waker::noop())),
@@ -178,14 +182,16 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_redb_job() {
             events,
             publications,
             transport,
-            Arc::new(fava_relays::Decline),
+            Arc::new(fava_relay::Decline),
         );
-        let read = fava.relay_read("wss://accept.example".parse().unwrap(), [Filter::new()]);
-        let read_live = read.live();
+        let mut read = fava
+            .relays()
+            .relay("wss://accept.example".parse().unwrap())
+            .req([Filter::new()]);
         let mut connection = fixture.connects.recv().await.unwrap().succeed();
         let req = connection.writes.recv().await.unwrap();
         let id = match &req.frame {
-            fava_relays::OutboundFrame::Req {
+            OutboundFrame::Req {
                 subscription_id, ..
             } => subscription_id.clone(),
             frame => panic!("expected REQ, got {frame:?}"),
@@ -228,7 +234,12 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_redb_job() {
         let store = RedbEventStore::open(&event_path).unwrap();
         let publications = RedbPublicationStore::open(&publication_path).unwrap();
         shutdown_thread.join().unwrap();
-        assert!(read_live.is_closed());
+        while let Some(item) = read.next().await {
+            assert!(
+                matches!(item, fava_relay::ReqItem::Event(_)),
+                "only the stored event may precede the end of the REQ"
+            );
+        }
         assert!(store.read().unwrap().record(&event.id).is_some());
         drop(store);
         drop(publications);
@@ -316,25 +327,40 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_ret
             publications,
             transport,
             Arc::new(Allow(keys.public_key())),
-        );
-        fava.install_routers(Routers::new().with(AppRelays::new([])))
-            .unwrap();
+        )
+        .routers(|_| Routers::new().with(AppRelays::new([])));
         let subscription = fava
-            .subscribe(Query::events([Filter::new()
-                .kind(Kind::Metadata)
-                .author(keys.public_key())]))
+            .subscribe(Filter::new().kind(Kind::Metadata).author(keys.public_key()))
             .unwrap();
-        let subscription_live = subscription.live();
-        let result = subscription.snapshot();
-        let payload = result.accepted().values()[0].value_arc();
-        let read = fava.relay_read(relay, [Filter::new().kind(Kind::TextNote)]);
-        let read_live = read.live();
+        let results = subscription.live();
+        let result = results.snapshot();
+        let payload = result.events.values().next().unwrap().clone();
+        let mut read = fava
+            .relays()
+            .relay(relay)
+            .req([Filter::new().kind(Kind::TextNote)]);
         let mut connection = fixture.connects.recv().await.unwrap().succeed();
-        connection.writes.recv().await.unwrap().complete();
+        let req = connection.writes.recv().await.unwrap();
+        let OutboundFrame::Req {
+            subscription_id, ..
+        } = req.frame.clone()
+        else {
+            panic!("expected REQ");
+        };
+        req.complete();
+        // The relay asks for AUTH; answering it starts the held signing job.
         connection
             .incoming
             .send(Ok(InboundFrame::Auth {
                 challenge: "held real AUTH job".into(),
+            }))
+            .await
+            .unwrap();
+        connection
+            .incoming
+            .send(Ok(InboundFrame::Closed {
+                subscription_id,
+                message: "auth-required: members only".into(),
             }))
             .await
             .unwrap();
@@ -359,7 +385,6 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_ret
             fava.publish(cached.clone()),
             Err(PublishError::Closed { .. })
         ));
-        assert_eq!(publication.condition(), PublicationsCondition::Closed);
         drop(publication);
         drop(fava);
         tokio::pin!(done);
@@ -396,23 +421,14 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_ret
         ));
         assert!(connection.closed.try_recv().is_ok());
         drop(held_connect);
-        assert!(subscription_live.is_closed());
-        assert!(read_live.is_closed());
-        let relay_snapshot = read.snapshot();
-        assert_eq!(
-            relay_snapshot.phase,
-            RelayReadPhase::Ended(RelayReadEnd::OwnerShutdown)
-        );
+        assert_eq!(read.next().await, None, "shutdown ended the REQ");
         let recovered = reopened.current();
         let recovered_publication = recovered.publication(publication_state.id()).unwrap();
         assert_eq!(
             recovered_publication.deliveries().next().unwrap().state(),
-            DeliveryState::Waiting
+            &DeliveryState::Waiting
         );
-        assert_eq!(
-            recovered_publication.materialization().event_id(),
-            publication_state.materialization().event_id()
-        );
+        assert_eq!(recovered_publication.event(), publication_state.event());
         assert!(
             reopened_events
                 .current()
@@ -420,13 +436,13 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_ret
                 .record(&cached.id)
                 .is_some()
         );
-        assert_eq!(payload.id, cached.id);
+        assert_eq!(payload.id(), cached.id);
         assert!(event_snapshot.record(&cached.id).is_some());
-        assert_eq!(
-            subscription.snapshot().accepted().values()[0].value().id,
-            cached.id
+        assert!(
+            results.snapshot().events.contains_key(&cached.id),
+            "retained results stay readable after shutdown"
         );
-        assert_eq!(result.accepted().values()[0].value().id, cached.id);
+        assert!(result.events.contains_key(&cached.id));
         let publications_done = reopened.shutdown();
         let events_done = reopened_events.shutdown();
         drop(reopened);

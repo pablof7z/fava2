@@ -1,18 +1,21 @@
-//! Pure NIP-29 vocabulary: values, codecs, queries, projections and builders.
+//! NIP-29 groups: values, codecs, live group state, and builders.
 //!
-//! This crate deliberately has no runtime owner.  Applications open the final
-//! query, Accounts signs its builders, Publications persists its input and
-//! Relays supplies delivery and NIP-11 identity state.
+//! Group lists and relay-authored group state are live values built from
+//! ordinary subscriptions. Accounts signs the builders and Publications
+//! delivers them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 
-use fava_events::{EventRecord, RelayUrl};
+use fava::{Fava, LiveFilter, Match, Request, SubscribeError, Subscription};
+use fava_events::{Clock, EventStore, RelayUrl};
+use fava_live::{Input, Live};
 use fava_publications::{
-    ConstructionError, EventBuilderExt, EventInput, PublicationInput, TagValue, WriteRelays,
+    ConstructionError, EventBuilderExt, EventInput, PublicationInput, PublicationStore, TagValue,
+    WriteRelays,
 };
-use fava_queries::{Query, QueryValue};
 use nostr::nips::nip01::Coordinate;
 use nostr::nips::nip19::{FromBech32, Nip19Coordinate, ToBech32};
 use nostr::prelude::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, SingleLetterTag, Tag};
@@ -220,68 +223,139 @@ fn percent_decode(value: &str) -> Result<String, ReferenceError> {
     String::from_utf8(bytes).map_err(|_| ReferenceError::InvalidInviteSuffix)
 }
 
-/// Tolerantly decode kind-10009 `group` rows into complete `(id, relay)`
-/// values. Malformed rows are left in the raw query result.
-pub fn saved_by(authors: Query<PublicKey>) -> Query<SimpleGroup> {
-    Query::events([Filter::new().kind(Kind::Custom(10009))])
-        .authors([authors])
-        .flat_map(|event| {
-            event
-                .tags
+/// The groups `authors` saved in their kind-10009 lists. Malformed `group`
+/// rows are ignored.
+pub fn saved_by<P: PublicationStore, S: EventStore, C: Clock>(
+    fava: &Fava<P, S, C>,
+    authors: Live<BTreeSet<PublicKey>>,
+) -> Result<Live<BTreeSet<SimpleGroup>>, SubscribeError> {
+    let lists =
+        fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::Custom(10009))).authors(authors))?;
+    Ok(lists.flat_map(|list| {
+        list.tags()
+            .iter()
+            .filter_map(|tag| {
+                let row = tag.as_slice();
+                if row.first().is_none_or(|name| name != "group") {
+                    return None;
+                }
+                Some(SimpleGroup::new(
+                    GroupId::new(row.get(1)?.clone()).ok()?,
+                    RelayUrl::parse(row.get(2)?).ok()?,
+                ))
+            })
+            .collect::<Vec<_>>()
+    }))
+}
+
+fn tag(letter: char) -> SingleLetterTag {
+    SingleLetterTag::from_char(letter).expect("a valid single-letter tag")
+}
+
+fn ids(groups: &Live<BTreeSet<SimpleGroup>>) -> Live<BTreeSet<String>> {
+    groups.map(|groups| groups.iter().map(|group| group.id.to_string()).collect())
+}
+
+fn hosts(groups: &Live<BTreeSet<SimpleGroup>>) -> Live<BTreeSet<RelayUrl>> {
+    groups.map(|groups| groups.iter().map(|group| group.relay.clone()).collect())
+}
+
+/// Events in `groups` matching `filter`: asked of each group's host, and
+/// including matching events already cached wherever they were seen.
+pub fn events_in<P: PublicationStore, S: EventStore, C: Clock>(
+    fava: &Fava<P, S, C>,
+    groups: Live<BTreeSet<SimpleGroup>>,
+    filter: Filter,
+) -> Result<Subscription, SubscribeError> {
+    fava.subscribe(
+        Request::new([LiveFilter::from(filter).tag(tag('h'), ids(&groups))]).from(hosts(&groups)),
+    )
+}
+
+/// The relay-authored state of each of `groups`: its kinds 39000–39005 from
+/// the host, authored by the key in the host's current NIP-11 document. A
+/// group whose host has no usable key, or that has no state yet, is left out.
+pub fn state_of<P: PublicationStore, S: EventStore, C: Clock>(
+    fava: &Fava<P, S, C>,
+    groups: Live<BTreeSet<SimpleGroup>>,
+) -> Result<Live<Vec<SimpleGroupState>>, SubscribeError> {
+    let relays = fava.relays().clone();
+    let documents = hosts(&groups).map(move |hosts| {
+        hosts
+            .iter()
+            .map(|host| {
+                let host = host.clone();
+                relays
+                    .relay(host.clone())
+                    .nip11()
+                    .map(move |document| (host.clone(), key_of(document)))
+            })
+            .collect::<Vec<_>>()
+    });
+    let keys: Live<BTreeMap<RelayUrl, PublicKey>> = documents.all().map(|documents| {
+        documents
+            .iter()
+            .filter_map(|document| Some((document.0.clone(), document.1?)))
+            .collect()
+    });
+    // Every author is asked for and authorship is checked here: the host is
+    // asked even before its key is known, so its connection exists and a new
+    // connection fetches its document again.
+    let events = fava.subscribe(
+        Request::new([LiveFilter::from(Filter::new().kinds([
+            METADATA,
+            ADMINS,
+            MEMBERS,
+            ROLES,
+            PARTICIPANTS,
+            PINS,
+        ]))
+        .tag(tag('d'), ids(&groups))])
+        .only_from(hosts(&groups)),
+    )?;
+    let results = events.live();
+    let (read_groups, read_keys, read_results) = (groups.clone(), keys.clone(), results.clone());
+    Ok(Live::derived(
+        [
+            Input::from(&groups),
+            Input::from(&keys),
+            Input::from(&results),
+        ],
+        move || {
+            let _held = &events;
+            let keys = read_keys.snapshot();
+            let results = read_results.snapshot();
+            read_groups
+                .snapshot()
                 .iter()
-                .filter_map(|tag| {
-                    let row = tag.as_slice();
-                    if row.first().is_none_or(|name| name != "group") {
-                        return None;
-                    }
-                    Some(SimpleGroup::new(
-                        GroupId::new(row.get(1)?.clone()).ok()?,
-                        RelayUrl::parse(row.get(2)?).ok()?,
-                    ))
+                .filter_map(|group| {
+                    let key = keys.get(&group.relay)?;
+                    let authored = results.events.values().filter_map(|event| match event {
+                        Match::Signed(event)
+                            if event.pubkey == *key
+                                && event.tags.identifier().as_deref()
+                                    == Some(group.id.as_str()) =>
+                        {
+                            Some(Arc::clone(event))
+                        }
+                        _ => None,
+                    });
+                    project_state(group.clone(), authored)
                 })
-                .collect::<Vec<_>>()
-        })
+                .collect()
+        },
+    ))
 }
 
-/// Group content is acquired from the host but includes matching accepted local
-/// events regardless of where they were originally observed.
-pub fn events_in(groups: Query<SimpleGroup>, filter: Filter) -> Query<Event> {
-    groups.query_map(move |group| {
-        Query::from(
-            [filter.clone().custom_tag(
-                SingleLetterTag::from_char('h').expect("valid h tag"),
-                group.id.as_str(),
-            )],
-            [group.relay.clone()],
-        )
-    })
+fn key_of(document: &Option<Result<fava::RelayDocument, String>>) -> Option<PublicKey> {
+    document.as_ref()?.as_ref().ok()?.self_key
 }
 
-/// Relay-authoritative NIP-29 state. The generic query plan binds `d` and the
-/// paired host, requires `OnlyFrom(host)`, and has Subscriptions qualify the
-/// event author against the injected Relay-owned current NIP-11 key.
-pub fn state_of(groups: Query<SimpleGroup>) -> Query<SimpleGroupState> {
-    groups.query_map(|group| {
-        let group = group.clone();
-        Query::only_from(
-            [Filter::new()
-                .kinds([METADATA, ADMINS, MEMBERS, ROLES, PARTICIPANTS, PINS])
-                .custom_tag(
-                    SingleLetterTag::from_char('d').expect("valid d tag"),
-                    group.id.as_str(),
-                )],
-            [group.relay.clone()],
-        )
-        .authored_by_relay_document(group.relay.clone())
-        .collect_map(move |events| project_state(group.clone(), events))
-    })
-}
-
-/// Accepted NIP-29 state value together with its authoritative event record.
+/// A decoded NIP-29 state value and the relay-signed event it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateEvent<T> {
     pub value: T,
-    pub record: EventRecord,
+    pub event: Arc<Event>,
 }
 
 /// Decoded NIP-29 metadata fields for a group.
@@ -350,10 +424,10 @@ pub struct SimpleGroupState {
     pub pins: Option<StateEvent<Vec<GroupPin>>>,
 }
 
-fn project_state(group: SimpleGroup, events: &[QueryValue<Event>]) -> Option<SimpleGroupState> {
-    if events.is_empty() {
-        return None;
-    }
+fn project_state(
+    group: SimpleGroup,
+    events: impl IntoIterator<Item = Arc<Event>>,
+) -> Option<SimpleGroupState> {
     let mut state = SimpleGroupState {
         group,
         metadata: None,
@@ -363,94 +437,89 @@ fn project_state(group: SimpleGroup, events: &[QueryValue<Event>]) -> Option<Sim
         participants: None,
         pins: None,
     };
+    let mut any = false;
     for event in events {
-        let record = event
-            .associations()
-            .iter()
-            .filter_map(|association| association.accepted_record())
-            .find(|record| record.event().id == event.value().id)?
-            .clone();
-        if record.event().kind == METADATA {
+        any = true;
+        if event.kind == METADATA {
             state.metadata = Some(StateEvent {
-                value: decode_metadata(&record),
-                record,
+                value: decode_metadata(&event),
+                event,
             });
-        } else if record.event().kind == ADMINS {
+        } else if event.kind == ADMINS {
             state.admins = Some(StateEvent {
-                value: decode_users(&record, true),
-                record,
+                value: decode_users(&event, true),
+                event,
             });
-        } else if record.event().kind == MEMBERS {
+        } else if event.kind == MEMBERS {
             state.members = Some(StateEvent {
-                value: decode_users(&record, false)
+                value: decode_users(&event, false)
                     .into_iter()
                     .map(|user| user.public_key)
                     .collect(),
-                record,
+                event,
             });
-        } else if record.event().kind == ROLES {
+        } else if event.kind == ROLES {
             state.roles = Some(StateEvent {
-                value: decode_roles(&record),
-                record,
+                value: decode_roles(&event),
+                event,
             });
-        } else if record.event().kind == PARTICIPANTS {
+        } else if event.kind == PARTICIPANTS {
             state.participants = Some(StateEvent {
-                value: decode_keys(&record, "participant"),
-                record,
+                value: decode_keys(&event, "participant"),
+                event,
             });
-        } else if record.event().kind == PINS {
+        } else if event.kind == PINS {
             state.pins = Some(StateEvent {
-                value: decode_pins(&record),
-                record,
+                value: decode_pins(&event),
+                event,
             });
         }
     }
-    Some(state)
+    any.then_some(state)
 }
 
-fn tag_values<'a>(record: &'a EventRecord, name: &str) -> impl Iterator<Item = &'a [String]> {
+fn tag_values<'a>(event: &'a Event, name: &str) -> impl Iterator<Item = &'a [String]> {
     let name = name.to_owned();
-    record
-        .event()
+    event
         .tags
         .iter()
         .map(|tag| tag.as_slice())
         .filter(move |tag| tag.first() == Some(&name))
 }
 
-fn first_tag(record: &EventRecord, name: &str) -> Option<String> {
-    tag_values(record, name).find_map(|tag| tag.get(1).cloned())
+fn first_tag(event: &Event, name: &str) -> Option<String> {
+    tag_values(event, name).find_map(|tag| tag.get(1).cloned())
 }
 
-fn decode_metadata(record: &EventRecord) -> GroupMetadata {
-    let flag = |name| tag_values(record, name).next().is_some();
+fn decode_metadata(event: &Event) -> GroupMetadata {
+    let flag = |name| tag_values(event, name).next().is_some();
     GroupMetadata {
-        name: first_tag(record, "name"),
-        picture: first_tag(record, "picture"),
-        banner: first_tag(record, "banner"),
-        about: first_tag(record, "about"),
+        name: first_tag(event, "name"),
+        picture: first_tag(event, "picture"),
+        banner: first_tag(event, "banner"),
+        about: first_tag(event, "about"),
         private: flag("private"),
         restricted: flag("restricted"),
         hidden: flag("hidden"),
         closed: flag("closed"),
-        livekit: first_tag(record, "livekit"),
-        supported_kinds: tag_values(record, "supported_kinds").next().map(|tag| {
+        livekit: first_tag(event, "livekit"),
+        supported_kinds: tag_values(event, "supported_kinds").next().map(|tag| {
             tag.iter()
                 .skip(1)
                 .filter_map(|kind| kind.parse::<u16>().ok())
                 .map(Kind::from)
                 .collect()
         }),
-        parent: first_tag(record, "parent").and_then(|id| GroupId::new(id).ok()),
-        children: tag_values(record, "child")
+        parent: first_tag(event, "parent").and_then(|id| GroupId::new(id).ok()),
+        children: tag_values(event, "child")
             .filter_map(|tag| tag.get(1))
             .filter_map(|id| GroupId::new(id.clone()).ok())
             .collect(),
     }
 }
 
-fn decode_users(record: &EventRecord, roles: bool) -> Vec<GroupUser> {
-    tag_values(record, "p")
+fn decode_users(event: &Event, roles: bool) -> Vec<GroupUser> {
+    tag_values(event, "p")
         .filter_map(|tag| {
             let public_key = tag.get(1)?.parse().ok()?;
             Some(GroupUser {
@@ -465,14 +534,14 @@ fn decode_users(record: &EventRecord, roles: bool) -> Vec<GroupUser> {
         .collect()
 }
 
-fn decode_keys(record: &EventRecord, name: &str) -> Vec<PublicKey> {
-    tag_values(record, name)
+fn decode_keys(event: &Event, name: &str) -> Vec<PublicKey> {
+    tag_values(event, name)
         .filter_map(|tag| tag.get(1)?.parse().ok())
         .collect()
 }
 
-fn decode_roles(record: &EventRecord) -> Vec<GroupRole> {
-    tag_values(record, "role")
+fn decode_roles(event: &Event) -> Vec<GroupRole> {
+    tag_values(event, "role")
         .filter_map(|tag| {
             Some(GroupRole {
                 name: tag.get(1)?.clone(),
@@ -482,9 +551,8 @@ fn decode_roles(record: &EventRecord) -> Vec<GroupRole> {
         .collect()
 }
 
-fn decode_pins(record: &EventRecord) -> Vec<GroupPin> {
-    record
-        .event()
+fn decode_pins(event: &Event) -> Vec<GroupPin> {
+    event
         .tags
         .iter()
         .filter_map(|tag| {

@@ -1,0 +1,21 @@
+[package]
+name = "fava-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "One Nostr relay: its connection while it is needed, REQs, sends, counts, AUTH and its NIP-11 document"
+
+[dependencies]
+fava-accounts.workspace = true
+fava-events.workspace = true
+fava-live.workspace = true
+futures-util.workspace = true
+nostr.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+fava-event-store-memory.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

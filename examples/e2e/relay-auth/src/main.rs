@@ -3,25 +3,25 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fava::Fava;
+use fava::{Fava, Req, ReqItem, Sent};
 use fava_accounts::{AccountError, Accounts};
 use fava_event_store_memory::MemoryEventStore;
 use fava_events::{Events, RelayUrl};
-use fava_publications::{
-    DeliveryState, MaterializationState, MemoryPublicationStore, Publication, Publications,
-};
-use fava_queries::{InitialResponse, InitialResponseOutcome, Query, SourceKind, ValueAssociation};
-use fava_relays::{
+use fava_publications::{DeliveryState, MemoryPublicationStore, Publication, Publications};
+use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
-    AuthenticationPolicy, RelayReadPhase, RelaySend, RelaySendEnd, RelaySendPhase,
+    AuthenticationPolicy,
 };
 use fava_signer_local::LocalSigner;
-use fava_subscriptions::Subscription;
 use fava_transport_websocket::WebSocketTransport;
-use nostr::prelude::{Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey};
+use nostr::prelude::{EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey};
 use tokio::sync::{mpsc, oneshot};
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a send whose AUTH waits for a missing signer is watched staying
+/// unsettled. Without that wait, the relay's `auth-required:` refusal would
+/// settle it within milliseconds.
+const SIGNER_WAIT_OBSERVATION: Duration = Duration::from_millis(500);
 
 type App = Fava<MemoryPublicationStore, MemoryEventStore>;
 type AppPublication = Publication<MemoryPublicationStore, MemoryEventStore>;
@@ -91,6 +91,14 @@ impl PolicyController {
             .map_err(|_| io::Error::other("authentication policy was not invoked"))?
             .ok_or_else(|| io::Error::other("authentication policy closed").into())
     }
+
+    /// No decision is being asked for.
+    fn idle(&mut self) -> bool {
+        matches!(
+            self.prompts.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        )
+    }
 }
 
 fn account_result<T>(result: Result<T, AccountError>) -> Result<T, io::Error> {
@@ -140,19 +148,11 @@ async fn accepted_event_id(publication: &AppPublication) -> Result<EventId, Box<
             let state = publication
                 .current()
                 .ok_or_else(|| io::Error::other("publication disappeared"))?;
-            match state.materialization() {
-                MaterializationState::Accepted { event_id } => return Ok(*event_id),
-                MaterializationState::SigningRefused
-                | MaterializationState::EventRefused
-                | MaterializationState::EventAcceptanceFailed => {
-                    return Err(io::Error::other(format!(
-                        "publication materialization ended as {:?}",
-                        state.materialization()
-                    )));
-                }
-                MaterializationState::WaitingForSigner
-                | MaterializationState::Signing
-                | MaterializationState::AwaitingEventAcceptance { .. } => {}
+            if let Some(error) = state.error() {
+                return Err(io::Error::other(format!("publication failed: {error}")));
+            }
+            if let Some(event) = state.event() {
+                return Ok(event.id);
             }
             changes
                 .changed()
@@ -161,13 +161,13 @@ async fn accepted_event_id(publication: &AppPublication) -> Result<EventId, Box<
         }
     })
     .await
-    .map_err(|_| io::Error::other("publication materialization timed out"))??;
+    .map_err(|_| io::Error::other("publication signing timed out"))??;
     Ok(event_id)
 }
 
 async fn wait_publication_delivery(
     publication: &AppPublication,
-    expected: DeliveryState,
+    expected: fn(&DeliveryState) -> bool,
 ) -> Result<(), Box<dyn Error>> {
     let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
@@ -177,7 +177,7 @@ async fn wait_publication_delivery(
                 .ok_or_else(|| io::Error::other("publication disappeared"))?;
             if state
                 .deliveries()
-                .any(|delivery| delivery.state() == expected)
+                .any(|delivery| expected(delivery.state()))
             {
                 return Ok::<_, io::Error>(());
             }
@@ -192,80 +192,33 @@ async fn wait_publication_delivery(
     Ok(())
 }
 
-async fn wait_send(
-    send: &RelaySend,
-    predicate: impl Fn(&RelaySendPhase) -> bool,
-) -> Result<Arc<fava_relays::RelaySendState>, Box<dyn Error>> {
-    let mut live = send.live();
-    let state = tokio::time::timeout(OPERATION_TIMEOUT, async {
+/// Reads the REQ until the relay's EOSE, returning the ids it sent before it.
+async fn read_until_eose(read: &mut Req) -> Result<Vec<EventId>, Box<dyn Error>> {
+    let sent = tokio::time::timeout(OPERATION_TIMEOUT, async {
+        let mut sent = Vec::new();
         loop {
-            let state = send.snapshot();
-            if predicate(&state.phase) {
-                return Ok::<_, io::Error>(state);
+            match read.next().await {
+                Some(ReqItem::Event(event)) => sent.push(event.id),
+                Some(ReqItem::Eose) => return Ok::<_, io::Error>(sent),
+                Some(ReqItem::Closed(message)) => {
+                    return Err(io::Error::other(format!(
+                        "the relay closed the REQ: {message}"
+                    )));
+                }
+                None => return Err(io::Error::other("the REQ ended before EOSE")),
             }
-            live.changed()
-                .await
-                .map_err(|_| io::Error::other("relay send observation closed"))?;
         }
     })
     .await
-    .map_err(|_| io::Error::other("relay send timed out"))??;
-    Ok(state)
+    .map_err(|_| io::Error::other("the REQ's EOSE timed out"))??;
+    Ok(sent)
 }
 
-async fn wait_send_closed(send: &RelaySend) -> Result<(), Box<dyn Error>> {
-    let mut live = send.live();
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        while !live.is_closed() {
-            if live.changed().await.is_err() && !live.is_closed() {
-                return Err(io::Error::other("relay send observation failed"));
-            }
-        }
-        Ok::<_, io::Error>(())
-    })
-    .await
-    .map_err(|_| io::Error::other("relay send closure timed out"))??;
-    Ok(())
-}
-
-async fn wait_subscription_event(
-    subscription: &Subscription<Event>,
-    event_id: EventId,
-    relay: &RelayUrl,
-) -> Result<(), Box<dyn Error>> {
-    let mut live = subscription.live();
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            let state = subscription.snapshot();
-            let event_present_with_occurrence = state.accepted().values().iter().any(|value| {
-                value.value().id == event_id
-                    && value
-                        .associations()
-                        .iter()
-                        .filter_map(ValueAssociation::accepted_record)
-                        .any(|record| record.occurrences().contains(relay))
-            });
-            let initial_succeeded = state.accepted().sources().iter().any(|source| {
-                matches!(source.kind(), SourceKind::Relay { relay: source_relay } if source_relay == relay)
-                    && matches!(
-                        source.initial_response(),
-                        InitialResponse::Processed {
-                            outcome: InitialResponseOutcome::Succeeded,
-                            ..
-                        }
-                    )
-            });
-            if event_present_with_occurrence && initial_succeeded {
-                return Ok::<_, io::Error>(());
-            }
-            live.changed()
-                .await
-                .map_err(|_| io::Error::other("subscription observation closed"))?;
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other(format!("subscription read for {event_id} timed out")))??;
-    Ok(())
+async fn settled(send: impl Future<Output = Option<Sent>>) -> Result<Sent, Box<dyn Error>> {
+    tokio::time::timeout(OPERATION_TIMEOUT, send)
+        .await
+        .map_err(|_| io::Error::other("the relay's answer to the send timed out"))?
+        .ok_or_else(|| io::Error::other("fava shut down before the relay answered").into())
 }
 
 async fn isolated_read_and_send(
@@ -275,10 +228,10 @@ async fn isolated_read_and_send(
     alice: PublicKey,
     bob: PublicKey,
 ) -> Result<EventId, Box<dyn Error>> {
-    let read = app.subscribe(Query::only_from(
-        [Filter::new().author(bob).kind(Kind::TextNote).limit(1)],
-        [relay.clone()],
-    ))?;
+    let mut read = app
+        .relays()
+        .relay(relay.clone())
+        .req([Filter::new().author(bob).kind(Kind::TextNote).limit(1)]);
     let read_prompt = policy.next().await?;
     assert_eq!(read_prompt.challenge.required_account, None);
     println!("scenario=isolation witness=1 read-policy-pending required_account=none");
@@ -294,16 +247,21 @@ async fn isolated_read_and_send(
     let send_prompt = policy.next().await?;
     authenticate(send_prompt, Some(bob), bob);
     println!("scenario=isolation witness=2 bob-send-policy-decided while_read_pending=true");
-    wait_publication_delivery(&publication, DeliveryState::Accepted).await?;
+    wait_publication_delivery(&publication, |state| {
+        matches!(state, DeliveryState::Accepted { .. })
+    })
+    .await?;
     println!("scenario=isolation witness=3 bob-delivery-accepted while_read_pending=true");
 
     authenticate(read_prompt, None, alice);
-    wait_subscription_event(&read, event_id, relay).await?;
+    // The REQ yields only what this relay sent for it.
+    let sent = read_until_eose(&mut read).await?;
+    assert_eq!(sent, vec![event_id]);
     println!(
-        "scenario=isolation witness=4 alice-read-succeeded exact_event=true expected_relay_occurrence=true"
+        "scenario=isolation witness=4 alice-read-succeeded exact_event=true sent_by_relay=true"
     );
     println!(
-        "scenario=isolation read_account=alice send_account=bob event_id={} delivery=accepted read=succeeded-eose expected_relay_occurrence=true",
+        "scenario=isolation read_account=alice send_account=bob event_id={} delivery=accepted read=event-then-eose sent_by_relay=true",
         event_id
     );
     Ok(event_id)
@@ -318,27 +276,31 @@ async fn signer_availability(
     let account = keys.public_key();
     account_result(app.add_account(account))?;
     let event = EventBuilder::new(Kind::TextNote, "late signer").finalize(&keys)?;
-    let send = app.relay_send(relay.clone(), event);
+    let send = app.relays().relay(relay.clone()).send(event);
+    tokio::pin!(send);
     let prompt = policy.next().await?;
     authenticate(prompt, Some(account), account);
     println!("scenario=signer-availability witness=1 policy-decided");
     assert!(!app.can_sign_as(account));
     println!("scenario=signer-availability witness=2 signer-capability=unavailable");
-    wait_send(&send, |phase| {
-        matches!(phase, RelaySendPhase::Authenticating)
-    })
-    .await?;
+    let early = tokio::time::timeout(SIGNER_WAIT_OBSERVATION, &mut send).await;
+    assert!(
+        early.is_err(),
+        "the send settled without its signer: {early:?}"
+    );
     assert!(!app.can_sign_as(account));
     println!(
-        "scenario=signer-availability witness=3 send=authenticating signer-capability=unavailable"
+        "scenario=signer-availability witness=3 send=unsettled signer-capability=unavailable observation_ms={}",
+        SIGNER_WAIT_OBSERVATION.as_millis()
     );
     account_result(app.add_signer(Arc::new(LocalSigner::new(keys))))?;
     println!("scenario=signer-availability witness=4 signer-attached");
-    wait_send(&send, |phase| {
-        matches!(phase, RelaySendPhase::Accepted { .. })
-    })
-    .await?;
-    println!("scenario=signer-availability waited=true delivery=accepted");
+    let answer = settled(send).await?;
+    assert!(
+        matches!(answer, Sent::Accepted { .. }),
+        "the relay did not accept the late signer's send: {answer:?}"
+    );
+    println!("scenario=signer-availability waited=true send=accepted");
     Ok(())
 }
 
@@ -357,8 +319,13 @@ async fn foreign_author_decline(
     println!(
         "scenario=foreign-author witness=1 required_account=event-author account_present=false decision=decline"
     );
-    wait_publication_delivery(&publication, DeliveryState::Stopped).await?;
-    println!("scenario=foreign-author account_present=false decision=decline delivery=stopped");
+    // A declined AUTH refuses the send with the relay's `auth-required:` answer.
+    wait_publication_delivery(&publication, |state| {
+        matches!(state, DeliveryState::Refused { .. })
+    })
+    .await?;
+    assert!(policy.idle());
+    println!("scenario=foreign-author account_present=false decision=decline delivery=refused");
     Ok(())
 }
 
@@ -369,46 +336,30 @@ async fn rejected_authentication(
     bob: &Keys,
     restricted: bool,
 ) -> Result<(), Box<dyn Error>> {
+    let scenario = if restricted {
+        "restricted"
+    } else {
+        "relay-rejection"
+    };
     let event = EventBuilder::new(Kind::TextNote, "relay rejects auth").finalize(bob)?;
-    let send = app.relay_send(relay.clone(), event);
+    let send = app.relays().relay(relay.clone()).send(event);
     let prompt = policy.next().await?;
     authenticate(prompt, Some(bob.public_key()), bob.public_key());
-    println!(
-        "scenario={} witness=1 authentication-sent",
-        if restricted {
-            "restricted"
-        } else {
-            "relay-rejection"
-        }
-    );
-    let state = wait_send(&send, |phase| {
-        matches!(
-            phase,
-            RelaySendPhase::Ended(RelaySendEnd::AuthenticationRefused { .. })
-        )
-    })
-    .await?;
-    let RelaySendPhase::Ended(RelaySendEnd::AuthenticationRefused { message }) = &state.phase
-    else {
-        unreachable!();
+    println!("scenario={scenario} witness=1 authentication-sent");
+    // The relay refused the AUTH: the send is refused with that answer.
+    let Sent::Refused { message } = settled(send).await? else {
+        return Err(io::Error::other("a send whose AUTH was refused was accepted").into());
     };
-    if restricted {
-        assert!(
-            message
-                .as_deref()
-                .is_some_and(|value| value.starts_with("restricted:"))
-        );
-        wait_send_closed(&send).await?;
-        println!("scenario=restricted witness=2 terminal-observation=closed");
-    }
-    println!(
-        "scenario={} result=authentication-refused",
-        if restricted {
-            "restricted"
-        } else {
-            "relay-rejection"
-        }
+    let prefix = if restricted { "restricted:" } else { "error:" };
+    assert!(
+        message.starts_with(prefix),
+        "the send was refused with {message:?}, not the relay's AUTH answer"
     );
+    if restricted {
+        println!("scenario=restricted witness=2 terminal-observation=settled");
+    }
+    assert!(policy.idle());
+    println!("scenario={scenario} result=refused-with-auth-answer policy_retry=none");
     Ok(())
 }
 
@@ -417,9 +368,15 @@ async fn cancelled_policy(
     policy: &mut PolicyController,
     relay: &RelayUrl,
 ) -> Result<(), Box<dyn Error>> {
-    let read = app.relay_read(relay.clone(), [Filter::new().kind(Kind::TextNote)]);
+    let read = app
+        .relays()
+        .relay(relay.clone())
+        .req([Filter::new().kind(Kind::TextNote)]);
     let mut prompt = policy.next().await?;
+    assert_eq!(prompt.challenge.required_account, None);
     println!("scenario=cancellation witness=1 policy-pending");
+    // The REQ held the relay's last handle: releasing it closes the
+    // connection that asked.
     drop(read);
     tokio::time::timeout(OPERATION_TIMEOUT, prompt.answer.closed())
         .await
@@ -436,13 +393,17 @@ async fn stale_results(
     relay: &RelayUrl,
     alice: PublicKey,
 ) -> Result<(), Box<dyn Error>> {
-    let read = app.relay_read(relay.clone(), [Filter::new().kind(Kind::TextNote).limit(1)]);
+    let mut read = app
+        .relays()
+        .relay(relay.clone())
+        .req([Filter::new().kind(Kind::TextNote).limit(1)]);
 
     let mut obsolete_attempt = policy.next().await?;
     assert_eq!(obsolete_attempt.challenge.attempt, 1);
     println!("scenario=stale-results witness=1 attempt=1 policy-pending");
     let current_attempt = policy.next().await?;
-    assert!(current_attempt.challenge.attempt > obsolete_attempt.challenge.attempt);
+    let attempt = current_attempt.challenge.attempt;
+    assert!(attempt > obsolete_attempt.challenge.attempt);
     tokio::time::timeout(OPERATION_TIMEOUT, obsolete_attempt.answer.closed())
         .await
         .map_err(|_| io::Error::other("superseded attempt still awaited its policy result"))?;
@@ -453,56 +414,31 @@ async fn stale_results(
             .is_err()
     );
     println!(
-        "scenario=stale-results witness=2 attempt=2 old-policy-cancelled late-result=rejected"
+        "scenario=stale-results witness=2 attempt={attempt} old-policy-cancelled late-result=rejected"
     );
 
     let current_challenge_text = current_attempt.challenge.text.clone();
     authenticate(current_attempt, None, alice);
     let replacement_challenge = policy.next().await?;
-    assert_eq!(
-        replacement_challenge.challenge.attempt,
-        read.snapshot().attempt
-    );
+    assert_eq!(replacement_challenge.challenge.attempt, attempt);
     let replacement_challenge_text = replacement_challenge.challenge.text.clone();
     assert_ne!(replacement_challenge_text, current_challenge_text);
     authenticate(replacement_challenge, None, alice);
     println!("scenario=stale-results witness=3 replacement-challenge-same-attempt=true");
 
     let final_challenge = policy.next().await?;
-    assert_eq!(final_challenge.challenge.attempt, read.snapshot().attempt);
+    assert_eq!(final_challenge.challenge.attempt, attempt);
     assert_ne!(final_challenge.challenge.text, current_challenge_text);
     assert_ne!(final_challenge.challenge.text, replacement_challenge_text);
     authenticate(final_challenge, None, alice);
     println!("scenario=stale-results witness=4 post-stale-ack-superseding-challenge=true");
 
-    let mut live = read.live();
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            let state = read.snapshot();
-            if state.attempt >= 2
-                && state
-                    .processed_initial_response
-                    .as_ref()
-                    .is_some_and(|response| response.attempt == state.attempt)
-                && matches!(state.phase, RelayReadPhase::Receiving)
-            {
-                return Ok::<_, io::Error>(());
-            }
-            live.changed()
-                .await
-                .map_err(|_| io::Error::other("stale-result read observation closed"))?;
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other("stale-result scenario timed out"))??;
-    let state = read.snapshot();
-    assert_eq!(
-        state.last_interruption.as_ref().map(|value| value.attempt),
-        Some(1)
-    );
+    // The relay holds no events: after the final acknowledgement the resent
+    // REQ gets EOSE alone, and nothing closed it before.
+    let sent = read_until_eose(&mut read).await?;
+    assert!(sent.is_empty());
     println!(
-        "scenario=stale-results attempts={} late_policy=rejected stale_auth_ok=ignored final_auth_ok=resumed_req replacement=processed-eose",
-        state.attempt
+        "scenario=stale-results attempts={attempt} late_policy=rejected stale_auth_ok=ignored final_auth_ok=resumed_req replacement=eose"
     );
     Ok(())
 }

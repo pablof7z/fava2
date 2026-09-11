@@ -11,9 +11,10 @@ fava.workspace = true
 fava-accounts.workspace = true
 fava-event-store-memory.workspace = true
 fava-events.workspace = true
+fava-live.workspace = true
 fava-publications.workspace = true
-fava-queries.workspace = true
-fava-relays.workspace = true
-fava-subscriptions.workspace = true
 nostr.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+fava-relay.workspace = true

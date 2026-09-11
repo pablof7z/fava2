@@ -1,18 +1,38 @@
-//! Retained route composition. Routers own discovery; consumers retain selections.
+//! Ordered route composition. The app's routers pick relays; consumers retain selections.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_events::RelayUrl;
-use fava_live::{Live, Value};
-use fava_queries::RoutedRead;
+use fava_live::{Changes, Live, Value};
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::{Filter, Kind, PublicKey, Tags};
 use tokio_util::task::TaskTracker;
 
-/// Immutable input for one retained route.
+/// What a read offers routers besides its filters: NIP-19 event references
+/// whose relay hints a router may use.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoutedRead {
+    event_references: BTreeSet<Nip19Event>,
+}
+
+impl RoutedRead {
+    /// Captures event references whose relay hints are available to routers.
+    pub fn with_event_references(event_references: impl IntoIterator<Item = Nip19Event>) -> Self {
+        Self {
+            event_references: event_references.into_iter().collect(),
+        }
+    }
+
+    /// Returns the captured NIP-19 event references.
+    pub fn event_references(&self) -> &BTreeSet<Nip19Event> {
+        &self.event_references
+    }
+}
+
+/// Immutable input for one retained route, passed to every router untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteRequest {
     Read(ReadRouteRequest),
@@ -31,13 +51,13 @@ impl RouteRequest {
         author: PublicKey,
         kind: Kind,
         tags: Tags,
-        recipients: impl IntoIterator<Item = PublicKey>,
+        content: impl Into<String>,
     ) -> Self {
         Self::Publication(PublicationRouteRequest {
             author,
             kind,
             tags,
-            recipients: recipients.into_iter().collect(),
+            content: content.into(),
         })
     }
 
@@ -54,63 +74,9 @@ impl RouteRequest {
             Self::Read(_) => None,
         }
     }
-
-    fn portions(&self) -> Vec<RoutePortion> {
-        match self {
-            Self::Publication(publication) => {
-                std::iter::once((publication.author, PublicationRole::Author))
-                    .chain(
-                        publication
-                            .recipients
-                            .iter()
-                            .map(|person| (*person, PublicationRole::Recipient)),
-                    )
-                    .map(|(person, role)| RoutePortion::Publication {
-                        request: publication.clone(),
-                        person,
-                        role,
-                    })
-                    .collect()
-            }
-            Self::Read(read) if read.filters.is_empty() => vec![RoutePortion::Read(read.clone())],
-            Self::Read(read) => read
-                .filters
-                .iter()
-                .flat_map(|filter| {
-                    let filters = if filter.limit.is_none()
-                        && filter
-                            .authors
-                            .as_ref()
-                            .is_some_and(|authors| authors.len() > 1)
-                    {
-                        filter
-                            .authors
-                            .iter()
-                            .flatten()
-                            .map(|author| {
-                                let mut narrow = filter.clone();
-                                narrow.authors = Some(BTreeSet::from([*author]));
-                                narrow
-                            })
-                            .collect::<Vec<_>>()
-                    } else {
-                        vec![filter.clone()]
-                    };
-                    filters
-                        .into_iter()
-                        .map(|filter| {
-                            RoutePortion::Read(ReadRouteRequest {
-                                filters: Arc::from([filter]),
-                                event_references: Arc::clone(&read.event_references),
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
-        }
-    }
 }
 
+/// The complete filters and event references of one routed read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRouteRequest {
     filters: Arc<[Filter]>,
@@ -125,12 +91,13 @@ impl ReadRouteRequest {
     }
 }
 
+/// The event of one routed publication, before or after signing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicationRouteRequest {
     author: PublicKey,
     kind: Kind,
     tags: Tags,
-    recipients: BTreeSet<PublicKey>,
+    content: String,
 }
 impl PublicationRouteRequest {
     pub fn author(&self) -> PublicKey {
@@ -142,109 +109,69 @@ impl PublicationRouteRequest {
     pub fn tags(&self) -> &Tags {
         &self.tags
     }
-    pub fn recipients(&self) -> &BTreeSet<PublicKey> {
-        &self.recipients
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+    /// The event's `p`-tagged public keys.
+    pub fn recipients(&self) -> BTreeSet<PublicKey> {
+        self.tags
+            .iter()
+            .filter_map(|tag| {
+                let values = tag.as_slice();
+                (values.first().is_some_and(|name| name == "p"))
+                    .then(|| values.get(1))
+                    .flatten()
+                    .and_then(|value| PublicKey::parse(value).ok())
+            })
+            .collect()
     }
 }
 
-/// A person's publication role is not the authentication identity of a read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PublicationRole {
-    Author,
-    Recipient,
-}
-
-/// One exact filter, or publication person/role, checked independently.
-/// Limited multi-author filters remain indivisible.
+/// One relay a router picked.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RoutePortion {
-    Read(ReadRouteRequest),
-    Publication {
-        request: PublicationRouteRequest,
-        person: PublicKey,
-        role: PublicationRole,
-    },
-}
-impl RoutePortion {
-    pub fn as_read(&self) -> Option<&ReadRouteRequest> {
-        match self {
-            Self::Read(read) => Some(read),
-            Self::Publication { .. } => None,
-        }
-    }
-    pub fn as_publication(&self) -> Option<&PublicationRouteRequest> {
-        match self {
-            Self::Publication { request, .. } => Some(request),
-            Self::Read(_) => None,
-        }
-    }
+pub struct Destination {
+    pub relay: RelayUrl,
+    /// Reads: the filters to send on this relay.
+    pub filters: Vec<Filter>,
+    /// The pubkeys this relay covers for the request: authors on reads, the
+    /// author or `p`-tagged recipients on publications. Empty covers no one
+    /// specific; the relay is still included.
+    pub covers: BTreeSet<PublicKey>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InitialCheck {
-    Checking,
-    Succeeded,
-    Failed,
-}
-
-/// Complete router-owned output for the supplied portion. Candidates accumulate
-/// while the request is live; a failed check may later recover successfully.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RouterOutput {
-    pub candidates: BTreeSet<RelayUrl>,
-    pub check: InitialCheck,
-}
-impl RouterOutput {
-    pub fn new(candidates: impl IntoIterator<Item = RelayUrl>, check: InitialCheck) -> Self {
-        Self {
-            candidates: candidates.into_iter().collect(),
-            check,
-        }
-    }
-    /// An immutable result with no active work (including non-applicability).
-    pub fn fixed(candidates: impl IntoIterator<Item = RelayUrl>) -> Live<Self> {
-        Value::new(Self::new(candidates, InitialCheck::Succeeded)).live()
-    }
-}
-
-/// Routers own their lookups, result producer and request lifetime. Returned Live
-/// clones must retain that request, never the public Subscriptions owner lifetime.
+/// An app-chosen router. Routers run in the order the app lists them.
 pub trait Router: Send + Sync + 'static {
-    fn request(&self, portion: &RoutePortion) -> Live<RouterOutput>;
+    /// Starts work for one whole request. Dropping the result stops it.
+    fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork>;
 
-    /// Synchronously stop admission/work; completion includes task destructors.
-    /// Repeated calls must return completion of the same ended owner work.
-    /// The default is appropriate only for implementations that start no work.
+    /// Synchronously stops admission and work; completion includes task destructors.
+    /// The default is appropriate only for routers that start no work.
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
         Box::pin(async {})
     }
 }
 
-#[derive(Clone)]
-struct RouterEntry {
-    router: Arc<dyn Router>,
-    fallback: bool,
+/// A router's work for one request.
+pub trait RouterWork: Send + Sync {
+    /// Picks relays given what the routers before it picked in this pass.
+    /// Answers from memory only: no network, no disk, no waiting.
+    fn routes(&self, earlier: &[Destination]) -> Vec<Destination>;
+
+    /// Wakes when `routes` may answer differently. `None` never changes.
+    fn changes(&self) -> Option<Changes> {
+        None
+    }
 }
 
-/// Installation explicitly assigns ordinary/fallback roles, independent of type.
+/// The app's routers, in the order they run.
 #[derive(Clone, Default)]
-pub struct Routers(Vec<RouterEntry>);
+pub struct Routers(Vec<Arc<dyn Router>>);
 impl Routers {
     pub fn new() -> Self {
         Self::default()
     }
     pub fn with<R: Router>(mut self, router: R) -> Self {
-        self.0.push(RouterEntry {
-            router: Arc::new(router),
-            fallback: false,
-        });
-        self
-    }
-    pub fn fallback<R: Router>(mut self, router: R) -> Self {
-        self.0.push(RouterEntry {
-            router: Arc::new(router),
-            fallback: true,
-        });
+        self.0.push(Arc::new(router));
         self
     }
 }
@@ -264,7 +191,7 @@ impl RouteRevision {
     }
 }
 
-/// Exact selected relay/filter assignment, without router-policy metadata.
+/// A selected relay and, for reads, the filters to send there.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SelectedDestination {
     relay: RelayUrl,
@@ -322,23 +249,15 @@ impl WeakRoute {
     }
 }
 
-/// At most two ordinary and two fallback assignments per read portion over its
-/// lifetime. Already acquired fallback does not consume ordinary capacity.
-pub const MAX_SELECTED_RELAYS_PER_READ_PORTION: usize = 2;
-
-struct PortionWork {
-    portion: RoutePortion,
-    outputs: Vec<(bool, Live<RouterOutput>)>,
-}
 struct Work {
-    portions: Vec<PortionWork>,
+    works: Vec<Box<dyn RouterWork>>,
 }
 struct RouteTransition {
     closed: bool,
     starting: bool,
     refresh_epoch: u64,
     work: Option<Arc<Work>>,
-    selected: Vec<(BTreeSet<RelayUrl>, BTreeSet<RelayUrl>)>,
+    selected: BTreeMap<RelayUrl, BTreeSet<Filter>>,
     tasks: Vec<tokio::task::AbortHandle>,
 }
 struct Registration {
@@ -365,26 +284,18 @@ impl Registration {
         }
         // Every router call is outside both engine and route transition locks.
         let work = Arc::new(Work {
-            portions: self
-                .request
-                .portions()
-                .into_iter()
-                .map(|portion| {
-                    let outputs = routers
-                        .0
-                        .iter()
-                        .map(|entry| (entry.fallback, entry.router.request(&portion)))
-                        .collect();
-                    PortionWork { portion, outputs }
-                })
+            works: routers
+                .0
+                .iter()
+                .map(|router| router.open(&self.request))
                 .collect(),
         });
-        // Establish cursors before the first reread so a coalesced update cannot
-        // vanish between initialization and subscription.
+        // Establish cursors before the first pass so a coalesced update cannot
+        // vanish between opening and subscription.
         let cursors: Vec<_> = work
-            .portions
+            .works
             .iter()
-            .flat_map(|portion| portion.outputs.iter().map(|(_, output)| output.changes()))
+            .filter_map(|work| work.changes())
             .collect();
         let mut prepared = Some(work);
         let installed = {
@@ -392,10 +303,6 @@ impl Registration {
             if state.closed {
                 false
             } else {
-                state.selected = vec![
-                    (BTreeSet::new(), BTreeSet::new());
-                    prepared.as_ref().expect("prepared work").portions.len()
-                ];
                 state.work = prepared.take();
                 true
             }
@@ -453,6 +360,8 @@ impl Registration {
             }
         }
     }
+    /// One ordered pass: each router sees what the routers before it picked;
+    /// every pick is added and nothing already selected is removed.
     fn refresh(&self) {
         let (work, epoch) = {
             let mut state = self.transition.lock().expect("route transition poisoned");
@@ -462,17 +371,11 @@ impl Registration {
         let Some(work) = work else {
             return;
         };
-        let levels: Vec<_> = work
-            .portions
-            .iter()
-            .map(|portion| {
-                portion
-                    .outputs
-                    .iter()
-                    .map(|(fallback, output)| (*fallback, output.level()))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let mut earlier: Vec<Destination> = Vec::new();
+        for router in &work.works {
+            let picked = router.routes(&earlier);
+            earlier.extend(picked);
+        }
         let notification = {
             let mut state = self.transition.lock().expect("route transition poisoned");
             if state.closed
@@ -484,71 +387,28 @@ impl Registration {
             {
                 return;
             }
-            for ((portion, outputs), (ordinary, fallback)) in
-                work.portions.iter().zip(&levels).zip(&mut state.selected)
-            {
-                let candidates: BTreeSet<_> = outputs
-                    .iter()
-                    .filter(|(fallback, _)| !fallback)
-                    .flat_map(|(_, level)| level.value().candidates.iter().cloned())
-                    .collect();
-                let limit = if matches!(portion.portion, RoutePortion::Read(_)) {
-                    MAX_SELECTED_RELAYS_PER_READ_PORTION
-                } else {
-                    usize::MAX
-                };
-                let available = limit.saturating_sub(ordinary.len());
-                let additions: Vec<_> = candidates
-                    .iter()
-                    .filter(|relay| !ordinary.contains(*relay))
-                    .take(available)
-                    .cloned()
-                    .collect();
-                ordinary.extend(additions);
-                if ordinary.is_empty()
-                    && candidates.is_empty()
-                    && outputs
-                        .iter()
-                        .filter(|(fallback, _)| !fallback)
-                        .all(|(_, level)| level.value().check == InitialCheck::Succeeded)
-                {
-                    let available = limit.saturating_sub(fallback.len());
-                    let candidates: BTreeSet<_> = outputs
-                        .iter()
-                        .filter(|(fallback, _)| *fallback)
-                        .flat_map(|(_, level)| level.value().candidates.iter().cloned())
-                        .collect();
-                    let additions: Vec<_> = candidates
-                        .into_iter()
-                        .filter(|relay| !fallback.contains(relay))
-                        .take(available)
-                        .collect();
-                    fallback.extend(additions);
+            let mut changed = false;
+            for destination in earlier {
+                let filters = state.selected.entry(destination.relay).or_insert_with(|| {
+                    changed = true;
+                    BTreeSet::new()
+                });
+                for filter in destination.filters {
+                    changed |= filters.insert(filter);
                 }
             }
-            let destinations: BTreeSet<_> = work
-                .portions
-                .iter()
-                .zip(&state.selected)
-                .flat_map(|(portion, (ordinary, fallback))| {
-                    ordinary
-                        .union(fallback)
-                        .map(|relay| SelectedDestination {
-                            relay: relay.clone(),
-                            filters: portion
-                                .portion
-                                .as_read()
-                                .map(|read| Arc::clone(&read.filters))
-                                .unwrap_or_else(|| Arc::from([])),
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect();
-            let previous = self.value.snapshot();
-            let destinations: Arc<[_]> = destinations.into_iter().collect();
-            if previous.destinations == destinations {
+            if !changed {
                 None
             } else {
+                let destinations: Arc<[_]> = state
+                    .selected
+                    .iter()
+                    .map(|(relay, filters)| SelectedDestination {
+                        relay: relay.clone(),
+                        filters: filters.iter().cloned().collect(),
+                    })
+                    .collect();
+                let previous = self.value.snapshot();
                 self.value
                     .replace(RouteState {
                         id: previous.id,
@@ -595,11 +455,13 @@ struct Owner {
     tasks: TaskTracker,
 }
 impl Owner {
+    /// Closes every route and drops the routers, so a router holding an owner
+    /// that holds this engine cannot keep that owner alive.
     fn stop(&self) -> Vec<Pin<Box<dyn Future<Output = ()> + Send + 'static>>> {
         let (routes, routers) = {
             let mut state = self.state.lock().expect("routing owner poisoned");
             state.closed = true;
-            (std::mem::take(&mut state.routes), state.routers.clone())
+            (std::mem::take(&mut state.routes), state.routers.take())
         };
         self.tasks.close();
         for route in routes.into_iter().filter_map(|route| route.upgrade()) {
@@ -608,7 +470,7 @@ impl Owner {
         routers
             .into_iter()
             .flat_map(|routers| routers.0)
-            .map(|entry| entry.router.shutdown())
+            .map(|router| router.shutdown())
             .collect()
     }
 }
@@ -624,8 +486,8 @@ pub enum InstallError {
     Closed,
 }
 
-/// One shared routing owner. New instances await a deliberate installation;
-/// absent configuration never means successful empty discovery.
+/// One shared routing owner. Routes opened before installation stay empty
+/// until the app's routers arrive.
 #[derive(Clone)]
 pub struct Routing {
     owner: Arc<Owner>,
@@ -692,7 +554,7 @@ impl Routing {
                     starting: false,
                     refresh_epoch: 0,
                     work: None,
-                    selected: Vec::new(),
+                    selected: BTreeMap::new(),
                     tasks: Vec::new(),
                 }),
             });

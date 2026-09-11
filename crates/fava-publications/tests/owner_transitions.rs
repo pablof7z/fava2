@@ -17,13 +17,14 @@ use fava_events::{
     EventStore, EventStoreDecision, EventStoreTransactionError, Events, EventsSnapshot,
 };
 use fava_publications::{
-    MemoryPublicationStore, PublicationInput, PublicationStore, PublicationStoreState,
-    Publications, PublicationsCondition, PublishError, StoreCommit, StoreFailure, WriteRelays,
+    DeliveryState, MemoryPublicationStore, PublicationInput, PublicationStore,
+    PublicationStoreState, Publications, PublishError, StoreCommit, StoreFailure, WriteRelays,
 };
-use fava_relays::{
-    BoxFuture, EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelaySendPhase, Relays,
+use fava_relay::{
+    BoxFuture, EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelayContext,
     channel_transport::ChannelTransport,
 };
+use fava_relay_pools::RelayPool;
 use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 
 const BOUND: Duration = Duration::from_secs(2);
@@ -189,7 +190,7 @@ fn events_wakeup_reenters_nonconflicting_acceptance_for_the_same_candidate() {
             "reentrant local acceptance invented a relay occurrence"
         );
         assert_eq!(
-            publication.current().unwrap().materialization().event_id(),
+            publication.current().unwrap().event().map(|event| event.id),
             Some(event.id)
         );
         assert_eq!(
@@ -288,7 +289,7 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
     )
     .unwrap();
     let (transport, mut transport_control) = ChannelTransport::new();
-    let relays = Relays::new(transport, Arc::new(AcceptRelayEvents));
+    let relays = RelayPool::new(RelayContext::new(transport, Arc::new(AcceptRelayEvents)));
     publications.install_relays(relays.clone());
 
     let event = signed("failure notification reentry");
@@ -356,17 +357,116 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
     .unwrap();
     assert_eq!(progress.0, Ok("callback entered"));
     assert_eq!(progress.1, Ok("callback returned"));
-    assert!(matches!(
-        publications.current().condition(),
-        PublicationsCondition::Failed(_)
-    ));
-    assert!(matches!(
-        publication
-            .relay_send_state(&relay)
-            .expect("relay result remains observable")
-            .phase,
-        RelaySendPhase::Accepted { .. }
-    ));
+    assert!(
+        matches!(
+            publications.publish(PublicationInput::signed(
+                signed("after failed progress"),
+                WriteRelays::to([]),
+            )),
+            Err(PublishError::Failed { .. })
+        ),
+        "every call that needs a write after the store failure returns the error"
+    );
+    drop(publication);
+
+    publications.shutdown().await;
+    relays.shutdown().await;
+}
+
+fn delivery(
+    publications: &Publications<MemoryPublicationStore, MemoryEventStore>,
+) -> DeliveryState {
+    publications
+        .current()
+        .publications()
+        .next()
+        .and_then(|publication| {
+            publication
+                .deliveries()
+                .next()
+                .map(|delivery| delivery.state().clone())
+        })
+        .expect("one delivery")
+}
+
+#[tokio::test]
+async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_answers() {
+    let publications = Publications::new(
+        MemoryPublicationStore::new(),
+        Accounts::new(),
+        Events::new(MemoryEventStore::new()).unwrap(),
+    )
+    .unwrap();
+    let (transport, mut control) = ChannelTransport::new();
+    let relays = RelayPool::new(RelayContext::new(transport, Arc::new(AcceptRelayEvents)));
+    publications.install_relays(relays.clone());
+    let event = signed("delivered after a drop");
+    let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    publications
+        .publish(PublicationInput::signed(
+            event.clone(),
+            WriteRelays::to([relay.clone()]),
+        ))
+        .unwrap();
+    publications.advance_event_acceptance();
+
+    let mut connection = tokio::time::timeout(BOUND, control.connects.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .succeed();
+    let write = tokio::time::timeout(BOUND, connection.writes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        write.frame,
+        OutboundFrame::Event {
+            event: event.clone()
+        }
+    );
+    write.complete();
+    drop(connection);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(delivery(&publications), DeliveryState::Waiting);
+
+    let mut connection = tokio::time::timeout(BOUND, control.connects.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .succeed();
+    let write = tokio::time::timeout(BOUND, connection.writes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        write.frame,
+        OutboundFrame::Event {
+            event: event.clone()
+        },
+        "the event is written again on the new connection"
+    );
+    write.complete();
+    assert_eq!(delivery(&publications), DeliveryState::Waiting);
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Ok {
+            event_id: event.id,
+            accepted: true,
+            message: Some("duplicate: already have this event".into()),
+        }))
+        .await
+        .unwrap();
+    let accepted = DeliveryState::Accepted {
+        message: "duplicate: already have this event".into(),
+    };
+    tokio::time::timeout(BOUND, async {
+        while delivery(&publications) != accepted {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the relay's answer settled the delivery");
 
     publications.shutdown().await;
     relays.shutdown().await;
@@ -484,10 +584,6 @@ fn indeterminate_admission_rejects_a_concurrent_admission_before_it_can_be_insta
     concurrent.join().unwrap();
 
     let current = publications.current();
-    assert!(matches!(
-        current.condition(),
-        PublicationsCondition::Failed(_)
-    ));
     assert_eq!(
         current.publications().count(),
         0,

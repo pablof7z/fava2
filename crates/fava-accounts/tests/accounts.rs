@@ -8,10 +8,7 @@ use std::{
     task::{Context, Wake, Waker},
 };
 
-use fava_accounts::{
-    Accounts, SignError, Signer, SignerAvailability, SignerError, SigningRequestEnd,
-    SigningRequestPhase,
-};
+use fava_accounts::{Accounts, SignError, Signer, SignerAvailability, SignerError};
 use fava_event_store_memory::MemoryEventStore;
 use fava_events::{Events, ManualClock};
 use fava_signer_local::LocalSigner;
@@ -99,17 +96,13 @@ fn direct_signing_does_not_accept_an_event() {
     assert!(events.current().unwrap().record(&event.id).is_none());
 }
 
-async fn wait_for_request(
-    live: &mut fava_live::Live<fava_accounts::SigningRequestState>,
-) -> Arc<fava_accounts::SigningRequestState> {
+type Signing = Option<Result<Event, SignError>>;
+
+/// Waits until the request gives a result or closes without one.
+async fn wait_for_request(live: &mut fava_live::Live<Signing>) -> Arc<Signing> {
     loop {
         let state = live.snapshot();
-        if matches!(
-            state.phase(),
-            SigningRequestPhase::Signed(_)
-                | SigningRequestPhase::Failed(_)
-                | SigningRequestPhase::Ended(_)
-        ) {
+        if state.is_some() || live.is_closed() {
             return state;
         }
         tokio::time::timeout(Duration::from_secs(2), live.changed())
@@ -129,15 +122,13 @@ async fn wait_and_sign_fixes_author_and_resumes_when_signer_arrives() {
         .unwrap();
     accounts.select_account(alice.public_key()).unwrap();
 
-    let request = accounts.wait_and_sign(
-        EventBuilder::new(Kind::TextNote, "fixed Bob event"),
-        bob.public_key(),
-    );
-    let unsigned = request.snapshot().unsigned().clone();
-    assert_eq!(request.snapshot().author(), bob.public_key());
+    let builder = EventBuilder::new(Kind::TextNote, "fixed Bob event");
+    let request = accounts.wait_and_sign(builder, bob.public_key());
+    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
-        request.snapshot().phase(),
-        &SigningRequestPhase::WaitingForSigner
+        request.snapshot().as_ref(),
+        &None,
+        "nothing while Bob's signer is missing"
     );
 
     accounts
@@ -145,15 +136,12 @@ async fn wait_and_sign_fixes_author_and_resumes_when_signer_arrives() {
         .unwrap();
     let mut live = request.live();
     let state = wait_for_request(&mut live).await;
-    let SigningRequestPhase::Signed(event) = state.phase() else {
-        panic!("unexpected signing result: {:?}", state.phase());
+    let Some(Ok(event)) = state.as_ref() else {
+        panic!("unexpected signing result: {state:?}");
     };
     assert_eq!(event.pubkey, bob.public_key());
-    assert_eq!(event.pubkey, unsigned.pubkey);
-    assert_eq!(event.created_at, unsigned.created_at);
-    assert_eq!(event.kind, unsigned.kind);
-    assert_eq!(event.tags, unsigned.tags);
-    assert_eq!(event.content, unsigned.content);
+    assert_eq!(event.kind, Kind::TextNote);
+    assert_eq!(event.content, "fixed Bob event");
     assert_eq!(accounts.current_account(), Some(alice.public_key()));
 }
 
@@ -227,8 +215,8 @@ async fn wait_and_sign_reports_rejection_and_wrong_author() {
         accounts.wait_and_sign(EventBuilder::new(Kind::TextNote, "reject"), rejected_key);
     let rejected = wait_for_request(&mut rejected.live()).await;
     assert!(matches!(
-        rejected.phase(),
-        SigningRequestPhase::Failed(SignError::Signer(error)) if error.to_string() == "user rejected"
+        rejected.as_ref(),
+        Some(Err(SignError::Signer(error))) if error.to_string() == "user rejected"
     ));
 
     let expected = Keys::generate().public_key();
@@ -242,11 +230,11 @@ async fn wait_and_sign_reports_rejection_and_wrong_author() {
     let wrong = accounts.wait_and_sign(EventBuilder::new(Kind::TextNote, "wrong"), expected);
     let wrong = wait_for_request(&mut wrong.live()).await;
     assert_eq!(
-        wrong.phase(),
-        &SigningRequestPhase::Failed(SignError::WrongAuthor {
+        wrong.as_ref(),
+        &Some(Err(SignError::WrongAuthor {
             expected,
             actual: actual.public_key(),
-        })
+        }))
     );
 
     let changed = Keys::generate();
@@ -258,10 +246,7 @@ async fn wait_and_sign_reports_rejection_and_wrong_author() {
         changed.public_key(),
     );
     let wrong_event = wait_for_request(&mut wrong_event.live()).await;
-    assert_eq!(
-        wrong_event.phase(),
-        &SigningRequestPhase::Failed(SignError::WrongEvent)
-    );
+    assert_eq!(wrong_event.as_ref(), &Some(Err(SignError::WrongEvent)));
 }
 
 struct BlockingSigner {
@@ -324,16 +309,23 @@ async fn slow_signing_is_independent_and_release_ignores_its_late_result() {
         bob.public_key(),
     );
     let bob_state = wait_for_request(&mut bob_request.live()).await;
-    assert!(matches!(bob_state.phase(), SigningRequestPhase::Signed(_)));
+    assert!(matches!(bob_state.as_ref(), Some(Ok(_))));
 
     let mut alice_final = alice_request.release();
     let (released, wake) = &*release;
     *released.lock().unwrap() = true;
     wake.notify_all();
-    let alice_state = wait_for_request(&mut alice_final).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !alice_final.is_closed() {
+            alice_final.changed().await.ok();
+        }
+    })
+    .await
+    .expect("released request did not close");
     assert_eq!(
-        alice_state.phase(),
-        &SigningRequestPhase::Ended(SigningRequestEnd::Released)
+        alice_final.snapshot().as_ref(),
+        &None,
+        "the late result of a released request is ignored"
     );
 }
 
@@ -375,10 +367,7 @@ async fn shutdown_waits_for_actual_blocking_signer_work() {
     tokio::time::timeout(Duration::from_secs(2), shutdown)
         .await
         .expect("shutdown did not wait for signer destruction");
-    assert_eq!(
-        request.snapshot().phase(),
-        &SigningRequestPhase::Ended(SigningRequestEnd::OwnerShutdown)
-    );
+    assert_eq!(request.snapshot().as_ref(), &None);
     assert!(request.live().is_closed());
 }
 

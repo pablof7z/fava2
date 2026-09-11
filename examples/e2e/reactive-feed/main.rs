@@ -1,22 +1,25 @@
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
-use fava::Fava;
+use fava::{Fava, ReqItem};
 use fava_accounts::Accounts;
 use fava_event_store_memory::MemoryEventStore;
 use fava_events::{Events, RelayUrl};
-use fava_follows::followed_by;
+use fava_follows::{followed_keys, follows};
+use fava_live::Live;
 use fava_publications::{DeliveryState, MemoryPublicationStore, Publications};
-use fava_queries::{InitialResponse, InitialResponseOutcome, Query, SourceKind};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
 use fava_simple_groups::{METADATA, SimpleGroupState, saved_by, state_of};
-use fava_subscriptions::{Subscription, SubscriptionState};
-use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp};
+use nostr::prelude::{
+    Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+};
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+const SAVED_GROUPS: Kind = Kind::Custom(10009);
 type App = Fava<MemoryPublicationStore, MemoryEventStore>;
 type GroupSet = BTreeSet<(String, String)>;
 
@@ -26,6 +29,32 @@ struct Fixture {
     second_group_relay: RelayUrl,
     first_group_authority: Keys,
     second_group_authority: Keys,
+}
+
+impl Fixture {
+    fn relays(&self) -> [&RelayUrl; 3] {
+        [
+            &self.discovery,
+            &self.first_group_relay,
+            &self.second_group_relay,
+        ]
+    }
+
+    fn authority(&self, relay: &RelayUrl) -> Option<PublicKey> {
+        if relay == &self.first_group_relay {
+            Some(self.first_group_authority.public_key())
+        } else if relay == &self.second_group_relay {
+            Some(self.second_group_authority.public_key())
+        } else {
+            None
+        }
+    }
+}
+
+/// The live values of the chain the example reads: each one feeds the next.
+struct Feed {
+    followed: Live<BTreeSet<PublicKey>>,
+    states: Live<Vec<SimpleGroupState>>,
 }
 
 fn loopback_url(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
@@ -67,12 +96,8 @@ fn assembly(discovery: RelayUrl) -> Result<App, Box<dyn Error>> {
         accounts.clone(),
         events.clone(),
     )?;
-    Ok(Fava::with_routing(
-        accounts,
-        events,
-        publications,
-        Routers::new().with(Fallback::new([discovery])),
-    ))
+    Ok(Fava::new(accounts, events, publications)
+        .routers(move |_| Routers::new().with(Fallback::new([discovery]))))
 }
 
 async fn publish(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<dyn Error>> {
@@ -88,11 +113,10 @@ async fn publish(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<d
                 .find(|delivery| delivery.relay() == relay)
             {
                 match delivery.state() {
-                    DeliveryState::Accepted => return Ok(()),
-                    DeliveryState::Refused | DeliveryState::Stopped => {
+                    DeliveryState::Accepted { .. } => return Ok(()),
+                    DeliveryState::Refused { message } => {
                         return Err(io::Error::other(format!(
-                            "fixture delivery ended as {:?}",
-                            delivery.state()
+                            "fixture delivery was refused: {message}"
                         )));
                     }
                     DeliveryState::Waiting => {}
@@ -126,7 +150,7 @@ fn saved_groups(
     at: u64,
     groups: &[(&str, &RelayUrl)],
 ) -> Result<Event, Box<dyn Error>> {
-    let mut builder = EventBuilder::new(Kind::Custom(10009), "");
+    let mut builder = EventBuilder::new(SAVED_GROUPS, "");
     for (id, relay) in groups {
         builder = builder.tag(Tag::parse(["group", *id, relay.as_str()])?);
     }
@@ -143,16 +167,34 @@ fn metadata(authority: &Keys, at: u64, id: &str, name: &str) -> Result<Event, Bo
         .finalize(authority)?)
 }
 
-fn groups(state: &SubscriptionState<SimpleGroupState>) -> GroupSet {
-    state
-        .accepted()
-        .values()
+fn groups(states: &[SimpleGroupState]) -> GroupSet {
+    states
         .iter()
-        .map(|value| {
-            let group = &value.value().group;
-            (group.id.as_str().to_owned(), group.relay.to_string())
+        .map(|state| {
+            (
+                state.group.id.as_str().to_owned(),
+                state.group.relay.to_string(),
+            )
         })
         .collect()
+}
+
+fn saved_rows(event: &Event) -> GroupSet {
+    event
+        .tags
+        .iter()
+        .map(|tag| tag.as_slice())
+        .filter(|row| row.first().is_some_and(|name| name == "group"))
+        .filter_map(|row| Some((row.get(1)?.clone(), row.get(2)?.parse::<RelayUrl>().ok()?)))
+        .map(|(id, relay)| (id, relay.to_string()))
+        .collect()
+}
+
+/// A stamp for an edit made now that still beats `previous`. The relay asks
+/// for a grown list of authors with `since` set to when it merged its REQs,
+/// so an edit made after that must not carry an older stamp.
+fn edited_after(previous: u64) -> u64 {
+    Timestamp::now().as_secs().max(previous + 1)
 }
 
 fn expected(entries: &[(&str, &RelayUrl)]) -> GroupSet {
@@ -166,120 +208,175 @@ fn account_result<T>(result: Result<T, fava_accounts::AccountError>) -> io::Resu
     result.map_err(|error| io::Error::other(format!("account operation failed: {error:?}")))
 }
 
-fn relay_demand(fava: &App, relay: &RelayUrl) -> usize {
-    fava.subscriptions()
-        .read_demand()
-        .iter()
-        .filter(|demand| &demand.relay == relay)
-        .count()
+/// Whether this `Fava` holds an open connection to `relay`. A relay is kept
+/// connected only while something made from it is held, so this is the
+/// chain's demand on that relay. The probe handle is dropped at once.
+fn connected(fava: &App, relay: &RelayUrl) -> bool {
+    *fava.relays().relay(relay.clone()).connected().snapshot()
 }
 
-fn relay_sources_complete(
-    state: &SubscriptionState<SimpleGroupState>,
-    relays: [&RelayUrl; 3],
-    wanted: (usize, usize, usize),
-) -> bool {
-    relays
-        .into_iter()
-        .zip([wanted.0, wanted.1, wanted.2])
-        .all(|(relay, count)| {
-            let sources = state
-                .accepted()
-                .sources()
-                .iter()
-                .filter(|source| {
-                    matches!(source.kind(), SourceKind::Relay { relay: source_relay } if source_relay == relay)
-                })
-                .collect::<Vec<_>>();
-            sources.len() == count
-                && sources.iter().all(|source| {
-                    source.failure().is_none()
-                        && source.interruption().is_none()
-                        && !source.is_closed()
-                        && matches!(
-                            source.initial_response(),
-                            InitialResponse::Processed {
-                                accepted_events,
-                                outcome: InitialResponseOutcome::Succeeded,
-                                ..
-                            } if *accepted_events > 0
-                        )
-                })
-        })
+fn connections(fava: &App, fixture: &Fixture) -> [bool; 3] {
+    fixture.relays().map(|relay| connected(fava, relay))
 }
 
-fn values_were_replayed(state: &SubscriptionState<SimpleGroupState>, discovery: &RelayUrl) -> bool {
-    state.accepted().values().iter().all(|value| {
-        let associations = value
-            .associations()
-            .iter()
-            .filter_map(|association| association.accepted_record())
-            .collect::<Vec<_>>();
-        let replayed = |kind| {
-            associations.iter().any(|record| {
-                record.event().kind == kind && record.occurrences().contains(discovery)
-            })
-        };
-        replayed(Kind::Custom(10009))
-            && value.value().metadata.as_ref().is_some_and(|metadata| {
-                metadata
-                    .record
-                    .occurrences()
-                    .contains(&value.value().group.relay)
-            })
+/// What `relay` sends for `filter`, up to its EOSE.
+async fn sent_by(
+    fava: &App,
+    relay: &RelayUrl,
+    filter: Filter,
+) -> Result<Vec<Arc<Event>>, Box<dyn Error>> {
+    let mut req = fava.relays().relay(relay.clone()).req([filter]);
+    let mut events = Vec::new();
+    tokio::time::timeout(OPERATION_TIMEOUT, async {
+        loop {
+            match req.next().await {
+                Some(ReqItem::Event(event)) => events.push(event),
+                Some(ReqItem::Eose) => return Ok(()),
+                Some(ReqItem::Closed(message)) => {
+                    return Err(io::Error::other(format!(
+                        "{relay} closed the REQ: {message}"
+                    )));
+                }
+                None => return Err(io::Error::other(format!("{relay} REQ ended"))),
+            }
+        }
     })
+    .await
+    .map_err(|_| io::Error::other(format!("{relay} sent no EOSE in ten seconds")))??;
+    Ok(events)
+}
+
+/// Checks that the relays sent what the chain shows: the discovery relay
+/// sends the selected account's follow list and the followed authors' saved
+/// lists, and each group's relay sends the metadata shown for it, signed by
+/// the key its NIP-11 document names.
+async fn check_provenance(
+    fava: &App,
+    fixture: &Fixture,
+    selected: Option<PublicKey>,
+    followed: &BTreeSet<PublicKey>,
+    states: &[SimpleGroupState],
+) -> Result<(), Box<dyn Error>> {
+    let Some(selected) = selected else {
+        return Ok(());
+    };
+    let lists = sent_by(
+        fava,
+        &fixture.discovery,
+        Filter::new().kind(Kind::ContactList).author(selected),
+    )
+    .await?;
+    let newest = lists.iter().max_by_key(|list| list.created_at);
+    let sent_follows = newest
+        .map(|list| followed_keys(list).into_iter().collect::<BTreeSet<_>>())
+        .unwrap_or_default();
+    if &sent_follows != followed {
+        return Err(io::Error::other(format!(
+            "discovery sent follows {sent_follows:?}, the chain follows {followed:?}"
+        ))
+        .into());
+    }
+    let mut saved = GroupSet::new();
+    if !followed.is_empty() {
+        let lists = sent_by(
+            fava,
+            &fixture.discovery,
+            Filter::new()
+                .kind(SAVED_GROUPS)
+                .authors(followed.iter().copied()),
+        )
+        .await?;
+        for author in followed {
+            if let Some(list) = lists
+                .iter()
+                .filter(|list| list.pubkey == *author)
+                .max_by_key(|list| list.created_at)
+            {
+                saved.extend(saved_rows(list));
+            }
+        }
+    }
+    if saved != groups(states) {
+        return Err(io::Error::other(format!(
+            "discovery sent saved groups {saved:?}, the chain shows {:?}",
+            groups(states)
+        ))
+        .into());
+    }
+    for state in states {
+        let metadata = state.metadata.as_ref().ok_or_else(|| {
+            io::Error::other(format!("{} has state but no metadata", state.group.id))
+        })?;
+        if fixture.authority(&state.group.relay) != Some(metadata.event.pubkey) {
+            return Err(io::Error::other(format!(
+                "{} metadata is not signed by its relay's NIP-11 key",
+                state.group.id
+            ))
+            .into());
+        }
+        let sent = sent_by(
+            fava,
+            &state.group.relay,
+            Filter::new().id(metadata.event.id),
+        )
+        .await?;
+        if !sent.iter().any(|event| event.id == metadata.event.id) {
+            return Err(io::Error::other(format!(
+                "{} did not send the metadata shown for {}",
+                state.group.relay, state.group.id
+            ))
+            .into());
+        }
+    }
+    Ok(())
 }
 
 async fn wait_for_level(
     label: &str,
     fava: &App,
-    subscription: &Subscription<SimpleGroupState>,
+    fixture: &Fixture,
+    feed: &Feed,
     wanted: &GroupSet,
-    relays: [&RelayUrl; 3],
-    wanted_demand: (usize, usize, usize),
+    wanted_connections: [bool; 3],
 ) -> Result<(), Box<dyn Error>> {
-    let mut live = subscription.live();
+    let mut changes = feed.states.changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
-            let state = subscription.snapshot();
-            let actual = groups(&state);
-            let demands = (
-                relay_demand(fava, relays[0]),
-                relay_demand(fava, relays[1]),
-                relay_demand(fava, relays[2]),
-            );
-            let sources_complete = relay_sources_complete(&state, relays, wanted_demand);
-            let replayed = values_were_replayed(&state, relays[0]);
-            if actual == *wanted
-                && demands == wanted_demand
-                && sources_complete
-                && replayed
+            if groups(&feed.states.snapshot()) == *wanted
+                && connections(fava, fixture) == wanted_connections
             {
-                println!(
-                    "case={label} subscription_revision={} groups={:?} demand={:?} sources=processed-eose replayed=true",
-                    state.revision().get(),
-                    actual,
-                    demands
-                );
-                return Ok::<(), io::Error>(());
+                return;
             }
-            live.changed()
-                .await
-                .map_err(|_| io::Error::other("reactive feed closed"))?;
+            // The group states wake this loop; connections are polled.
+            tokio::select! {
+                _ = changes.changed() => {}
+                _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+            }
         }
     })
     .await
     .map_err(|_| {
-        let state = subscription.snapshot();
         io::Error::other(format!(
-            "{label} did not reach its complete level in ten seconds: groups={:?}, wanted={wanted:?}, demand={:?}, wanted_demand={wanted_demand:?}, sources_complete={}, replayed={}, sources={:?}",
-            groups(&state),
-            (relay_demand(fava, relays[0]), relay_demand(fava, relays[1]), relay_demand(fava, relays[2])),
-            relay_sources_complete(&state, relays, wanted_demand),
-            values_were_replayed(&state, relays[0]),
-            state.accepted().sources(),
+            "{label} did not reach its complete level in ten seconds: groups={:?}, wanted={wanted:?}, connections={:?}, wanted_connections={wanted_connections:?}",
+            groups(&feed.states.snapshot()),
+            connections(fava, fixture),
         ))
-    })??;
+    })?;
+    let states = feed.states.snapshot();
+    let followed = feed.followed.snapshot();
+    let selected = fava.current_account();
+    check_provenance(fava, fixture, selected, &followed, &states).await?;
+    println!(
+        "case={label} revision={} groups={:?} connected={:?} provenance={}",
+        feed.states.revision(),
+        groups(&states),
+        wanted_connections,
+        if selected.is_some() {
+            "relay-sent"
+        } else {
+            "none-selected"
+        },
+    );
     Ok(())
 }
 
@@ -367,51 +464,52 @@ async fn run() -> Result<(), Box<dyn Error>> {
     )
     .await?;
 
-    let accounts = fava.accounts();
-    let selected = Query::live(accounts.live()).filter_map(|snapshot| snapshot.current());
-    let query = state_of(saved_by(followed_by(selected)));
-    let subscription = fava.subscribe(query)?;
+    // The whole feed is one chain of live values: the current account, whom
+    // it follows, the groups they saved, and those groups' state. Nothing
+    // below reacts to an account switch or a list change; the chain does.
+    let selected = fava
+        .accounts()
+        .live()
+        .map(|accounts| accounts.current().into_iter().collect::<BTreeSet<_>>());
+    let followed = follows(&fava, selected)?;
+    let states = state_of(&fava, saved_by(&fava, followed.clone())?)?;
+    let feed = Feed { followed, states };
 
     wait_for_level(
         "selected-a",
         &fava,
-        &subscription,
+        &fixture,
+        &feed,
         &expected(&[
             ("photos", &fixture.first_group_relay),
             ("common", &fixture.first_group_relay),
         ]),
-        [
-            &fixture.discovery,
-            &fixture.first_group_relay,
-            &fixture.second_group_relay,
-        ],
-        (2, 2, 0),
+        [true, true, false],
     )
     .await?;
 
+    let followed_both = edited_after(base + 3);
     publish(
         &seeder,
         &fixture.discovery,
-        follow_list(&viewer_a, base + 4, &[alice.public_key(), bob.public_key()])?,
+        follow_list(
+            &viewer_a,
+            followed_both,
+            &[alice.public_key(), bob.public_key()],
+        )?,
     )
     .await?;
     wait_for_level(
         "follow-added",
         &fava,
-        &subscription,
+        &fixture,
+        &feed,
         &expected(&[
             ("photos", &fixture.first_group_relay),
             ("common", &fixture.first_group_relay),
             ("photos", &fixture.second_group_relay),
         ]),
-        [
-            &fixture.discovery,
-            &fixture.first_group_relay,
-            &fixture.second_group_relay,
-        ],
-        // One follow-list demand plus one saved-list author fragment each for
-        // Alice and Bob. These are logical demands, not WebSocket/REQ counts.
-        (3, 2, 1),
+        [true, true, true],
     )
     .await?;
 
@@ -420,7 +518,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         &fixture.discovery,
         saved_groups(
             &alice,
-            base + 5,
+            edited_after(followed_both),
             &[
                 ("archive", &fixture.first_group_relay),
                 ("common", &fixture.first_group_relay),
@@ -431,41 +529,33 @@ async fn run() -> Result<(), Box<dyn Error>> {
     wait_for_level(
         "saved-groups-replaced",
         &fava,
-        &subscription,
+        &fixture,
+        &feed,
         &expected(&[
             ("archive", &fixture.first_group_relay),
             ("common", &fixture.first_group_relay),
             ("photos", &fixture.second_group_relay),
         ]),
-        [
-            &fixture.discovery,
-            &fixture.first_group_relay,
-            &fixture.second_group_relay,
-        ],
-        (3, 2, 1),
+        [true, true, true],
     )
     .await?;
 
     publish(
         &seeder,
         &fixture.discovery,
-        follow_list(&viewer_a, base + 6, &[bob.public_key()])?,
+        follow_list(&viewer_a, edited_after(followed_both), &[bob.public_key()])?,
     )
     .await?;
     wait_for_level(
         "follow-retracted",
         &fava,
-        &subscription,
+        &fixture,
+        &feed,
         &expected(&[
             ("common", &fixture.first_group_relay),
             ("photos", &fixture.second_group_relay),
         ]),
-        [
-            &fixture.discovery,
-            &fixture.first_group_relay,
-            &fixture.second_group_relay,
-        ],
-        (2, 1, 1),
+        [true, true, true],
     )
     .await?;
 
@@ -473,17 +563,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
     wait_for_level(
         "selected-b",
         &fava,
-        &subscription,
+        &fixture,
+        &feed,
         &expected(&[
             ("archive", &fixture.first_group_relay),
             ("common", &fixture.first_group_relay),
         ]),
-        [
-            &fixture.discovery,
-            &fixture.first_group_relay,
-            &fixture.second_group_relay,
-        ],
-        (2, 2, 0),
+        [true, true, false],
     )
     .await?;
 
@@ -491,14 +577,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
     wait_for_level(
         "selected-none",
         &fava,
-        &subscription,
+        &fixture,
+        &feed,
         &GroupSet::new(),
-        [
-            &fixture.discovery,
-            &fixture.first_group_relay,
-            &fixture.second_group_relay,
-        ],
-        (0, 0, 0),
+        [false, false, false],
     )
     .await?;
 

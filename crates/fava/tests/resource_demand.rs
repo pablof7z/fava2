@@ -4,17 +4,15 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use fava::Fava;
+use fava::{Fava, LiveFilter, Subscription};
 use fava_accounts::Accounts;
 use fava_event_store_memory::MemoryEventStore;
 use fava_events::{Events, RelayUrl};
 use fava_publications::{MemoryPublicationStore, Publications};
-use fava_queries::{InitialResponse, Query};
 use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_routing::Routers;
-use fava_subscriptions::Subscription;
 use futures_util::{SinkExt, StreamExt};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
@@ -141,10 +139,7 @@ fn relay_list(keys: &Keys, time: u64, relay: &RelayUrl) -> Event {
         .unwrap()
 }
 
-fn app(
-    events: Events<MemoryEventStore>,
-    routers: impl FnOnce(&fava_subscriptions::Subscriptions<MemoryEventStore>) -> Routers,
-) -> App {
+fn app(events: Events<MemoryEventStore>, routers: impl FnOnce(&App) -> Routers) -> App {
     let accounts = Accounts::new();
     let publications = Publications::new(
         MemoryPublicationStore::new(),
@@ -152,40 +147,25 @@ fn app(
         events.clone(),
     )
     .unwrap();
-    let fava = Fava::new(accounts, events, publications);
-    fava.install_routers(routers(fava.subscriptions())).unwrap();
-    fava
+    Fava::new(accounts, events, publications).routers(routers)
 }
 
-async fn has_event(subscription: &Subscription<Event>, id: EventId) {
-    let mut changes = subscription.live().changes();
-    while !subscription
-        .snapshot()
-        .accepted()
-        .values()
-        .iter()
-        .any(|value| value.value().id == id)
-    {
-        changes
-            .changed()
-            .await
-            .expect("subscription closed before expected accepted event");
+async fn has_event(subscription: &Subscription, id: EventId) {
+    let results = subscription.live();
+    while !results.snapshot().events.contains_key(&id) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
-async fn initial_response(subscription: &Subscription<Event>) {
-    let mut changes = subscription.live().changes();
-    while !subscription
+async fn eose_from(subscription: &Subscription, relay: &RelayUrl) {
+    let results = subscription.live();
+    while !results
         .snapshot()
-        .accepted()
-        .sources()
-        .iter()
-        .any(|source| matches!(source.initial_response(), InitialResponse::Processed { .. }))
+        .relays
+        .get(relay)
+        .is_some_and(|reply| reply.eose)
     {
-        changes
-            .changed()
-            .await
-            .expect("subscription closed before initial response");
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -193,7 +173,7 @@ async fn initial_response(subscription: &Subscription<Event>) {
 async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_claims() {
     tokio::time::timeout(Duration::from_secs(8), async {
         // r1 is both Alice's outbox and the relay-list indexer. Two distinct
-        // physical REQs must coexist on its one pooled production connection.
+        // REQs coexist on its one pooled production connection.
         let r1 = Relay::bind().await;
         let fallback = Relay::bind().await;
         let bob_relay = Relay::bind().await;
@@ -205,24 +185,25 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
         events
             .accept(relay_list(&alice, 100, &r1.url), None)
             .unwrap();
-        let fava = app(events, |subscriptions| {
+        let fava = app(events, |fava| {
             Routers::new()
-                .with(Outbox::new(subscriptions, [r1.url.clone()]))
-                .fallback(Fallback::new([fallback.url.clone()]))
+                .with(Outbox::new(fava, [r1.url.clone()]))
+                .with(Fallback::new([fallback.url.clone()]))
         });
 
-        // Hold all WebSocket handshakes. Virtual time keeps initial compatible
-        // admissions inside the same window even on a slow test host.
-        tokio::time::pause();
         let subscription = fava
-            .subscribe(Query::events([Filter::new()
-                .kind(Kind::Metadata)
-                .authors([alice.public_key(), bob.public_key()])]))
+            .subscribe(
+                Filter::new()
+                    .kind(Kind::Metadata)
+                    .authors([alice.public_key(), bob.public_key()]),
+            )
             .unwrap();
-        let cached_level = subscription.snapshot();
-        assert_eq!(cached_level.accepted().values().len(), 1);
-        assert_eq!(cached_level.accepted().values()[0].value().id, cached.id);
-        tokio::time::resume();
+        let cached_level = subscription.live().snapshot();
+        assert_eq!(
+            cached_level.events.keys().copied().collect::<Vec<_>>(),
+            [cached.id],
+            "cached results come before any relay answers"
+        );
 
         let mut indexer = r1.accept().await;
         let first = indexer.req().await;
@@ -231,7 +212,7 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
         let lookup = vec![
             Filter::new()
                 .kind(Kind::RelayList)
-                .authors([alice.public_key(), bob.public_key()]),
+                .authors([bob.public_key()]),
         ];
         let (alice_req, lookup_req) = if first.1 == metadata {
             (first, second)
@@ -241,28 +222,26 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
         assert_eq!(alice_req.1, metadata);
         assert_eq!(
             lookup_req.1, lookup,
-            "per-author support queries were not grouped at r1"
+            "only Bob, whose relay list is not cached, is looked up"
         );
+        // Nothing covers Bob yet, so fallback covers him at once.
+        let mut fallback_wire = fallback.accept().await;
+        let fallback_req = fallback_wire.req().await;
+        assert_eq!(fallback_req.1, vec![profile_filter(bob.public_key())]);
         let alice_live = profile(&alice, 200, "Alice from r1");
         indexer.event(&alice_req.0, &alice_live).await;
         indexer.eose(&alice_req.0).await;
         has_event(&subscription, alice_live.id).await;
-        // Positive application progress happened while relay-list EOSE was
-        // withheld. Bob still has no ordinary initial response, hence no fallback.
-        fallback.assert_no_other_connection().await;
-        bob_relay.assert_no_other_connection().await;
-
-        indexer.eose(&lookup_req.0).await;
-        let mut fallback_wire = fallback.accept().await;
-        let fallback_req = fallback_wire.req().await;
-        assert_eq!(fallback_req.1, vec![profile_filter(bob.public_key())]);
+        eose_from(&subscription, &r1.url).await;
         let bob_fallback = profile(&bob, 200, "Bob from fallback");
         fallback_wire.event(&fallback_req.0, &bob_fallback).await;
         fallback_wire.eose(&fallback_req.0).await;
         has_event(&subscription, bob_fallback.id).await;
+        bob_relay.assert_no_other_connection().await;
 
-        // The original 10002 provider stays live after EOSE. Its later Bob
-        // event authorizes a new ordinary relay without removing fallback.
+        // The lookup stays live after EOSE. Bob's later list adds his own
+        // relay without removing fallback.
+        indexer.eose(&lookup_req.0).await;
         indexer
             .event(&lookup_req.0, &relay_list(&bob, 300, &bob_relay.url))
             .await;
@@ -278,14 +257,23 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
             .event(&fallback_req.0, &bob_still_fallback)
             .await;
         has_event(&subscription, bob_still_fallback.id).await;
-        assert_eq!(subscription.snapshot().accepted().values().len(), 2);
+        assert_eq!(subscription.live().snapshot().events.len(), 2);
 
-        // Independent keepers distinguish REQ cleanup from zero-demand socket
-        // teardown. They are the only new requests allowed from this point.
+        // Independent REQs separate closing REQs from closing sockets. They
+        // are the only new requests allowed from this point.
         let keeper_filter = Filter::new().kind(Kind::from(12345));
-        let keep_indexer = fava.relay_read(r1.url.clone(), [keeper_filter.clone()]);
-        let keep_fallback = fava.relay_read(fallback.url.clone(), [keeper_filter.clone()]);
-        let keep_ordinary = fava.relay_read(bob_relay.url.clone(), [keeper_filter.clone()]);
+        let keep_indexer = fava
+            .relays()
+            .relay(r1.url.clone())
+            .req([keeper_filter.clone()]);
+        let keep_fallback = fava
+            .relays()
+            .relay(fallback.url.clone())
+            .req([keeper_filter.clone()]);
+        let keep_ordinary = fava
+            .relays()
+            .relay(bob_relay.url.clone())
+            .req([keeper_filter.clone()]);
         assert_eq!(indexer.req().await.1, vec![keeper_filter.clone()]);
         assert_eq!(fallback_wire.req().await.1, vec![keeper_filter.clone()]);
         assert_eq!(ordinary.req().await.1, vec![keeper_filter]);
@@ -301,192 +289,141 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
         indexer.closed().await;
         fallback_wire.closed().await;
         ordinary.closed().await;
-        assert_eq!(cached_level.accepted().values()[0].value().id, cached.id);
+        assert_eq!(
+            cached_level.events.keys().copied().collect::<Vec<_>>(),
+            [cached.id],
+            "a results snapshot is immutable"
+        );
     })
     .await
     .expect("composed Alice/Bob resource-demand flow did not complete");
 }
 
 #[tokio::test]
-async fn connected_five_ms_queries_share_pending_req_but_late_queries_never_rewrite_it() {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        let relay = Relay::bind().await;
-        let fava = app(Events::new(MemoryEventStore::new()).unwrap(), |_| {
-            Routers::new().with(AppRelays::new([relay.url.clone()]))
-        });
-        let warm = fava
-            .subscribe(Query::events([Filter::new().kind(Kind::TextNote)]))
-            .unwrap();
-        let mut wire = relay.accept().await;
-        let warm_req = wire.req().await;
-        wire.eose(&warm_req.0).await;
-        initial_response(&warm).await;
-        let alice = Keys::generate().public_key();
-        let bob_keys = Keys::generate();
-        let bob = bob_keys.public_key();
-        let carol = Keys::generate().public_key();
-
-        tokio::time::pause();
-        let first = fava
-            .subscribe(Query::events([profile_filter(alice)]))
-            .unwrap();
-        tokio::time::advance(Duration::from_millis(5)).await;
-        let second = fava
-            .subscribe(Query::events([profile_filter(bob)]))
-            .unwrap();
-        tokio::time::advance(Duration::from_millis(15)).await;
-        tokio::time::resume();
-        let grouped = wire.req().await;
-        assert_eq!(
-            grouped.1,
-            vec![Filter::new().kind(Kind::Metadata).authors([alice, bob])]
-        );
-        wire.eose(&grouped.0).await;
-        initial_response(&first).await;
-        initial_response(&second).await;
-        let first_source = first
-            .snapshot()
-            .accepted()
-            .sources()
-            .iter()
-            .find_map(|source| match source.initial_response() {
-                InitialResponse::Processed {
-                    provider, filters, ..
-                } => Some((*provider, filters.clone())),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(&*first_source.1, grouped.1.as_slice());
-        assert!(second.snapshot().accepted().sources().iter().any(|source| {
-            matches!(source.initial_response(), InitialResponse::Processed { provider, filters, .. }
-                if *provider == first_source.0 && filters.as_ref() == grouped.1.as_slice())
-        }), "independent queries lost their shared physical response attribution");
-
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(5)).await;
-        let late = fava
-            .subscribe(Query::events([profile_filter(carol)]))
-            .unwrap();
-        tokio::time::advance(Duration::from_millis(20)).await;
-        tokio::time::resume();
-        let separate = wire.req().await;
-        assert_eq!(
-            separate.1,
-            vec![profile_filter(carol)],
-            "late demand rewrote an already-sent provider"
-        );
-        assert_ne!(separate.0, grouped.0);
-        wire.eose(&separate.0).await;
-        initial_response(&late).await;
-        drop(first);
-        // A new event must still traverse the original provider after Alice's
-        // claim is gone. An early CLOSE cannot satisfy this positive witness.
-        let bob_after_alice = profile(&bob_keys, 500, "Bob remains after Alice releases");
-        wire.event(&grouped.0, &bob_after_alice).await;
-        has_event(&second, bob_after_alice.id).await;
-        drop(second);
-        wire.closes([grouped.0]).await;
-        drop(late);
-        wire.closes([separate.0]).await;
-        relay.assert_no_other_connection().await;
-        drop(warm);
-        fava.shutdown().await;
-        wire.closed().await;
-    })
-    .await
-    .expect("composed grouping/immutable-provider flow did not complete");
-}
-
-#[tokio::test]
-async fn replacing_one_logical_query_preserves_another_consumers_shared_wire_req() {
+async fn subscriptions_with_the_same_filter_share_one_req_until_the_last_is_dropped() {
     tokio::time::timeout(Duration::from_secs(8), async {
         let relay = Relay::bind().await;
         let fava = app(Events::new(MemoryEventStore::new()).unwrap(), |_| {
             Routers::new().with(AppRelays::new([relay.url.clone()]))
         });
-        // Keep connection lifetime separate from each metadata REQ's lifetime.
-        let keeper = fava.relay_read(relay.url.clone(), [Filter::new().kind(Kind::TextNote)]);
+        let alice = Keys::generate();
+        let first = fava.subscribe(profile_filter(alice.public_key())).unwrap();
+        let mut wire = relay.accept().await;
+        let shared = wire.req().await;
+        assert_eq!(shared.1, vec![profile_filter(alice.public_key())]);
+        let early = profile(&alice, 100, "sent before the second subscription");
+        wire.event(&shared.0, &early).await;
+        wire.eose(&shared.0).await;
+        has_event(&first, early.id).await;
+        eose_from(&first, &relay.url).await;
+
+        // The second subscription joins the open REQ: it has the event the
+        // relay already sent and that relay's EOSE, and nothing is asked again.
+        let second = fava.subscribe(profile_filter(alice.public_key())).unwrap();
+        has_event(&second, early.id).await;
+        eose_from(&second, &relay.url).await;
+        relay.assert_no_other_connection().await;
+
+        drop(first);
+        let later = profile(&alice, 200, "after the first subscription left");
+        wire.event(&shared.0, &later).await;
+        has_event(&second, later.id).await;
+        // With nobody left on the relay, its socket closes; that ends the REQ.
+        drop(second);
+        wire.closed().await;
+        fava.shutdown().await;
+    })
+    .await
+    .expect("shared REQ flow did not complete");
+}
+
+#[tokio::test]
+async fn changing_one_subscriptions_authors_preserves_another_subscriptions_req() {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let relay = Relay::bind().await;
+        let fava = app(Events::new(MemoryEventStore::new()).unwrap(), |_| {
+            Routers::new().with(AppRelays::new([relay.url.clone()]))
+        });
+        // Keep the connection's lifetime separate from each metadata REQ's.
+        let keeper = fava
+            .relays()
+            .relay(relay.url.clone())
+            .req([Filter::new().kind(Kind::TextNote)]);
         let mut wire = relay.accept().await;
         let keeper_req = wire.req().await;
         assert_eq!(keeper_req.1, vec![Filter::new().kind(Kind::TextNote)]);
         let alice = Keys::generate();
         let bob = Keys::generate();
-        let independent = fava
-            .subscribe(Query::events([profile_filter(alice.public_key())]))
-            .unwrap();
+        let independent = fava.subscribe(profile_filter(alice.public_key())).unwrap();
         let original = wire.req().await;
         assert_eq!(original.1, vec![profile_filter(alice.public_key())]);
         wire.eose(&original.0).await;
-        initial_response(&independent).await;
+        eose_from(&independent, &relay.url).await;
 
-        let selected = fava_live::Value::new(alice.public_key());
+        let selected = fava_live::Value::new(BTreeSet::from([alice.public_key()]));
         let changing = fava
             .subscribe(
-                Query::events([Filter::new().kind(Kind::Metadata)])
-                    .authors([Query::live(selected.live())]),
+                LiveFilter::from(Filter::new().kind(Kind::Metadata)).authors(selected.live()),
             )
             .unwrap();
-        initial_response(&changing).await;
-        let route_id = changing
-            .snapshot()
-            .sources()
-            .iter()
-            .find_map(|source| source.route())
-            .unwrap()
-            .snapshot()
-            .id();
-        let first = profile(&alice, 100, "both consumers share Alice");
+        eose_from(&changing, &relay.url).await;
+        let first = profile(&alice, 100, "both subscriptions share Alice");
         wire.event(&original.0, &first).await;
         has_event(&independent, first.id).await;
         has_event(&changing, first.id).await;
 
-        selected.set(bob.public_key()).unwrap();
+        selected.set(BTreeSet::from([bob.public_key()])).unwrap();
         // This positive wire barrier also rejects a replay, rewrite, or CLOSE
-        // of Alice's provider queued by attachment or logical replacement.
+        // of Alice's REQ caused by the other subscription's change.
         let replacement = wire.req().await;
         assert_eq!(replacement.1, vec![profile_filter(bob.public_key())]);
         assert_ne!(replacement.0, original.0);
-        let bob_event = profile(&bob, 200, "the replaced query now observes Bob");
+        let bob_event = profile(&bob, 200, "the changed subscription now shows Bob");
         wire.event(&replacement.0, &bob_event).await;
         wire.eose(&replacement.0).await;
         has_event(&changing, bob_event.id).await;
-        assert_eq!(changing.snapshot().accepted().values().len(), 1);
-        assert_ne!(
-            changing
-                .snapshot()
-                .sources()
-                .iter()
-                .find_map(|source| source.route())
-                .unwrap()
-                .snapshot()
-                .id(),
-            route_id,
-            "a replacement request must not relabel the old immutable route"
-        );
-        let after_replace = profile(&alice, 300, "Alice survives the other query's replacement");
-        wire.event(&original.0, &after_replace).await;
-        has_event(&independent, after_replace.id).await;
         assert_eq!(
-            changing.snapshot().accepted().values()[0].value().id,
-            bob_event.id
+            changing
+                .live()
+                .snapshot()
+                .events
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [bob_event.id]
         );
+        // Both metadata REQs have sent EOSE, so the relay's REQs merge into one
+        // that asks only for what is new; the stored part was received.
+        let merged = wire.req().await;
+        assert_eq!(
+            merged.1[0].authors,
+            Some(BTreeSet::from([alice.public_key(), bob.public_key()]))
+        );
+        assert!(merged.1[0].since.is_some());
+        wire.closes([original.0, replacement.0]).await;
+        let after_change = profile(
+            &alice,
+            300,
+            "Alice survives the other subscription's change",
+        );
+        wire.event(&merged.0, &after_change).await;
+        has_event(&independent, after_change.id).await;
 
         drop(changing);
-        wire.closes([replacement.0]).await;
         let after_release = profile(
             &alice,
             400,
-            "Alice survives the other query's final release",
+            "Alice survives the other subscription's release",
         );
-        wire.event(&original.0, &after_release).await;
+        wire.event(&merged.0, &after_release).await;
         has_event(&independent, after_release.id).await;
         drop(independent);
-        wire.closes([original.0]).await;
+        wire.closes([merged.0]).await;
         relay.assert_no_other_connection().await;
         drop(keeper);
         fava.shutdown().await;
         wire.closed().await;
     })
     .await
-    .expect("logical replacement disrupted independently retained relay work");
+    .expect("changing one subscription disrupted another's REQ");
 }

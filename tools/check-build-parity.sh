@@ -13,8 +13,8 @@ for package in \
   crates/fava-live \
   crates/fava-publications \
   crates/fava-publications-redb \
-  crates/fava-queries \
-  crates/fava-relays \
+  crates/fava-relay \
+  crates/fava-relay-pools \
   crates/fava-router-app \
   crates/fava-router-fallback \
   crates/fava-router-hints \

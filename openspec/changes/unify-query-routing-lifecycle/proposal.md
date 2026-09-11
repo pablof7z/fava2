@@ -1,3 +1,5 @@
+> **Superseded** by `openspec/changes/streaming-subscriptions`, which replaces the query language this change made the shared vocabulary (`fava-queries`, `Query<T>`) with event subscriptions over the cache and live values. None of this change's tasks were started, and it should not be applied.
+
 ## Why
 
 routing and subscriptions currently depend on each other's behavior, with route vocabulary housed in subscriptions, separate live read/publication routes, and demand translations in Fava. one retained-query runtime should execute app and router queries while relays owns network progress, with no caller-driven pumping or duplicate mutable truth.

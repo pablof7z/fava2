@@ -6,19 +6,19 @@ rust-version.workspace = true
 license.workspace = true
 description = "Nostr hint-based relay routing policy for Fava"
 [dependencies]
-fava-subscriptions.workspace = true
-tokio.workspace = true
-tokio-util.workspace = true
+fava.workspace = true
+fava-publications.workspace = true
 fava-live.workspace = true
 fava-events.workspace = true
-fava-queries.workspace = true
 fava-routing.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]
+fava-subscriptions.workspace = true
+fava-relay.workspace = true
+tokio.workspace = true
 fava-accounts.workspace = true
 fava-event-store-memory.workspace = true
-fava-relays.workspace = true
 fava-router-app.workspace = true
 fava-router-fallback.workspace = true
 fava-router-outbox.workspace = true

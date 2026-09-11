@@ -1,120 +1,255 @@
 # Routing
 
-`fava-routing` owns one live routing engine. It does not know which routers the
-application installed and does not import Subscriptions, Publications, or any
-router crate.
+Routing picks relays for a routed read or publication. The app lists its routers,
+in order, when it builds `Fava`. Each router sees the whole request and what the
+routers before it picked, and adds its own picks. `fava-routing` runs that list
+and keeps the result; it has no policy of its own and imports no router crate,
+Subscriptions or Publications.
 
 ```text
-App installs routers once
-          |
-          v
-       Routing  <---- Publications: route this event
-          ^      <---- Subscriptions: route these filters
-          |
-   Router::request(portion) -> Live<RouterOutput>
-          |
-          +---- static app/fallback policy
-          +---- Outbox/RelayHints fixed-source lookups through Subscriptions
+Subscriptions: route these filters ---+
+Publications:  route this event ------+--> Routing: one Route per request
+                                                |
+                     ordered pass: router 1, router 2, ... router N
+                     each sees the whole request + what earlier ones picked
+                                                |
+                     Route grows: relays (+ filters for reads)
 ```
 
-## Contract
+## Listing routers
+
+```rust
+use fava_router_fallback::Fallback;
+use fava_router_hints::RelayHints;
+use fava_router_outbox::Outbox;
+use fava_routing::Routers;
+
+let indexer: RelayUrl = "wss://purplepag.es".parse()?;
+let fallback: RelayUrl = "wss://nos.lol".parse()?;
+let fava = Fava::new(accounts, events, publications).routers(|fava| {
+    Routers::new()
+        .with(RelayHints::new(fava, []))
+        .with(Outbox::new(fava, [indexer]))
+        .with(Fallback::new([fallback]))
+});
+```
+
+`Fava::routers` calls the closure once with the otherwise complete `Fava` and
+installs the list. Routers are ordinary fava code: `Outbox` and `RelayHints` take
+`&Fava` and keep the owner handles they use, such as `fava.events()` or
+`fava.relays()`. The app passes no owner to a router, and fava has no API that
+exists only for routers. `fava-router-outbox` and `fava-router-hints` depend
+on `fava`; `fava` imports no router crate.
+
+A `Fava` built without `.routers(..)` routes nothing. Explicit relays
+(`Request::from`, `Request::only_from`) and explicit publication destinations
+(`fava.to([relay])`) still work. A route opened before the routers are installed,
+such as a publication recovered from the store while `Fava` is being built,
+stays empty until they are and then fills like any other.
+
+## The contract
 
 ```rust
 pub trait Router: Send + Sync + 'static {
-    fn request(&self, portion: &RoutePortion) -> Live<RouterOutput>;
-    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+    /// Starts work for one whole request. Dropping the result stops it.
+    fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork>;
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        Box::pin(async {})
+    }
 }
 
-pub struct RouterOutput {
-    pub candidates: BTreeSet<RelayUrl>,
-    pub check: InitialCheck, // Checking | Succeeded | Failed
+pub trait RouterWork: Send + Sync {
+    /// Picks relays given what the routers before it picked in this pass.
+    /// Answers from memory only: no network, no disk, no waiting.
+    fn routes(&self, earlier: &[Destination]) -> Vec<Destination>;
+    /// Wakes when `routes` may answer differently. `None` never changes.
+    fn changes(&self) -> Option<Changes> {
+        None
+    }
+}
+
+pub struct Destination {
+    pub relay: RelayUrl,
+    pub filters: Vec<Filter>,        // reads: the filters to send on this relay
+    pub covers: BTreeSet<PublicKey>, // empty: covers no one specific, included anyway
 }
 ```
 
-A router owns its discovery work and the value it publishes. It may perform I/O;
-purity is an internal implementation choice, not a trait constraint. Outbox and
-RelayHints use weak access to Subscriptions and fixed indexer/hint relays. Their
-support queries are never routed, so discovery cannot recurse.
+`open` may start lookups (Outbox asks indexers about unknown pubkeys there).
+`routes` answers at once from what the router already holds. When a router
+learns something that could change its answer, its `changes()` fires and the
+engine runs another pass.
 
-The engine treats router values as levels, not commands. A router updates its own
-value; that wakes the engine; the engine rereads the complete value and publishes
-a complete `RouteState`. No owner calls another owner while holding its lock.
+`RouteRequest` is the request exactly as made:
 
-## Portions, fallback, and streaming
+| Case | Router sees |
+| --- | --- |
+| `RouteRequest::Read` | `filters()`: every filter, every author, unsplit; `event_references()`: `nevent` context from `Request::event_references` |
+| `RouteRequest::Publication` | `author()`, `kind()`, `tags()`, `content()` of the event; `recipients()` are its `p` tags |
 
-Unlimited multi-author read filters are split by author. Thus
-`kinds:[0], authors:[alice,bob]` has independent Alice and Bob portions. Limited
-filters remain indivisible. Publications have an author portion and one portion
-per recipient.
+The publication request is built from the unsigned input, so a route exists
+before the event is signed.
 
-Ordinary and fallback roles are assigned when routers are installed:
+`covers` is how routers talk to each other. It names the pubkeys a destination
+serves: authors for reads, the author or `p`-tagged recipients for publications.
+A destination with empty `covers` is still added to the route but counts as
+covering no one.
+
+## The pass
+
+On `Routing::route` and whenever any router's `changes()` fires, the engine runs
+one pass for that route:
 
 ```rust
-Routers::new()
-    .with(outbox)
-    .with(hints)
-    .fallback(Fallback::new(relays))
+let mut earlier = Vec::new();
+for work in &route.works {             // the app's order
+    earlier.extend(work.routes(&earlier));
+}
+route.selected.add(earlier);           // relay -> filters; nothing removed
 ```
 
-For each portion:
+The first pass runs inside `Routing::route`, so a new route already holds every
+relay the routers knew from memory. Router calls run outside the engine's locks;
+a pass overtaken by a newer one is discarded. The engine adds each new relay or
+filter to the route and bumps its revision; it never removes one while the route
+is held.
+
+That is all the engine does. It does not split requests per author or role, cap
+relays, give fallback a role, or treat reads and publications differently. Those
+choices belong to routers. The engine does not combine filters either: each
+relay shares REQs on its own connection (see
+[relays](relays.md#sharing-reqs)).
+
+## Example: Alice replies to Bob
+
+Routers: `Outbox`, then `Fallback([F])`. Outbox has Bob's relay list cached
+(read relay `B1`) but not Alice's. Alice publishes a reply with `["p", bob]`.
 
 ```text
-ordinary candidate arrives             -> select it now
-all ordinary checks Succeeded, no hit   -> fallback may start
-any ordinary check still Checking       -> fallback waits
-ordinary check Failed, no hit           -> fallback waits
-fallback already selected, ordinary hit -> keep fallback; add ordinary
+Routing::route(publication, author=alice, recipients={bob})
+  Outbox.open    -> asks indexers once about alice (no cached list)
+  pass 1
+    Outbox       -> B1 covers {bob}
+    Fallback     -> earlier covers {bob}; alice uncovered -> F covers {alice}
+  Route: {B1, F}                      Publications targets both at once
+
+indexer returns alice's 10002 (write relay A1)
+  Outbox.changes fires -> pass 2
+    Outbox       -> A1 covers {alice}, B1 covers {bob}
+    Fallback     -> everyone covered -> nothing
+  Route: {A1, B1, F}                  F stays; the route only grows
 ```
 
-Candidates accumulate for the lifetime of the route. Selection is bounded to two
-ordinary and two fallback relays per read portion. Alice can progress while Bob
-is still unresolved; later Bob routes add exact Bob filter fragments without
-rewriting Alice's already acquired or sent work.
+The same happens offline: pass 1 needs no network, so the publication is queued
+for `B1` and `F` immediately, and `A1` is added when Alice's list arrives.
 
-`SelectedDestination` exposes only a relay and its applicable filters. Router
-identity, order, reason, and supporting-query attribution are not consumer state.
+## Example: ten authors, five known
+
+One read filter names ten authors. Relay lists are cached for alice `{r1, r2}`,
+bob `{r1, r3..r10}`, carol `{r1, r5}`, damon `{r5, r9}` and sussie
+`{r2, r7, r9}`. Outbox sees the whole filter and picks across all authors:
+repeatedly take the relay serving the most authors still short of two relays,
+lowest URL on ties.
+
+```text
+r1 serves alice, bob, carol   (3; ties r5, r9)
+r5 serves bob, carol, damon   (bob and carol now on 2)
+r2 serves alice, sussie       (2; ties r9)
+r9 serves damon, sussie       (everyone known is on 2)
+```
+
+Each relay gets the filter narrowed to the authors it serves, e.g.
+`r2: {authors: [alice, sussie], ...}`, with those authors as `covers`. A limited
+filter stays whole, because splitting it changes what it returns. Outbox asks the
+indexers once about the other five, and `Fallback`, listed last, covers those
+five on `F` right away. As their lists arrive, Outbox adds relays for them;
+its earlier picks for this request stay.
+
+## Built-in routers
+
+| Router | Picks | `covers` | Lookups | Changes |
+| --- | --- | --- | --- | --- |
+| `AppRelays::new(relays)` | its relays, with every read filter | none | none | never |
+| `RelayHints::new(fava, relays)` | its relays; `nevent` relay hints; `e`/`a` tag relay hints; relays where the local cache saw events named by read `ids` or publication `e` tags | none | a cache watch on those ids | when one of those events reaches the cache |
+| `Outbox::new(fava, indexers)` | reads: authors' write relays, two per author across all authors; publications: author's write relays and each recipient's read relays | the pubkeys each relay serves | a cache watch on kind 10002; a REQ on each indexer for pubkeys with no cached list | when the cache's kind-10002 lists change |
+| `Fallback::new(relays)` | its relays for pubkeys no earlier destination covers, and for an authorless read filter no earlier destination carries | the uncovered pubkeys | none | never (reruns with the others) |
+
+Order is the app's policy. `Fallback` belongs last: listed first, it would cover
+everyone. `AppRelays` and `RelayHints` cover no one, so listing them before
+`Fallback` never suppresses it.
+
+### Outbox
+
+`Outbox::new` watches every kind 10002 in the local cache
+(`fava.events().watch([Filter::new().kind(Kind::RelayList)])`). A watch asks no
+relay. Any relay list stored later, whatever REQ brought it in, reaches the
+watch. Outbox keeps up to 1000 parsed lists (`read`, `write`) in a
+least-recently-used map. A newer list replaces the held one; a deleted or
+expired list is dropped. So a warm start routes cached pubkeys in the first
+pass, and a newer list fetched by some other REQ is used on the next pass with
+no indexer request.
+
+In `open`, pubkeys with no cached list get one REQ on each indexer
+(`relay.req([Filter::new().kind(Kind::RelayList).authors(unknown)])`). The
+lists they send are stored and reach the watch, which wakes every Outbox work.
+The REQs live as long as the request's work.
+
+### Router lookups
+
+A router's own lookups name the relays they use (Outbox's indexers) or read
+only the local cache (the RelayHints and Outbox watches). They are never routed,
+so routing cannot recurse. This is a rule the built-in routers follow and their
+tests check, not an engine guard.
+
+## What callers see
+
+Subscriptions and Publications read `RouteState::destinations()`:
+`SelectedDestination { relay, filters }`. They see no router identities, router
+count, coverage, fallback status or reasons. Publications store only relay URLs.
+Adding a custom router changes nothing in either owner.
+
+A subscription keeps its route to itself. Its results list the relays it reads
+from, with each relay's EOSE and CLOSED (see [subscriptions](subscriptions.md)).
+A routed publication gives its route:
+
+```rust
+let publication = fava.publish(note)?;
+if let Some(route) = publication.route() {
+    for destination in route.snapshot().destinations() {
+        println!("{}", destination.relay());
+    }
+}
+```
+
+`Route::live()` wakes on each revision.
 
 ## Ownership and cleanup
 
-`Routing::route(RouteRequest)` returns a retained `Route`. Routing owns route
-composition and router-request lifetime. Dropping the final Route releases every
-router request and its support subscriptions. `Routing::shutdown()` stops
-admission, closes routes, asks routers to shut down, and waits for their actual
-tasks/resources to be destroyed.
+`Routing::route(RouteRequest)` returns a retained `Route`. Dropping its last
+handle drops every router's work for it, which releases the lookups that work
+opened (Outbox's indexer REQs, RelayHints' cache watch). A REQ that another
+route or app still holds stays open.
 
-Subscriptions owns the one query evaluator, query-result cache projection,
-relay-level REQ aggregation, and read handles. Router support uses that evaluator
-through an accepted-only fixed-source entry point: pending Publications are not
-discovery facts, and static or dynamically produced routed sources are rejected
-before I/O.
-
-The startup order breaks the potential object cycle:
-
-```text
-1. construct Routing (unconfigured)
-2. construct Subscriptions with that Routing
-3. construct routers with weak Subscriptions access
-4. install Routers into Routing once
-5. waiting Routes activate
-```
-
-`Fava::install_routers` provides step 4 after callers construct routers with
-`fava.subscriptions()`. Static-only configurations may use `Fava::with_routing`.
+`Routing::shutdown` closes every route, drops its routers and awaits their
+`shutdown`. `Fava` runs `shutdown` on drop, so dropping `Fava` releases every
+owner.
 
 ## Explicit selection
 
-`EventSource::From`/`OnlyFrom` and explicit publication destinations bypass
-routing. An explicit empty publication destination set is rejected at the Fava
-boundary.
+`Request::only_from` skips routing. `Request::from` adds relays to the route.
+Explicit publication destinations bypass routing. `fava.to([]).publish(..)` is
+rejected with `PublishError::EmptyDestinations`.
 
 ## Crate ownership
 
 | Crate | Owns |
 |---|---|
-| `fava-routing` | Router contract, installed router set, live composition, fallback gates, Route lifetime |
-| `fava-router-*` | Policy and any discovery subscriptions needed to produce candidates |
-| `fava-subscriptions` | Query evaluator, accepted/cache projection, relay REQ aggregation and read demand |
+| `fava-routing` | Router contract, the installed list, the ordered add-only pass, Route lifetime, `RoutedRead` |
+| `fava-router-*` | Router policy and the lookups it opens through fava's public API |
+| `fava` | Construction, including `Fava::routers`; composed shutdown |
+| `fava-subscriptions` | Each subscription's route and the REQs on its routed relays |
 | `fava-publications` | Durable publication destinations and per-relay sends |
-| `fava-relays` | Connections, grouped REQs, EVENT attempts, AUTH, documents and wire outcomes |
+| `fava-relay`, `fava-relay-pools` | Connections, shared REQs, EVENT resends, AUTH and what each relay answered |
 
-This supersedes the former pure-router, Subscriptions-owned route executor.
+Not decided here: ranking relays by live relay state, and refreshing relay lists
+by age. Both would be router-internal.

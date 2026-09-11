@@ -4,20 +4,19 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fava::Fava;
+use fava::{Fava, Match, Subscription};
 use fava_accounts::Accounts;
 use fava_event_store_memory::MemoryEventStore;
-use fava_events::{EventRecord, Events, RelayUrl};
-use fava_follows::{follow, follow_list, unfollow};
-use fava_publications::{
-    DeliveryState, MaterializationState, MemoryPublicationStore, Publication, Publications,
-};
-use fava_queries::{Query, QueryValue, ValueAssociation};
+use fava_events::{Events, RelayUrl};
+use fava_follows::{follow, follow_lists, unfollow};
+use fava_live::Live;
+use fava_publications::{DeliveryState, MemoryPublicationStore, Publication, Publications};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
 use fava_signer_local::LocalSigner;
-use fava_subscriptions::Subscription;
-use nostr::prelude::{Event, EventBuilder, EventId, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+use nostr::prelude::{
+    Event, EventBuilder, EventId, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+};
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 type App = Fava<MemoryPublicationStore, MemoryEventStore>;
@@ -43,43 +42,30 @@ fn assembly(relay: RelayUrl) -> Result<App, Box<dyn Error>> {
         accounts.clone(),
         events.clone(),
     )?;
-    Ok(Fava::with_routing(
-        accounts,
-        events,
-        publications,
-        Routers::new().with(Fallback::new([relay])),
-    ))
+    Ok(Fava::new(accounts, events, publications)
+        .routers(move |_| Routers::new().with(Fallback::new([relay]))))
 }
 
-fn query_value_record(value: &QueryValue<Event>) -> Result<EventRecord, io::Error> {
-    value
-        .associations()
-        .iter()
-        .find_map(ValueAssociation::accepted_record)
-        .cloned()
-        .ok_or_else(|| io::Error::other("selected follow list has no accepted EventRecord"))
+fn follow_list(fava: &App, author: PublicKey) -> Result<Subscription, Box<dyn Error>> {
+    Ok(follow_lists(fava, Live::fixed(BTreeSet::from([author])))?)
 }
 
+/// Waits until `expected` is the one follow list shown, signed and stored.
 async fn wait_for_winner(
-    lists: &Subscription<Event>,
+    lists: &Subscription,
     expected: EventId,
-) -> Result<EventRecord, Box<dyn Error>> {
+) -> Result<Arc<Event>, Box<dyn Error>> {
     let mut live = lists.live();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
-            let snapshot = lists.snapshot();
-            if let Some(value) = snapshot
-                .accepted()
-                .values()
-                .iter()
-                .find(|value| value.value().id == expected)
-            {
-                if snapshot.accepted().values().len() != 1 {
+            let results = live.snapshot();
+            if let Some(Match::Signed(event)) = results.events.get(&expected) {
+                if results.events.len() != 1 {
                     return Err(io::Error::other(
-                        "follow-list query selected multiple winners",
+                        "follow-list subscription showed multiple winners",
                     ));
                 }
-                return query_value_record(value);
+                return Ok(Arc::clone(event));
             }
             live.changed()
                 .await
@@ -102,19 +88,17 @@ async fn wait_for_acceptance(
                 .current()
                 .ok_or_else(|| io::Error::other("publication disappeared"))?;
             if state.all_destinations_accepted() {
-                let event_id = match state.materialization() {
-                    MaterializationState::Accepted { event_id } => *event_id,
-                    other => {
-                        return Err(io::Error::other(format!(
-                            "accepted delivery has unexpected materialization: {other:?}"
-                        )));
-                    }
-                };
+                let event_id = state
+                    .event()
+                    .map(|event| event.id)
+                    .ok_or_else(|| io::Error::other("accepted delivery has no event"))?;
                 let delivery = state
                     .deliveries()
                     .find(|delivery| delivery.relay() == relay)
                     .ok_or_else(|| io::Error::other("fixture delivery is absent"))?;
-                if delivery.event_id() != event_id || delivery.state() != DeliveryState::Accepted {
+                if delivery.event_id() != event_id
+                    || !matches!(delivery.state(), DeliveryState::Accepted { .. })
+                {
                     return Err(io::Error::other(
                         "delivery does not name the materialized event",
                     ));
@@ -124,7 +108,7 @@ async fn wait_for_acceptance(
             if state.is_terminal() {
                 return Err(io::Error::other(format!(
                     "fixture publication ended without acceptance: {:?}",
-                    state.materialization()
+                    state.error()
                 )));
             }
             changes
@@ -182,9 +166,9 @@ async fn default_timestamp_scenario(relay: RelayUrl) -> Result<(), Box<dyn Error
         .custom_created_at(base_at)
         .finalize(&author)?;
 
-    let lists = fava.subscribe(follow_list(Query::fixed(author.public_key())))?;
+    let lists = follow_list(&fava, author.public_key())?;
     publish_signed(&seeder, &relay, base.clone()).await?;
-    let selected = wait_for_winner(&lists, base.id).await?;
+    let selected = Match::Signed(wait_for_winner(&lists, base.id).await?);
 
     let update = follow(&selected, [kept, added]);
     if update.created_at.is_some() {
@@ -221,11 +205,10 @@ async fn default_timestamp_scenario(relay: RelayUrl) -> Result<(), Box<dyn Error
 
     let publication = fava.to([relay.clone()]).publish(update)?;
     let update_id = wait_for_acceptance(&publication, &relay).await?;
-    let winner = wait_for_winner(&lists, update_id).await?;
-    let event = winner.event();
+    let event = wait_for_winner(&lists, update_id).await?;
     if event.created_at <= base.created_at
         || event.content != base.content
-        || tag_rows(event) != expected_rows
+        || tag_rows(&event) != expected_rows
     {
         return Err(io::Error::other(
             "default-timestamp update did not become the lossless winner",
@@ -267,9 +250,9 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
         .custom_created_at(Timestamp::from_secs(base_seconds))
         .finalize(&author)?;
 
-    let lists = fava.subscribe(follow_list(Query::fixed(author.public_key())))?;
+    let lists = follow_list(&fava, author.public_key())?;
     publish_signed(&competitor, &relay, base.clone()).await?;
-    let selected = wait_for_winner(&lists, base.id).await?;
+    let selected = Match::Signed(wait_for_winner(&lists, base.id).await?);
 
     let update_at = Timestamp::from_secs(base_seconds + 1);
     let update = unfollow(&selected, [removed]).custom_created_at(update_at);
@@ -317,9 +300,9 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
         return Err(io::Error::other("publication rebased the app's complete update").into());
     }
 
-    let current = lists.snapshot();
-    let values = current.accepted().values();
-    if values.len() != 1 || values[0].value().id != competitor_event.id {
+    let current = lists.live().snapshot();
+    let winners = current.events.keys().copied().collect::<Vec<_>>();
+    if winners != [competitor_event.id] || !current.events[&competitor_event.id].is_signed() {
         return Err(io::Error::other("controlled race reported the wrong actual winner").into());
     }
     let publication_state = publication
@@ -340,7 +323,7 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
         update_at.as_secs(),
         competitor_event.id,
         competitor_event.created_at.as_secs(),
-        values[0].value().id
+        winners[0]
     );
     fava.shutdown().await;
     competitor.shutdown().await;

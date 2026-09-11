@@ -4,21 +4,19 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::Fava;
+use fava::{Fava, ReqItem};
 use fava_accounts::{AccountError, Accounts, Signer, SignerAvailability, SignerError};
 use fava_event_store_memory::MemoryEventStore;
 use fava_events::{Events, RelayUrl};
 use fava_publications::{
-    DeliveryState, EventInput, MaterializationState, MemoryPublicationStore, Publication,
-    PublicationState, Publications, PublishError, WriteRelays,
+    DeliveryState, EventInput, MemoryPublicationStore, Publication, PublicationState, Publications,
+    PublishError, WriteRelays,
 };
-use fava_queries::{InitialResponse, InitialResponseOutcome, Query, SourceKind};
-use fava_relays::{
+use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy,
 };
 use fava_signer_local::LocalSigner;
-use fava_subscriptions::{Subscription, SubscriptionState};
 use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, UnsignedEvent,
@@ -136,114 +134,56 @@ async fn wait_for_acceptance(
     assert!(
         matches!(state.write_relays(), WriteRelays::To(relays) if relays == &BTreeSet::from([relay.clone()]))
     );
-    let event_id = match state.materialization() {
-        MaterializationState::Accepted { event_id } => *event_id,
-        state => {
-            return Err(io::Error::other(format!("unexpected materialization: {state:?}")).into());
-        }
-    };
+    let event_id = state
+        .event()
+        .map(|event| event.id)
+        .ok_or_else(|| io::Error::other(format!("accepted publication has no event: {state:?}")))?;
     let delivery = state
         .deliveries()
         .find(|delivery| delivery.relay() == relay)
         .ok_or_else(|| io::Error::other("exact relay delivery is absent"))?;
     assert_eq!(delivery.event_id(), event_id);
-    assert_eq!(delivery.state(), DeliveryState::Accepted);
+    assert!(matches!(delivery.state(), DeliveryState::Accepted { .. }));
     Ok(event_id)
 }
 
-fn relay_initial_response_complete<T>(
-    state: &SubscriptionState<T>,
-    relay: &RelayUrl,
-) -> Result<bool, io::Error> {
-    let sources = state
-        .accepted()
-        .sources()
-        .iter()
-        .filter(|source| matches!(source.kind(), SourceKind::Relay { relay: source_relay } if source_relay == relay))
-        .collect::<Vec<_>>();
-    if sources.is_empty() {
-        return Ok(false);
-    }
-    for source in &sources {
-        if let Some(failure) = source.failure() {
-            return Err(io::Error::other(format!("relay query failed: {failure:?}")));
-        }
-        if let Some(interruption) = source.interruption() {
-            return Err(io::Error::other(format!(
-                "relay query was interrupted: {}",
-                interruption.reason
-            )));
-        }
-        if source.is_closed() && source.is_unfinished() {
-            return Err(io::Error::other("relay query closed before EOSE"));
-        }
-        if let InitialResponse::Processed { outcome, .. } = source.initial_response()
-            && *outcome != InitialResponseOutcome::Succeeded
-        {
-            return Err(io::Error::other(format!(
-                "relay initial response failed: {outcome:?}"
-            )));
-        }
-    }
-    Ok(sources.iter().all(|source| {
-        matches!(
-            source.initial_response(),
-            InitialResponse::Processed {
-                outcome: InitialResponseOutcome::Succeeded,
-                ..
-            }
-        )
-    }))
-}
-
-async fn wait_for_relay_ids(
-    subscription: &Subscription<Event>,
-    relay: &RelayUrl,
-    expected: &BTreeSet<EventId>,
-) -> Result<Vec<Event>, Box<dyn Error>> {
-    let mut live = subscription.live();
-    let events = tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            let state = subscription.snapshot();
-            let ids = state
-                .accepted()
-                .values()
-                .iter()
-                .map(|value| value.value().id)
-                .collect::<BTreeSet<_>>();
-            if relay_initial_response_complete(&state, relay)? && ids == *expected {
-                return Ok::<_, io::Error>(
-                    state
-                        .accepted()
-                        .values()
-                        .iter()
-                        .map(|value| value.value().clone())
-                        .collect(),
-                );
-            }
-            live.changed()
-                .await
-                .map_err(|_| io::Error::other("relay query observation closed"))?;
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other("relay query exceeded ten seconds"))??;
-    Ok(events)
-}
-
+/// Asks `relay` itself for `requested` and returns what it sends before EOSE.
 async fn query_expect(
     fava: &App,
     relay: &RelayUrl,
     requested: impl IntoIterator<Item = EventId>,
     expected: impl IntoIterator<Item = EventId>,
 ) -> Result<Vec<Event>, Box<dyn Error>> {
-    let requested = requested.into_iter().collect::<Vec<_>>();
     let expected = expected.into_iter().collect::<BTreeSet<_>>();
-    let subscription = fava.subscribe(Query::only_from(
-        [Filter::new().ids(requested)],
-        [relay.clone()],
-    ))?;
-    wait_for_relay_ids(&subscription, relay, &expected).await
+    let mut req = fava
+        .relays()
+        .relay(relay.clone())
+        .req([Filter::new().ids(requested)]);
+    let events = tokio::time::timeout(OPERATION_TIMEOUT, async {
+        let mut events = Vec::new();
+        loop {
+            match req.next().await {
+                Some(ReqItem::Event(event)) => events.push(Event::clone(&event)),
+                Some(ReqItem::Eose) => return Ok::<_, io::Error>(events),
+                Some(ReqItem::Closed(message)) => {
+                    return Err(io::Error::other(format!(
+                        "relay closed the REQ before EOSE: {message}"
+                    )));
+                }
+                None => return Err(io::Error::other("relay REQ ended before EOSE")),
+            }
+        }
+    })
+    .await
+    .map_err(|_| io::Error::other("relay REQ exceeded ten seconds"))??;
+    let ids = events.iter().map(|event| event.id).collect::<BTreeSet<_>>();
+    if ids != expected || ids.len() != events.len() {
+        return Err(io::Error::other(format!(
+            "relay sent {ids:?} before EOSE, expected {expected:?}"
+        ))
+        .into());
+    }
+    Ok(events)
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
@@ -319,10 +259,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
             ))?;
     let unavailable_state = unavailable_publication.current().unwrap();
     assert_eq!(unavailable_state.author(), unavailable);
-    assert!(matches!(
-        unavailable_state.materialization(),
-        MaterializationState::WaitingForSigner
-    ));
+    assert!(
+        unavailable_state.event().is_none() && unavailable_state.error().is_none(),
+        "the publication waits for its signer"
+    );
     assert!(unavailable_state.deliveries().next().is_none());
     assert!(unavailable_publication.route().is_none());
     assert_eq!(
@@ -436,6 +376,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
             .ok_or_else(|| io::Error::other("accepted relay event is absent"))?
             .clone();
         let publication = fava.to([auth_relay.clone()]).publish(event)?;
+        // The relay answers the send `auth-required:`; the policy declines,
+        // so the send is refused with the relay's message.
         let state = wait_for_publication(
             &publication,
             |state| {
@@ -449,13 +391,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .await?;
         assert_eq!(state.author(), author);
         assert!(!state.all_destinations_accepted());
-        assert_eq!(
-            state
-                .deliveries()
-                .find(|delivery| delivery.relay() == &auth_relay)
-                .unwrap()
-                .state(),
-            DeliveryState::Stopped
+        let refusal = state
+            .deliveries()
+            .find(|delivery| delivery.relay() == &auth_relay)
+            .unwrap()
+            .state();
+        assert!(
+            matches!(refusal, DeliveryState::Refused { message } if message.starts_with("auth-required:")),
+            "the delivery keeps the relay's auth-required answer: {refusal:?}"
         );
     }
     let challenges = policy
@@ -482,7 +425,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         no_signer
     );
     println!(
-        "scenario=temporarily-unavailable-signer author={} publication_accepted=true materialization=waiting-for-signer",
+        "scenario=temporarily-unavailable-signer author={} publication_accepted=true event=unsigned",
         unavailable
     );
     println!(
@@ -506,7 +449,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         foreign_author, foreign_id
     );
     println!(
-        "scenario=auth-required required_accounts=[{},{},{}] policy=declined deliveries=stopped",
+        "scenario=auth-required required_accounts=[{},{},{}] policy=declined deliveries=refused",
         alice, bob, foreign_author
     );
     println!(

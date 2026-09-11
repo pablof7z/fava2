@@ -11,7 +11,6 @@ fava-events.workspace = true
 redb.workspace = true
 
 [dev-dependencies]
-fava-queries.workspace = true
 fava-subscriptions.workspace = true
 nostr.workspace = true
 tokio.workspace = true

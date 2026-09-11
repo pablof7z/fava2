@@ -1,134 +1,188 @@
 # Subscriptions
 
-`fava-subscriptions` is the ordinary retained executor for
-`fava_queries::Query<T>`. It has no second reader or alternate public query DSL.
+A subscription asks for events by filter. It gives the matching events fava
+already has, then each event that starts or stops matching. Events come from
+the event cache and from the app's own publications that are not signed yet.
+Relays add events to the cache. They do not feed a subscription directly.
 
-This page describes the demand-owned implementation in `04df027`.
-The [milestone plan](resource-demand-plan.md#final-integrated-acceptance) records
-stable acceptance evidence and the separate remaining policy decision.
-
-## Opening and retention
+## Subscribe
 
 ```rust
-let handle: Subscription<Event> = subscriptions.subscribe(query)?;
-let current: Arc<SubscriptionState<Event>> = handle.snapshot();
-let mut live: Live<SubscriptionState<Event>> = handle.live();
-live.changed().await?;
+use fava::Item;
+use nostr::prelude::{Filter, Kind};
+
+let mut notes = fava.subscribe(Filter::new().kind(Kind::TextNote).author(bob))?;
+while let Some(item) = notes.next().await {
+    match item {
+        Item::Event(note) => show(note.id(), note.content()),
+        Item::Removed(id) => hide(id),
+        Item::Eose(relay) => println!("{relay} sent what it had"),
+        Item::Closed { relay, message } => println!("{relay} closed: {message}"),
+    }
+}
 ```
 
-`snapshot()` is a nonblocking complete level. Each `live()` call has an
-independent cursor over the same registration; it does not start duplicate
-work. A live view can retain the registration after the original handle is
-dropped. Once all handles and views are gone, query tasks, store dependencies,
-relay reads, routes, and documents are released. Already retained snapshots
-remain readable. Dropping the final public `Subscriptions` owner is a stronger
-boundary: it closes every retained view and releases executor, store, relay,
-and configured-routing ownership even when views and snapshots remain held.
-Typed-view closure is synchronous during owner shutdown and does not require a
-forwarding task or runtime to run afterward. Releasing a projection from that
-closed path does not reacquire the node's evaluation lock. Input and owner
-observer tasks register atomically against closure: close either drains an
-installed handle or causes the late handle to be rejected and aborted outside
-the task-slot lock.
+Say two of Bob's notes are cached, and relay R sends a third, then `EOSE`. The
+subscription yields the two cached notes, then the third, then `Eose(R)`.
 
-Execution observes Events revisions, captured live-input revisions, pending
-publication revisions, relay operations, relay documents, and retained support
-changes.
-Each live input is captured as one coherent value/revision/closure level.
-Logical evaluation and resource acquisition have distinct local transitions:
+- The first call to `next` starts with every current match.
+- Each event comes once, however many relays send it.
+- `Item::Event` also comes when a match changes: Alice's unsigned note becomes
+  signed, with the same id.
+- `Item::Removed` comes when an event is deleted, expires, is replaced by a
+  newer version, or no longer fits the request.
+- `Eose(R)` comes once R has sent `EOSE` for every REQ this subscription has
+  open on R. It comes after every event R sent before that `EOSE`, because R
+  stores each event in the cache before it passes the `EOSE` on.
+- `Closed` carries the relay's `CLOSED` message. The subscription does not
+  ask that relay for that filter again while its request still wants it. If
+  the request stops wanting it and later wants it again, it asks again.
 
-```text
-Node::derive                  query + current Events/input facts -> results/requests
-NodeTransition                validate and admit desired work + generation
-Node::run_admitted             one runner prepares routes outside transition locks
-                              -> install current demand; retire old handles
-RouteTransition               reserve/commit/close retained route generations
-RelayLevels::reconcile         retained narrow RelayRead claims -> fava-relays
+`fava.subscribe` takes a `Filter`, a `LiveFilter`, an array or `Vec` of
+either, or a `Request`.
+
+## Current results
+
+`subscription.live()` gives the results as a live value:
+
+```rust
+let results = notes.live().snapshot();
+results.events;                  // every current match, by event id
+results.relays[&relay_r].eose;   // has R sent EOSE for the current request?
+results.relays[&relay_r].closed; // R's CLOSED message, if any
+results.error;                   // the last failure reading the cache, until a read succeeds
 ```
 
-Store reads, query/router callbacks, task launch, notifications and retired
-payload destruction happen outside transition locks. Existing demand remains
-retained during preparation; superseded work cannot install a newer owner's
-level. Admitted demand has its own lifetime even if its result projection is
-later rejected. These are local generation checks, not a cross-owner transaction.
+`results.relays` lists the relays the subscription has REQs open on, and the
+relays that closed one of its REQs, with their message. The message stays when
+the relay's other REQs reach EOSE: say R closed the REQ for one filter and
+later sends EOSE for another; `results.relays[&relay_r]` then shows
+`eose: true` and still carries R's CLOSED message. Results
+are computed when read, from the current value of every input, so a read is
+up to date even before the subscription's task has run.
 
-Supporting acquisition changes relay state itself. Its authorizing relay inputs
-are checked before admission; result projection checks the resulting relay level
-instead of repeatedly invalidating its own acquisition. Stale derivations retry
-without relying on a later external wake, including when a newly discovered live
-input advanced before its watcher existed. Initial subscription returns the
-first coherent published level, not a constructor default.
+## Matches
 
-## Accepted and pending views
+A `Match` is `Signed(Arc<Event>)` or `Unsigned(EventId, Arc<UnsignedEvent>)`.
+Both give `id()`, `pubkey()`, `kind()`, `created_at()`, `tags()` and
+`content()`.
 
-`SubscriptionState<T>::accepted()` is the immutable `QueryResult<T>` produced
-by normal query evaluation. `accepted().values()` is the single result path;
-event associations retain factual accepted records when callers need their
-occurrences.
+An unsigned match is one of the app's publications that Events has not
+accepted yet. Publishing sets `created_at` when the input has none, so the
+event id is known before signing and stays the same once signed.
 
-The existing pending-publication projection remains publicly observable through
-`SubscriptionState::pending()`, returning its existing borrowed slice rather
-than a new result container. Unsigned drafts never enter typed callbacks or
-router inputs. Its matching and accepted-publication bookkeeping stay private;
-this preserves observation without selecting a final mixed-result design.
+- Alice publishes a note while her signer is offline. A subscription to her
+  notes yields it as `Unsigned`, with its event id. Once it is signed and
+  stored, the subscription yields it as `Signed`, with the same id. No removal
+  comes in between.
+- Alice, offline, publishes a contact list that adds Dave. A subscription to
+  her contact list shows the new unsigned list and no longer shows the stored
+  one. The stored list stays in the cache. Only the subscription hides it.
+- If signing fails, the subscription yields the removal of the unsigned list,
+  and the stored list shows again.
+- An unsigned deletion (kind 5) does nothing until it is signed and stored.
 
-## Sources and acquisition
+## Live filter fields
 
-Each materialized event leaf has one internal `EventRequest`. Subscriptions
-queries the Events-owned current snapshot and derives relay demand from the
-leaf's captured `EventSource`:
+`ids`, `authors`, `kinds` and single-letter tags can follow a live set:
 
-- `Routed` retains one live Route with accumulated selected relay/filter fragments;
-- `From` opens exact relay reads and permits all accepted local matches;
-- `OnlyFrom` opens the same exact reads and requires a qualifying occurrence.
+```rust
+use fava::LiveFilter;
 
-An empty dynamic author constraint materializes no event request. Unsupported
-native constraints produce an explicit `SourceFailure` and no broadened local
-or relay read.
+let following = fava_follows::follows(&fava, alice)?; // Live<BTreeSet<PublicKey>>
+let reactions = fava.subscribe(
+    LiveFilter::from(Filter::new().kind(Kind::Reaction)).authors(following),
+)?;
+```
 
-`SubscriptionState::sources()` exposes the exact active `fava_routing::Route` and current
-relay levels for each event leaf. `SubscriptionSource::route()` upgrades a weak
-registration to a retained public view; a stored snapshot alone cannot retain
-routing work. The view provides `snapshot()` and independent `live()` cursors
-over the complete `fava_routing::RouteState`. `Route` and its execution belong
-to `fava-routing`; Subscriptions retains it only while the routed leaf needs it.
-Factual accepted-result history is in `accepted().sources()`: processed EOSE is
-not overwritten by later interruption, local acceptance failure is not empty
-success, and a relay refusal is not unfinished work.
+When Alice follows Dave, the subscription yields Dave's cached reactions and
+asks Dave's relays for more. When she unfollows Eve, it yields the removal of
+each of Eve's reactions.
 
-Relay consumers and physical providers are separate. The retained consumer's
-narrow requirement remains valid when its provider covers Alice/Bob. Processed
-initial-response facts name the provider and its filters; attaching Alice to an
-already-processed Alice/Carol provider does not invent a new Alice response.
-Relays alone groups pending filters, assigns physical REQ identity and owns
-connections. Query results retain shared event payload references and their own
-membership/source metadata, not independent copies of accepted event truth.
+- A live field replaces the filter's own value for that field. For a union,
+  build the union as a live value.
+- A filter whose live set is empty matches nothing and opens no REQ.
+- A filter's `limit` applies when the cache is read: when the subscription
+  opens and when its request changes. Events that arrive later are added
+  without a cap.
 
-Consumer identity includes the owning logical execution as well as the leaf,
-relay and filter. Distinct executions containing the same leaf cannot shadow
-one another with an old terminal handle. Equal descriptions sharing one `Node`
-remain one execution; physical sharing is decided independently by Relays.
+## Where fava asks
 
-`shutdown()` synchronously closes admission and views. Await its returned
-non-borrowing future to prove owned task/future destruction, not merely requested
-cancellation. Closed views and immutable snapshots remain readable without
-retaining execution dependencies.
+```rust
+use fava::Request;
+use fava_live::Live;
 
-## Router-owned discovery
+Request::new([filter]);                                        // routed
+Request::new([filter]).from(Live::fixed(BTreeSet::from([r]))); // routed, plus R
+Request::new([filter]).only_from(hosts);                       // only these; no router
+```
 
-Routers receive an exact `RoutePortion` and return a live `RouterOutput`. A
-built-in router that needs NIP-65 or hint data opens its own fixed-source query
-through a weak `Subscriptions` reference. Those support queries reuse this
-same evaluator and cache, but their sources may never be routed recursively.
-Dropping the Route releases the router outputs and therefore those support
-subscriptions. Routing owns composition, fallback timing and Route revisions;
-Subscriptions owns only evaluation of the queries a router explicitly opens.
+The relay sets can be live too. Both choices decide which relays are asked,
+not which cached events match. Bob's note that came from relay S still matches
+a subscription that reads only from R. To see only what one relay sent, use
+that relay's `req` (see [relays](relays.md)).
+
+`Request::event_references` passes NIP-19 references whose relay hints routers
+may use.
+
+## Keeping relays asked
+
+Each subscription has one task. It wakes when a live field, the route or a REQ
+changes. It then:
+
+1. routes the request again if its filters changed;
+2. works out the (relay, filter) pairs: the route's destinations plus the
+   `from` relays, or only the `only_from` relays;
+3. opens the REQs it needs;
+4. only then closes the REQs it no longer needs;
+5. records each relay's `EOSE` and `CLOSED`, and does not reopen a REQ the
+   relay closed while the request still wants it.
+
+Say Dave is added to the authors, and the new route adds Dave's write relay D.
+The task opens a REQ on D. Then it closes the REQs on relays the new route no
+longer uses. A relay whose REQs changed reads as not having sent EOSE until it
+sends EOSE for the new REQs.
+
+The task ignores the events its REQs yield. Those events are already in the
+cache and reach the subscription through its cache watch.
+
+A growing request does not fetch again what a relay already sent. The relay
+handles that: see [relays](relays.md#sharing-reqs).
+
+## Search
+
+A filter with NIP-50 search text is refused with `SubscribeError::Search`.
+Which events answer a search is the relay's call, so search goes through
+`relay.search`.
+
+## Mapping events to values
+
+`subscription.flat_map(f)` turns each match into values and keeps the set of
+all of them:
+
+```rust
+let liked: Live<BTreeSet<EventId>> = my_reactions.flat_map(|reaction| liked_id(reaction));
+```
+
+A value stays while at least one current match gives it. Carol and Bob both
+reacted `+` to event X. When Carol's reaction stops matching, X stays until
+Bob's reaction stops matching too.
+
+For other shapes, map the results: `subscription.live().map(|results| ..)`.
+See [fava-live](../../crates/fava-live/README.md).
+
+## Dropping
+
+A subscription lives while the `Subscription`, or any value derived from it,
+is held. When the last one is dropped, its task stops, its REQs close and its
+route is dropped. A relay's connection closes when nothing else holds that
+relay.
+
+`fava.shutdown()` stops every subscription's task. Results stay readable.
 
 ## Does not own
 
-- accepted event truth or relay occurrences;
-- publication state or signing;
-- relay connection state;
-- router policy;
-- protocol-specific execution;
-- public `Scope`, pending-result, or session decisions.
+- the event cache ([events](events.md));
+- publications or signing ([publications](publications.md));
+- relay connections ([relays](relays.md));
+- router policy ([routing](routing.md)).

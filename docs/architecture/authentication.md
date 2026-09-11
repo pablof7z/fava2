@@ -1,14 +1,17 @@
 # Authentication
 
-Relays handles NIP-42 challenges inside the autonomous operation that received them. The app supplies the consent policy, Accounts supplies signing access, and neither owner receives socket or query internals.
+A relay can ask a connection to prove who it is (NIP-42). `fava-relay` answers
+inside the connection that received the challenge. The app supplies one
+policy that decides each challenge, and Accounts signs. No REQ, COUNT or send
+handles AUTH itself.
 
 ## Public boundary
 
 ```rust,ignore
 pub struct AuthenticationChallenge {
     pub relay: RelayUrl,
-    pub text: String,
-    pub attempt: u64,
+    pub text: String,                    // the challenge
+    pub attempt: u64,                    // this connection's session number, from 1
     pub required_account: Option<PublicKey>,
 }
 
@@ -18,34 +21,122 @@ pub enum AuthenticationDecision {
 }
 
 pub trait AuthenticationPolicy: Send + Sync {
-    fn decide(&self, challenge: AuthenticationChallenge)
-        -> AuthenticationDecisionFuture;
+    fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture;
 }
 ```
 
-The default production assembly uses `Decline`. An application that supports authentication injects its policy through `Fava::with_transport_and_authentication`. The decision future may await user consent; there is no second answer registry or polling loop.
+`Fava::new` uses `Decline`. An app that supports AUTH passes its policy to
+`Fava::with_transport_and_authentication`, and AUTH events are then signed
+through Accounts. The decision future may wait for the user to consent; there
+is no second answer registry and no polling.
 
-The shared connection owner owns the AUTH exchange, expected identity and
-challenge generation. REQ/EVENT owners retain only their own resumption
-eligibility. Explicitly non-authenticating operations can share; opaque custom
-policies remain isolated through the same connection implementation. Equal URLs
-or absent required-account values do not establish compatible consent.
+## Connections
 
-For a read, `required_account` is absent. For a send, it is the exact author of the already signed event, and the policy may not select another account. The Accounts-backed signer watches signer availability for that account and wakes when it changes. Temporary unavailability is not sampled on a timer.
+A relay has one connection. It carries every REQ and COUNT, and every send.
+When the relay refuses a send with `auth-required:` and that connection cannot
+authenticate as the send's author (it already uses, or is becoming, another
+identity, or has no challenge to answer), the author's sends move to a
+connection of their own, which authenticates as that author. It closes when it
+has no sends left.
 
-Relays validates that the result is a signed kind 22242 event with the exact relay and challenge tags, records that event ID as the current expected acknowledgement, and only then hands its `AUTH` frame to the transport. The identity is therefore known before the frame can receive a reply; correctness does not depend on task scheduling, write-notification order, or network round-trip timing. Completing the socket write is not relay acceptance: Relays waits for an `OK` naming that exact current AUTH event. An older challenge's `OK` is ignored, and a negative current `OK` is exposed as remote authentication refusal rather than collapsed into local policy/signing failure. The event is not published, persisted as an app intention, or passed through ordinary Events acceptance.
+So a relay has one connection, plus one for each additional author a send must
+authenticate as. Every app policy shares these connections; policies are not
+kept apart per connection.
 
-Policy decisions, signing, socket writes, and acknowledgement waits happen outside owner locks. The connection continues receiving relay frames while policy or signing is pending: a newer challenge replaces pending work and its expected acknowledgement, and disconnect or attempt replacement cancels its relevance. If the relay closes a REQ or rejects an EVENT as authentication-required while allowed signing or acknowledgement is pending, that operation remains suspended. Only a positive matching AUTH `OK` resumes eligible retained work; the resumed write is still not protocol acceptance. Late signatures and superseded acknowledgements cannot authorize newer work.
+## When a challenge is answered
 
-An exchange failure ends dependent live operations with its exact authentication
-reason. On a pooled default-decline connection, all still-live REQs/sends observe
-that one failure; already-completed send outcomes remain unchanged and are not
-replayed. Operations on independent connections continue. Opaque custom policy
-remains isolated, so its decision cannot switch another consumer's shared identity.
+A relay's challenge is answered as soon as the policy agrees, not only after
+the relay refuses something. Some relays (Verse, for private groups) quietly
+leave events out for a connection that has not authenticated, without saying
+`auth-required:`.
 
-This boundary does not define sessions, remember consent, choose a global identity, change signer admission, or decide Publication completion/retirement.
+- **As whom.** On the relay's connection, fava answers as the author of a send
+  on it, if there is one and that author was not declined; that author is
+  `required_account`. Otherwise, if the connection has REQs or COUNTs open,
+  `required_account` is `None` and the policy chooses the account. A
+  connection that carries only sends never asks without an account. On an
+  author's own connection, `required_account` is that author. The policy may
+  not choose anyone else: that fails as if it had declined.
+- **A declined choice.** If the policy declines with no required account, it
+  is not asked that again on this connection. A later send can still
+  authenticate the connection as its author.
+- **A declined or unsigned author.** If the policy declines an author, or
+  signing as that author fails, that author's sends on this relay are refused
+  with the relay's `auth-required:` message. They are not moved to another
+  connection, and the policy is not asked about that author again until the
+  relay reconnects. The decline covers only that author. The relay's
+  connection stays unauthenticated and can still authenticate for its REQs or
+  as another author. On an author's own connection, a decline leaves that
+  connection failed until it reconnects.
+- **A new challenge.** A new challenge from the relay replaces the one being
+  answered. An AUTH being prepared or already sent for the old challenge is
+  dropped, and the new challenge is answered. An `OK` for the old AUTH event
+  settles nothing.
+- **After success or rejection.** Once a connection has authenticated, or the
+  relay answered its AUTH with `OK` false, it does not answer another
+  challenge until it reconnects. An author's own connection whose author was
+  declined does not either.
 
-Completing an older original write cannot clear a newer auth-required suspension.
-Only matching current AUTH success resumes eligible suspended work; readiness is
-not permission to replay completed sends. A submitted EVENT with uncertain
-transport outcome otherwise ends Unconfirmed, not an implicit reconnect retry.
+The account's signer may be unavailable. Accounts' `wait_and_sign` waits for
+it to become available, without a timer, while the connection keeps receiving
+frames.
+
+## The exchange
+
+1. Fava checks the signed event: kind 22242, signed by the chosen account,
+   with a valid id and signature, and with `relay` and `challenge` tags that
+   match exactly.
+2. It records that event's id as the AUTH it expects an answer for, then
+   writes the `AUTH` frame. Writing it is not success.
+3. It waits for the relay's `OK` naming that event.
+   - `OK` true: the connection is authenticated as that account. Every open
+     REQ is sent again, because its earlier answer may have left out what only
+     an authenticated connection may see. COUNTs and sends that waited for
+     AUTH are sent again.
+   - `OK` false: the AUTH failed. Everything waiting on that connection ends
+     with the relay's message.
+
+The AUTH event is not published, not stored as a publication, and not offered
+to Events.
+
+## What waits, and how it ends
+
+- A REQ closed with `auth-required:` waits if the connection can still
+  authenticate. Then it is sent again and does not yield `Closed`. Otherwise
+  it yields `Closed` with the relay's message. A decline for a send's author
+  does not end it: it keeps waiting and authenticates on the next pass, as the
+  account the policy picks for reads. A decline to choose an account for reads
+  ends it.
+- A COUNT closed with `auth-required:` waits the same way, and ends the same
+  way with `Err(message)`.
+- A send refused with `auth-required:` waits on the relay's connection if that
+  connection has a challenge and no identity yet, or is authenticating as the
+  send's author. Otherwise it moves to its author's own connection, unless
+  that author was declined (see above). If AUTH cannot be done as its author,
+  the send is refused with the relay's message, and Publications records
+  `Refused`.
+
+Sends are written again until the relay answers: after a dropped connection,
+and when no answer comes within the reply timeout. A send settles only on the
+relay's `OK`.
+
+## Examples
+
+Alice's app holds a REQ for her private group on relay V. V sends a
+challenge. The policy picks Alice. Fava authenticates as Alice, sends the REQ
+again, and V now sends the group's events.
+
+Bob publishes to V while the connection is authenticated as Alice. V refuses
+Bob's note with `auth-required:`. Fava opens a second connection to V, answers
+its challenge as Bob, and sends the note there.
+
+Carol's policy declines to authenticate as Carol. V refuses her note with
+`auth-required: members only`. The send is refused with that message, and her
+later sends to V are refused the same way until V reconnects. Alice's REQ on
+the same connection can still authenticate as Alice when the policy agrees.
+
+## Does not own
+
+Sessions, remembered consent, a global identity, signer admission, and whether
+a Publication is finished. The policy decides each challenge; Publications
+records each relay's answer.

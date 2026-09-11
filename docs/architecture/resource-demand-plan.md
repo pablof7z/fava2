@@ -1,5 +1,10 @@
 # Resource demand implementation plan
 
+> **Historical.** This plan records the design before streaming subscriptions.
+> The current design is in
+> [`openspec/changes/streaming-subscriptions`](../../openspec/changes/streaming-subscriptions/proposal.md)
+> and [resource demand and ownership](resource-demand.md).
+
 Status: milestones 1–6 and direct resource composition implemented. OWN-04–OWN-11
 are closed on ownership criteria. [OWN-11](issues/publication-uncertainty-authority.md)
 retains the existing uncertainty policy under the correct Publications owner.
