@@ -392,33 +392,25 @@ async fn changing_one_subscriptions_authors_preserves_another_subscriptions_req(
                 .collect::<Vec<_>>(),
             [bob_event.id]
         );
-        // Both metadata REQs have sent EOSE, so the relay's REQs merge into one
-        // that asks only for what is new; the stored part was received.
-        let merged = wire.req().await;
-        assert_eq!(
-            merged.1[0].authors,
-            Some(BTreeSet::from([alice.public_key(), bob.public_key()]))
-        );
-        assert!(merged.1[0].since.is_some());
-        wire.closes([original.0, replacement.0]).await;
         let after_change = profile(
             &alice,
             300,
             "Alice survives the other subscription's change",
         );
-        wire.event(&merged.0, &after_change).await;
+        wire.event(&original.0, &after_change).await;
         has_event(&independent, after_change.id).await;
 
         drop(changing);
+        wire.closes([replacement.0]).await;
         let after_release = profile(
             &alice,
             400,
             "Alice survives the other subscription's release",
         );
-        wire.event(&merged.0, &after_release).await;
+        wire.event(&original.0, &after_release).await;
         has_event(&independent, after_release.id).await;
         drop(independent);
-        wire.closes([merged.0]).await;
+        wire.closes([original.0]).await;
         relay.assert_no_other_connection().await;
         drop(keeper);
         fava.shutdown().await;

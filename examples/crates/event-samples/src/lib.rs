@@ -1,0 +1,724 @@
+//! Generation and collection of verified JSONL event samples for cache benchmarks.
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fava_accounts::Signer;
+use fava_events::RelayUrl;
+use fava_relay::{BoxFuture, EventAcceptance, EventAcceptor, RelayContext, ReqItem, Transport};
+use fava_relay_pools::RelayPool;
+use fava_signer_local::LocalSigner;
+use nostr::prelude::{
+    Coordinate, Event, EventBuilder, EventId, Filter, FinalizeUnsignedEvent, Keys, Kind, PublicKey,
+    SecretKey, Tag, Timestamp,
+};
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+
+pub const DEFAULT_RELAYS: [&str; 2] = ["wss://relay.damus.io", "wss://relay.primal.net"];
+pub const FETCH_KINDS: [u16; 9] = [0, 1, 3, 5, 6, 7, 9735, 10002, 30023];
+
+const AUTHOR_LIMIT: usize = 100_000;
+const ZIPF_EXPONENT: f64 = 0.8;
+const THIRTY_DAYS: u64 = 30 * 24 * 60 * 60;
+
+type DynError = Box<dyn Error + Send + Sync>;
+
+#[derive(Debug, Clone)]
+pub struct SignOptions {
+    pub count: usize,
+    pub out: PathBuf,
+    pub from: Option<PathBuf>,
+}
+
+impl SignOptions {
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, DynError> {
+        let mut count = None;
+        let mut out = None;
+        let mut from = None;
+        let mut args = args.into_iter();
+        while let Some(argument) = args.next() {
+            match argument.as_str() {
+                "--count" => count = Some(parse_usize("--count", args.next())?),
+                "--out" => out = Some(PathBuf::from(value("--out", args.next())?)),
+                "--from" => from = Some(PathBuf::from(value("--from", args.next())?)),
+                "--help" | "-h" => return Err(usage_sign().into()),
+                _ => return Err(format!("unknown argument {argument:?}; {}", usage_sign()).into()),
+            }
+        }
+        Ok(Self {
+            count: count.ok_or_else(|| io::Error::other(usage_sign()))?,
+            out: out.ok_or_else(|| io::Error::other(usage_sign()))?,
+            from,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FetchOptions {
+    pub limit: usize,
+    pub out: PathBuf,
+}
+
+impl FetchOptions {
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, DynError> {
+        let mut limit = 200_000;
+        let mut out = None;
+        let mut args = args.into_iter();
+        while let Some(argument) = args.next() {
+            match argument.as_str() {
+                "--limit" => limit = parse_usize("--limit", args.next())?,
+                "--out" => out = Some(PathBuf::from(value("--out", args.next())?)),
+                "--help" | "-h" => return Err(usage_fetch().into()),
+                _ => {
+                    return Err(format!("unknown argument {argument:?}; {}", usage_fetch()).into());
+                }
+            }
+        }
+        Ok(Self {
+            limit,
+            out: out.ok_or_else(|| io::Error::other(usage_fetch()))?,
+        })
+    }
+}
+
+fn value(name: &str, value: Option<String>) -> Result<String, DynError> {
+    value.ok_or_else(|| io::Error::other(format!("{name} requires a value")).into())
+}
+
+fn parse_usize(name: &str, argument: Option<String>) -> Result<usize, DynError> {
+    Ok(value(name, argument)?
+        .parse()
+        .map_err(|_| io::Error::other(format!("{name} requires a non-negative integer")))?)
+}
+
+fn usage_sign() -> &'static str {
+    "usage: sign-events --count N --out FILE [--from REAL.jsonl]"
+}
+
+fn usage_fetch() -> &'static str {
+    "usage: fetch-events --out FILE [--limit N]"
+}
+
+fn create_parent(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignReport {
+    pub events: usize,
+    pub authors: usize,
+    pub bytes: u64,
+}
+
+struct AuthorSchedule {
+    authors: usize,
+    cdf: Vec<f64>,
+}
+
+impl AuthorSchedule {
+    fn new(count: usize) -> Self {
+        let authors = count.min(AUTHOR_LIMIT);
+        let mut cdf = Vec::with_capacity(authors);
+        let mut sum = 0.0;
+        for rank in 1..=authors {
+            sum += 1.0 / (rank as f64).powf(ZIPF_EXPONENT);
+            cdf.push(sum);
+        }
+        for value in &mut cdf {
+            *value /= sum;
+        }
+        Self { authors, cdf }
+    }
+
+    fn author(&self, event: usize) -> usize {
+        if event < self.authors {
+            return event;
+        }
+        let random = splitmix64(event as u64 ^ 0xa076_1d64_78bd_642f);
+        let unit = (random as f64) / (u64::MAX as f64);
+        self.cdf
+            .partition_point(|boundary| *boundary < unit)
+            .min(self.authors - 1)
+    }
+}
+
+fn splitmix64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+fn signer(index: usize) -> Result<LocalSigner, DynError> {
+    let mut bytes = [0; 32];
+    bytes[24..].copy_from_slice(&((index as u64) + 1).to_be_bytes());
+    Ok(LocalSigner::new(Keys::new(SecretKey::from_slice(&bytes)?)))
+}
+
+#[derive(Clone)]
+struct Template {
+    kind: Kind,
+    content: String,
+    tags: Vec<Tag>,
+}
+
+struct RealTemplates {
+    path: PathBuf,
+    reader: BufReader<File>,
+    pass_events: usize,
+}
+
+impl RealTemplates {
+    fn open(path: &Path) -> Result<Self, DynError> {
+        Ok(Self {
+            path: path.to_owned(),
+            reader: BufReader::new(File::open(path)?),
+            pass_events: 0,
+        })
+    }
+
+    fn next(&mut self) -> Result<Template, DynError> {
+        loop {
+            let mut line = String::new();
+            if self.reader.read_line(&mut line)? == 0 {
+                if self.pass_events == 0 {
+                    return Err(io::Error::other(format!(
+                        "{} contains no events",
+                        self.path.display()
+                    ))
+                    .into());
+                }
+                self.reader = BufReader::new(File::open(&self.path)?);
+                self.pass_events = 0;
+                continue;
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            let event: Event = serde_json::from_str(&line)?;
+            event.verify()?;
+            self.pass_events += 1;
+            return Ok(Template {
+                kind: event.kind,
+                content: event.content,
+                tags: event.tags.to_vec(),
+            });
+        }
+    }
+}
+
+fn synthetic_template(index: usize) -> Template {
+    const KINDS: [u16; 10] = [30023, 1, 7, 6, 9735, 10002, 3, 5, 0, 1];
+    const CONTENTS: [&str; 6] = [
+        "A practical note about building small, reliable systems.",
+        "Shipping today; details and measurements follow.",
+        "The weather changed, so the afternoon plan changed with it.",
+        "A useful benchmark should be reproducible and representative.",
+        "Reading, writing, and testing one event at a time.",
+        "Thanks for sharing this with the network.",
+    ];
+    let kind = Kind::from_u16(KINDS[index % KINDS.len()]);
+    let mut tags = vec![
+        Tag::parse(["p", "placeholder"]).expect("static tag"),
+        Tag::parse(["e", "placeholder"]).expect("static tag"),
+        Tag::parse(["a", "placeholder"]).expect("static tag"),
+        Tag::parse(["t", "benchmark"]).expect("static tag"),
+    ];
+    if kind.is_addressable() {
+        tags.push(Tag::identifier(format!("sample-{index}")));
+    }
+    Template {
+        kind,
+        content: if kind == Kind::Metadata {
+            format!(r#"{{"name":"benchmark-{index}"}}"#)
+        } else if kind == Kind::ContactList {
+            String::new()
+        } else {
+            CONTENTS[index % CONTENTS.len()].to_owned()
+        },
+        tags,
+    }
+}
+
+fn rewrite_tags(
+    template: Template,
+    index: usize,
+    authors: &[PublicKey],
+    event_ids: &[EventId],
+    coordinates: &[Coordinate],
+) -> Result<Vec<Tag>, DynError> {
+    let mut tags = Vec::with_capacity(template.tags.len());
+    for tag in template.tags {
+        let mut raw = tag.to_vec();
+        match raw[0].as_str() {
+            "p" if template.kind == Kind::ContactList => continue,
+            "p" => {
+                let author = authors[splitmix64(index as u64 ^ 0x11) as usize % authors.len()];
+                replace_tag_value(&mut raw, author.to_string());
+            }
+            "e" => {
+                if event_ids.is_empty() {
+                    continue;
+                }
+                let event = event_ids[splitmix64(index as u64 ^ 0x22) as usize % event_ids.len()];
+                replace_tag_value(&mut raw, event.to_string());
+            }
+            "a" => {
+                if coordinates.is_empty() {
+                    continue;
+                }
+                let coordinate =
+                    &coordinates[splitmix64(index as u64 ^ 0x33) as usize % coordinates.len()];
+                replace_tag_value(&mut raw, coordinate.to_string());
+            }
+            _ => {}
+        }
+        tags.push(Tag::parse(raw)?);
+    }
+    if template.kind == Kind::ContactList {
+        // Rank zero contributes about two percent of this exponent-0.8 sample.
+        tags.push(Tag::public_key(authors[0]));
+    }
+    Ok(tags)
+}
+
+fn replace_tag_value(tag: &mut Vec<String>, value: String) {
+    if tag.len() == 1 {
+        tag.push(value);
+    } else {
+        tag[1] = value;
+    }
+}
+
+pub fn sign_events(options: &SignOptions) -> Result<SignReport, DynError> {
+    if options.count == 0 {
+        create_parent(&options.out)?;
+        File::create(&options.out)?;
+        return Ok(SignReport {
+            events: 0,
+            authors: 0,
+            bytes: 0,
+        });
+    }
+    create_parent(&options.out)?;
+    let schedule = AuthorSchedule::new(options.count);
+    let signers = (0..schedule.authors)
+        .map(signer)
+        .collect::<Result<Vec<_>, _>>()?;
+    let authors = signers.iter().map(Signer::public_key).collect::<Vec<_>>();
+    let mut real = options
+        .from
+        .as_deref()
+        .map(RealTemplates::open)
+        .transpose()?;
+    let end = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let start = end.saturating_sub(THIRTY_DAYS);
+    let mut writer = BufWriter::new(File::create(&options.out)?);
+    let mut event_ids = Vec::with_capacity(options.count);
+    let mut coordinates = Vec::new();
+
+    for index in 0..options.count {
+        let template = match &mut real {
+            Some(real) => real.next()?,
+            None => synthetic_template(index),
+        };
+        let kind = template.kind;
+        let content = template.content.clone();
+        let tags = rewrite_tags(template, index, &authors, &event_ids, &coordinates)?;
+        let offset = match index {
+            0 => 0,
+            1 => THIRTY_DAYS,
+            _ => splitmix64(index as u64 ^ 0xe703_7ed1_a0b4_28db) % (THIRTY_DAYS + 1),
+        };
+        let signer = &signers[schedule.author(index)];
+        let unsigned = EventBuilder::new(kind, content)
+            .tags(tags)
+            .custom_created_at(Timestamp::from(start + offset))
+            .finalize_unsigned(signer.public_key());
+        let event = signer.sign(unsigned)?;
+        serde_json::to_writer(&mut writer, &event)?;
+        writer.write_all(b"\n")?;
+        event_ids.push(event.id);
+        if let Some(coordinate) = event.coordinate() {
+            coordinates.push(coordinate);
+        }
+    }
+    writer.flush()?;
+    drop(writer);
+    Ok(SignReport {
+        events: options.count,
+        authors: schedule.authors,
+        bytes: fs::metadata(&options.out)?.len(),
+    })
+}
+
+struct AppendState {
+    writer: BufWriter<File>,
+    total: usize,
+    counts: BTreeMap<RelayUrl, usize>,
+    error: Option<String>,
+}
+
+struct VerifiedAppender {
+    limit: usize,
+    state: Mutex<AppendState>,
+    reached_limit: Notify,
+}
+
+impl VerifiedAppender {
+    fn create(path: &Path, limit: usize, relays: &[RelayUrl]) -> Result<Self, DynError> {
+        create_parent(path)?;
+        Ok(Self {
+            limit,
+            state: Mutex::new(AppendState {
+                writer: BufWriter::new(File::create(path)?),
+                total: 0,
+                counts: relays.iter().cloned().map(|relay| (relay, 0)).collect(),
+                error: None,
+            }),
+            reached_limit: Notify::new(),
+        })
+    }
+
+    fn total(&self) -> usize {
+        self.state.lock().expect("event output poisoned").total
+    }
+
+    fn finish(&self) -> Result<(usize, BTreeMap<RelayUrl, usize>), DynError> {
+        let mut state = self.state.lock().expect("event output poisoned");
+        state.writer.flush()?;
+        if let Some(error) = state.error.take() {
+            return Err(io::Error::other(error).into());
+        }
+        Ok((state.total, state.counts.clone()))
+    }
+}
+
+impl EventAcceptor for VerifiedAppender {
+    fn accept(&self, relay: RelayUrl, event: Event) -> BoxFuture<EventAcceptance> {
+        let acceptance = if let Err(error) = event.verify() {
+            EventAcceptance::Invalid(error.to_string())
+        } else {
+            let mut state = self.state.lock().expect("event output poisoned");
+            if state.total >= self.limit {
+                EventAcceptance::Accepted
+            } else {
+                let write = serde_json::to_writer(&mut state.writer, &event)
+                    .map_err(io::Error::other)
+                    .and_then(|()| state.writer.write_all(b"\n"));
+                match write {
+                    Ok(()) => {
+                        state.total += 1;
+                        *state.counts.entry(relay).or_default() += 1;
+                        if state.total == self.limit {
+                            self.reached_limit.notify_waiters();
+                        }
+                        EventAcceptance::Accepted
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        state.error = Some(message.clone());
+                        EventAcceptance::Failed(message)
+                    }
+                }
+            }
+        };
+        Box::pin(async move { acceptance })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayFetchReport {
+    pub url: RelayUrl,
+    pub events: usize,
+    pub outcome: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchReport {
+    pub total: usize,
+    pub bytes: u64,
+    pub timed_out: bool,
+    pub relays: Vec<RelayFetchReport>,
+}
+
+pub async fn fetch_events(
+    transport: Arc<dyn Transport>,
+    relays: Vec<RelayUrl>,
+    out: &Path,
+    limit: usize,
+    timeout: Duration,
+) -> Result<FetchReport, DynError> {
+    let appender = Arc::new(VerifiedAppender::create(out, limit, &relays)?);
+    if limit == 0 || relays.is_empty() {
+        appender.finish()?;
+        return Ok(FetchReport {
+            total: 0,
+            bytes: fs::metadata(out)?.len(),
+            timed_out: false,
+            relays: relays
+                .into_iter()
+                .map(|url| RelayFetchReport {
+                    url,
+                    events: 0,
+                    outcome: "limit reached".into(),
+                })
+                .collect(),
+        });
+    }
+
+    let context = RelayContext::new(transport, appender.clone());
+    let pool = RelayPool::new(context);
+    let filter = Filter::new()
+        .kinds(FETCH_KINDS.map(Kind::from_u16))
+        .limit(limit);
+    let mut tasks = JoinSet::new();
+    for url in &relays {
+        let mut req = pool.relay(url.clone()).req([filter.clone()]);
+        let url = url.clone();
+        tasks.spawn(async move {
+            let outcome = loop {
+                match req.next().await {
+                    Some(ReqItem::Event(_)) => {}
+                    Some(ReqItem::Eose) => break "eose".to_owned(),
+                    Some(ReqItem::Closed(reason)) => break format!("closed: {reason}"),
+                    None => break "connection ended".to_owned(),
+                }
+            };
+            (url, outcome)
+        });
+    }
+
+    let mut outcomes = BTreeMap::new();
+    let mut remaining = relays.len();
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+    let timed_out = loop {
+        if remaining == 0 || appender.total() >= limit {
+            break false;
+        }
+        tokio::select! {
+            () = appender.reached_limit.notified() => {}
+            joined = tasks.join_next() => {
+                match joined {
+                    Some(Ok((url, outcome))) => {
+                        outcomes.insert(url, outcome);
+                        remaining -= 1;
+                    }
+                    Some(Err(error)) => return Err(io::Error::other(error.to_string()).into()),
+                    None => break false,
+                }
+            }
+            () = &mut deadline => break true,
+        }
+    };
+
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
+    let _ = tokio::time::timeout(Duration::from_secs(10), pool.shutdown()).await;
+    let (total, counts) = appender.finish()?;
+    let default_outcome = if timed_out {
+        "timed out"
+    } else if total >= limit {
+        "limit reached"
+    } else {
+        "connection ended"
+    };
+    let relays = relays
+        .into_iter()
+        .map(|url| RelayFetchReport {
+            events: counts.get(&url).copied().unwrap_or(0),
+            outcome: outcomes
+                .remove(&url)
+                .unwrap_or_else(|| default_outcome.to_owned()),
+            url,
+        })
+        .collect();
+    Ok(FetchReport {
+        total,
+        bytes: fs::metadata(out)?.len(),
+        timed_out,
+        relays,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeSet, HashMap};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use fava_relay::{InboundFrame, OutboundFrame, channel_transport::ChannelTransport};
+    use nostr::prelude::{FinalizeEvent, PublicKey};
+
+    use super::*;
+
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "event-samples-{name}-{}-{}.jsonl",
+            std::process::id(),
+            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn read_events(path: &Path) -> Vec<Event> {
+        BufReader::new(File::open(path).unwrap())
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn signed_output_verifies_and_all_references_resolve() {
+        let path = temp_path("signed");
+        let report = sign_events(&SignOptions {
+            count: 500,
+            out: path.clone(),
+            from: None,
+        })
+        .unwrap();
+        let events = read_events(&path);
+        assert_eq!(events.len(), 500);
+        assert_eq!(report.events, 500);
+        let ids = events.iter().map(|event| event.id).collect::<BTreeSet<_>>();
+        let authors = events
+            .iter()
+            .map(|event| event.pubkey)
+            .collect::<BTreeSet<_>>();
+        let coordinates = events
+            .iter()
+            .filter_map(Event::coordinate)
+            .collect::<BTreeSet<_>>();
+        let mut reference_counts = HashMap::new();
+        for event in &events {
+            event.verify().unwrap();
+            for tag in event.tags.iter() {
+                match tag.kind() {
+                    "p" => {
+                        *reference_counts.entry("p").or_insert(0) += 1;
+                        assert!(
+                            authors.contains(&PublicKey::parse(tag.content().unwrap()).unwrap())
+                        );
+                    }
+                    "e" => {
+                        *reference_counts.entry("e").or_insert(0) += 1;
+                        assert!(ids.contains(&EventId::parse(tag.content().unwrap()).unwrap()));
+                    }
+                    "a" => {
+                        *reference_counts.entry("a").or_insert(0) += 1;
+                        assert!(
+                            coordinates
+                                .contains(&Coordinate::parse(tag.content().unwrap()).unwrap())
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(reference_counts.values().all(|count| *count > 0));
+        let timestamps = events
+            .iter()
+            .map(|event| event.created_at.as_secs())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            timestamps.iter().max().unwrap() - timestamps.iter().min().unwrap(),
+            THIRTY_DAYS
+        );
+        assert!(timestamps.windows(2).any(|pair| pair[0] > pair[1]));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn one_million_schedule_has_at_least_one_hundred_thousand_zipf_authors() {
+        let schedule = AuthorSchedule::new(1_000_000);
+        let mut counts = vec![0usize; schedule.authors];
+        for event in 0..1_000_000 {
+            counts[schedule.author(event)] += 1;
+        }
+        assert_eq!(counts.iter().filter(|count| **count > 0).count(), 100_000);
+        assert!(counts[0] > counts[99]);
+        assert!(counts[99] > counts[9_999]);
+        let leading_share = counts[0] as f64 / 1_000_000.0;
+        assert!((0.01..=0.05).contains(&leading_share));
+    }
+
+    #[tokio::test]
+    async fn fetch_with_channel_transport_writes_only_verified_events() {
+        let path = temp_path("fetched");
+        let relay: RelayUrl = "wss://relay.example".parse().unwrap();
+        let (transport, mut control) = ChannelTransport::new();
+        let fetch_path = path.clone();
+        let fetch_relay = relay.clone();
+        let fetch = tokio::spawn(async move {
+            fetch_events(
+                transport,
+                vec![fetch_relay],
+                &fetch_path,
+                10,
+                Duration::from_secs(2),
+            )
+            .await
+        });
+
+        let mut connection = tokio::time::timeout(Duration::from_secs(2), control.connects.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .succeed();
+        let write = tokio::time::timeout(Duration::from_secs(2), connection.writes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let OutboundFrame::Req {
+            subscription_id, ..
+        } = write.frame.clone()
+        else {
+            panic!("expected REQ");
+        };
+        write.complete();
+
+        let valid = EventBuilder::new(Kind::TextNote, "verified")
+            .finalize(&Keys::generate())
+            .unwrap();
+        let mut invalid = valid.clone();
+        invalid.content.push_str(" tampered");
+        for event in [invalid, valid.clone()] {
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Event {
+                    subscription_id: subscription_id.clone(),
+                    event,
+                }))
+                .await
+                .unwrap();
+        }
+        connection
+            .incoming
+            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .await
+            .unwrap();
+
+        let report = tokio::time::timeout(Duration::from_secs(3), fetch)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.total, 1);
+        assert_eq!(report.relays[0].events, 1);
+        assert_eq!(report.relays[0].outcome, "eose");
+        assert_eq!(read_events(&path), [valid]);
+        fs::remove_file(path).unwrap();
+    }
+}

@@ -9,6 +9,7 @@ for package in \
   crates/fava-event-model \
   crates/fava-event-store \
   crates/fava-event-store-sqlite \
+  examples/crates/event-samples \
   crates/fava-events \
   crates/fava-follows \
   crates/fava-live \

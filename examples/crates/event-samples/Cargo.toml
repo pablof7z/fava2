@@ -1,0 +1,29 @@
+[package]
+name = "event-samples"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+autobins = false
+
+[[bin]]
+name = "sign-events"
+path = "src/bin/sign_events.rs"
+test = false
+
+[[bin]]
+name = "fetch-events"
+path = "src/bin/fetch_events.rs"
+test = false
+
+[dependencies]
+fava-accounts.workspace = true
+fava-events.workspace = true
+fava-relay.workspace = true
+fava-relay-pools.workspace = true
+fava-signer-local.workspace = true
+fava-transport-websocket.workspace = true
+nostr.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

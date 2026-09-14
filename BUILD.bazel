@@ -86,5 +86,6 @@ test_suite(
         "//examples/e2e/replaceable-update:e2e",
         "//examples/e2e/simple-groups:e2e",
         "//crates/fava-transport-websocket:tests",
+        "//examples/crates/event-samples:tests",
     ],
 )

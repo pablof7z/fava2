@@ -17,9 +17,7 @@ use std::time::Duration;
 use fava_events::RelayUrl;
 use fava_live::{Live, Value};
 use futures_util::Stream;
-use nostr::prelude::{
-    Event, EventId, Filter, MatchEventOptions, PublicKey, SingleLetterTag, Timestamp,
-};
+use nostr::prelude::{Event, EventId, Filter, MatchEventOptions, PublicKey, SingleLetterTag};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -125,11 +123,8 @@ enum PipelineItem {
 }
 
 struct Wire {
-    /// What is on the wire: `asked`, plus the `since` of a merge.
+    /// What is on the wire.
     filters: Vec<Filter>,
-    /// What its readers asked for. The events before a merge's `since` were
-    /// received before the merge, so a new reader matches against this.
-    asked: Vec<Filter>,
     readers: BTreeSet<u64>,
     eosed: bool,
     awaiting_auth: Option<String>,
@@ -521,30 +516,7 @@ fn added(old: &Filter, new: &Filter, field: Field) -> Option<Filter> {
     Some(difference)
 }
 
-fn union(into: &mut Filter, other: &Filter, field: Field) {
-    match field {
-        Field::Ids => into
-            .ids
-            .get_or_insert_default()
-            .extend(other.ids.iter().flatten().copied()),
-        Field::Authors => into
-            .authors
-            .get_or_insert_default()
-            .extend(other.authors.iter().flatten().copied()),
-        Field::Kinds => into
-            .kinds
-            .get_or_insert_default()
-            .extend(other.kinds.iter().flatten().copied()),
-        Field::Tag(tag) => into
-            .generic_tags
-            .entry(tag)
-            .or_default()
-            .extend(other.generic_tags.get(&tag).into_iter().flatten().cloned()),
-    }
-}
-
-/// Only open-ended filters grow or merge: a limit or an end changes what the
-/// relay returns.
+/// Only open-ended filters grow: a limit or an end changes what the relay returns.
 fn growable(filters: &[Filter]) -> Option<&Filter> {
     match filters {
         [filter] if filter.limit.is_none() && filter.until.is_none() && filter.search.is_none() => {
@@ -560,23 +532,12 @@ impl Shared {
     }
 
     fn open_wire(self: &Arc<Self>, state: &mut State, filters: Vec<Filter>) -> u64 {
-        self.open_merged_wire(state, filters.clone(), filters)
-    }
-
-    fn open_merged_wire(
-        self: &Arc<Self>,
-        state: &mut State,
-        asked: Vec<Filter>,
-        filters: Vec<Filter>,
-    ) -> u64 {
         let id = state.id();
         let (pipeline, items) = mpsc::unbounded_channel();
         if !self.context.is_shutdown() {
-            // Events are checked against what readers asked for, not the
-            // merge's `since`: which older events to send is the relay's call.
             self.context
                 .tasks
-                .spawn(run_pipeline(Arc::clone(self), id, asked.clone(), items));
+                .spawn(run_pipeline(Arc::clone(self), id, filters.clone(), items));
         }
         state.main().queue(OutboundFrame::Req {
             subscription_id: sub_id(id),
@@ -586,7 +547,6 @@ impl Shared {
             id,
             Wire {
                 filters,
-                asked,
                 readers: BTreeSet::new(),
                 eosed: false,
                 awaiting_auth: None,
@@ -610,12 +570,12 @@ impl Shared {
         let same = state
             .wires
             .iter()
-            .find(|(_, wire)| open(wire) && wire.asked == filters)
+            .find(|(_, wire)| open(wire) && wire.filters == filters)
             .map(|(id, _)| *id);
         let grown = || {
             let filter = growable(&filters)?;
             state.wires.iter().find_map(|(id, wire)| {
-                let old = growable(&wire.asked).filter(|_| open(wire))?;
+                let old = growable(&wire.filters).filter(|_| open(wire))?;
                 fields(filter)
                     .into_iter()
                     .find_map(|field| added(old, filter, field))
@@ -736,59 +696,6 @@ impl Shared {
                 let _ = reader.items.send(ReqItem::Eose);
             }
         }
-        self.merge(&mut state, wire);
-    }
-
-    /// Replaces wires of one shape that have all sent EOSE with one wire for
-    /// all their values, asking only for what is new from now on.
-    fn merge(self: &Arc<Self>, state: &mut State, wire: u64) {
-        let Some(filter) = growable(&state.wires[&wire].asked).cloned() else {
-            return;
-        };
-        let mergeable = |open: &Wire| open.eosed && open.awaiting_auth.is_none();
-        for field in fields(&filter) {
-            let shape = without(&filter, field);
-            let group: Vec<u64> = state
-                .wires
-                .iter()
-                .filter(|(_, open)| {
-                    mergeable(open)
-                        && growable(&open.asked).is_some_and(|other| {
-                            fields(other).iter().any(|f| same_field(*f, field))
-                                && without(other, field) == shape
-                        })
-                })
-                .map(|(id, _)| *id)
-                .collect();
-            if group.len() < 2 {
-                continue;
-            }
-            let mut asked = shape.clone();
-            for id in &group {
-                union(&mut asked, &state.wires[id].asked[0], field);
-            }
-            let mut merged = asked.clone();
-            let now = Timestamp::now();
-            if merged.since.is_none_or(|since| since < now) {
-                merged.since = Some(now);
-            }
-            let fresh = self.open_merged_wire(state, vec![asked], vec![merged]);
-            let mut readers = BTreeSet::new();
-            for id in &group {
-                let old = state.wires.remove(id).expect("merged wire");
-                readers.extend(old.readers);
-                state.main().queue(OutboundFrame::Close {
-                    subscription_id: sub_id(*id),
-                });
-            }
-            for reader in &readers {
-                let reader = state.readers.get_mut(reader).expect("merged reader");
-                reader.wires.retain(|wire| !group.contains(wire));
-                reader.wires.insert(fresh);
-            }
-            state.wires.get_mut(&fresh).expect("merged wire").readers = readers;
-            return;
-        }
     }
 
     /// The relay closed `wire`: its readers get the message and end.
@@ -857,16 +764,6 @@ impl Shared {
             },
         );
         id
-    }
-}
-
-fn same_field(left: Field, right: Field) -> bool {
-    match (left, right) {
-        (Field::Ids, Field::Ids)
-        | (Field::Authors, Field::Authors)
-        | (Field::Kinds, Field::Kinds) => true,
-        (Field::Tag(left), Field::Tag(right)) => left == right,
-        _ => false,
     }
 }
 
