@@ -9,18 +9,17 @@ description = "Accepted Nostr event ownership and semantic event persistence"
 
 [dependencies]
 fava-event-model.workspace = true
+fava-event-store.workspace = true
 fava-live.workspace = true
 nostr.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-tokio.workspace = true
-tokio-util.workspace = true
 
 [dev-dependencies]
+fava-event-store-sqlite.workspace = true
+tokio.workspace = true
 
 [[test]]
-name = "owner_transitions"
-path = "tests/owner_transitions.rs"
+name = "ingest"
+path = "tests/ingest.rs"
 
 [[test]]
 name = "watch"

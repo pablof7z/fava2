@@ -20,6 +20,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
 const FIRST_PAGE: usize = 32;
 const MAX_PAGE: usize = 1_024;
 const MAX_RANGES: usize = 4_096;
+const RECENT_IDS_CAPACITY: usize = 4_096;
 
 #[cfg(test)]
 std::thread_local! {
@@ -125,7 +126,58 @@ struct Inner<C> {
     path: PathBuf,
     clock: C,
     writer: Mutex<Connection>,
+    recent_ids: Mutex<RecentIds>,
     readers: Mutex<Vec<Connection>>,
+}
+
+#[derive(Default)]
+struct RecentIds {
+    entries: BTreeMap<EventId, Option<Timestamp>>,
+    order: VecDeque<EventId>,
+}
+
+impl RecentIds {
+    fn get(&mut self, id: &EventId) -> Option<Option<Timestamp>> {
+        let expiration = self.entries.get(id).copied()?;
+        self.touch(*id);
+        Some(expiration)
+    }
+
+    fn insert(&mut self, id: EventId, expiration: Option<Timestamp>) {
+        self.entries.insert(id, expiration);
+        self.touch(id);
+        while self.entries.len() > RECENT_IDS_CAPACITY {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+    }
+
+    fn remove(&mut self, id: &EventId) {
+        self.entries.remove(id);
+        self.order.retain(|candidate| candidate != id);
+    }
+
+    fn remove_bytes(&mut self, id: &[u8]) {
+        if let Some(id) = self
+            .entries
+            .keys()
+            .find(|candidate| candidate.as_bytes().as_slice() == id)
+            .copied()
+        {
+            self.remove(&id);
+        }
+    }
+
+    fn touch(&mut self, id: EventId) {
+        self.order.retain(|candidate| *candidate != id);
+        self.order.push_back(id);
+    }
+}
+
+enum RecentIdUpdate {
+    Held(EventId, Option<Timestamp>),
+    Removed(Vec<u8>),
 }
 
 impl<C: Clock> SqliteEventStore<C> {
@@ -183,6 +235,7 @@ impl<C: Clock> SqliteEventStore<C> {
                 path,
                 clock,
                 writer: Mutex::new(connection),
+                recent_ids: Mutex::new(RecentIds::default()),
                 readers: Mutex::new(Vec::new()),
             }),
         }
@@ -248,11 +301,19 @@ fn rank(created_at: Timestamp) -> i64 {
     ordered(!created_at.as_secs())
 }
 
-fn delete_event(transaction: &Transaction<'_>, rowid: i64) -> rusqlite::Result<()> {
+fn delete_event(
+    transaction: &Transaction<'_>,
+    rowid: i64,
+    updates: &mut Vec<RecentIdUpdate>,
+) -> rusqlite::Result<()> {
+    let id = transaction.query_row("SELECT id FROM events WHERE rowid = ?1", [rowid], |row| {
+        row.get::<_, Vec<u8>>(0)
+    })?;
     transaction.execute("DELETE FROM tags WHERE event = ?1", [rowid])?;
     transaction.execute("DELETE FROM sources WHERE event = ?1", [rowid])?;
     transaction.execute("DELETE FROM expirations WHERE event = ?1", [rowid])?;
     transaction.execute("DELETE FROM events WHERE rowid = ?1", [rowid])?;
+    updates.push(RecentIdUpdate::Removed(id));
     Ok(())
 }
 
@@ -260,6 +321,7 @@ fn delete_event_by_id_author(
     transaction: &Transaction<'_>,
     id: &[u8],
     author: &[u8],
+    updates: &mut Vec<RecentIdUpdate>,
 ) -> rusqlite::Result<()> {
     let rowid = transaction
         .query_row(
@@ -269,12 +331,16 @@ fn delete_event_by_id_author(
         )
         .optional()?;
     if let Some(rowid) = rowid {
-        delete_event(transaction, rowid)?;
+        delete_event(transaction, rowid, updates)?;
     }
     Ok(())
 }
 
-fn delete_expired(transaction: &Transaction<'_>, now: Timestamp) -> rusqlite::Result<()> {
+fn delete_expired(
+    transaction: &Transaction<'_>,
+    now: Timestamp,
+    updates: &mut Vec<RecentIdUpdate>,
+) -> rusqlite::Result<()> {
     let rowids = {
         let mut statement = transaction.prepare(
             "SELECT event FROM expirations WHERE expiration < ?1 ORDER BY expiration, event",
@@ -284,7 +350,7 @@ fn delete_expired(transaction: &Transaction<'_>, now: Timestamp) -> rusqlite::Re
             .collect::<rusqlite::Result<Vec<i64>>>()?
     };
     for rowid in rowids {
-        delete_event(transaction, rowid)?;
+        delete_event(transaction, rowid, updates)?;
     }
     Ok(())
 }
@@ -311,6 +377,7 @@ fn save_delivery(
     transaction: &Transaction<'_>,
     delivery: &Delivery,
     now: Timestamp,
+    updates: &mut Vec<RecentIdUpdate>,
 ) -> Result<(), SqliteEventStoreError> {
     let event = delivery.event.as_ref();
     if event.kind.is_ephemeral() {
@@ -333,6 +400,7 @@ fn save_delivery(
             "INSERT OR IGNORE INTO sources (source, rank, id, event) VALUES (?1, ?2, ?3, ?4)",
             params![source, event_rank, event_id, rowid],
         )?;
+        updates.push(RecentIdUpdate::Held(event.id, event.tags.expiration()));
         return Ok(());
     }
 
@@ -371,7 +439,7 @@ fn save_delivery(
                 })
                 .optional()?
         {
-            delete_event(transaction, rowid)?;
+            delete_event(transaction, rowid, updates)?;
         }
     }
 
@@ -381,7 +449,7 @@ fn save_delivery(
                 "INSERT OR IGNORE INTO deletions (id, author) VALUES (?1, ?2)",
                 params![target.as_bytes().as_slice(), author],
             )?;
-            delete_event_by_id_author(transaction, target.as_bytes(), author)?;
+            delete_event_by_id_author(transaction, target.as_bytes(), author, updates)?;
         }
         for coordinate in event
             .tags
@@ -414,7 +482,7 @@ fn save_delivery(
                     )
                     .optional()?
             {
-                delete_event(transaction, rowid)?;
+                delete_event(transaction, rowid, updates)?;
             }
         }
     }
@@ -446,6 +514,7 @@ fn save_delivery(
         }
     }
     if !keep {
+        updates.push(RecentIdUpdate::Removed(event_id.to_vec()));
         return Ok(());
     }
 
@@ -486,11 +555,51 @@ fn save_delivery(
             params![expiration, rowid],
         )?;
     }
+    updates.push(RecentIdUpdate::Held(event.id, event.tags.expiration()));
     Ok(())
 }
 
 impl<C: Clock> EventStore for SqliteEventStore<C> {
     type Error = SqliteEventStoreError;
+
+    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+        let now = self.inner.clock.now();
+        let connection = self
+            .inner
+            .writer
+            .lock()
+            .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
+        let mut recent = self
+            .inner
+            .recent_ids
+            .lock()
+            .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
+        if let Some(expiration) = recent.get(id) {
+            if expiration.is_none_or(|expiration| expiration >= now) {
+                return Ok(true);
+            }
+            recent.remove(id);
+            return Ok(false);
+        }
+
+        let expiration = connection
+            .query_row(
+                "SELECT expiration FROM events WHERE id = ?1",
+                [id.as_bytes().as_slice()],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?;
+        let expiration = expiration.map(|expiration| {
+            expiration.map(|expiration| Timestamp::from_secs((expiration as u64) ^ (1 << 63)))
+        });
+        match expiration {
+            Some(expiration) if expiration.is_none_or(|expiration| expiration >= now) => {
+                recent.insert(*id, expiration);
+                Ok(true)
+            }
+            Some(_) | None => Ok(false),
+        }
+    }
 
     fn save(&self, deliveries: &[Delivery]) -> Result<(), Self::Error> {
         let now = self.inner.clock.now();
@@ -499,12 +608,24 @@ impl<C: Clock> EventStore for SqliteEventStore<C> {
             .writer
             .lock()
             .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
+        let mut recent = self
+            .inner
+            .recent_ids
+            .lock()
+            .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        delete_expired(&transaction, now)?;
+        let mut updates = Vec::new();
+        delete_expired(&transaction, now, &mut updates)?;
         for delivery in deliveries {
-            save_delivery(&transaction, delivery, now)?;
+            save_delivery(&transaction, delivery, now, &mut updates)?;
         }
         transaction.commit()?;
+        for update in updates {
+            match update {
+                RecentIdUpdate::Held(id, expiration) => recent.insert(id, expiration),
+                RecentIdUpdate::Removed(id) => recent.remove_bytes(&id),
+            }
+        }
         Ok(())
     }
 
