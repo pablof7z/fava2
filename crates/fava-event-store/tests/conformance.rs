@@ -1177,3 +1177,47 @@ macro_rules! conformance {
         }
     };
 }
+
+struct SqliteFixture {
+    store: Option<fava_event_store_sqlite::SqliteEventStore<ManualClock>>,
+    clock: ManualClock,
+    path: PathBuf,
+}
+
+impl StoreFixture for SqliteFixture {
+    type Store = fava_event_store_sqlite::SqliteEventStore<ManualClock>;
+
+    const FILE_BACKED: bool = true;
+
+    fn create(clock: ManualClock, path: &Path) -> Self {
+        let store = fava_event_store_sqlite::SqliteEventStore::create(path, clock.clone()).unwrap();
+        Self {
+            store: Some(store),
+            clock,
+            path: path.to_path_buf(),
+        }
+    }
+
+    fn open(clock: ManualClock, path: &Path) -> Self {
+        let store = fava_event_store_sqlite::SqliteEventStore::open(path, clock.clone()).unwrap();
+        Self {
+            store: Some(store),
+            clock,
+            path: path.to_path_buf(),
+        }
+    }
+
+    fn store(&self) -> Self::Store {
+        self.store.as_ref().unwrap().clone()
+    }
+
+    fn reopen(&mut self) {
+        drop(self.store.take());
+        self.store = Some(
+            fava_event_store_sqlite::SqliteEventStore::open(&self.path, self.clock.clone())
+                .unwrap(),
+        );
+    }
+}
+
+conformance!(sqlite, SqliteFixture);

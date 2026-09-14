@@ -51,6 +51,7 @@ test_suite(
         "//crates/fava-event-store-memory:conformance",
         "//crates/fava-event-store-memory:tests",
         "//crates/fava-event-store-redb:tests",
+        "//crates/fava-event-store-sqlite:tests",
         "//crates/fava-events:tests",
         "//crates/fava-events:owner_transition_tests",
         "//crates/fava-events:watch",

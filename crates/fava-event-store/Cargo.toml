@@ -11,6 +11,9 @@ description = "Storage contract and conformance suite for the Fava event cache"
 fava-event-model.workspace = true
 nostr.workspace = true
 
+[dev-dependencies]
+fava-event-store-sqlite.workspace = true
+
 [[test]]
 name = "conformance"
 path = "tests/conformance.rs"
