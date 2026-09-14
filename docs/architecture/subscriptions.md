@@ -16,6 +16,8 @@ while let Some(item) = notes.next().await {
     match item {
         Item::Event(note) => show(note.id(), note.content()),
         Item::Removed(id) => hide(id),
+        Item::RelayAdded { relay, filters } => println!("asked {relay}: {filters:?}"),
+        Item::RelayRemoved(relay) => println!("stopped asking {relay}"),
         Item::Eose(relay) => println!("{relay} sent what it had"),
         Item::Closed { relay, message } => println!("{relay} closed: {message}"),
     }
@@ -47,19 +49,21 @@ either, or a `Request`.
 
 ```rust
 let results = notes.live().snapshot();
-results.events;                  // every current match, by event id
-results.relays[&relay_r].eose;   // has R sent EOSE for the current request?
-results.relays[&relay_r].closed; // R's CLOSED message, if any
-results.error;                   // the last failure reading the cache, until a read succeeds
+results.events;                       // every current match, by event id
+results.relays[&relay_r].filters;     // the narrowed filters asked on R
+results.relays[&relay_r].status;      // WaitingRelay, Asked, Eosed or Closed(message)
+results.eose;                         // every routed relay is Eosed or Closed
+results.error;                        // the last cache read failure, until a read succeeds
 ```
 
-`results.relays` lists the relays the subscription has REQs open on, and the
-relays that closed one of its REQs, with their message. The message stays when
-the relay's other REQs reach EOSE: say R closed the REQ for one filter and
-later sends EOSE for another; `results.relays[&relay_r]` then shows
-`eose: true` and still carries R's CLOSED message. Results
-are computed when read, from the current value of every input, so a read is
-up to date even before the subscription's task has run.
+`results.relays` lists every relay the current request runs on. Its filters are
+the route's narrowed filters, not a reconstruction of the original request.
+Status is derived when read from the subscription's open, EOSE and CLOSED facts
+plus the relay handle's live connected value. A connection drop makes an old
+EOSE stop counting; after reconnect the relay is `Asked` until the re-sent REQ
+answers. `results.eose` is false while routing is pending or any listed relay is
+waiting or asked. The legacy `RelayReply::eose` and `closed` fields remain as
+projections for existing consumers.
 
 ## Matches
 
@@ -137,6 +141,10 @@ changes. It then:
 4. only then closes the REQs it no longer needs;
 5. records each relay's `EOSE` and `CLOSED`, and does not reopen a REQ the
    relay closed while the request still wants it.
+
+The stream yields `RelayAdded` with those exact narrowed filters when a relay
+joins the request, and `RelayRemoved` when it leaves. Connection-only changes
+update the live results without adding stream items.
 
 Say Dave is added to the authors, and the new route adds Dave's write relay D.
 The task opens a REQ on D. Then it closes the REQs on relays the new route no

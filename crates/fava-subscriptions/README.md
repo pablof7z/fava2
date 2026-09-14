@@ -14,11 +14,13 @@ while let Some(item) = reactions.next().await {
     match item {
         Item::Event(reaction) => {}          // signed, or the app's unsigned publication
         Item::Removed(id) => {}              // deleted, expired, replaced, or no longer selected
+        Item::RelayAdded { relay, filters } => {} // route addition and exact narrowed filters
+        Item::RelayRemoved(relay) => {}      // route removal
         Item::Eose(relay) => {}              // that relay sent what it had
         Item::Closed { relay, message } => {}
     }
 }
-let results = reactions.live().snapshot(); // events, per-relay EOSE and CLOSED, last cache error
+let results = reactions.live().snapshot(); // events, per-relay filters/status, aggregate EOSE, cache error
 ```
 
 - Results come from a cache watch plus `Publications::unsigned()`. Relays only

@@ -9,11 +9,11 @@ use fava_event_store_memory::MemoryEventStore;
 use fava_events::{Events, RelayUrl};
 use fava_live::{Live, Value};
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
-use fava_relay::{InboundFrame, OutboundFrame, RelayContext};
+use fava_relay::{InboundFrame, OutboundFrame, RelayContext, TransportError};
 use fava_relay_pools::RelayPool;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
 use fava_subscriptions::{
-    Item, LiveFilter, Match, Request, SubscribeError, Subscription, Subscriptions,
+    Item, LiveFilter, Match, RelayStatus, Request, SubscribeError, Subscription, Subscriptions,
 };
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
@@ -53,33 +53,61 @@ fn added(item: Item) -> EventId {
     }
 }
 
+fn relay_added(item: Item, expected: &RelayUrl) -> Vec<Filter> {
+    match item {
+        Item::RelayAdded { relay, filters } => {
+            assert_eq!(&relay, expected);
+            filters
+        }
+        other => panic!("expected a relay addition, got {other:?}"),
+    }
+}
+
 fn set<T: Ord>(values: impl IntoIterator<Item = T>) -> BTreeSet<T> {
     values.into_iter().collect()
 }
 
 #[tokio::test]
-async fn cached_matches_first_then_new_events() {
-    let events = events();
+async fn scenario_cached_first_then_the_network() {
     let bob = Keys::generate();
+    let mut net = network([(bob.public_key(), relay_of("r"))].into());
     let (one, two) = (
         at(&bob, Kind::TextNote, 1, "one", vec![]),
         at(&bob, Kind::TextNote, 2, "two", vec![]),
     );
-    events.accept(one.clone(), None).unwrap();
-    events.accept(two.clone(), None).unwrap();
-    let mut notes = Subscriptions::new(events.clone())
+    net.events.accept(one.clone(), None).unwrap();
+    net.events.accept(two.clone(), None).unwrap();
+    let mut notes = net
+        .subscriptions
         .subscribe(Filter::new().kind(Kind::TextNote).author(bob.public_key()))
         .unwrap();
 
     let first = set([added(next(&mut notes).await), added(next(&mut notes).await)]);
     assert_eq!(first, set([one.id, two.id]));
+    let filters = relay_added(next(&mut notes).await, &relay_of("r"));
+    let (_, mut connection) = connect(&mut net.control).await;
+    let (subscription_id, written_filters) = req(written(&mut connection).await);
+    assert_eq!(filters, written_filters);
     let three = at(&bob, Kind::TextNote, 3, "three", vec![]);
-    events.accept(three.clone(), None).unwrap();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Event {
+            subscription_id: subscription_id.clone(),
+            event: three.clone(),
+        }))
+        .await
+        .unwrap();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose { subscription_id }))
+        .await
+        .unwrap();
     assert_eq!(added(next(&mut notes).await), three.id);
+    assert_eq!(next(&mut notes).await, Item::Eose(relay_of("r")));
 }
 
 #[tokio::test]
-async fn an_event_sent_by_two_relays_is_yielded_once() {
+async fn scenario_two_relays_send_the_same_event() {
     let events = events();
     let mut notes = Subscriptions::new(events.clone())
         .subscribe(Filter::new().kind(Kind::TextNote))
@@ -95,7 +123,7 @@ async fn an_event_sent_by_two_relays_is_yielded_once() {
 }
 
 #[tokio::test]
-async fn a_replaced_profile_yields_the_new_one_then_the_removal() {
+async fn scenario_a_result_is_replaced() {
     let events = events();
     let bob = Keys::generate();
     let old = at(&bob, Kind::Metadata, 1, "{}", vec![]);
@@ -312,7 +340,7 @@ fn req(frame: OutboundFrame) -> (String, Vec<Filter>) {
 }
 
 #[tokio::test]
-async fn a_relays_eose_follows_the_events_it_sent() {
+async fn scenario_waiting_for_relay_r() {
     let alice = Keys::generate();
     let mut net = network([(alice.public_key(), relay_of("a"))].into());
     let mut notes = net
@@ -325,7 +353,8 @@ async fn a_relays_eose_follows_the_events_it_sent() {
         .unwrap();
     let (relay, mut connection) = connect(&mut net.control).await;
     assert_eq!(relay, relay_of("a"));
-    let (sub, _) = req(written(&mut connection).await);
+    let (sub, filters) = req(written(&mut connection).await);
+    assert_eq!(relay_added(next(&mut notes).await, &relay_of("a")), filters);
     let note = at(&alice, Kind::TextNote, 1, "hi", vec![]);
     connection
         .incoming
@@ -349,7 +378,7 @@ async fn a_relays_eose_follows_the_events_it_sent() {
 }
 
 #[tokio::test]
-async fn a_relay_that_closes_a_req_is_not_asked_again_and_its_message_stays() {
+async fn scenario_a_relay_refuses_the_request() {
     let alice = Keys::generate();
     let mut net = network([(alice.public_key(), relay_of("a"))].into());
     let mut notes = net
@@ -361,7 +390,8 @@ async fn a_relay_that_closes_a_req_is_not_asked_again_and_its_message_stays() {
         )
         .unwrap();
     let (_, mut connection) = connect(&mut net.control).await;
-    let (sub, _) = req(written(&mut connection).await);
+    let (sub, filters) = req(written(&mut connection).await);
+    assert_eq!(relay_added(next(&mut notes).await, &relay_of("a")), filters);
     connection
         .incoming
         .send(Ok(InboundFrame::Closed {
@@ -387,6 +417,10 @@ async fn a_relay_that_closes_a_req_is_not_asked_again_and_its_message_stays() {
             .closed
             .as_deref(),
         Some("restricted: members only")
+    );
+    assert_eq!(
+        notes.live().snapshot().relays[&relay_of("a")].status,
+        RelayStatus::Closed("restricted: members only".into())
     );
 }
 
@@ -444,7 +478,7 @@ async fn another_reqs_eose_keeps_a_relays_closed_message() {
 }
 
 #[tokio::test]
-async fn following_dave_opens_his_relay_and_unused_relays_close_after() {
+async fn scenario_the_route_drops_a_relay() {
     let (alice, dave) = (Keys::generate(), Keys::generate());
     let mut net = network(
         [
@@ -454,18 +488,27 @@ async fn following_dave_opens_his_relay_and_unused_relays_close_after() {
         .into(),
     );
     let follows = Value::new(set([alice.public_key()]));
-    let notes = net
+    let mut notes = net
         .subscriptions
         .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()))
         .unwrap();
     let (_, mut on_a) = connect(&mut net.control).await;
-    req(written(&mut on_a).await);
+    let (_, alice_filters) = req(written(&mut on_a).await);
+    assert_eq!(
+        relay_added(next(&mut notes).await, &relay_of("a")),
+        alice_filters
+    );
 
     follows.set(set([dave.public_key()])).unwrap();
     let (relay, mut on_d) = connect(&mut net.control).await;
     assert_eq!(relay, relay_of("d"));
     let (_, filters) = req(written(&mut on_d).await);
     assert_eq!(filters[0].authors, Some(set([dave.public_key()])));
+    assert_eq!(relay_added(next(&mut notes).await, &relay_of("d")), filters);
+    assert_eq!(next(&mut notes).await, Item::RelayRemoved(relay_of("a")));
+    let current = notes.live().snapshot();
+    assert!(!current.relays.contains_key(&relay_of("a")));
+    assert!(current.relays.contains_key(&relay_of("d")));
     // Alice's relay is no longer used: its connection closes, only after
     // Dave's REQ was opened.
     tokio::time::timeout(BOUND, &mut on_a.closed)
@@ -473,6 +516,250 @@ async fn following_dave_opens_his_relay_and_unused_relays_close_after() {
         .expect("an unused relay stayed connected")
         .ok();
     drop(notes);
+}
+
+#[tokio::test]
+async fn scenario_a_relay_joins_the_request() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let mut net = network(
+        [
+            (alice.public_key(), relay_of("one")),
+            (bob.public_key(), relay_of("two")),
+        ]
+        .into(),
+    );
+    let authors = Value::new(set([alice.public_key()]));
+    let mut notes = net
+        .subscriptions
+        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .unwrap();
+    let results = notes.live();
+    let (_, mut relay_one) = connect(&mut net.control).await;
+    let (relay_one_id, filters_one) = req(written(&mut relay_one).await);
+    assert_eq!(
+        relay_added(next(&mut notes).await, &relay_of("one")),
+        filters_one
+    );
+    relay_one
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: relay_one_id,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut notes).await, Item::Eose(relay_of("one")));
+    wait_for(|| results.snapshot().eose).await;
+
+    authors
+        .set(set([alice.public_key(), bob.public_key()]))
+        .unwrap();
+    let added_filters = relay_added(next(&mut notes).await, &relay_of("two"));
+    assert_eq!(added_filters[0].authors, Some(set([bob.public_key()])));
+    assert!(!results.snapshot().eose);
+    let (_, mut relay_two) = connect(&mut net.control).await;
+    let (subscription_id, written_filters) = req(written(&mut relay_two).await);
+    assert_eq!(added_filters, written_filters);
+
+    let note = at(&bob, Kind::TextNote, 1, "from bob", vec![]);
+    relay_two
+        .incoming
+        .send(Ok(InboundFrame::Event {
+            subscription_id: subscription_id.clone(),
+            event: note.clone(),
+        }))
+        .await
+        .unwrap();
+    relay_two
+        .incoming
+        .send(Ok(InboundFrame::Eose { subscription_id }))
+        .await
+        .unwrap();
+    assert_eq!(added(next(&mut notes).await), note.id);
+    assert_eq!(next(&mut notes).await, Item::Eose(relay_of("two")));
+}
+
+#[tokio::test]
+async fn scenario_what_was_asked_where() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let net = network(
+        [
+            (alice.public_key(), relay_of("one")),
+            (bob.public_key(), relay_of("two")),
+        ]
+        .into(),
+    );
+    let filter = Filter::new()
+        .kind(Kind::Metadata)
+        .authors([alice.public_key(), bob.public_key()]);
+    let subscription = net.subscriptions.subscribe(filter).unwrap();
+    let results = subscription.live();
+    wait_for(|| results.snapshot().relays.len() == 2).await;
+    let current = results.snapshot();
+    assert_eq!(
+        current.relays[&relay_of("one")].filters[0].authors,
+        Some(set([alice.public_key()]))
+    );
+    assert_eq!(
+        current.relays[&relay_of("two")].filters[0].authors,
+        Some(set([bob.public_key()]))
+    );
+}
+
+#[tokio::test]
+async fn scenario_waiting_for_an_offline_relay() {
+    let mut net = network(BTreeMap::new());
+    let relay = relay_of("offline");
+    let subscription = net
+        .subscriptions
+        .subscribe(
+            Request::new([Filter::new().kind(Kind::TextNote)])
+                .only_from(Live::fixed(set([relay.clone()]))),
+        )
+        .unwrap();
+    let results = subscription.live();
+    wait_for(|| {
+        results
+            .snapshot()
+            .relays
+            .get(&relay)
+            .is_some_and(|reply| reply.status == RelayStatus::WaitingRelay)
+    })
+    .await;
+
+    let (_, mut connection) = connect(&mut net.control).await;
+    req(written(&mut connection).await);
+    wait_for(|| {
+        results
+            .snapshot()
+            .relays
+            .get(&relay)
+            .is_some_and(|reply| reply.status == RelayStatus::Asked)
+    })
+    .await;
+}
+
+async fn connect_requested_relays(
+    net: &mut Net,
+    count: usize,
+) -> BTreeMap<RelayUrl, (String, ChannelConnection)> {
+    let mut connected = BTreeMap::new();
+    for _ in 0..count {
+        let (relay, mut connection) = connect(&mut net.control).await;
+        let (subscription_id, _) = req(written(&mut connection).await);
+        connected.insert(relay, (subscription_id, connection));
+    }
+    connected
+}
+
+#[tokio::test]
+async fn scenario_different_relays_in_different_states() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let mut net = network(
+        [
+            (alice.public_key(), relay_of("r")),
+            (bob.public_key(), relay_of("s")),
+        ]
+        .into(),
+    );
+    let subscription = net
+        .subscriptions
+        .subscribe(
+            Filter::new()
+                .kind(Kind::TextNote)
+                .authors([alice.public_key(), bob.public_key()]),
+        )
+        .unwrap();
+    let results = subscription.live();
+    let mut relays = connect_requested_relays(&mut net, 2).await;
+    let (r_id, r) = relays.get_mut(&relay_of("r")).unwrap();
+    r.incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: r_id.clone(),
+        }))
+        .await
+        .unwrap();
+    wait_for(|| {
+        let current = results.snapshot();
+        current.relays[&relay_of("r")].status == RelayStatus::Eosed
+            && current.relays[&relay_of("s")].status == RelayStatus::Asked
+    })
+    .await;
+    assert!(!results.snapshot().eose);
+}
+
+#[tokio::test]
+async fn scenario_all_stored_events_received() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let mut net = network(
+        [
+            (alice.public_key(), relay_of("r")),
+            (bob.public_key(), relay_of("s")),
+        ]
+        .into(),
+    );
+    let subscription = net
+        .subscriptions
+        .subscribe(
+            Filter::new()
+                .kind(Kind::TextNote)
+                .authors([alice.public_key(), bob.public_key()]),
+        )
+        .unwrap();
+    let results = subscription.live();
+    let mut relays = connect_requested_relays(&mut net, 2).await;
+    for (subscription_id, connection) in relays.values_mut() {
+        connection
+            .incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: subscription_id.clone(),
+            }))
+            .await
+            .unwrap();
+    }
+    wait_for(|| results.snapshot().eose).await;
+}
+
+#[tokio::test]
+async fn scenario_connection_drops_after_eose() {
+    let mut net = network(BTreeMap::new());
+    let relay = relay_of("r");
+    let subscription = net
+        .subscriptions
+        .subscribe(
+            Request::new([Filter::new().kind(Kind::TextNote)])
+                .only_from(Live::fixed(set([relay.clone()]))),
+        )
+        .unwrap();
+    let results = subscription.live();
+    let (_, mut first) = connect(&mut net.control).await;
+    let (first_id, _) = req(written(&mut first).await);
+    first
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: first_id,
+        }))
+        .await
+        .unwrap();
+    wait_for(|| results.snapshot().relays[&relay].status == RelayStatus::Eosed).await;
+
+    first
+        .incoming
+        .send(Err(TransportError::new("controlled disconnect")))
+        .await
+        .unwrap();
+    wait_for(|| results.snapshot().relays[&relay].status == RelayStatus::Asked).await;
+
+    let (_, mut second) = connect(&mut net.control).await;
+    let (second_id, _) = req(written(&mut second).await);
+    assert_eq!(results.snapshot().relays[&relay].status, RelayStatus::Asked);
+    second
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: second_id,
+        }))
+        .await
+        .unwrap();
+    wait_for(|| results.snapshot().relays[&relay].status == RelayStatus::Eosed).await;
 }
 
 #[tokio::test]

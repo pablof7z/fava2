@@ -46,7 +46,7 @@ let document = relay.nip11();
 ```
 
 `fava` re-exports the subscription types (`Subscription`, `Request`,
-`LiveFilter`, `Match`, `Item`, `Results`, `RelayReply`, `SubscribeError`), the
+`LiveFilter`, `Match`, `Item`, `Results`, `RelayReply`, `RelayStatus`, `SubscribeError`), the
 relay types (`Relay`, `Req`, `ReqItem`, `Count`, `Sent`, `RelayDocument`) and
 `RelayPool`.
 

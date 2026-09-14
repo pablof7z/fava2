@@ -4,7 +4,9 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fava::{Fava, Item, LiveFilter, RelayReply, ReqItem, Request, Results, Subscription};
+use fava::{
+    Fava, Item, LiveFilter, RelayReply, RelayStatus, ReqItem, Request, Results, Subscription,
+};
 use fava_accounts::Accounts;
 use fava_event_store_memory::MemoryEventStore;
 use fava_events::{Events, RelayUrl};
@@ -217,22 +219,25 @@ fn joined(relays: &BTreeSet<RelayUrl>) -> String {
 
 /// A relay's answer to the subscription's current REQs on it.
 fn reply_name(reply: &RelayReply) -> &'static str {
-    match reply {
-        RelayReply {
-            closed: Some(_), ..
-        } => "closed",
-        RelayReply { eose: true, .. } => "eose",
-        RelayReply { eose: false, .. } => "pending",
+    match &reply.status {
+        RelayStatus::WaitingRelay => "waiting-relay",
+        RelayStatus::Asked => "asked",
+        RelayStatus::Eosed => "eose",
+        RelayStatus::Closed(_) => "closed",
     }
 }
 
 /// A relay's CLOSED message or a failed cache read fails the observation; a
 /// relay that has not answered yet does not.
 fn failure(results: &Results) -> Result<(), io::Error> {
-    if let Some((relay, message)) = results
-        .relays
-        .iter()
-        .find_map(|(relay, reply)| Some((relay, reply.closed.as_ref()?)))
+    if let Some((relay, message)) =
+        results
+            .relays
+            .iter()
+            .find_map(|(relay, reply)| match &reply.status {
+                RelayStatus::Closed(message) => Some((relay, message)),
+                _ => None,
+            })
     {
         return Err(io::Error::other(format!(
             "{relay} closed the query: {message}"
@@ -608,8 +613,7 @@ async fn routed_read_case(case: RoutedReadCase<'_>) -> Result<(), Box<dyn Error>
     // sent a note by anyone else.
     let expected = BTreeSet::from([case.event.id]);
     let finished = wait_for(&live, &format!("{name} routing case"), |results| {
-        if asked_relays(results) != case.relays || !results.relays.values().all(|reply| reply.eose)
-        {
+        if asked_relays(results) != case.relays || !results.eose {
             return Ok(false);
         }
         let notes = cached_notes(&fava)?;
@@ -740,7 +744,7 @@ mod tests {
     use super::{
         MAX_RELAYS, OPERATION_TIMEOUT, RELAY_LIMIT, RELAY_WINDOW_SECONDS, failure, reply_name,
     };
-    use fava::{RelayReply, Results};
+    use fava::{RelayReply, RelayStatus, Results};
     use fava_events::RelayUrl;
 
     #[test]
@@ -760,19 +764,21 @@ mod tests {
         };
 
         let pending = RelayReply::default();
-        assert_eq!(reply_name(&pending), "pending");
+        assert_eq!(reply_name(&pending), "waiting-relay");
         assert!(failure(&results(pending)).is_ok());
 
         let eose = RelayReply {
+            status: RelayStatus::Eosed,
             eose: true,
-            closed: None,
+            ..RelayReply::default()
         };
         assert_eq!(reply_name(&eose), "eose");
         assert!(failure(&results(eose)).is_ok());
 
         let closed = RelayReply {
-            eose: false,
             closed: Some("error: controlled failure".into()),
+            status: RelayStatus::Closed("error: controlled failure".into()),
+            ..RelayReply::default()
         };
         assert_eq!(reply_name(&closed), "closed");
         assert!(failure(&results(closed)).is_err());

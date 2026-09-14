@@ -86,7 +86,7 @@ signed event without creating a publication, an accepted event or relay work.
 `fava.to([]).publish(..)` is refused with `PublishError::EmptyDestinations`.
 
 `fava` re-exports `Subscription`, `Request`, `LiveFilter`, `Match`, `Item`,
-`Results`, `RelayReply` and `SubscribeError` from `fava-subscriptions`;
+`Results`, `RelayReply`, `RelayStatus` and `SubscribeError` from `fava-subscriptions`;
 `Relay`, `Req`, `ReqItem`, `Count`, `Sent` and `RelayDocument` from
 `fava-relay`; and `RelayPool` from `fava-relay-pools`.
 
@@ -128,6 +128,8 @@ pub enum Match {
 pub enum Item {
     Event(Match),
     Removed(EventId),
+    RelayAdded { relay: RelayUrl, filters: Vec<Filter> },
+    RelayRemoved(RelayUrl),
     Eose(RelayUrl),
     Closed { relay: RelayUrl, message: String },
 }
@@ -135,9 +137,16 @@ pub enum Item {
 pub struct Results {
     pub events: BTreeMap<EventId, Match>,
     pub relays: BTreeMap<RelayUrl, RelayReply>,
+    pub eose: bool,
     pub error: Option<String>,
 }
-pub struct RelayReply { pub eose: bool, pub closed: Option<String> }
+pub struct RelayReply {
+    pub filters: Vec<Filter>,
+    pub status: RelayStatus,
+    pub eose: bool,
+    pub closed: Option<String>,
+}
+pub enum RelayStatus { WaitingRelay, Asked, Eosed, Closed(String) }
 
 pub enum SubscribeError { Search, Store(String) }
 ```

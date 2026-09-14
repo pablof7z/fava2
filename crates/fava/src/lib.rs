@@ -18,7 +18,8 @@ use nostr::prelude::{Event, EventBuilder, PublicKey};
 pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqItem, Sent};
 pub use fava_relay_pools::RelayPool;
 pub use fava_subscriptions::{
-    Item, LiveFilter, Match, RelayReply, Request, Results, SubscribeError, Subscription,
+    Item, LiveFilter, Match, RelayReply, RelayStatus, Request, Results, SubscribeError,
+    Subscription,
 };
 
 /// Assembly and delegation only; each domain owner retains its own truth.

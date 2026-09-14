@@ -198,7 +198,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use fava::{RelayReply, Request};
+    use fava::{RelayReply, RelayStatus, Request};
     use fava_relay::{Decline, InboundFrame, OutboundFrame, channel_transport::ChannelTransport};
 
     #[tokio::test]
@@ -250,10 +250,12 @@ mod tests {
         };
         write.complete();
         // The REQ is out and the relay has not answered yet.
-        assert_eq!(
-            live.snapshot().relays.get(&relay),
-            Some(&RelayReply::default())
-        );
+        let asked = live.snapshot();
+        let reply = asked.relays.get(&relay).unwrap();
+        assert_eq!(reply.filters, [Filter::new().kind(REPLACEABLE_KIND)]);
+        assert_eq!(reply.status, RelayStatus::Asked);
+        assert!(!reply.eose);
+        assert!(reply.closed.is_none());
         let events_revision = fava.events().current().unwrap().revision();
         let ids_before = ids(&before);
         connection
@@ -271,6 +273,8 @@ mod tests {
         assert_eq!(
             after.relays.get(&relay),
             Some(&RelayReply {
+                filters: vec![Filter::new().kind(REPLACEABLE_KIND)],
+                status: RelayStatus::Eosed,
                 eose: true,
                 closed: None
             })
