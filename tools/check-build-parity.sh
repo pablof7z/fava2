@@ -8,8 +8,6 @@ for package in \
   crates/fava-accounts \
   crates/fava-event-model \
   crates/fava-event-store \
-  crates/fava-event-store-memory \
-  crates/fava-event-store-redb \
   crates/fava-events \
   crates/fava-follows \
   crates/fava-live \

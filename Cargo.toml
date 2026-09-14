@@ -5,8 +5,6 @@ members = [
     "crates/fava-accounts",
     "crates/fava-event-model",
     "crates/fava-event-store",
-    "crates/fava-event-store-memory",
-    "crates/fava-event-store-redb",
     "crates/fava-events",
     "crates/fava-follows",
     "crates/fava-live",
@@ -68,8 +66,6 @@ fava-router-app = { path = "crates/fava-router-app" }
 fava-router-outbox = { path = "crates/fava-router-outbox" }
 fava-router-hints = { path = "crates/fava-router-hints" }
 fava-router-fallback = { path = "crates/fava-router-fallback" }
-fava-event-store-memory = { path = "crates/fava-event-store-memory" }
-fava-event-store-redb = { path = "crates/fava-event-store-redb" }
 fava-signer-local = { path = "crates/fava-signer-local" }
 fava-simple-groups = { path = "crates/fava-simple-groups" }
 fava-subscriptions = { path = "crates/fava-subscriptions" }

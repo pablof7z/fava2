@@ -9,7 +9,6 @@ rust_binary(
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
         "//crates/fava-accounts:lib",
-        "//crates/fava-event-store-memory:lib",
         "//crates/fava-events:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-relay:lib",

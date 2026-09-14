@@ -3,7 +3,6 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
 COMMON_DEPS = all_crate_deps(normal = True) + [
     "//crates/fava-accounts:lib",
-    "//crates/fava-event-store-memory:lib",
     "//crates/fava-events:lib",
     "//crates/fava-follows:lib",
     "//crates/fava-live:lib",

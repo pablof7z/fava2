@@ -39,9 +39,7 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
         ":lib",
-        "//crates/fava-event-model:lib",
-        "//crates/fava-event-store-memory:lib",
-        "//crates/fava-live:lib",
+        "//crates/fava-event-model:lib",        "//crates/fava-live:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml"],
@@ -56,10 +54,7 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
         ":lib",
-        "//crates/fava-event-model:lib",
-        "//crates/fava-event-store-memory:lib",
-        "//crates/fava-event-store-redb:lib",
-        "//crates/fava-live:lib",
+        "//crates/fava-event-model:lib",        "//crates/fava-live:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml"],

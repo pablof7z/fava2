@@ -20,5 +20,4 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
-fava-event-store-memory.workspace = true
 fava-signer-local.workspace = true

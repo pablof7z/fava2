@@ -335,8 +335,6 @@ name = "fava"
 version = "0.1.0"
 dependencies = [
  "fava-accounts",
- "fava-event-store-memory",
- "fava-event-store-redb",
  "fava-events",
  "fava-live",
  "fava-publications",
@@ -363,7 +361,6 @@ dependencies = [
 name = "fava-accounts"
 version = "0.1.0"
 dependencies = [
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-signer-local",
@@ -388,32 +385,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "fava-event-store-memory"
-version = "0.1.0"
-dependencies = [
- "fava-events",
- "nostr",
- "tokio",
-]
-
-[[package]]
-name = "fava-event-store-redb"
-version = "0.1.0"
-dependencies = [
- "fava-events",
- "fava-subscriptions",
- "nostr",
- "redb",
- "tokio",
-]
-
-[[package]]
 name = "fava-events"
 version = "0.1.0"
 dependencies = [
  "fava-event-model",
- "fava-event-store-memory",
- "fava-event-store-redb",
  "fava-live",
  "nostr",
  "serde",
@@ -428,7 +403,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-publications",
@@ -448,7 +422,6 @@ name = "fava-publications"
 version = "0.1.0"
 dependencies = [
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-relay",
@@ -467,7 +440,6 @@ name = "fava-publications-redb"
 version = "0.1.0"
 dependencies = [
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-publications",
@@ -485,7 +457,6 @@ name = "fava-relay"
 version = "0.1.0"
 dependencies = [
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "futures-util",
@@ -499,7 +470,6 @@ dependencies = [
 name = "fava-relay-pools"
 version = "0.1.0"
 dependencies = [
- "fava-event-store-memory",
  "fava-events",
  "fava-relay",
  "nostr",
@@ -532,7 +502,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-publications",
@@ -552,7 +521,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-publications",
@@ -589,7 +557,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-publications",
@@ -604,7 +571,6 @@ name = "fava-subscriptions"
 version = "0.1.0"
 dependencies = [
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-publications",
@@ -637,7 +603,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-publications",
@@ -663,7 +628,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-publications",
@@ -679,7 +643,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-publications",
  "fava-relay",
@@ -695,7 +658,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-follows",
  "fava-live",
@@ -713,7 +675,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-publications",
  "fava-relay",
@@ -729,7 +690,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-follows",
  "fava-live",
@@ -747,7 +707,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-follows",
  "fava-live",
@@ -765,7 +724,6 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-store-memory",
  "fava-events",
  "fava-live",
  "fava-publications",

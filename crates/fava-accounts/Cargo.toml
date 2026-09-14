@@ -12,6 +12,5 @@ nostr.workspace = true
 
 [dev-dependencies]
 fava-events.workspace = true
-fava-event-store-memory.workspace = true
 fava-signer-local.workspace = true
 tokio.workspace = true

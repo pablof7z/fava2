@@ -4,8 +4,6 @@ normalization_version = 1
 roots = [
     "crates/fava",
     "crates/fava-accounts",
-    "crates/fava-event-store-memory",
-    "crates/fava-event-store-redb",
     "crates/fava-events",
     "crates/fava-publications",
     "crates/fava-publications-redb",

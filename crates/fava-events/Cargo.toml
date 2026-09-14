@@ -17,8 +17,6 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
-fava-event-store-memory.workspace = true
-fava-event-store-redb.workspace = true
 
 [[test]]
 name = "owner_transitions"

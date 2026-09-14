@@ -26,9 +26,7 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
         ":lib",
-        "//crates/fava-accounts:lib",
-        "//crates/fava-event-store-memory:lib",
-        "//crates/fava-events:lib",
+        "//crates/fava-accounts:lib",        "//crates/fava-events:lib",
         "//crates/fava:lib",
         "//crates/fava-live:lib",
         "//crates/fava-publications:lib",

@@ -9,7 +9,6 @@ publish = false
 [dependencies]
 fava.workspace = true
 fava-accounts.workspace = true
-fava-event-store-memory.workspace = true
 fava-events.workspace = true
 fava-live.workspace = true
 fava-publications.workspace = true
