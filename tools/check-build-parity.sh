@@ -8,6 +8,7 @@ for package in \
   crates/fava-accounts \
   crates/fava-event-model \
   crates/fava-event-store \
+  crates/fava-event-store-sqlite \
   crates/fava-events \
   crates/fava-follows \
   crates/fava-live \
@@ -76,4 +77,4 @@ then
 fi
 
 test ! -e "$workspace/src/main.rs"
-echo "Cargo/Bazel source parity: 22 production crates + 9 e2e apps + fixture inputs"
+echo "Cargo/Bazel source parity: 23 production crates + 9 e2e apps + fixture inputs"
