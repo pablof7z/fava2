@@ -46,6 +46,7 @@ test_suite(
         "//crates/fava:resource_demand",
         "//crates/fava:routing",
         "//crates/fava-accounts:tests",
+        "//crates/fava-event-model:tests",
         "//crates/fava-event-store-memory:conformance",
         "//crates/fava-event-store-memory:tests",
         "//crates/fava-event-store-redb:tests",

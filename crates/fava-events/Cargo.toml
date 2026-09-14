@@ -8,6 +8,7 @@ license.workspace = true
 description = "Accepted Nostr event ownership and semantic event persistence"
 
 [dependencies]
+fava-event-model.workspace = true
 fava-live.workspace = true
 nostr.workspace = true
 serde.workspace = true

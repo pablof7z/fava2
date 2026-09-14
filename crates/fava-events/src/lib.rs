@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
+#[cfg(test)]
 use std::pin::Pin;
 use std::str::FromStr;
 #[cfg(test)]
@@ -11,6 +12,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+pub use fava_event_model::{Clock, ManualClock, SystemClock};
 use fava_live::{Changes, Live, Notification, Value};
 use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, Timestamp};
 pub use nostr::types::RelayUrl;
@@ -601,96 +603,6 @@ pub fn decode_events_snapshot(bytes: &[u8]) -> Result<EventsSnapshot, EventStore
     }
     rebuild_indexes(&mut snapshot);
     Ok(snapshot)
-}
-
-/// Absolute wall clock and wait boundary owned by Events, never EventStore.
-pub trait Clock: Clone + Send + Sync + 'static {
-    /// Returns the current absolute timestamp.
-    fn now(&self) -> Timestamp;
-
-    /// Resolves after the given absolute deadline is reached.
-    ///
-    /// # Arguments
-    ///
-    /// * `deadline` - absolute timestamp at which the wait completes
-    fn wait_until(&self, deadline: Timestamp)
-    -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
-}
-
-/// Clock backed by the system wall clock and Tokio sleep.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    /// Returns the current system timestamp.
-    fn now(&self) -> Timestamp {
-        Timestamp::now()
-    }
-
-    /// Waits using Tokio until the supplied system-time deadline.
-    fn wait_until(
-        &self,
-        deadline: Timestamp,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
-        Box::pin(async move {
-            let now = Timestamp::now();
-            if deadline > now {
-                tokio::time::sleep(std::time::Duration::from_secs(
-                    deadline.as_secs() - now.as_secs(),
-                ))
-                .await;
-            }
-        })
-    }
-}
-
-/// A deterministic clock for owner tests and the executable lifecycle proof.
-#[derive(Debug, Clone)]
-pub struct ManualClock {
-    sender: watch::Sender<Timestamp>,
-}
-
-impl ManualClock {
-    /// Creates a deterministic clock beginning at `initial`.
-    ///
-    /// # Arguments
-    ///
-    /// * `initial` - initial absolute timestamp returned by [`Clock::now`]
-    pub fn new(initial: Timestamp) -> Self {
-        let (sender, _) = watch::channel(initial);
-        Self { sender }
-    }
-
-    /// Moves the clock forward or backward and wakes pending waits.
-    ///
-    /// # Arguments
-    ///
-    /// * `now` - timestamp the clock should report after this call
-    pub fn set(&self, now: Timestamp) {
-        self.sender.send_replace(now);
-    }
-}
-
-impl Clock for ManualClock {
-    /// Returns the manually controlled current timestamp.
-    fn now(&self) -> Timestamp {
-        *self.sender.borrow()
-    }
-
-    /// Waits until [`Self::set`] advances the clock to this deadline.
-    fn wait_until(
-        &self,
-        deadline: Timestamp,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
-        let mut receiver = self.sender.subscribe();
-        Box::pin(async move {
-            while *receiver.borrow_and_update() < deadline {
-                if receiver.changed().await.is_err() {
-                    return;
-                }
-            }
-        })
-    }
 }
 
 /// Failure while verifying or durably accepting an event.

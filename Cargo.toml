@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/fava",
     "crates/fava-accounts",
+    "crates/fava-event-model",
     "crates/fava-event-store-memory",
     "crates/fava-event-store-redb",
     "crates/fava-events",
@@ -52,6 +53,7 @@ serde_json = "=1.0.151"
 
 fava = { path = "crates/fava" }
 fava-accounts = { path = "crates/fava-accounts" }
+fava-event-model = { path = "crates/fava-event-model" }
 fava-events = { path = "crates/fava-events" }
 fava-follows = { path = "crates/fava-follows" }
 fava-live = { path = "crates/fava-live" }

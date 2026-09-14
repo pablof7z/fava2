@@ -372,6 +372,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-event-model"
+version = "0.1.0"
+dependencies = [
+ "nostr",
+ "tokio",
+]
+
+[[package]]
 name = "fava-event-store-memory"
 version = "0.1.0"
 dependencies = [
@@ -395,6 +403,7 @@ dependencies = [
 name = "fava-events"
 version = "0.1.0"
 dependencies = [
+ "fava-event-model",
  "fava-event-store-memory",
  "fava-event-store-redb",
  "fava-live",

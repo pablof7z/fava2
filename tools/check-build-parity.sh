@@ -6,6 +6,7 @@ workspace=${BUILD_WORKSPACE_DIRECTORY:-$(CDPATH= cd -- "$(dirname -- "$0")/.." &
 for package in \
   crates/fava \
   crates/fava-accounts \
+  crates/fava-event-model \
   crates/fava-event-store-memory \
   crates/fava-event-store-redb \
   crates/fava-events \
@@ -76,4 +77,4 @@ then
 fi
 
 test ! -e "$workspace/src/main.rs"
-echo "Cargo/Bazel source parity: 20 production crates + 9 e2e apps + fixture inputs"
+echo "Cargo/Bazel source parity: 21 production crates + 9 e2e apps + fixture inputs"

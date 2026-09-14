@@ -1,0 +1,11 @@
+[package]
+name = "fava-event-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared event-cache values, NIP-09 applicability, and clocks"
+
+[dependencies]
+nostr.workspace = true
+tokio.workspace = true
