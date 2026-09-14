@@ -1,0 +1,16 @@
+[package]
+name = "fava-event-store"
+autotests = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Storage contract and conformance suite for the Fava event cache"
+
+[dependencies]
+fava-event-model.workspace = true
+nostr.workspace = true
+
+[[test]]
+name = "conformance"
+path = "tests/conformance.rs"

@@ -380,6 +380,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-event-store"
+version = "0.1.0"
+dependencies = [
+ "fava-event-model",
+ "nostr",
+]
+
+[[package]]
 name = "fava-event-store-memory"
 version = "0.1.0"
 dependencies = [
