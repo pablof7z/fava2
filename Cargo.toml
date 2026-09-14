@@ -13,6 +13,7 @@ members = [
     "crates/fava-relay",
     "crates/fava-relay-pools",
     "crates/fava-routing",
+    "crates/fava-scope",
     "crates/fava-router-app",
     "crates/fava-router-outbox",
     "crates/fava-router-hints",
@@ -62,6 +63,7 @@ fava-publications-redb = { path = "crates/fava-publications-redb" }
 fava-relay = { path = "crates/fava-relay" }
 fava-relay-pools = { path = "crates/fava-relay-pools" }
 fava-routing = { path = "crates/fava-routing" }
+fava-scope = { path = "crates/fava-scope" }
 fava-router-app = { path = "crates/fava-router-app" }
 fava-router-outbox = { path = "crates/fava-router-outbox" }
 fava-router-hints = { path = "crates/fava-router-hints" }

@@ -20,6 +20,7 @@ for package in \
   crates/fava-router-hints \
   crates/fava-router-outbox \
   crates/fava-routing \
+  crates/fava-scope \
   crates/fava-signer-local \
   crates/fava-simple-groups \
   crates/fava-subscriptions \
@@ -76,4 +77,4 @@ then
 fi
 
 test ! -e "$workspace/src/main.rs"
-echo "Cargo/Bazel source parity: 22 production crates + 9 e2e apps + fixture inputs"
+echo "Cargo/Bazel source parity: 23 production crates + 9 e2e apps + fixture inputs"

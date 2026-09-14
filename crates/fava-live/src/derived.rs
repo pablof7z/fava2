@@ -195,6 +195,12 @@ impl<T: Send + Sync + 'static> Live<T> {
     }
 }
 
+impl<T: Send + Sync + 'static> From<T> for Live<T> {
+    fn from(value: T) -> Self {
+        Self::fixed(value)
+    }
+}
+
 impl<T: Send + Sync + 'static> Live<Vec<Live<T>>> {
     /// A view of the current value of each view in this view's list. It wakes
     /// when the list changes and when any listed view changes.
@@ -235,7 +241,15 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use crate::{Live, Value};
+    use fava_scope::{CachePolicy, NetworkPolicy, Scope, VisibilityPolicy};
+    use nostr::prelude::Keys;
+    use nostr::types::RelayUrl;
+
+    use crate::{Closed, Live, Value};
+
+    fn relay(name: &str) -> RelayUrl {
+        RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
+    }
 
     #[test]
     fn an_unread_value_does_no_work_and_reads_once_per_change() {
@@ -373,6 +387,74 @@ mod tests {
         assert_eq!(*fixed.snapshot(), 7);
         assert!(fixed.is_closed());
         assert!(fixed.map(|v| v + 1).is_closed());
+    }
+
+    #[tokio::test]
+    async fn converting_a_value_makes_a_fixed_live_value_that_never_revises() {
+        let mut fixed: Live<Scope> = Scope::new().no_cache().into();
+        let revision = fixed.revision();
+
+        assert_eq!(fixed.snapshot().cache_setting(), Some(&CachePolicy::Skip));
+        assert_eq!(fixed.changed().await, Err(Closed));
+        assert_eq!(fixed.revision(), revision);
+    }
+
+    #[test]
+    fn live_scope_composition_replaces_only_inner_set_axes() {
+        let alice = Keys::generate().public_key();
+        let outer = Value::new(
+            Scope::new()
+                .account(alice)
+                .no_cache()
+                .only([relay("outer")]),
+        );
+        let inner = Value::new(Scope::new().local_only());
+        let composed = outer
+            .live()
+            .zip(&inner.live())
+            .map(|(outer, inner)| outer.merge(inner));
+
+        let initial = composed.snapshot();
+        assert_eq!(initial.account_setting(), Some(&alice));
+        assert_eq!(initial.cache_setting(), Some(&CachePolicy::Skip));
+        assert!(matches!(
+            initial.network_setting(),
+            Some(NetworkPolicy::Explicit(_))
+        ));
+        assert_eq!(
+            initial.visibility_setting(),
+            Some(&VisibilityPolicy::LocalOnly)
+        );
+
+        inner.set(Scope::new().no_relays()).unwrap();
+        let revised = composed.snapshot();
+        assert_eq!(revised.account_setting(), Some(&alice));
+        assert_eq!(revised.cache_setting(), Some(&CachePolicy::Skip));
+        assert_eq!(revised.network_setting(), Some(&NetworkPolicy::Off));
+        assert!(matches!(
+            revised.visibility_setting(),
+            Some(VisibilityPolicy::Only(_))
+        ));
+    }
+
+    #[test]
+    fn live_scope_composition_follows_outer_axes_the_inner_leaves_unset() {
+        let outer = Value::new(Scope::new().via([relay("r")]));
+        let inner = Value::new(Scope::new().no_cache());
+        let composed = outer
+            .live()
+            .zip(&inner.live())
+            .map(|(outer, inner)| outer.merge(inner));
+
+        outer.set(Scope::new().no_relays().local_only()).unwrap();
+
+        let revised = composed.snapshot();
+        assert_eq!(revised.cache_setting(), Some(&CachePolicy::Skip));
+        assert_eq!(revised.network_setting(), Some(&NetworkPolicy::Off));
+        assert_eq!(
+            revised.visibility_setting(),
+            Some(&VisibilityPolicy::LocalOnly)
+        );
     }
 
     struct Flag(Arc<AtomicBool>);
