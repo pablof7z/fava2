@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Match, RelayDocument, ReqItem, Results, Subscription};
+use fava::{Fava, Match, RelayDocument, RelayStatus, ReqItem, Results, Subscription};
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
@@ -211,10 +211,10 @@ async fn wait_live<T: Send + Sync + 'static>(
 fn results_failure(results: &Results) -> Option<String> {
     results.error.clone().or_else(|| {
         results.relays.iter().find_map(|(relay, reply)| {
-            reply
-                .closed
-                .as_ref()
-                .map(|message| format!("{relay} closed the REQ: {message}"))
+            let RelayStatus::Closed(message) = &reply.status else {
+                return None;
+            };
+            Some(format!("{relay} closed the REQ: {message}"))
         })
     })
 }
@@ -531,7 +531,10 @@ async fn multi_group_content_scenario(
     // The group's relay has answered its REQ, and the one match is the
     // stored, signed event.
     let content_observed = |results: &Results, relay: &RelayUrl| {
-        results.relays.get(relay).is_some_and(|reply| reply.eose)
+        results
+            .relays
+            .get(relay)
+            .is_some_and(|reply| reply.status == RelayStatus::Eosed)
             && results.events.len() == 1
             && results.events.get(&event_id).is_some_and(Match::is_signed)
     };

@@ -13,12 +13,14 @@ let mut reactions = fava.subscribe(
 while let Some(item) = reactions.next().await {
     match item {
         Item::Event(reaction) => {}          // signed, or the app's unsigned publication
-        Item::Removed(id) => {}              // deleted, expired, replaced, or no longer selected
+        Item::Removed(id) => {}              // deleted, replaced, or no longer selected
+        Item::RelayAdded { relay, filters } => {} // route addition and exact narrowed filters
+        Item::RelayRemoved(relay) => {}      // route removal
         Item::Eose(relay) => {}              // that relay sent what it had
         Item::Closed { relay, message } => {}
     }
 }
-let results = reactions.live().snapshot(); // events, per-relay EOSE and CLOSED, last cache error
+let results = reactions.live().snapshot(); // events, per-relay filters/status, aggregate EOSE, cache error
 ```
 
 - Results come from a cache watch plus `Publications::unsigned()`. Relays only
@@ -31,6 +33,9 @@ let results = reactions.live().snapshot(); // events, per-relay EOSE and CLOSED,
   match.
 - One task per subscription routes the request again when its filters change,
   opens the new REQs, then closes the ones no longer needed.
+- Each relay entry carries the route's exact narrowed filters and a derived
+  `WaitingRelay`, `Asked`, `Eosed`, or `Closed(message)` status. The aggregate
+  EOSE flag is true only after routing settles and every routed relay finishes.
 - A filter with NIP-50 search text is refused with `SubscribeError::Search`.
 - `flat_map(f)` keeps the set of values that current matches give.
 - Dropping the subscription, and every value derived from it, closes its REQs

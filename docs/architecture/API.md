@@ -35,12 +35,12 @@ let notes = fava.subscribe(Filter::new().kind(Kind::TextNote).author(alice))?;
 let publication = fava.publish(EventBuilder::text_note("gm"))?;
 ```
 ```rust
-impl Fava {
-    fn new(accounts: Accounts, events: Events, publications: Publications) -> Self;
+impl<P: PublicationStore, S: EventStore> Fava<P, S> {
+    fn new(accounts: Accounts, events: Events<S>, publications: Publications<P, S>) -> Self;
     fn with_transport_and_authentication(
         accounts: Accounts,
-        events: Events,
-        publications: Publications,
+        events: Events<S>,
+        publications: Publications<P, S>,
         transport: Arc<dyn Transport>,
         policy: Arc<dyn AuthenticationPolicy>,
     ) -> Self;
@@ -53,11 +53,9 @@ impl Fava {
     fn sign(&self, event: EventBuilder) -> Result<Event, SignError>;
 
     fn relays(&self) -> &RelayPool;
-    fn events(&self) -> &Events;
-    fn accept(&self, event: Event, source: Option<RelayUrl>) -> Result<EventRecord, AcceptanceError>;
     fn accounts(&self) -> Accounts;
-    fn publications(&self) -> Publications;
-    fn publication(&self, id: PublicationId) -> Option<Publication>;
+    fn publications(&self) -> Publications<P, S>;
+    fn publication(&self, id: PublicationId) -> Option<Publication<P, S>>;
 
     fn log_in(&self, signer: Arc<dyn Signer>) -> Result<PublicKey, AccountError>;
     fn switch_account(&self, account: PublicKey) -> Result<(), AccountError>;
@@ -72,8 +70,9 @@ impl Fava {
 ```
 `Fava::new` uses the WebSocket transport and declines every AUTH challenge.
 `with_transport_and_authentication` takes another transport and an AUTH
-policy; AUTH events are signed through Accounts. Dropping `Fava` runs
-`shutdown`.
+policy; AUTH events are signed through Accounts. `Fava` is cloneable so routers
+can retain it. Dropping it does not run `shutdown`; an app calls and awaits
+`shutdown` explicitly, or its store and connections remain alive.
 
 The one-call wrappers bind one choice and call the same owner:
 ```rust
@@ -86,7 +85,7 @@ signed event without creating a publication, an accepted event or relay work.
 `fava.to([]).publish(..)` is refused with `PublishError::EmptyDestinations`.
 
 `fava` re-exports `Subscription`, `Request`, `LiveFilter`, `Match`, `Item`,
-`Results`, `RelayReply` and `SubscribeError` from `fava-subscriptions`;
+`Results`, `RelayReply`, `RelayStatus` and `SubscribeError` from `fava-subscriptions`;
 `Relay`, `Req`, `ReqItem`, `Count`, `Sent` and `RelayDocument` from
 `fava-relay`; and `RelayPool` from `fava-relay-pools`.
 
@@ -121,13 +120,15 @@ impl Subscription {
 }
 
 pub enum Match {
-    Signed(Arc<Event>),
+    Signed(EventRecord),
     Unsigned(EventId, Arc<UnsignedEvent>),
-} // id(), pubkey(), kind(), created_at(), tags(), content(), is_signed()
+} // id(), pubkey(), kind(), created_at(), tags(), content(), is_signed(), sources()
 
 pub enum Item {
     Event(Match),
     Removed(EventId),
+    RelayAdded { relay: RelayUrl, filters: Vec<Filter> },
+    RelayRemoved(RelayUrl),
     Eose(RelayUrl),
     Closed { relay: RelayUrl, message: String },
 }
@@ -135,9 +136,16 @@ pub enum Item {
 pub struct Results {
     pub events: BTreeMap<EventId, Match>,
     pub relays: BTreeMap<RelayUrl, RelayReply>,
+    pub eose: bool,
     pub error: Option<String>,
 }
-pub struct RelayReply { pub eose: bool, pub closed: Option<String> }
+pub struct RelayReply {
+    pub filters: Vec<Filter>,
+    pub status: RelayStatus,
+    pub eose: bool,
+    pub closed: Option<String>,
+}
+pub enum RelayStatus { WaitingRelay, Asked, Eosed, Closed(String) }
 
 pub enum SubscribeError { Search, Store(String) }
 ```
@@ -147,50 +155,43 @@ pool, Routing and `Publications::unsigned()`. See
 
 
 ## `fava-events`
-This crate owns accepted signed events, the relays that sent them, replaceable
-winners, deletions and expiry.
+This crate decides what to ingest, saves it before delivery, and owns cache
+watches. It holds no event bodies, clock, or cache snapshot.
 ```rust
-impl Events {
-    fn new(store: S) -> Result<Self, S::Error>;
-    fn with_clock(store: S, clock: C) -> Result<Self, S::Error>;
-    fn accept(&self, event: Event, source: Option<RelayUrl>) -> Result<EventRecord, AcceptanceError>;
-    fn watch(&self, filters: Vec<Filter>) -> Result<Watch, S::Error>;
-    fn current(&self) -> Result<EventsSnapshot, S::Error>;
-    fn changes_since(&self, revision: Revision) -> Result<ChangesSince, S::Error>;
-    fn subscribe_changes(&self) -> watch::Receiver<Revision>;
-    fn now(&self) -> Timestamp;
-    fn recover_expiry(&self) -> Result<(), ExpiryRecoveryError>;
-    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
+pub struct Events<S: EventStore>;
+impl<S: EventStore> Events<S> {
+    fn new(store: S) -> Self;
+    fn accept(&self, delivery: Delivery) -> Result<(), AcceptError<S::Error>>;
+    fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), S::Error>;
+    fn shutdown(&self);
 }
 impl Watch {
-    fn current(&self) -> &[EventRecord];  // the first matches, newest first
-    fn drain(&self) -> Vec<Change>;       // what changed since the last drain
-    fn changes(&self) -> Changes;
-    fn refilter(&self, filters: Vec<Filter>) -> Result<(), String>;
+    fn drain(&self) -> Vec<Change>;
+    fn live(&self) -> Live<u64>;
 }
 pub enum Change { Added(EventRecord), Removed(EventId) }
 impl EventRecord {
     fn event(&self) -> &Event;
-    fn occurrences(&self) -> &BTreeSet<RelayUrl>;
+    fn sources(&self) -> &BTreeSet<Source>;
 }
 ```
-`Events::new` needs an `EventStore`; there is no store-free constructor.
-`accept` is the only way in. It verifies a new id and signature once. Equal
-bytes under a known id return the existing record; a new relay occurrence is
-recorded. Different bytes under a known id are `BadId`. `BadId` and
-`BadSignature` are the only refusals; malformed protocol fields stay as raw
-material. `Store` means nothing was committed. `Indeterminate` means the store
-cannot say whether it committed.
+`accept` takes an event and its `Source`. A copy the store already holds is
+saved without another verification so the source is recorded, and is not
+streamed. A new event is verified before it is saved and streamed. Coordinate
+versions are compared before verification; a newer version also streams the
+old id's removal. A deletion finds its same-author targets before saving and
+then streams their removals. Ephemeral events are verified and streamed but
+never saved.
 
-A watch reads only the local store. It queues each matching event that becomes
-visible and the removal of each reported event that stops being visible:
-deleted, expired or replaced. See [events](events.md#watching-the-cache).
+`watch` atomically registers filters and returns both the watch and every
+opening match. New filters require a new watch. The watch queues matching
+accepted events and deletion/replacement removals; expiration produces no
+removal, though later openings exclude expired events. See
+[events](events.md#watching-the-cache).
 
-`MemoryEventStore` keeps every accepted event for the life of the process and
-returns no store failure. `fava-event-store-redb` persists complete levels.
-The store has two doors: `read` gives one coherent revision, and `transact`
-commits one Events decision completely or not at all. Events alone decides
-what an event means.
+The SQLite event store is the current engine. Its `save` applies the Nostr
+storage rules and records every delivery source; `has_event_id`, `query`, and
+`count` are the other store operations used by this layer.
 
 
 ## `fava-relay` and `fava-relay-pools`

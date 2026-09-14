@@ -34,7 +34,9 @@ explicit relays and destinations still work.
 ```rust,ignore
 // Bob's notes: the cached ones at once, then what relays send.
 let mut notes = fava.subscribe(Filter::new().kind(Kind::TextNote).author(bob))?;
-while let Some(item) = notes.next().await { /* Item::Event, Removed, Eose, Closed */ }
+while let Some(item) = notes.next().await {
+    /* Item::Event, Removed, RelayAdded, RelayRemoved, Eose, Closed */
+}
 
 // Publish: routed, or to exact relays.
 let publication = fava.publish(EventBuilder::text_note("gm"))?;
@@ -48,9 +50,9 @@ let document = relay.nip11();
 ```
 
 `fava` re-exports the subscription types (`Subscription`, `Request`,
-`LiveFilter`, `Match`, `Item`, `Results`, `RelayReply`, `SubscribeError`), the
-relay types (`Relay`, `Req`, `ReqItem`, `Count`, `Sent`, `RelayDocument`) and
-`RelayPool`.
+`LiveFilter`, `Match`, `Item`, `Results`, `RelayReply`, `RelayStatus`,
+`SubscribeError`), the relay types (`Relay`, `Req`, `ReqItem`, `Count`, `Sent`,
+`RelayDocument`) and `RelayPool`.
 
 `Fava::new` declines every AUTH challenge.
 `with_transport_and_authentication` takes another transport and an AUTH
@@ -58,6 +60,7 @@ policy; AUTH events are signed through Accounts. `fava.to([]).publish(..)` is
 refused with `PublishError::EmptyDestinations`. Dropping a `Publication`
 handle does not cancel the publication.
 
-Dropping `Fava` runs `shutdown`. Awaiting `fava.shutdown()` proves every
-owner's tasks have finished. See [the architecture](../../docs/architecture/README.md)
+Dropping `Fava` does not shut it down. Awaiting `fava.shutdown()` proves every
+owner's tasks have finished; an app that never calls it keeps the store and
+connections alive. See [the architecture](../../docs/architecture/README.md)
 and [the API](../../docs/architecture/API.md).
