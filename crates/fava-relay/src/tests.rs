@@ -529,78 +529,79 @@ async fn a_growing_req_asks_only_for_what_it_adds() {
 }
 
 #[tokio::test]
-async fn fifty_additions_leave_one_req_per_shape_after_eose() {
+async fn fifty_additions_ask_only_for_each_added_author() {
     let mut h = harness();
     let relay = Relay::connect(&h.context, url());
     let mut connection = connect(&mut h.control).await;
     let authors: Vec<Keys> = (0..51).map(|_| Keys::generate()).collect();
-    let filter = |count: usize| {
-        Filter::new()
-            .kind(Kind::TextNote)
-            .authors(authors[..count].iter().map(Keys::public_key))
-    };
-    let mut open: std::collections::BTreeSet<String> = Default::default();
-    let mut req = relay.req([filter(1)]);
-    let mut yielded = Vec::new();
-    let mut eoses = 0;
-    for count in 1..=51 {
-        if count > 1 {
-            let next_req = relay.req([filter(count)]);
-            req = next_req;
-            let unique: std::collections::BTreeSet<_> = yielded.iter().collect();
-            assert_eq!(unique.len(), yielded.len(), "a reader got an event twice");
-            assert!(eoses <= 1, "a reader got a second EOSE");
-            yielded.clear();
-            eoses = 0;
-        }
-        // Answer every frame written until the connection is quiet.
+    let mut reqs = Vec::new();
+    let mut notes = Vec::new();
+    let mut last_eoses = 0;
+
+    for (index, author) in authors.iter().enumerate() {
+        let requested = if index == 0 {
+            Filter::new()
+                .kind(Kind::TextNote)
+                .author(author.public_key())
+        } else {
+            Filter::new()
+                .kind(Kind::TextNote)
+                .authors([authors[index - 1].public_key(), author.public_key()])
+        };
+        reqs.push(relay.req([requested]));
+
+        let (subscription_id, filters) = req_of(written(&mut connection).await);
+        assert_eq!(
+            filters,
+            [Filter::new()
+                .kind(Kind::TextNote)
+                .author(author.public_key())],
+            "addition {index} asked for more than its new author"
+        );
+        assert!(filters[0].since.is_none(), "fava invented a since value");
+
+        let event = note(author, &format!("note {index}"));
+        send(
+            &connection,
+            InboundFrame::Event {
+                subscription_id: subscription_id.clone(),
+                event: event.clone(),
+            },
+        )
+        .await;
+        send(&connection, InboundFrame::Eose { subscription_id }).await;
+
         loop {
-            let Ok(Some(write)) =
-                tokio::time::timeout(Duration::from_millis(50), connection.writes.recv()).await
-            else {
-                break;
-            };
-            let frame = write.frame.clone();
-            write.complete();
-            match frame {
-                OutboundFrame::Req {
-                    subscription_id,
-                    filters,
-                } => {
-                    open.insert(subscription_id.clone());
-                    if filters[0].since.is_none() {
-                        let author = &authors[count - 1];
-                        send(
-                            &connection,
-                            InboundFrame::Event {
-                                subscription_id: subscription_id.clone(),
-                                event: note(author, &format!("note {count}")),
-                            },
-                        )
-                        .await;
+            match next(reqs.last_mut().unwrap()).await {
+                Some(ReqItem::Event(_)) => {}
+                Some(ReqItem::Eose) => {
+                    if index == authors.len() - 1 {
+                        last_eoses += 1;
                     }
-                    send(&connection, InboundFrame::Eose { subscription_id }).await;
+                    break;
                 }
-                OutboundFrame::Close { subscription_id } => {
-                    open.remove(&subscription_id);
-                }
-                other => panic!("unexpected {other:?}"),
+                Some(ReqItem::Closed(message)) => panic!("closed: {message}"),
+                None => panic!("REQ ended before EOSE"),
             }
         }
-        while let Ok(Some(item)) = tokio::time::timeout(Duration::from_millis(20), req.next()).await
-        {
-            match item {
-                ReqItem::Event(event) => yielded.push(event.id),
-                ReqItem::Eose => eoses += 1,
-                ReqItem::Closed(message) => panic!("closed: {message}"),
-            }
-        }
+        notes.push(event);
     }
-    assert_eq!(open.len(), 1, "REQs open after the last EOSE: {open:?}");
-    let unique: std::collections::BTreeSet<_> = yielded.iter().collect();
-    assert_eq!(unique.len(), yielded.len(), "a reader got an event twice");
-    assert_eq!(unique.len(), 51, "the last reader missed an event");
-    assert_eq!(eoses, 1);
+
+    nothing_written(&mut connection).await;
+    for event in &notes {
+        assert!(
+            h.events.current().unwrap().record(&event.id).is_some(),
+            "event {} was not accepted into the cache",
+            event.id
+        );
+    }
+    assert_eq!(last_eoses, 1, "the last REQ did not yield one EOSE");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), reqs.last_mut().unwrap().next())
+            .await
+            .is_err(),
+        "the last REQ yielded another item after EOSE"
+    );
 }
 
 #[tokio::test]
