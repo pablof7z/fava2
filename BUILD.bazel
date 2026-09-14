@@ -27,7 +27,7 @@ config_setting(
 
 alias(
     name = "nostr-rs-relay",
-    actual = "@crates//:nostr-rs-relay__nostr-rs-relay",
+    actual = "@nostr_rs_relay_crates//:nostr-rs-relay__nostr-rs-relay",
     visibility = ["//visibility:public"],
 )
 

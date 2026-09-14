@@ -44,8 +44,10 @@ done
 test -f "$workspace/examples/crates/e2e-support/Cargo.toml"
 test -f "$workspace/examples/crates/e2e-support/BUILD.bazel"
 test -f "$workspace/examples/crates/e2e-support/src/bin/nip01_wire.rs"
-test -f "$workspace/crates/fava-e2e-relay-fixture/Cargo.toml"
-test -f "$workspace/crates/fava-e2e-relay-fixture/src/lib.rs"
+test -f "$workspace/fixtures/nostr-rs-relay/Cargo.toml"
+test -f "$workspace/fixtures/nostr-rs-relay/Cargo.lock"
+test -f "$workspace/fixtures/nostr-rs-relay/BUILD.bazel"
+test -f "$workspace/fixtures/nostr-rs-relay/src/lib.rs"
 test -f "$workspace/nostr-rs-relay-post-bind.patch"
 test -f "$workspace/verse-groups-relay-fixture.patch"
 test -f "$workspace/verse-groups-relay.BUILD.bazel"
@@ -56,6 +58,7 @@ grep -q '"//examples/e2e/publication-progress:test"' "$workspace/BUILD.bazel"
 
 if grep -R -n -E 'path = "/|/Users/' \
   "$workspace/Cargo.toml" \
+  "$workspace/fixtures/nostr-rs-relay/Cargo.toml" \
   "$workspace"/crates/*/Cargo.toml \
   "$workspace"/examples/crates/e2e-support/Cargo.toml \
   "$workspace"/examples/e2e/events-lifecycle/Cargo.toml \

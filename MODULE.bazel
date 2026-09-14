@@ -49,13 +49,19 @@ crate.annotation(
     label_injections = {"@protobuf": "@protobuf"},
     patch_args = ["-p1"],
     patches = ["//:nostr-rs-relay-post-bind.patch"],
-    repositories = ["crates"],
+    repositories = ["nostr_rs_relay_crates"],
     version = "0.8.12",
 )
 crate.from_cargo(
     name = "crates",
     cargo_lockfile = "//:Cargo.lock",
     manifests = ["//:Cargo.toml"],
+    supported_platform_triples = ["aarch64-apple-darwin"],
+)
+crate.from_cargo(
+    name = "nostr_rs_relay_crates",
+    cargo_lockfile = "//fixtures/nostr-rs-relay:Cargo.lock",
+    manifests = ["//fixtures/nostr-rs-relay:Cargo.toml"],
     supported_platform_triples = ["aarch64-apple-darwin"],
 )
 crate.from_cargo(
@@ -66,4 +72,4 @@ crate.from_cargo(
     skip_cargo_lockfile_overwrite = True,
     supported_platform_triples = ["aarch64-apple-darwin"],
 )
-use_repo(crate, "crates", "verse_groups_relay_crates")
+use_repo(crate, "crates", "nostr_rs_relay_crates", "verse_groups_relay_crates")

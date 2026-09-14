@@ -12,7 +12,9 @@ tools/cargow fetch --locked
 ```
 
 for the full workspace or relay-backed E2E packages, also prepare the declared
-fixture executables. library-only tests do not need these fixtures.
+fixture executables. the ordinary relay lives in its own Cargo workspace and
+Bazel dependency graph so its SQLite dependency does not enter the root Cargo
+lockfile. library-only tests do not need these fixtures.
 
 ```sh
 tools/bazelw build //:nostr-rs-relay //:verse-groups-relay \

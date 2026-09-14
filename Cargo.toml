@@ -5,7 +5,6 @@ members = [
     "crates/fava-accounts",
     "crates/fava-event-store-memory",
     "crates/fava-event-store-redb",
-    "crates/fava-e2e-relay-fixture",
     "crates/fava-events",
     "crates/fava-follows",
     "crates/fava-live",
@@ -42,7 +41,6 @@ license = "MIT"
 
 [workspace.dependencies]
 nostr = { version = "=0.45.3", default-features = false, features = ["std", "os-rng"] }
-nostr-rs-relay = "=0.8.12"
 tokio = { version = "=1.53.1", features = ["macros", "rt", "rt-multi-thread", "sync", "time", "net", "io-util"] }
 tokio-util = { version = "=0.7.19", features = ["rt"] }
 futures-util = "=0.3.31"
