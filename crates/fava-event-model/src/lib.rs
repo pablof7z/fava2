@@ -25,7 +25,7 @@ pub struct Delivery {
 }
 
 /// One stored event and every source it was received from.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventRecord {
     event: Arc<Event>,
     sources: Arc<BTreeSet<Source>>,

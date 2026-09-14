@@ -1,10 +1,15 @@
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
+    Timestamp,
 };
 use serde_json::json;
 
@@ -16,6 +21,36 @@ use crate::{
 };
 
 const BOUND: Duration = Duration::from_secs(2);
+static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+fn event_store() -> (SqliteEventStore, PathBuf) {
+    let path = std::env::temp_dir().join(format!(
+        "fava-relay-{}-{}.db",
+        std::process::id(),
+        NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+    ));
+    cleanup(&path);
+    let store = SqliteEventStore::create(&path, Default::default()).unwrap();
+    (store, path)
+}
+
+fn cleanup(path: &Path) {
+    let _ = fs::remove_file(path);
+    for suffix in ["-wal", "-shm"] {
+        let mut value = OsString::from(path.as_os_str());
+        value.push(suffix);
+        let _ = fs::remove_file(PathBuf::from(value));
+    }
+}
+
+fn stored(events: &Events<SqliteEventStore>, id: EventId) -> Option<fava_events::EventRecord> {
+    events
+        .watch(vec![Filter::new().id(id)])
+        .unwrap()
+        .1
+        .into_iter()
+        .find(|record| record.event().id == id)
+}
 
 fn url() -> RelayUrl {
     RelayUrl::parse("wss://relay.example").unwrap()
@@ -30,17 +65,26 @@ fn note(keys: &Keys, content: &str) -> Event {
 struct Harness {
     control: Control,
     context: RelayContext,
-    events: Events<MemoryEventStore>,
+    events: Events<SqliteEventStore>,
+    event_path: PathBuf,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        cleanup(&self.event_path);
+    }
 }
 
 fn harness() -> Harness {
     let (transport, control) = ChannelTransport::new();
-    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let (store, event_path) = event_store();
+    let events = Events::new(store);
     let context = RelayContext::with_events(transport, events.clone());
     Harness {
         control,
         context,
         events,
+        event_path,
     }
 }
 
@@ -197,8 +241,12 @@ async fn events_then_eose_with_each_event_stored_when_yielded() {
     for expected in [&a, &b] {
         let event = event_of(next(&mut req).await);
         assert_eq!(event.id, expected.id);
-        let stored = h.events.current().unwrap().record(&event.id).unwrap();
-        assert!(stored.occurrences().contains(&url()));
+        let stored = stored(&h.events, event.id).unwrap();
+        assert!(
+            stored
+                .sources()
+                .contains(&fava_events::Source::Relay(url()))
+        );
     }
     assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
 }
@@ -227,7 +275,7 @@ async fn events_not_matching_the_filters_are_neither_stored_nor_yielded() {
     )
     .await;
     assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
-    assert!(h.events.current().unwrap().record(&stray.id).is_none());
+    assert!(stored(&h.events, stray.id).is_none());
 }
 
 #[tokio::test]
@@ -590,7 +638,7 @@ async fn fifty_additions_ask_only_for_each_added_author() {
     nothing_written(&mut connection).await;
     for event in &notes {
         assert!(
-            h.events.current().unwrap().record(&event.id).is_some(),
+            stored(&h.events, event.id).is_some(),
             "event {} was not accepted into the cache",
             event.id
         );

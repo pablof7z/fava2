@@ -1,16 +1,17 @@
+use std::collections::BTreeSet;
 use std::future::Future;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use fava::Fava;
 use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
-use fava_event_store_memory::MemoryEventStore;
-use fava_event_store_redb::RedbEventStore;
-use fava_events::{
-    AcceptanceError, EventStore, EventStoreDecision, EventStoreTransactionError, Events,
-    EventsSnapshot, ManualClock, RelayUrl,
-};
+use fava_event_model::{Delivery as EventDelivery, EventRecord, ManualClock, Source};
+use fava_event_store::EventStore;
+use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
+use fava_events::{AcceptError, Events};
 use fava_publications::{
     DeliveryState, MemoryPublicationStore, PublicationInput, Publications, PublishError,
     StoreCommit, StoreFailure, WriteRelays,
@@ -23,10 +24,30 @@ use fava_relay::{
 use fava_router_app::AppRelays;
 use fava_routing::Routers;
 use nostr::prelude::{
-    Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, SignEvent, Tag, Timestamp,
-    UnsignedEvent,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
+    SignEvent, Tag, Timestamp, UnsignedEvent,
 };
 use tokio::sync::{mpsc, oneshot};
+
+static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+fn event_owner() -> Events<SqliteEventStore> {
+    let path = std::env::temp_dir().join(format!(
+        "fava-shutdown-release-{}-{}.db",
+        std::process::id(),
+        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+}
+
+fn remove_sqlite(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let _ = std::fs::remove_file(sidecar);
+    }
+}
 
 struct Allow(PublicKey);
 impl AuthenticationPolicy for Allow {
@@ -54,12 +75,7 @@ async fn publications_shutdown_tracks_started_signing_and_preserves_failed_facts
                 }))
                 .unwrap();
             let store = MemoryPublicationStore::new();
-            let publications = Publications::new(
-                store.clone(),
-                accounts,
-                Events::new(MemoryEventStore::new()).unwrap(),
-            )
-            .unwrap();
+            let publications = Publications::new(store.clone(), accounts, event_owner()).unwrap();
             let publication = publications
                 .publish_as(
                     PublicationInput::builder(
@@ -130,29 +146,44 @@ struct ReadPause {
 
 #[derive(Clone)]
 struct HeldReadStore {
-    inner: RedbEventStore,
+    inner: SqliteEventStore,
     next_read: Arc<Mutex<Option<ReadPause>>>,
 }
 impl EventStore for HeldReadStore {
-    type Error = <RedbEventStore as EventStore>::Error;
-    fn read(&self) -> Result<EventsSnapshot, Self::Error> {
+    type Error = SqliteEventStoreError;
+
+    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
         let pause = self.next_read.lock().unwrap().take();
         if let Some(pause) = pause {
             let _ = pause.entered.send(());
             let _ = pause.release.recv();
         }
-        self.inner.read()
+        self.inner.has_event_id(id)
     }
-    fn transact<T>(
+
+    fn save(&self, deliveries: &[EventDelivery]) -> Result<(), Self::Error> {
+        self.inner.save(deliveries)
+    }
+
+    fn query(
         &self,
-        decide: impl FnOnce(&EventsSnapshot) -> EventStoreDecision<T>,
-    ) -> Result<T, EventStoreTransactionError<Self::Error>> {
-        self.inner.transact(decide)
+        filters: &[Filter],
+        sources: Option<&BTreeSet<Source>>,
+    ) -> Result<Vec<EventRecord>, Self::Error> {
+        self.inner.query(filters, sources)
+    }
+
+    fn count(
+        &self,
+        filters: &[Filter],
+        sources: Option<&BTreeSet<Source>>,
+    ) -> Result<u64, Self::Error> {
+        self.inner.count(filters, sources)
     }
 }
 
 #[tokio::test]
-async fn cancelled_acceptance_wrapper_does_not_hide_a_running_redb_job() {
+async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let keys = Keys::generate();
         let directory = std::env::temp_dir().join(format!(
@@ -161,14 +192,13 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_redb_job() {
             keys.public_key()
         ));
         std::fs::create_dir(&directory).unwrap();
-        let event_path = directory.join("events.redb");
+        let event_path = directory.join("events.db");
         let publication_path = directory.join("publications.redb");
         let pause = Arc::new(Mutex::new(None));
         let events = Events::new(HeldReadStore {
-            inner: RedbEventStore::create(&event_path).unwrap(),
+            inner: SqliteEventStore::create(&event_path, Default::default()).unwrap(),
             next_read: pause.clone(),
-        })
-        .unwrap();
+        });
         let accounts = Accounts::new();
         let publications = Publications::new(
             RedbPublicationStore::create(&publication_path).unwrap(),
@@ -228,10 +258,10 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_redb_job() {
             shutdown_returned.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
-        assert!(RedbEventStore::open(&event_path).is_err());
         release.send(()).unwrap();
         shutdown_returned.await.unwrap().await;
-        let store = RedbEventStore::open(&event_path).unwrap();
+        let store: SqliteEventStore =
+            SqliteEventStore::open(&event_path, Default::default()).unwrap();
         let publications = RedbPublicationStore::open(&publication_path).unwrap();
         shutdown_thread.join().unwrap();
         while let Some(item) = read.next().await {
@@ -240,15 +270,21 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_redb_job() {
                 "only the stored event may precede the end of the REQ"
             );
         }
-        assert!(store.read().unwrap().record(&event.id).is_some());
+        assert!(
+            store
+                .query(&[Filter::new().id(event.id)], None)
+                .unwrap()
+                .iter()
+                .any(|record| record.event().id == event.id)
+        );
         drop(store);
         drop(publications);
-        std::fs::remove_file(event_path).unwrap();
+        remove_sqlite(&event_path);
         std::fs::remove_file(publication_path).unwrap();
         std::fs::remove_dir(directory).unwrap();
     })
     .await
-    .expect("running Redb acceptance was not included in shutdown");
+    .expect("running SQLite acceptance was not included in shutdown");
 }
 
 struct HeldSigner {
@@ -278,7 +314,7 @@ impl Signer for HeldSigner {
 }
 
 #[tokio::test]
-async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_retained() {
+async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_retained() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let keys = Keys::generate();
         let directory = std::env::temp_dir().join(format!(
@@ -287,7 +323,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_ret
             keys.public_key()
         ));
         std::fs::create_dir(&directory).unwrap();
-        let event_path = directory.join("events.redb");
+        let event_path = directory.join("events.db");
         let publication_path = directory.join("publications.redb");
         let relay: RelayUrl = "wss://auth.example".parse().unwrap();
         let offline: RelayUrl = "wss://offline.example".parse().unwrap();
@@ -308,13 +344,18 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_ret
                 _drop_witness: signer_lifetime,
             }))
             .unwrap();
-        let events = Events::with_clock(
-            RedbEventStore::create(&event_path).unwrap(),
-            ManualClock::new(Timestamp::from_secs(100)),
-        )
-        .unwrap();
-        events.accept(cached.clone(), Some(relay.clone())).unwrap();
-        let publications = Publications::with_clock(
+        let events = Events::new(
+            SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(100)))
+                .unwrap(),
+        );
+        events
+            .accept(EventDelivery {
+                event: Arc::new(cached.clone()),
+                source: Source::Relay(relay.clone()),
+            })
+            .unwrap();
+        let events_for_closed_check = events.clone();
+        let publications = Publications::new(
             RedbPublicationStore::create(&publication_path).unwrap(),
             accounts.clone(),
             events.clone(),
@@ -373,19 +414,22 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_ret
         fava.publications().advance_event_acceptance();
         let held_connect = fixture.connects.recv().await.unwrap();
         let publication_state = publication.current().unwrap();
-        let event_snapshot = fava.events().current().unwrap();
         // A Publication is deliberately an owner handle, not an immutable value.
         let retained_owner = publication.clone();
         let done = fava.shutdown();
         assert!(matches!(
-            fava.accept(cached.clone(), None),
-            Err(AcceptanceError::Closed)
+            events_for_closed_check.accept(EventDelivery {
+                event: Arc::new(cached.clone()),
+                source: Source::Local,
+            }),
+            Err(AcceptError::Closed)
         ));
         assert!(matches!(
             fava.publish(cached.clone()),
             Err(PublishError::Closed { .. })
         ));
         drop(publication);
+        drop(events_for_closed_check);
         drop(fava);
         tokio::pin!(done);
         assert!(
@@ -398,18 +442,16 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_ret
         release.send(()).unwrap();
         done.await;
         // Completion cannot release independent owner handles held by callers.
-        assert!(RedbEventStore::open(&event_path).is_err());
         assert!(RedbPublicationStore::open(&publication_path).is_err());
         drop(retained_owner);
 
         // No scheduling gap: reopen directly after the explicit completion and
         // final independently retained owner release. Closed views remain held.
-        let reopened_events = Events::with_clock(
-            RedbEventStore::open(&event_path).unwrap(),
-            ManualClock::new(Timestamp::from_secs(100)),
-        )
-        .unwrap();
-        let reopened = Publications::with_clock(
+        let reopened_events = Events::new(
+            SqliteEventStore::open(&event_path, ManualClock::new(Timestamp::from_secs(100)))
+                .unwrap(),
+        );
+        let reopened = Publications::new(
             RedbPublicationStore::open(&publication_path).unwrap(),
             Accounts::new(),
             reopened_events.clone(),
@@ -431,27 +473,27 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_redb_with_closed_views_ret
         assert_eq!(recovered_publication.event(), publication_state.event());
         assert!(
             reopened_events
-                .current()
+                .watch(vec![Filter::new().id(cached.id)])
                 .unwrap()
-                .record(&cached.id)
-                .is_some()
+                .1
+                .iter()
+                .any(|record| record.event().id == cached.id)
         );
         assert_eq!(payload.id(), cached.id);
-        assert!(event_snapshot.record(&cached.id).is_some());
         assert!(
             results.snapshot().events.contains_key(&cached.id),
             "retained results stay readable after shutdown"
         );
         assert!(result.events.contains_key(&cached.id));
         let publications_done = reopened.shutdown();
-        let events_done = reopened_events.shutdown();
+        reopened_events.shutdown();
         drop(reopened);
         drop(reopened_events);
-        tokio::join!(publications_done, events_done);
-        std::fs::remove_file(event_path).unwrap();
+        publications_done.await;
+        remove_sqlite(&event_path);
         std::fs::remove_file(publication_path).unwrap();
         std::fs::remove_dir(directory).unwrap();
     })
     .await
-    .expect("held-job shutdown and real Redb reopen did not finish");
+    .expect("held-job shutdown and real SQLite reopen did not finish");
 }

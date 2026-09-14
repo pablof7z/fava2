@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fava::Fava;
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_model::{Delivery, Source};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events as event_streams;
 use fava_live::Live;
 use fava_publications::{MemoryPublicationStore, Publications};
 use fava_relay::{
@@ -16,18 +18,35 @@ use fava_router_fallback::Fallback;
 use fava_router_hints::RelayHints;
 use fava_router_outbox::Outbox;
 use fava_routing::{RouteRequest, RoutedRead, Routers, Routing};
-use fava_subscriptions::{Request, Subscriptions};
+use fava_subscriptions::Request;
 use nostr::nips::nip19::Nip19Event;
-use nostr::prelude::{Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, Tag};
+use nostr::prelude::{Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Tag};
 
-type App = Fava<MemoryPublicationStore, MemoryEventStore>;
+type App = Fava<MemoryPublicationStore, SqliteEventStore>;
 
 const BOUND: Duration = Duration::from_secs(2);
+static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
-fn app(events: Events<MemoryEventStore>) -> (App, Control) {
+fn event_owner() -> event_streams::Events<SqliteEventStore> {
+    let path = std::env::temp_dir().join(format!(
+        "fava-router-hints-{}-{}.db",
+        std::process::id(),
+        NEXT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    event_streams::Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+}
+fn accept(events: &event_streams::Events<SqliteEventStore>, event: Event, source: Source) {
+    events
+        .accept(Delivery {
+            event: Arc::new(event),
+            source,
+        })
+        .unwrap();
+}
+fn app(events: event_streams::Events<SqliteEventStore>) -> (App, Control) {
     let accounts = Accounts::new();
     let publications = Publications::new(
         MemoryPublicationStore::new(),
@@ -44,10 +63,6 @@ fn app(events: Events<MemoryEventStore>) -> (App, Control) {
         Arc::new(Decline),
     );
     (fava, control)
-}
-/// Subscriptions over the app's cache and relays, routed by `routing`.
-fn subscriptions(fava: &App, routing: Option<Routing>) -> Subscriptions {
-    Subscriptions::new(fava.events().clone()).with_relays(routing, fava.relays().clone())
 }
 async fn req(connection: &mut ChannelConnection) -> (String, Vec<Filter>) {
     let write = tokio::time::timeout(BOUND, connection.writes.recv())
@@ -75,30 +90,28 @@ fn relay_list(keys: &Keys, destination: &RelayUrl, direction: &str) -> Event {
 async fn cached_results_and_exact_per_author_routes_precede_connectivity() {
     let alice = Keys::generate();
     let bob = Keys::generate();
-    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let events = event_owner();
     for keys in [&alice, &bob] {
-        events
-            .accept(
-                EventBuilder::new(Kind::Metadata, "{}")
-                    .finalize(keys)
-                    .unwrap(),
-                None,
-            )
-            .unwrap();
+        accept(
+            &events,
+            EventBuilder::new(Kind::Metadata, "{}")
+                .finalize(keys)
+                .unwrap(),
+            Source::Local,
+        );
     }
-    events
-        .accept(relay_list(&alice, &relay("alice"), "write"), None)
-        .unwrap();
+    accept(
+        &events,
+        relay_list(&alice, &relay("alice"), "write"),
+        Source::Local,
+    );
     let (fava, mut transport) = app(events);
-    let routing = Routing::new();
-    routing
-        .install(
-            Routers::new()
-                .with(Outbox::new(&fava, [relay("indexer")]))
-                .with(Fallback::new([relay("fallback")])),
-        )
-        .unwrap();
-    let subscription = subscriptions(&fava, Some(routing.clone()))
+    let fava = fava.routers(|built| {
+        Routers::new()
+            .with(Outbox::new(built, [relay("indexer")]))
+            .with(Fallback::new([relay("fallback")]))
+    });
+    let subscription = fava
         .subscribe(
             Filter::new()
                 .kind(Kind::Metadata)
@@ -137,19 +150,16 @@ async fn cached_results_and_exact_per_author_routes_precede_connectivity() {
         "each author's own filter goes to their relay; Bob, not yet known, goes to fallback"
     );
     drop(subscription);
-    routing.shutdown().await;
     fava.shutdown().await;
 }
 
 #[tokio::test]
 async fn hint_router_reads_only_the_local_cache_and_uses_reference_hints() {
-    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let events = event_owner();
     let event = EventBuilder::new(Kind::TextNote, "reference")
         .finalize(&Keys::generate())
         .unwrap();
-    events
-        .accept(event.clone(), Some(relay("observed")))
-        .unwrap();
+    accept(&events, event.clone(), Source::Relay(relay("observed")));
     let (fava, mut transport) = app(events);
     let routing = Routing::new();
     routing
@@ -181,12 +191,10 @@ async fn hint_router_reads_only_the_local_cache_and_uses_reference_hints() {
 async fn releasing_a_route_keeps_the_req_it_shared_with_the_app() {
     for eose in [false, true] {
         let bob = Keys::generate();
-        let (fava, mut transport) = app(Events::new(MemoryEventStore::new()).unwrap());
-        let routing = Routing::new();
-        routing
-            .install(Routers::new().with(Outbox::new(&fava, [relay("indexer")])))
-            .unwrap();
-        let lists = subscriptions(&fava, None)
+        let (fava, mut transport) = app(event_owner());
+        let fava =
+            fava.routers(|built| Routers::new().with(Outbox::new(built, [relay("indexer")])));
+        let lists = fava
             .subscribe(
                 Request::new([Filter::new().kind(Kind::RelayList).author(bob.public_key())])
                     .only_from(Live::fixed(BTreeSet::from([relay("indexer")]))),
@@ -203,10 +211,9 @@ async fn releasing_a_route_keeps_the_req_it_shared_with_the_app() {
             vec![Filter::new().kind(Kind::RelayList).author(bob.public_key())]
         );
         // Outbox asks the indexer the same thing: it joins the app's REQ.
-        let route = routing.route(RouteRequest::read(
-            [Filter::new().kind(Kind::Metadata).author(bob.public_key())],
-            &RoutedRead::default(),
-        ));
+        let route = fava
+            .subscribe(Filter::new().kind(Kind::Metadata).author(bob.public_key()))
+            .unwrap();
         if eose {
             connection
                 .incoming
@@ -257,7 +264,6 @@ async fn releasing_a_route_keeps_the_req_it_shared_with_the_app() {
             .await
             .expect("the indexer stayed connected with no users")
             .ok();
-        routing.shutdown().await;
         fava.shutdown().await;
     }
 }

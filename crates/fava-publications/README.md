@@ -19,16 +19,17 @@ identity and policy reasons are not publication state.
 
 ```rust,ignore
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_publications::{
     MemoryPublicationStore, PublicationInput, Publications, WriteRelays,
 };
 use fava_relay::RelayContext;
 use fava_relay_pools::RelayPool;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 
-let events = Events::new(MemoryEventStore::new())?;
+let store: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
+let events = Events::new(store);
 let publications =
     Publications::new(MemoryPublicationStore::new(), Accounts::new(), events.clone())?;
 let relays = RelayPool::new(RelayContext::with_events(transport, events));

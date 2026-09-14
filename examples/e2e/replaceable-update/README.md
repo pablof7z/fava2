@@ -6,7 +6,7 @@ first, it subscribes with `follow_lists(&fava, Live::fixed({author}))`, waits un
 
 second, a fresh author is used. the app selects another signed base `Match`, calls `unfollow` once, and fixes that controlled update at `base + 1`. a separately published replacement at `base + 2` wins before the already-built update is published. the app verifies that the losing publication retains one exact event id and the base-derived content and tags; it does not absorb the competitor's content or tags. output reports both timestamps, both event ids, and the actual winner.
 
-all authors and followed keys are generated per run. every publication uses public `Fava::to(...).publish(...)`; winner selection reads the follow-list `Subscription`'s `live()` results (`Results::events`), and the losing accepted event is verified through public `Fava::events().current().record(...)`. relay work uses the production WebSocket transport through a fallback route. waits are bounded and driven by retained change observations.
+all authors and followed keys are generated per run. every publication uses public `Fava::to(...).publish(...)`; winner selection reads the follow-list `Subscription`'s `live()` results (`Results::events`), and the losing accepted event is verified through the publication's materialized event and delivery state. relay work uses the production WebSocket transport through a fallback route. waits are bounded and driven by retained change observations.
 
 run it through the one shared supervised launcher with the root-declared fixture executable:
 

@@ -1,6 +1,6 @@
 //! Relays the app always wants included.
-use fava_events::RelayUrl;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
+use nostr::prelude::RelayUrl;
 use std::collections::BTreeSet;
 
 /// Includes the app's relays in every route. They cover no one specific, so

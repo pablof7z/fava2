@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_model::{Delivery, Source};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_live::{Live, Value};
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{InboundFrame, OutboundFrame, RelayContext};
@@ -16,10 +17,12 @@ use fava_subscriptions::{
     Item, LiveFilter, Match, Request, SubscribeError, Subscription, Subscriptions,
 };
 use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
+    Timestamp,
 };
 
 const BOUND: Duration = Duration::from_secs(2);
+static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn at(keys: &Keys, kind: Kind, time: u64, content: &str, tags: Vec<Tag>) -> Event {
     EventBuilder::new(kind, content)
@@ -29,8 +32,31 @@ fn at(keys: &Keys, kind: Kind, time: u64, content: &str, tags: Vec<Tag>) -> Even
         .unwrap()
 }
 
-fn events() -> Events<MemoryEventStore> {
-    Events::new(MemoryEventStore::new()).unwrap()
+fn events() -> Events<SqliteEventStore> {
+    let path = std::env::temp_dir().join(format!(
+        "fava-subscriptions-{}-{}.db",
+        std::process::id(),
+        NEXT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+}
+
+fn accept(events: &Events<SqliteEventStore>, event: Event, source: Source) {
+    events
+        .accept(Delivery {
+            event: Arc::new(event),
+            source,
+        })
+        .unwrap();
+}
+
+fn is_stored(events: &Events<SqliteEventStore>, id: EventId) -> bool {
+    events
+        .watch(vec![Filter::new().id(id)])
+        .unwrap()
+        .1
+        .iter()
+        .any(|record| record.event().id == id)
 }
 
 async fn next(subscription: &mut Subscription) -> Item {
@@ -65,8 +91,8 @@ async fn cached_matches_first_then_new_events() {
         at(&bob, Kind::TextNote, 1, "one", vec![]),
         at(&bob, Kind::TextNote, 2, "two", vec![]),
     );
-    events.accept(one.clone(), None).unwrap();
-    events.accept(two.clone(), None).unwrap();
+    accept(&events, one.clone(), Source::Local);
+    accept(&events, two.clone(), Source::Local);
     let mut notes = Subscriptions::new(events.clone())
         .subscribe(Filter::new().kind(Kind::TextNote).author(bob.public_key()))
         .unwrap();
@@ -74,7 +100,7 @@ async fn cached_matches_first_then_new_events() {
     let first = set([added(next(&mut notes).await), added(next(&mut notes).await)]);
     assert_eq!(first, set([one.id, two.id]));
     let three = at(&bob, Kind::TextNote, 3, "three", vec![]);
-    events.accept(three.clone(), None).unwrap();
+    accept(&events, three.clone(), Source::Local);
     assert_eq!(added(next(&mut notes).await), three.id);
 }
 
@@ -86,9 +112,11 @@ async fn an_event_sent_by_two_relays_is_yielded_once() {
         .unwrap();
     let note = at(&Keys::generate(), Kind::TextNote, 1, "n", vec![]);
     for relay in ["wss://r.example", "wss://s.example"] {
-        events
-            .accept(note.clone(), Some(RelayUrl::parse(relay).unwrap()))
-            .unwrap();
+        accept(
+            &events,
+            note.clone(),
+            Source::Relay(RelayUrl::parse(relay).unwrap()),
+        );
     }
     assert_eq!(added(next(&mut notes).await), note.id);
     quiet(&mut notes).await;
@@ -99,16 +127,129 @@ async fn a_replaced_profile_yields_the_new_one_then_the_removal() {
     let events = events();
     let bob = Keys::generate();
     let old = at(&bob, Kind::Metadata, 1, "{}", vec![]);
-    events.accept(old.clone(), None).unwrap();
+    accept(&events, old.clone(), Source::Local);
     let mut profile = Subscriptions::new(events.clone())
         .subscribe(Filter::new().kind(Kind::Metadata).author(bob.public_key()))
         .unwrap();
     assert_eq!(added(next(&mut profile).await), old.id);
 
     let new = at(&bob, Kind::Metadata, 2, r#"{"name":"bob"}"#, vec![]);
-    events.accept(new.clone(), None).unwrap();
+    accept(&events, new.clone(), Source::Local);
     assert_eq!(added(next(&mut profile).await), new.id);
     assert_eq!(next(&mut profile).await, Item::Removed(old.id));
+}
+
+async fn two_versions_from_two_relays_end_with_newest(old_first: bool) {
+    let events = events();
+    let alice = Keys::generate();
+    let old = at(&alice, Kind::Metadata, 1, "old", vec![]);
+    let new = at(&alice, Kind::Metadata, 2, "new", vec![]);
+    let profile = Subscriptions::new(events.clone())
+        .subscribe(
+            Filter::new()
+                .kind(Kind::Metadata)
+                .author(alice.public_key()),
+        )
+        .unwrap();
+    let live = profile.live();
+    let deliveries = if old_first {
+        [
+            (old.clone(), Source::Relay(relay_of("old"))),
+            (new.clone(), Source::Relay(relay_of("new"))),
+        ]
+    } else {
+        [
+            (new.clone(), Source::Relay(relay_of("new"))),
+            (old.clone(), Source::Relay(relay_of("old"))),
+        ]
+    };
+    for (event, source) in deliveries {
+        accept(&events, event, source);
+    }
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let ids: BTreeSet<_> = live.snapshot().events.keys().copied().collect();
+            if ids == set([new.id]) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the subscription did not settle on the newest profile");
+}
+
+#[tokio::test]
+async fn two_versions_from_two_relays_old_then_new() {
+    two_versions_from_two_relays_end_with_newest(true).await;
+}
+
+#[tokio::test]
+async fn two_versions_from_two_relays_new_then_old() {
+    two_versions_from_two_relays_end_with_newest(false).await;
+}
+
+#[tokio::test]
+async fn deleting_the_newest_version_leaves_the_subscription_empty() {
+    let events = events();
+    let alice = Keys::generate();
+    let profile = at(&alice, Kind::Metadata, 2, "profile", vec![]);
+    accept(&events, profile.clone(), Source::Local);
+    let subscription = Subscriptions::new(events.clone())
+        .subscribe(
+            Filter::new()
+                .kind(Kind::Metadata)
+                .author(alice.public_key()),
+        )
+        .unwrap();
+    let live = subscription.live();
+    assert_eq!(live.snapshot().events.len(), 1);
+    let deletion = at(
+        &alice,
+        Kind::EventDeletion,
+        3,
+        "",
+        vec![Tag::event(profile.id)],
+    );
+    accept(&events, deletion, Source::Local);
+    tokio::time::timeout(BOUND, async {
+        while !live.snapshot().events.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the deleted newest profile remained visible");
+}
+
+#[tokio::test]
+async fn an_ephemeral_event_reaches_next_but_not_flat_map() {
+    let events = events();
+    let subscriptions = Subscriptions::new(events.clone());
+    let filter = Filter::new().kind(Kind::Custom(20_001));
+    let mapped = subscriptions
+        .subscribe(filter.clone())
+        .unwrap()
+        .flat_map(|matched| [matched.id()]);
+    let mut streamed = subscriptions.subscribe(filter).unwrap();
+    let ephemeral = at(&Keys::generate(), Kind::Custom(20_001), 1, "typing", vec![]);
+    let next = tokio::spawn(async move { streamed.next().await });
+    tokio::task::yield_now().await;
+    accept(
+        &events,
+        ephemeral.clone(),
+        Source::Relay(relay_of("typing")),
+    );
+    assert_eq!(
+        added(
+            tokio::time::timeout(BOUND, next)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        ),
+        ephemeral.id
+    );
+    assert!(mapped.snapshot().is_empty());
 }
 
 #[tokio::test]
@@ -117,8 +258,8 @@ async fn live_authors_add_and_remove_matches() {
     let (alice, bob) = (Keys::generate(), Keys::generate());
     let from_alice = at(&alice, Kind::TextNote, 1, "alice", vec![]);
     let from_bob = at(&bob, Kind::TextNote, 2, "bob", vec![]);
-    events.accept(from_alice.clone(), None).unwrap();
-    events.accept(from_bob.clone(), None).unwrap();
+    accept(&events, from_alice.clone(), Source::Local);
+    accept(&events, from_bob.clone(), Source::Local);
     let follows = Value::new(set([alice.public_key()]));
     let mut notes = Subscriptions::new(events)
         .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()))
@@ -142,9 +283,11 @@ async fn live_authors_add_and_remove_matches() {
 #[tokio::test]
 async fn an_empty_live_set_matches_nothing() {
     let events = events();
-    events
-        .accept(at(&Keys::generate(), Kind::TextNote, 1, "n", vec![]), None)
-        .unwrap();
+    accept(
+        &events,
+        at(&Keys::generate(), Kind::TextNote, 1, "n", vec![]),
+        Source::Local,
+    );
     let liked = Value::new(BTreeSet::<EventId>::new());
     let mut feed = Subscriptions::new(events)
         .subscribe(LiveFilter::from(Filter::new()).ids(liked.live()))
@@ -166,12 +309,11 @@ async fn per_event_mappings_count_contributions() {
     let (carol, bob) = (Keys::generate(), Keys::generate());
     let target = at(&Keys::generate(), Kind::TextNote, 1, "x", vec![]);
     for reactor in [&carol, &bob] {
-        events
-            .accept(
-                at(reactor, Kind::Reaction, 2, "+", vec![Tag::event(target.id)]),
-                None,
-            )
-            .unwrap();
+        accept(
+            &events,
+            at(reactor, Kind::Reaction, 2, "+", vec![Tag::event(target.id)]),
+            Source::Local,
+        );
     }
     let follows = Value::new(set([carol.public_key(), bob.public_key()]));
     let liked = Subscriptions::new(events)
@@ -253,7 +395,7 @@ impl RouterWork for ByAuthorWork {
 }
 
 struct Net {
-    events: Events<MemoryEventStore>,
+    events: Events<SqliteEventStore>,
     subscriptions: Subscriptions,
     control: Control,
     router: ByAuthor,
@@ -345,7 +487,7 @@ async fn a_relays_eose_follows_the_events_it_sent() {
     assert_eq!(added(next(&mut notes).await), note.id);
     assert_eq!(next(&mut notes).await, Item::Eose(relay_of("a")));
     assert!(notes.live().snapshot().relays[&relay_of("a")].eose);
-    assert!(net.events.current().unwrap().record(&note.id).is_some());
+    assert!(is_stored(&net.events, note.id));
 }
 
 #[tokio::test]
@@ -624,9 +766,9 @@ impl Signer for Refusing {
 }
 
 struct Local {
-    events: Events<MemoryEventStore>,
+    events: Events<SqliteEventStore>,
     accounts: Accounts,
-    publications: Publications<MemoryPublicationStore, MemoryEventStore>,
+    publications: Publications<MemoryPublicationStore, SqliteEventStore>,
     subscriptions: Subscriptions,
 }
 
@@ -690,11 +832,11 @@ async fn an_offline_note_shows_unsigned_then_signed_with_the_same_id() {
         .unwrap();
     local.publications.advance_signing();
     match next(&mut notes).await {
-        Item::Event(Match::Signed(event)) => assert_eq!(event.id, id),
+        Item::Event(Match::Signed(record)) => assert_eq!(record.event().id, id),
         other => panic!("expected the signed note, got {other:?}"),
     }
     quiet(&mut notes).await;
-    assert!(local.events.current().unwrap().record(&id).is_some());
+    assert!(is_stored(&local.events, id));
 }
 
 async fn follow_list_offline(signer_after: impl FnOnce(&Keys) -> Option<Arc<dyn Signer>>) {
@@ -702,7 +844,7 @@ async fn follow_list_offline(signer_after: impl FnOnce(&Keys) -> Option<Arc<dyn 
     let local = offline(&alice);
     let signer_after = signer_after(&alice);
     let stored = at(&alice, Kind::ContactList, 10, "", vec![]);
-    local.events.accept(stored.clone(), None).unwrap();
+    accept(&local.events, stored.clone(), Source::Local);
     let mut list = local
         .subscriptions
         .subscribe(
@@ -737,8 +879,8 @@ async fn follow_list_offline(signer_after: impl FnOnce(&Keys) -> Option<Arc<dyn 
         for _ in 0..2 {
             match next(&mut list).await {
                 Item::Removed(id) => assert_eq!(id, new),
-                Item::Event(Match::Signed(event)) => {
-                    restored.insert(event.id);
+                Item::Event(Match::Signed(record)) => {
+                    restored.insert(record.event().id);
                 }
                 other => panic!("unexpected {other:?}"),
             }

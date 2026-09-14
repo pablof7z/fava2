@@ -1,10 +1,9 @@
 use std::{
-    convert::Infallible,
     future::Future,
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     task::{Context, Wake, Waker},
@@ -12,10 +11,10 @@ use std::{
 };
 
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{
-    EventStore, EventStoreDecision, EventStoreTransactionError, Events, EventsSnapshot,
-};
+use fava_event_model::{Delivery as EventDelivery, EventRecord, Source};
+use fava_event_store::EventStore;
+use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
+use fava_events::Events;
 use fava_publications::{
     DeliveryState, MemoryPublicationStore, PublicationInput, PublicationStore,
     PublicationStoreState, Publications, PublishError, StoreCommit, StoreFailure, WriteRelays,
@@ -25,9 +24,23 @@ use fava_relay::{
     channel_transport::ChannelTransport,
 };
 use fava_relay_pools::RelayPool;
-use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
+use nostr::prelude::{Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl};
 
 const BOUND: Duration = Duration::from_secs(2);
+static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+fn event_store() -> SqliteEventStore {
+    let path = std::env::temp_dir().join(format!(
+        "fava-publications-transitions-{}-{}.db",
+        std::process::id(),
+        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    SqliteEventStore::create(path, Default::default()).unwrap()
+}
+
+fn event_owner() -> Events<SqliteEventStore> {
+    Events::new(event_store())
+}
 
 struct Reenter {
     progress: mpsc::Sender<&'static str>,
@@ -93,7 +106,7 @@ impl EventAcceptor for AcceptRelayEvents {
 fn publications_observer_can_reenter_publications() {
     assert_reentry_returns(|progress| {
         let accounts = Accounts::new();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner();
         let publications =
             Publications::new(MemoryPublicationStore::new(), accounts, events).unwrap();
         let reentrant = publications.clone();
@@ -118,93 +131,9 @@ fn publications_observer_can_reenter_publications() {
     });
 }
 
-#[test]
-fn events_observer_can_reenter_publications_during_event_handoff() {
-    assert_reentry_returns(|progress| {
-        let accounts = Accounts::new();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
-        let publications =
-            Publications::new(MemoryPublicationStore::new(), accounts, events.clone()).unwrap();
-        publications
-            .publish(PublicationInput::signed(
-                signed("event handoff"),
-                WriteRelays::to([]),
-            ))
-            .unwrap();
-
-        let reentrant = publications.clone();
-        let mut changes = events.subscribe_changes();
-        let mut changed = std::pin::pin!(changes.changed());
-        arm(changed.as_mut(), progress.clone(), move || {
-            reentrant
-                .publish(PublicationInput::signed(
-                    signed("reentrant admission"),
-                    WriteRelays::to([]),
-                ))
-                .unwrap();
-        });
-
-        publications.advance_event_acceptance();
-        progress.send("outer transition returned").unwrap();
-    });
-}
-
-#[test]
-fn events_wakeup_reenters_nonconflicting_acceptance_for_the_same_candidate() {
-    assert_reentry_returns(|progress| {
-        let events = Events::new(MemoryEventStore::new()).unwrap();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            events.clone(),
-        )
-        .unwrap();
-        let event = signed("repeated Events wakeup");
-        let publication = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([RelayUrl::parse("wss://relay.example").unwrap()]),
-            ))
-            .unwrap();
-
-        let reentrant = publications.clone();
-        let mut changes = events.subscribe_changes();
-        let mut changed = std::pin::pin!(changes.changed());
-        arm(changed.as_mut(), progress.clone(), move || {
-            reentrant.advance_event_acceptance();
-        });
-
-        let revision_before_acceptance = events.current().unwrap().revision();
-        publications.advance_event_acceptance();
-        let accepted = events.current().unwrap();
-        assert_eq!(
-            accepted.revision().get(),
-            revision_before_acceptance.get() + 1,
-            "reentrant acceptance changed the exact Events level more than once"
-        );
-        assert_eq!(accepted.accepted_len(), 1);
-        assert_eq!(accepted.record(&event.id).unwrap().event(), &event);
-        assert_eq!(
-            accepted.record(&event.id).unwrap().occurrences().len(),
-            0,
-            "reentrant local acceptance invented a relay occurrence"
-        );
-        assert_eq!(
-            publication.current().unwrap().event().map(|event| event.id),
-            Some(event.id)
-        );
-        assert_eq!(
-            publication.current().unwrap().deliveries().count(),
-            1,
-            "repeated acceptance created conflicting delivery state"
-        );
-        progress.send("outer transition returned").unwrap();
-    });
-}
-
 #[derive(Clone)]
 struct DelayedEventStore {
-    inner: MemoryEventStore,
+    inner: SqliteEventStore,
     gate: Arc<DelayGate>,
 }
 
@@ -214,19 +143,32 @@ struct DelayGate {
 }
 
 impl EventStore for DelayedEventStore {
-    type Error = Infallible;
+    type Error = SqliteEventStoreError;
 
-    fn read(&self) -> Result<EventsSnapshot, Self::Error> {
-        self.inner.read()
+    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+        self.inner.has_event_id(id)
     }
 
-    fn transact<T>(
-        &self,
-        decide: impl FnOnce(&EventsSnapshot) -> EventStoreDecision<T>,
-    ) -> Result<T, EventStoreTransactionError<Self::Error>> {
+    fn save(&self, deliveries: &[EventDelivery]) -> Result<(), Self::Error> {
         self.gate.entered.send(()).unwrap();
         self.gate.release.lock().unwrap().recv().unwrap();
-        self.inner.transact(decide)
+        self.inner.save(deliveries)
+    }
+
+    fn query(
+        &self,
+        filters: &[Filter],
+        sources: Option<&std::collections::BTreeSet<Source>>,
+    ) -> Result<Vec<EventRecord>, Self::Error> {
+        self.inner.query(filters, sources)
+    }
+
+    fn count(
+        &self,
+        filters: &[Filter],
+        sources: Option<&std::collections::BTreeSet<Source>>,
+    ) -> Result<u64, Self::Error> {
+        self.inner.count(filters, sources)
     }
 }
 
@@ -235,13 +177,13 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let store = DelayedEventStore {
-        inner: MemoryEventStore::new(),
+        inner: event_store(),
         gate: Arc::new(DelayGate {
             entered: entered_tx,
             release: Mutex::new(release_rx),
         }),
     };
-    let events = Events::new(store).unwrap();
+    let events = Events::new(store);
     let publications =
         Publications::new(MemoryPublicationStore::new(), Accounts::new(), events).unwrap();
     publications
@@ -282,12 +224,7 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
 #[tokio::test]
 async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer() {
     let store = MemoryPublicationStore::new();
-    let publications = Publications::new(
-        store.clone(),
-        Accounts::new(),
-        Events::new(MemoryEventStore::new()).unwrap(),
-    )
-    .unwrap();
+    let publications = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
     let (transport, mut transport_control) = ChannelTransport::new();
     let relays = RelayPool::new(RelayContext::new(transport, Arc::new(AcceptRelayEvents)));
     publications.install_relays(relays.clone());
@@ -374,7 +311,7 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
 }
 
 fn delivery(
-    publications: &Publications<MemoryPublicationStore, MemoryEventStore>,
+    publications: &Publications<MemoryPublicationStore, SqliteEventStore>,
 ) -> DeliveryState {
     publications
         .current()
@@ -394,7 +331,7 @@ async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_a
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         Accounts::new(),
-        Events::new(MemoryEventStore::new()).unwrap(),
+        event_owner(),
     )
     .unwrap();
     let (transport, mut control) = ChannelTransport::new();
@@ -492,13 +429,12 @@ enum AdmissionOutcome {
     OtherError,
 }
 
-fn admission_outcome<P, S, C>(
-    result: Result<fava_publications::Publication<P, S, C>, PublishError>,
+fn admission_outcome<P, S>(
+    result: Result<fava_publications::Publication<P, S>, PublishError>,
 ) -> AdmissionOutcome
 where
     P: PublicationStore,
     S: EventStore,
-    C: fava_events::Clock,
 {
     match result {
         Ok(_) => AdmissionOutcome::Admitted,
@@ -536,12 +472,7 @@ fn indeterminate_admission_rejects_a_concurrent_admission_before_it_can_be_insta
         }),
         failure_message: Arc::new("indeterminate admission ".repeat(1_000_000)),
     };
-    let publications = Publications::new(
-        store,
-        Accounts::new(),
-        Events::new(MemoryEventStore::new()).unwrap(),
-    )
-    .unwrap();
+    let publications = Publications::new(store, Accounts::new(), event_owner()).unwrap();
 
     let first = publications.clone();
     let (first_tx, first_rx) = mpsc::channel();

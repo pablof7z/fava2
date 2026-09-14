@@ -3,12 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fava::Fava;
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_model::{Delivery, Source};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events as event_streams;
 use fava_publications::{MemoryPublicationStore, Publications};
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{Decline, InboundFrame, OutboundFrame};
@@ -16,15 +18,33 @@ use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_routing::{Route, RouteRequest, RouteState, RoutedRead, Routers, Routing};
 use nostr::prelude::{
-    Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Tags, Timestamp,
+    Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag, Tags,
+    Timestamp,
 };
 
-type App = Fava<MemoryPublicationStore, MemoryEventStore>;
+type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
-fn app(events: Events<MemoryEventStore>) -> (App, Control) {
+fn event_owner() -> event_streams::Events<SqliteEventStore> {
+    let path = std::env::temp_dir().join(format!(
+        "fava-router-outbox-{}-{}.db",
+        std::process::id(),
+        NEXT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    event_streams::Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+}
+fn accept(events: &event_streams::Events<SqliteEventStore>, event: Event) {
+    events
+        .accept(Delivery {
+            event: Arc::new(event),
+            source: Source::Local,
+        })
+        .unwrap();
+}
+fn app(events: event_streams::Events<SqliteEventStore>) -> (App, Control) {
     let accounts = Accounts::new();
     let publications = Publications::new(
         MemoryPublicationStore::new(),
@@ -151,7 +171,7 @@ async fn ten_authors_share_relays_while_unknown_authors_get_one_indexer_request_
         ivan,
         judy,
     ] = std::array::from_fn(|_| Keys::generate());
-    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let events = event_owner();
     for (keys, write) in [
         (&alice, vec!["r1", "r2"]),
         (
@@ -162,9 +182,7 @@ async fn ten_authors_share_relays_while_unknown_authors_get_one_indexer_request_
         (&damon, vec!["r5", "r9"]),
         (&sussie, vec!["r2", "r7", "r9"]),
     ] {
-        events
-            .accept(relay_list(keys, 100, &write, &[]), None)
-            .unwrap();
+        accept(&events, relay_list(keys, 100, &write, &[]));
     }
     // Lists already cached when Outbox starts are used in the very first answer.
     let (fava, mut transport) = app(events);
@@ -229,18 +247,15 @@ async fn ten_authors_share_relays_while_unknown_authors_get_one_indexer_request_
 #[tokio::test]
 async fn a_newer_list_from_anywhere_changes_the_next_picks_without_asking_the_indexer() {
     let alice = Keys::generate();
-    let events = Events::new(MemoryEventStore::new()).unwrap();
-    events
-        .accept(relay_list(&alice, 100, &["old"], &[]), None)
-        .unwrap();
-    let (fava, mut transport) = app(events);
+    let events = event_owner();
+    accept(&events, relay_list(&alice, 100, &["old"], &[]));
+    let (fava, mut transport) = app(events.clone());
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&alice]));
     assert_eq!(relays(&route.snapshot()), BTreeSet::from([relay("old")]));
 
     // An unrelated source (say, an app subscription) brings in a newer list.
-    fava.accept(relay_list(&alice, 200, &["new"], &[]), None)
-        .unwrap();
+    accept(&events, relay_list(&alice, 200, &["new"], &[]));
     wait_route(&route, |state| relays(state).contains(&relay("new"))).await;
     assert!(
         transport.connects.try_recv().is_err(),
@@ -253,10 +268,8 @@ async fn a_newer_list_from_anywhere_changes_the_next_picks_without_asking_the_in
 #[tokio::test]
 async fn a_list_without_write_relays_leaves_the_author_to_fallback() {
     let bob = Keys::generate();
-    let events = Events::new(MemoryEventStore::new()).unwrap();
-    events
-        .accept(relay_list(&bob, 100, &[], &["inbox"]), None)
-        .unwrap();
+    let events = event_owner();
+    accept(&events, relay_list(&bob, 100, &[], &["inbox"]));
     let (fava, mut transport) = app(events);
     let routing = engine(&fava, true);
     let route = routing.route(read(&[&bob]));
@@ -273,10 +286,8 @@ async fn a_list_without_write_relays_leaves_the_author_to_fallback() {
 async fn alice_replies_to_bob_before_her_list_is_known() {
     let alice = Keys::generate();
     let bob = Keys::generate();
-    let events = Events::new(MemoryEventStore::new()).unwrap();
-    events
-        .accept(relay_list(&bob, 100, &["bob-out"], &["bob-inbox"]), None)
-        .unwrap();
+    let events = event_owner();
+    accept(&events, relay_list(&bob, 100, &["bob-out"], &["bob-inbox"]));
     let (fava, mut transport) = app(events);
     let routing = engine(&fava, true);
     let tags = Tags::from_list(vec![
@@ -322,7 +333,7 @@ async fn alice_replies_to_bob_before_her_list_is_known() {
 #[tokio::test]
 async fn offline_the_first_answer_needs_no_network_and_online_adds_the_rest() {
     let bob = Keys::generate();
-    let (fava, mut transport) = app(Events::new(MemoryEventStore::new()).unwrap());
+    let (fava, mut transport) = app(event_owner());
     let routing = engine(&fava, true);
     let route = routing.route(read(&[&bob]));
     assert_eq!(

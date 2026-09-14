@@ -17,7 +17,7 @@ The launcher owns isolated indexer, ordinary and fallback relays. It publishes:
 2. that author's kind-10002 list to the fixed indexer;
 3. another author's kind-1 note to fallback, with no list at the indexer.
 
-Each routed case uses a fresh `MemoryEventStore`; cached seeding data cannot
+Each routed case uses a fresh SQLite event store; cached seeding data cannot
 satisfy it.
 
 ## Cases

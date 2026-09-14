@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, ReqItem};
 use fava_accounts::{AccountError, Accounts, Signer, SignerAvailability, SignerError};
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_publications::{
     DeliveryState, EventInput, MemoryPublicationStore, Publication, PublicationState, Publications,
     PublishError, WriteRelays,
@@ -19,12 +20,14 @@ use fava_relay::{
 use fava_signer_local::LocalSigner;
 use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, UnsignedEvent,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
+    UnsignedEvent,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
-type App = Fava<MemoryPublicationStore, MemoryEventStore>;
-type AppPublication = Publication<MemoryPublicationStore, MemoryEventStore>;
+type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+type AppPublication = Publication<MemoryPublicationStore, SqliteEventStore>;
+static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Default)]
 struct RecordingDecline {
@@ -75,21 +78,33 @@ fn account_result<T>(result: Result<T, AccountError>) -> Result<T, io::Error> {
     result.map_err(|error| io::Error::other(format!("account operation failed: {error:?}")))
 }
 
-fn assembly(policy: RecordingDecline) -> Result<App, Box<dyn Error>> {
+fn assembly(policy: RecordingDecline) -> Result<(App, Events<SqliteEventStore>), Box<dyn Error>> {
     let accounts = Accounts::new();
-    let events = Events::new(MemoryEventStore::new())?;
+    let path = std::env::temp_dir().join(format!(
+        "fava2-publish-as-account-{}-{}.db",
+        std::process::id(),
+        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let store: SqliteEventStore = SqliteEventStore::create(path, Default::default())?;
+    let events = Events::new(store);
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),
         events.clone(),
     )?;
-    Ok(Fava::with_transport_and_authentication(
+    let fava = Fava::with_transport_and_authentication(
         accounts,
-        events,
+        events.clone(),
         publications,
         Arc::new(WebSocketTransport::new()),
         Arc::new(policy),
-    ))
+    );
+    Ok((fava, events))
+}
+
+fn stored_events(events: &Events<SqliteEventStore>) -> Result<usize, Box<dyn Error>> {
+    let (_, opening) = events.watch(vec![Filter::new()])?;
+    Ok(opening.len())
 }
 
 async fn wait_for_publication(
@@ -194,7 +209,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     }
 
     let policy = RecordingDecline::default();
-    let fava = assembly(policy.clone())?;
+    let (fava, events) = assembly(policy.clone())?;
     let alice_keys = Keys::generate();
     let bob_keys = Keys::generate();
     let foreign_keys = Keys::generate();
@@ -220,7 +235,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let no_signer = Keys::generate().public_key();
     account_result(fava.add_account(no_signer))?;
     let publications_before_no_signer = fava.publications().current();
-    let events_before_no_signer = fava.events().current()?.revision();
+    let events_before_no_signer = stored_events(&events)?;
     let no_signer_result =
         fava.with_account(no_signer)
             .to([relay.clone()])
@@ -229,7 +244,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 "account has no attached signer",
             ));
     let publications_after_no_signer = fava.publications().current();
-    let events_after_no_signer = fava.events().current()?.revision();
+    let events_after_no_signer = stored_events(&events)?;
     assert!(matches!(
         no_signer_result,
         Err(PublishError::NoSigner { account, .. }) if account == no_signer
@@ -249,7 +264,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Some(SignerAvailability::Unavailable)
     );
     let publications_before_unavailable = fava.publications().current();
-    let events_before_unavailable = fava.events().current()?.revision();
+    let events_before_unavailable = stored_events(&events)?;
     let unavailable_publication =
         fava.with_account(unavailable)
             .to([relay.clone()])
@@ -270,10 +285,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         publications_before_unavailable.publications().count() + 1
     );
     assert!(fava.publications().current().revision() > publications_before_unavailable.revision());
-    assert_eq!(
-        fava.events().current()?.revision(),
-        events_before_unavailable
-    );
+    assert_eq!(stored_events(&events)?, events_before_unavailable);
 
     let alice_publication = fava
         .to([relay.clone()])
@@ -292,7 +304,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let bob_id = wait_for_acceptance(&bob_publication, &relay, bob).await?;
 
     let publications_before_sign = fava.publications().current();
-    let events_before_sign = fava.events().current()?.revision();
+    let events_before_sign = stored_events(&events)?;
     let bob_signed = fava
         .with_account(bob)
         .sign(EventBuilder::new(Kind::TextNote, "bob signed first"))?;
@@ -307,7 +319,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         fava.publications().current().publications().count(),
         publications_before_sign.publications().count()
     );
-    assert_eq!(fava.events().current()?.revision(), events_before_sign);
+    assert_eq!(stored_events(&events)?, events_before_sign);
     let bob_signed_id = bob_signed.id;
     assert!(
         query_expect(&fava, &relay, [bob_signed_id], [])

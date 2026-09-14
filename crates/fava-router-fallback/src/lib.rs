@@ -1,6 +1,6 @@
 //! The last router: fixed relays for whatever the routers before it left uncovered.
-use fava_events::RelayUrl;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
+use nostr::prelude::RelayUrl;
 use std::collections::BTreeSet;
 
 /// Covers every pubkey no earlier router covered. List it last.

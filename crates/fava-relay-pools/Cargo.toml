@@ -9,7 +9,9 @@ description = "Connectivity demand for Nostr relays: one relay per URL while any
 [dependencies]
 fava-events.workspace = true
 fava-relay.workspace = true
+nostr.workspace = true
 
 [dev-dependencies]
-nostr.workspace = true
+fava-event-model.workspace = true
+fava-event-store-sqlite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

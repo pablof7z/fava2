@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use fava::{Fava, LiveFilter, Subscription};
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_model::{Delivery, Source};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_publications::{MemoryPublicationStore, Publications};
 use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
@@ -15,13 +16,31 @@ use fava_router_outbox::Outbox;
 use fava_routing::Routers;
 use futures_util::{SinkExt, StreamExt};
 use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
+    Timestamp,
 };
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
-type App = Fava<MemoryPublicationStore, MemoryEventStore>;
+type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+
+fn event_owner(name: &str) -> Events<SqliteEventStore> {
+    let path = std::env::temp_dir().join(format!(
+        "fava-resource-demand-{name}-{}.db",
+        std::process::id()
+    ));
+    Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+}
+
+fn accept(events: &Events<SqliteEventStore>, event: Event) {
+    events
+        .accept(Delivery {
+            event: std::sync::Arc::new(event),
+            source: Source::Local,
+        })
+        .unwrap();
+}
 
 struct Relay {
     listener: TcpListener,
@@ -139,7 +158,7 @@ fn relay_list(keys: &Keys, time: u64, relay: &RelayUrl) -> Event {
         .unwrap()
 }
 
-fn app(events: Events<MemoryEventStore>, routers: impl FnOnce(&App) -> Routers) -> App {
+fn app(events: Events<SqliteEventStore>, routers: impl FnOnce(&App) -> Routers) -> App {
     let accounts = Accounts::new();
     let publications = Publications::new(
         MemoryPublicationStore::new(),
@@ -179,12 +198,10 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
         let bob_relay = Relay::bind().await;
         let alice = Keys::generate();
         let bob = Keys::generate();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner("composed");
         let cached = profile(&alice, 100, "cached Alice");
-        events.accept(cached.clone(), None).unwrap();
-        events
-            .accept(relay_list(&alice, 100, &r1.url), None)
-            .unwrap();
+        accept(&events, cached.clone());
+        accept(&events, relay_list(&alice, 100, &r1.url));
         let fava = app(events, |fava| {
             Routers::new()
                 .with(Outbox::new(fava, [r1.url.clone()]))
@@ -303,7 +320,7 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
 async fn subscriptions_with_the_same_filter_share_one_req_until_the_last_is_dropped() {
     tokio::time::timeout(Duration::from_secs(8), async {
         let relay = Relay::bind().await;
-        let fava = app(Events::new(MemoryEventStore::new()).unwrap(), |_| {
+        let fava = app(event_owner("shared"), |_| {
             Routers::new().with(AppRelays::new([relay.url.clone()]))
         });
         let alice = Keys::generate();
@@ -341,7 +358,7 @@ async fn subscriptions_with_the_same_filter_share_one_req_until_the_last_is_drop
 async fn changing_one_subscriptions_authors_preserves_another_subscriptions_req() {
     tokio::time::timeout(Duration::from_secs(8), async {
         let relay = Relay::bind().await;
-        let fava = app(Events::new(MemoryEventStore::new()).unwrap(), |_| {
+        let fava = app(event_owner("changing"), |_| {
             Routers::new().with(AppRelays::new([relay.url.clone()]))
         });
         // Keep the connection's lifetime separate from each metadata REQ's.

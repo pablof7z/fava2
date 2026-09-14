@@ -18,6 +18,7 @@ path = "main.rs"
 [dependencies]
 fava.workspace = true
 fava-accounts.workspace = true
+fava-event-store-sqlite.workspace = true
 fava-events.workspace = true
 fava-follows.workspace = true
 fava-live.workspace = true

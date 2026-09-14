@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava_accounts::Accounts;
-use fava_events::{AcceptanceError, Clock, EventStore, Events, RelayUrl};
+use fava_event_store::EventStore;
+use fava_events::{AcceptError, Delivery, Events, Source};
 use fava_live::{Live, Value};
-use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, Tag};
+use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag};
 use serde_json::Value as JsonValue;
 use tokio::sync::watch;
 use tokio_util::task::TaskTracker;
@@ -22,7 +23,6 @@ pub enum EventAcceptance {
     Accepted,
     Invalid(String),
     Failed(String),
-    Indeterminate(String),
 }
 
 /// An event cache supplied from outside, for tests and adapters.
@@ -37,36 +37,34 @@ trait Cache: Send + Sync + 'static {
     fn seen_on(&self, relay: &RelayUrl, filters: &[Filter]) -> Vec<Arc<Event>>;
 }
 
-impl<S: EventStore, C: Clock> Cache for Events<S, C> {
+impl<S: EventStore> Cache for Events<S> {
     fn accept(&self, relay: RelayUrl, event: Event) -> EventAcceptance {
-        match Events::accept(self, event, Some(relay)) {
-            Ok(_) => EventAcceptance::Accepted,
-            Err(AcceptanceError::BadId) => EventAcceptance::Invalid("invalid event id".into()),
-            Err(AcceptanceError::BadSignature) => {
+        match Events::accept(
+            self,
+            Delivery {
+                event: Arc::new(event),
+                source: Source::Relay(relay),
+            },
+        ) {
+            Ok(()) => EventAcceptance::Accepted,
+            Err(AcceptError::BadId) => EventAcceptance::Invalid("invalid event id".into()),
+            Err(AcceptError::BadSignature) => {
                 EventAcceptance::Invalid("invalid event signature".into())
             }
-            Err(AcceptanceError::Indeterminate(_)) => {
-                EventAcceptance::Indeterminate("Events commit outcome is indeterminate".into())
-            }
-            Err(AcceptanceError::Store(_)) => {
+            Err(AcceptError::Store(_)) => {
                 EventAcceptance::Failed("Events store rejected acceptance".into())
             }
-            Err(AcceptanceError::ExpiryBlocked) => {
-                EventAcceptance::Failed("Events expiry recovery is blocked".into())
-            }
-            Err(AcceptanceError::Closed) => {
-                EventAcceptance::Failed("Events owner is closed".into())
-            }
+            Err(AcceptError::Closed) => EventAcceptance::Failed("Events owner is closed".into()),
         }
     }
 
     fn seen_on(&self, relay: &RelayUrl, filters: &[Filter]) -> Vec<Arc<Event>> {
-        let Ok(snapshot) = self.current() else {
+        let Ok((_watch, records)) = self.watch(filters.to_vec()) else {
             return Vec::new();
         };
-        snapshot
-            .query(filters, Some(&[relay.clone()].into()))
-            .iter()
+        records
+            .into_iter()
+            .filter(|record| record.sources().contains(&Source::Relay(relay.clone())))
             .map(|record| record.event_arc())
             .collect()
     }
@@ -203,10 +201,7 @@ impl RelayContext {
     }
 
     /// Relays that store into `events` and never authenticate.
-    pub fn with_events<S: EventStore, C: Clock>(
-        transport: Arc<dyn Transport>,
-        events: Events<S, C>,
-    ) -> Self {
+    pub fn with_events<S: EventStore>(transport: Arc<dyn Transport>, events: Events<S>) -> Self {
         Self::build(
             transport,
             CacheOwner::Direct(Arc::new(events)),
@@ -233,9 +228,9 @@ impl RelayContext {
 
     /// Relays that store into `events` and authenticate as an Accounts
     /// account when `policy` agrees.
-    pub fn with_events_and_authentication<S: EventStore, C: Clock>(
+    pub fn with_events_and_authentication<S: EventStore>(
         transport: Arc<dyn Transport>,
-        events: Events<S, C>,
+        events: Events<S>,
         policy: Arc<dyn AuthenticationPolicy>,
         accounts: Accounts,
     ) -> Self {

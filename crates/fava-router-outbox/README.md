@@ -13,7 +13,7 @@ let fava = Fava::new(accounts, events, publications).routers(|fava| {
 ```
 
 - `Outbox::new` watches every kind 10002 in the local cache
-  (`fava.events().watch(..)`). A watch asks no relay. Any relay list stored
+  (`fava.subscribe(..).only_from(empty)`). That subscription asks no relay. Any relay list stored
   later, whatever REQ brought it in, reaches the watch.
 - It keeps up to 1000 parsed lists. A newer list replaces the held one; a
   deleted or expired list is dropped.

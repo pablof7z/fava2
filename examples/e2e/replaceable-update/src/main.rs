@@ -2,12 +2,14 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fava::{Fava, Match, Subscription};
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_model::EventRecord;
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_follows::{follow, follow_lists, unfollow};
 use fava_live::Live;
 use fava_publications::{DeliveryState, MemoryPublicationStore, Publication, Publications};
@@ -15,12 +17,13 @@ use fava_router_fallback::Fallback;
 use fava_routing::Routers;
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{
-    Event, EventBuilder, EventId, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+    Event, EventBuilder, EventId, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag, Timestamp,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
-type App = Fava<MemoryPublicationStore, MemoryEventStore>;
-type AppPublication = Publication<MemoryPublicationStore, MemoryEventStore>;
+type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+type AppPublication = Publication<MemoryPublicationStore, SqliteEventStore>;
+static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn loopback_relay() -> Result<RelayUrl, Box<dyn Error>> {
     let relay: RelayUrl = std::env::var("FAVA_E2E_RELAY_URL")
@@ -36,7 +39,13 @@ fn loopback_relay() -> Result<RelayUrl, Box<dyn Error>> {
 
 fn assembly(relay: RelayUrl) -> Result<App, Box<dyn Error>> {
     let accounts = Accounts::new();
-    let events = Events::new(MemoryEventStore::new())?;
+    let path = std::env::temp_dir().join(format!(
+        "fava2-replaceable-update-{}-{}.db",
+        std::process::id(),
+        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let store: SqliteEventStore = SqliteEventStore::create(path, Default::default())?;
+    let events = Events::new(store);
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),
@@ -54,7 +63,7 @@ fn follow_list(fava: &App, author: PublicKey) -> Result<Subscription, Box<dyn Er
 async fn wait_for_winner(
     lists: &Subscription,
     expected: EventId,
-) -> Result<Arc<Event>, Box<dyn Error>> {
+) -> Result<EventRecord, Box<dyn Error>> {
     let mut live = lists.live();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
@@ -65,7 +74,7 @@ async fn wait_for_winner(
                         "follow-list subscription showed multiple winners",
                     ));
                 }
-                return Ok(Arc::clone(event));
+                return Ok(event.clone());
             }
             live.changed()
                 .await
@@ -205,10 +214,11 @@ async fn default_timestamp_scenario(relay: RelayUrl) -> Result<(), Box<dyn Error
 
     let publication = fava.to([relay.clone()]).publish(update)?;
     let update_id = wait_for_acceptance(&publication, &relay).await?;
-    let event = wait_for_winner(&lists, update_id).await?;
+    let record = wait_for_winner(&lists, update_id).await?;
+    let event = record.event();
     if event.created_at <= base.created_at
         || event.content != base.content
-        || tag_rows(&event) != expected_rows
+        || tag_rows(event) != expected_rows
     {
         return Err(io::Error::other(
             "default-timestamp update did not become the lossless winner",
@@ -288,14 +298,15 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
 
     let publication = fava.to([relay.clone()]).publish(update)?;
     let update_id = wait_for_acceptance(&publication, &relay).await?;
-    let update_record = fava
-        .events()
-        .current()?
-        .record(&update_id)
-        .ok_or_else(|| io::Error::other("materialized update is absent from Events"))?;
-    if update_record.event().created_at != update_at
-        || update_record.event().content != base.content
-        || tag_rows(update_record.event()) != expected_update_rows
+    let publication_state = publication
+        .current()
+        .ok_or_else(|| io::Error::other("publication disappeared after acceptance"))?;
+    let update_event = publication_state
+        .event()
+        .ok_or_else(|| io::Error::other("materialized publication has no event"))?;
+    if update_event.created_at != update_at
+        || update_event.content != base.content
+        || tag_rows(update_event) != expected_update_rows
     {
         return Err(io::Error::other("publication rebased the app's complete update").into());
     }
@@ -305,9 +316,6 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
     if winners != [competitor_event.id] || !current.events[&competitor_event.id].is_signed() {
         return Err(io::Error::other("controlled race reported the wrong actual winner").into());
     }
-    let publication_state = publication
-        .current()
-        .ok_or_else(|| io::Error::other("publication disappeared after acceptance"))?;
     let published_ids = publication_state
         .deliveries()
         .map(|delivery| delivery.event_id())

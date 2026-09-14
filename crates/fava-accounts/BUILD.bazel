@@ -20,7 +20,10 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
-        ":lib",        "//crates/fava-events:lib",
+        ":lib",
+        "//crates/fava-event-model:lib",
+        "//crates/fava-event-store-sqlite:lib",
+        "//crates/fava-events:lib",
         "//crates/fava-live:lib",
         "//crates/fava-signer-local:lib",
     ],

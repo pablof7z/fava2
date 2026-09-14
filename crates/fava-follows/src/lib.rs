@@ -3,15 +3,15 @@
 use std::collections::BTreeSet;
 
 use fava::{Fava, LiveFilter, Match, SubscribeError, Subscription};
-use fava_events::{Clock, EventStore};
+use fava_event_store::EventStore;
 use fava_live::Live;
 use fava_publications::PublicationStore;
 use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, Tag, Tags};
 
 /// The current NIP-02 follow list of each of `authors`, including one the
 /// app published but has not signed yet.
-pub fn follow_lists<P: PublicationStore, S: EventStore, C: Clock>(
-    fava: &Fava<P, S, C>,
+pub fn follow_lists<P: PublicationStore, S: EventStore>(
+    fava: &Fava<P, S>,
     authors: Live<BTreeSet<PublicKey>>,
 ) -> Result<Subscription, SubscribeError> {
     fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::ContactList)).authors(authors))
@@ -19,8 +19,8 @@ pub fn follow_lists<P: PublicationStore, S: EventStore, C: Clock>(
 
 /// The keys `authors` follow, following every change of their lists and of
 /// `authors`. Malformed `p` rows and unrelated tags are ignored.
-pub fn follows<P: PublicationStore, S: EventStore, C: Clock>(
-    fava: &Fava<P, S, C>,
+pub fn follows<P: PublicationStore, S: EventStore>(
+    fava: &Fava<P, S>,
     authors: Live<BTreeSet<PublicKey>>,
 ) -> Result<Live<BTreeSet<PublicKey>>, SubscribeError> {
     Ok(follow_lists(fava, authors)?.flat_map(|list| keys(list.kind(), list.tags())))
@@ -97,10 +97,12 @@ fn edit_builder(base: &Match) -> EventBuilder {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
-    use fava_event_store_memory::MemoryEventStore;
+    use fava_event_model::{Delivery, EventRecord, Source};
+    use fava_event_store_sqlite::SqliteEventStore;
     use fava_events::Events;
     use fava_live::Value;
     use fava_publications::{MemoryPublicationStore, Publications};
@@ -108,7 +110,8 @@ mod tests {
 
     use super::*;
 
-    type App = Fava<MemoryPublicationStore, MemoryEventStore>;
+    type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+    static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
     struct Offline(Keys);
 
@@ -124,9 +127,14 @@ mod tests {
         }
     }
 
-    fn app() -> (App, Accounts, Events<MemoryEventStore>) {
+    fn app() -> (App, Accounts, Events<SqliteEventStore>) {
         let accounts = Accounts::new();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "fava-follows-{}-{}.db",
+            std::process::id(),
+            NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let events = Events::new(SqliteEventStore::create(path, Default::default()).unwrap());
         let publications = Publications::new(
             MemoryPublicationStore::new(),
             accounts.clone(),
@@ -135,6 +143,15 @@ mod tests {
         .unwrap();
         let fava = Fava::new(accounts.clone(), events.clone(), publications);
         (fava, accounts, events)
+    }
+
+    fn accept(events: &Events<SqliteEventStore>, event: Event) {
+        events
+            .accept(Delivery {
+                event: Arc::new(event),
+                source: Source::Local,
+            })
+            .unwrap();
     }
 
     fn list(keys: &Keys, time: u64, follows: &[PublicKey]) -> Event {
@@ -162,14 +179,15 @@ mod tests {
         let (fava, _, events) = app();
         let alice = Keys::generate();
         let (bob, carol) = (Keys::generate().public_key(), Keys::generate().public_key());
-        events.accept(list(&alice, 1, &[bob]), None).unwrap();
+        accept(&events, list(&alice, 1, &[bob]));
         let following = follows(&fava, Live::fixed(BTreeSet::from([alice.public_key()]))).unwrap();
         assert_eq!(*following.snapshot(), BTreeSet::from([bob]));
 
-        events.accept(list(&alice, 2, &[bob, carol]), None).unwrap();
+        accept(&events, list(&alice, 2, &[bob, carol]));
         wait_until(&following, &[bob, carol]).await;
-        events.accept(list(&alice, 3, &[carol]), None).unwrap();
+        accept(&events, list(&alice, 3, &[carol]));
         wait_until(&following, &[carol]).await;
+        fava.shutdown().await;
     }
 
     #[tokio::test]
@@ -178,15 +196,14 @@ mod tests {
         let (alice, bob) = (Keys::generate(), Keys::generate());
         let (alice_follow, bob_follow) =
             (Keys::generate().public_key(), Keys::generate().public_key());
-        events
-            .accept(list(&alice, 1, &[alice_follow]), None)
-            .unwrap();
-        events.accept(list(&bob, 1, &[bob_follow]), None).unwrap();
+        accept(&events, list(&alice, 1, &[alice_follow]));
+        accept(&events, list(&bob, 1, &[bob_follow]));
         let selected = Value::new(BTreeSet::from([alice.public_key()]));
         let following = follows(&fava, selected.live()).unwrap();
         assert_eq!(*following.snapshot(), BTreeSet::from([alice_follow]));
         selected.set(BTreeSet::from([bob.public_key()])).unwrap();
         assert_eq!(*following.snapshot(), BTreeSet::from([bob_follow]));
+        fava.shutdown().await;
     }
 
     #[tokio::test]
@@ -198,7 +215,7 @@ mod tests {
             .unwrap();
         accounts.select_account(alice.public_key()).unwrap();
         let (bob, dave) = (Keys::generate().public_key(), Keys::generate().public_key());
-        events.accept(list(&alice, 1, &[bob]), None).unwrap();
+        accept(&events, list(&alice, 1, &[bob]));
         let lists = follow_lists(&fava, Live::fixed(BTreeSet::from([alice.public_key()]))).unwrap();
         let following = follows(&fava, Live::fixed(BTreeSet::from([alice.public_key()]))).unwrap();
         let current = lists
@@ -212,6 +229,7 @@ mod tests {
 
         fava.publish(follow(&current, [dave])).unwrap();
         wait_until(&following, &[bob, dave]).await;
+        fava.shutdown().await;
     }
 
     #[test]
@@ -244,14 +262,17 @@ mod tests {
     fn lossless_edits_ignore_unreadable_rows_and_preserve_unrelated_material() {
         let kept = Keys::generate().public_key();
         let added = Keys::generate().public_key();
-        let base = Match::Signed(Arc::new(
-            EventBuilder::new(Kind::ContactList, "keep this content")
-                .tag(Tag::parse(["p", kept.to_hex().as_str(), "wss://hint.example"]).unwrap())
-                .tag(Tag::parse(["p", "not-a-key", "raw"]).unwrap())
-                .tag(Tag::parse(["x", "unrelated", "unchanged"]).unwrap())
-                .custom_created_at(Timestamp::from_secs(17))
-                .finalize(&Keys::generate())
-                .unwrap(),
+        let base = Match::Signed(EventRecord::new(
+            Arc::new(
+                EventBuilder::new(Kind::ContactList, "keep this content")
+                    .tag(Tag::parse(["p", kept.to_hex().as_str(), "wss://hint.example"]).unwrap())
+                    .tag(Tag::parse(["p", "not-a-key", "raw"]).unwrap())
+                    .tag(Tag::parse(["x", "unrelated", "unchanged"]).unwrap())
+                    .custom_created_at(Timestamp::from_secs(17))
+                    .finalize(&Keys::generate())
+                    .unwrap(),
+            ),
+            [Source::Local],
         ));
 
         let followed = follow(&base, [kept, added]);

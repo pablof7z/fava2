@@ -10,7 +10,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use fava::{Fava, LiveFilter, Match, Request, SubscribeError, Subscription};
-use fava_events::{Clock, EventStore, RelayUrl};
+use fava_event_store::EventStore;
 use fava_live::{Input, Live};
 use fava_publications::{
     ConstructionError, EventBuilderExt, EventInput, PublicationInput, PublicationStore, TagValue,
@@ -18,7 +18,9 @@ use fava_publications::{
 };
 use nostr::nips::nip01::Coordinate;
 use nostr::nips::nip19::{FromBech32, Nip19Coordinate, ToBech32};
-use nostr::prelude::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, SingleLetterTag, Tag};
+use nostr::prelude::{
+    Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag,
+};
 
 /// NIP-29 replaceable event kind containing group metadata.
 pub const METADATA: Kind = Kind::Custom(39000);
@@ -225,8 +227,8 @@ fn percent_decode(value: &str) -> Result<String, ReferenceError> {
 
 /// The groups `authors` saved in their kind-10009 lists. Malformed `group`
 /// rows are ignored.
-pub fn saved_by<P: PublicationStore, S: EventStore, C: Clock>(
-    fava: &Fava<P, S, C>,
+pub fn saved_by<P: PublicationStore, S: EventStore>(
+    fava: &Fava<P, S>,
     authors: Live<BTreeSet<PublicKey>>,
 ) -> Result<Live<BTreeSet<SimpleGroup>>, SubscribeError> {
     let lists =
@@ -262,8 +264,8 @@ fn hosts(groups: &Live<BTreeSet<SimpleGroup>>) -> Live<BTreeSet<RelayUrl>> {
 
 /// Events in `groups` matching `filter`: asked of each group's host, and
 /// including matching events already cached wherever they were seen.
-pub fn events_in<P: PublicationStore, S: EventStore, C: Clock>(
-    fava: &Fava<P, S, C>,
+pub fn events_in<P: PublicationStore, S: EventStore>(
+    fava: &Fava<P, S>,
     groups: Live<BTreeSet<SimpleGroup>>,
     filter: Filter,
 ) -> Result<Subscription, SubscribeError> {
@@ -275,8 +277,8 @@ pub fn events_in<P: PublicationStore, S: EventStore, C: Clock>(
 /// The relay-authored state of each of `groups`: its kinds 39000–39005 from
 /// the host, authored by the key in the host's current NIP-11 document. A
 /// group whose host has no usable key, or that has no state yet, is left out.
-pub fn state_of<P: PublicationStore, S: EventStore, C: Clock>(
-    fava: &Fava<P, S, C>,
+pub fn state_of<P: PublicationStore, S: EventStore>(
+    fava: &Fava<P, S>,
     groups: Live<BTreeSet<SimpleGroup>>,
 ) -> Result<Live<Vec<SimpleGroupState>>, SubscribeError> {
     let relays = fava.relays().clone();
@@ -331,12 +333,12 @@ pub fn state_of<P: PublicationStore, S: EventStore, C: Clock>(
                 .filter_map(|group| {
                     let key = keys.get(&group.relay)?;
                     let authored = results.events.values().filter_map(|event| match event {
-                        Match::Signed(event)
-                            if event.pubkey == *key
-                                && event.tags.identifier().as_deref()
+                        Match::Signed(record)
+                            if record.event().pubkey == *key
+                                && record.event().tags.identifier().as_deref()
                                     == Some(group.id.as_str()) =>
                         {
-                            Some(Arc::clone(event))
+                            Some(record.event_arc())
                         }
                         _ => None,
                     });

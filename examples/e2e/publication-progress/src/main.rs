@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, Match, Request};
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_live::{Changes, Live};
 use fava_publications::{
     DeliveryState, MemoryPublicationStore, Publication, PublicationInput, PublicationState,
@@ -18,7 +18,9 @@ use fava_publications::{
 };
 use fava_publications_redb::RedbPublicationStore;
 use fava_routing::{Destination, Route, RouteRequest, Router, RouterWork, Routers};
-use nostr::prelude::{Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey};
+use nostr::prelude::{
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
+};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const OPERATION_DEADLINE: Duration = Duration::from_secs(10);
@@ -29,9 +31,19 @@ const SILENCE_OBSERVATION_DEADLINE: Duration = Duration::from_millis(750);
 const REWRITE_WITNESS_DEADLINE: Duration = Duration::from_millis(1_500);
 const ROUTE_CONTROL_KIND: Kind = Kind::Custom(30_078);
 
-type MemoryApp = Fava<MemoryPublicationStore, MemoryEventStore>;
-type MemoryPublication = Publication<MemoryPublicationStore, MemoryEventStore>;
-type InjectedPublication = Publication<RefuseOneCommitStore, MemoryEventStore>;
+type MemoryApp = Fava<MemoryPublicationStore, SqliteEventStore>;
+type MemoryPublication = Publication<MemoryPublicationStore, SqliteEventStore>;
+type InjectedPublication = Publication<RefuseOneCommitStore, SqliteEventStore>;
+static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
+    let path = std::env::temp_dir().join(format!(
+        "fava2-publication-progress-{}-{}.db",
+        std::process::id(),
+        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    Ok(SqliteEventStore::create(path, Default::default())?)
+}
 
 struct RefuseOneCommitInner {
     durable: Option<RedbPublicationStore>,
@@ -157,7 +169,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
 
 fn memory_app() -> Result<MemoryApp, Box<dyn Error>> {
     let accounts = Accounts::new();
-    let events = Events::new(MemoryEventStore::new())?;
+    let events = Events::new(event_store()?);
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),
@@ -477,7 +489,7 @@ async fn wait_for_route(
 async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     let controller = Keys::generate();
     let accounts = Accounts::new();
-    let events = Events::new(MemoryEventStore::new())?;
+    let events = Events::new(event_store()?);
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),
@@ -638,7 +650,7 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
     let durable = RedbPublicationStore::create(&options.store_path)?;
     let (store, refuse_next, store_closed) = RefuseOneCommitStore::new(durable);
     let accounts = Accounts::new();
-    let events = Events::new(MemoryEventStore::new())?;
+    let events = Events::new(event_store()?);
     // Admitted before the app has relays: no relay can answer, and so no
     // delivery can be recorded, until the refusal below is armed.
     let publications = Publications::new(store, accounts.clone(), events.clone())?;
@@ -729,7 +741,7 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
 
     let reopened = RedbPublicationStore::open(&options.store_path)?;
     let rebuilt_accounts = Accounts::new();
-    let rebuilt_events = Events::new(MemoryEventStore::new())?;
+    let rebuilt_events = Events::new(event_store()?);
     let rebuilt = Publications::new(reopened, rebuilt_accounts, rebuilt_events)?;
     let rebuilt_snapshot = rebuilt.current();
     let rebuilt_state = rebuilt_snapshot

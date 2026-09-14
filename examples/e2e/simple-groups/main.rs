@@ -2,13 +2,14 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, Match, RelayDocument, ReqItem, Results, Subscription};
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_live::{Live, Value};
 use fava_publications::{
     DeliveryState, MemoryPublicationStore, Publication, PublicationInput, PublicationState,
@@ -25,13 +26,14 @@ use fava_simple_groups::{
 };
 use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{
-    EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+    EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag, Timestamp,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(15);
 
-type App = Fava<MemoryPublicationStore, MemoryEventStore>;
-type AppPublication = Publication<MemoryPublicationStore, MemoryEventStore>;
+type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+type AppPublication = Publication<MemoryPublicationStore, SqliteEventStore>;
+static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 struct Fixture {
     nip29_a: RelayUrl,
@@ -144,7 +146,13 @@ fn assembly(
     account: PublicKey,
     observations: Arc<AuthenticationObservations>,
 ) -> Result<App, Box<dyn Error>> {
-    let events = Events::new(MemoryEventStore::new())?;
+    let path = std::env::temp_dir().join(format!(
+        "fava2-simple-groups-{}-{}.db",
+        std::process::id(),
+        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let store: SqliteEventStore = SqliteEventStore::create(path, Default::default())?;
+    let events = Events::new(store);
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),

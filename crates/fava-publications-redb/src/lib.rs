@@ -115,11 +115,12 @@ fn error(error: impl std::fmt::Display) -> StoreFailure {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use fava_accounts::Accounts;
-    use fava_event_store_memory::MemoryEventStore;
-    use fava_events::{Events, RelayUrl};
+    use fava_event_store_sqlite::SqliteEventStore;
+    use fava_events::{Delivery as EventDelivery, Events, Source};
     use fava_publications::{DeliveryState, PublicationInput, Publications, WriteRelays};
     use fava_relay::{
         BoxFuture, EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelayContext,
@@ -128,11 +129,22 @@ mod tests {
     use fava_relay_pools::RelayPool;
     use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
     use fava_signer_local::LocalSigner;
-    use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
+    use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
     use redb::{Database, ReadableDatabase};
 
     use super::{KEY, RedbPublicationStore, STATE};
+
+    static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+    fn event_owner() -> Events<SqliteEventStore> {
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-redb-events-{}-{}.db",
+            std::process::id(),
+            NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+        ));
+        Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+    }
 
     #[derive(Clone)]
     struct TestRouter {
@@ -209,7 +221,7 @@ mod tests {
                 .as_nanos()
         ));
         let store = RedbPublicationStore::create(&path).unwrap();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner();
         let keys = Keys::generate();
         let event = EventBuilder::new(Kind::TextNote, "durable")
             .custom_created_at(Timestamp::from_secs(1))
@@ -224,7 +236,7 @@ mod tests {
         drop(publications);
 
         let reopened = RedbPublicationStore::open(&path).unwrap();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner();
         let recovered = Publications::new(reopened, Accounts::new(), events).unwrap();
         let snapshot = recovered.current();
         let state = snapshot.publication(id).unwrap();
@@ -255,7 +267,7 @@ mod tests {
             let owner = Publications::new(
                 RedbPublicationStore::create(&initial_path).unwrap(),
                 accounts,
-                Events::new(MemoryEventStore::new()).unwrap(),
+                event_owner(),
             )
             .unwrap();
             owner
@@ -272,7 +284,7 @@ mod tests {
         let accounts = Accounts::new();
         accounts.add_account(keys.public_key()).unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner();
         let owner = Publications::new(
             RedbPublicationStore::open(&path).unwrap(),
             accounts.clone(),
@@ -313,7 +325,7 @@ mod tests {
         let final_owner = Publications::new(
             RedbPublicationStore::open(&path).unwrap(),
             Accounts::new(),
-            Events::new(MemoryEventStore::new()).unwrap(),
+            event_owner(),
         )
         .unwrap();
         let recovered = final_owner.current().publication(id).unwrap().clone();
@@ -337,7 +349,7 @@ mod tests {
             .custom_created_at(Timestamp::from_secs(1))
             .finalize(&keys)
             .unwrap();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner();
         let owner = Publications::new(
             RedbPublicationStore::create(&path).unwrap(),
             Accounts::new(),
@@ -349,7 +361,12 @@ mod tests {
             .unwrap();
         let id = publication.id();
 
-        events.accept(event.clone(), None).unwrap();
+        events
+            .accept(EventDelivery {
+                event: Arc::new(event.clone()),
+                source: Source::Local,
+            })
+            .unwrap();
         assert!(publication.current().unwrap().pending_projection());
         drop(publication);
         drop(owner);
@@ -386,12 +403,7 @@ mod tests {
             .unwrap();
         let relay = RelayUrl::parse("wss://later.example").unwrap();
         let store = RedbPublicationStore::create(&path).unwrap();
-        let owner = Publications::new(
-            store.clone(),
-            Accounts::new(),
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
         owner.install_routing(routing([relay.clone()]));
         let publication = owner
             .publish(PublicationInput::signed(event, WriteRelays::Routed))
@@ -411,7 +423,7 @@ mod tests {
         let recovered = Publications::new(
             RedbPublicationStore::open(&path).unwrap(),
             Accounts::new(),
-            Events::new(MemoryEventStore::new()).unwrap(),
+            event_owner(),
         )
         .unwrap();
         let snapshot = recovered.current();
@@ -454,12 +466,7 @@ mod tests {
                 .custom_created_at(Timestamp::from_secs(1))
                 .finalize(&Keys::generate())
                 .unwrap();
-            let owner = Publications::new(
-                store.clone(),
-                Accounts::new(),
-                Events::new(MemoryEventStore::new()).unwrap(),
-            )
-            .unwrap();
+            let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
             owner.install_routing(routing([relay.clone()]));
             let publication = owner
                 .publish(PublicationInput::signed(event.clone(), WriteRelays::Routed))
@@ -484,12 +491,8 @@ mod tests {
             drop(store);
 
             let reopened_store = RedbPublicationStore::open(&path).unwrap();
-            let recovered = Publications::new(
-                reopened_store.clone(),
-                Accounts::new(),
-                Events::new(MemoryEventStore::new()).unwrap(),
-            )
-            .unwrap();
+            let recovered =
+                Publications::new(reopened_store.clone(), Accounts::new(), event_owner()).unwrap();
             let state = recovered.current();
             let publication = state.publication(id).unwrap();
             assert_eq!(publication.event().map(|event| event.id), Some(event.id));
@@ -524,12 +527,8 @@ mod tests {
             drop(reopened_store);
 
             let final_store = RedbPublicationStore::open(&path).unwrap();
-            let final_owner = Publications::new(
-                final_store,
-                Accounts::new(),
-                Events::new(MemoryEventStore::new()).unwrap(),
-            )
-            .unwrap();
+            let final_owner =
+                Publications::new(final_store, Accounts::new(), event_owner()).unwrap();
             assert!(final_owner.current().publication(id).is_some());
             drop(final_owner);
             std::fs::remove_file(path).unwrap();
@@ -560,7 +559,7 @@ mod tests {
         let owner = Publications::new(
             RedbPublicationStore::create(&path).unwrap(),
             Accounts::new(),
-            Events::new(MemoryEventStore::new()).unwrap(),
+            event_owner(),
         )
         .unwrap();
         let (transport, mut control) = ChannelTransport::new();
@@ -604,7 +603,7 @@ mod tests {
         let refused = DeliveryState::Refused {
             message: "blocked: spam".into(),
         };
-        let delivery = |owner: &Publications<RedbPublicationStore, MemoryEventStore>| {
+        let delivery = |owner: &Publications<RedbPublicationStore, SqliteEventStore>| {
             owner
                 .current()
                 .publication(id)
@@ -626,7 +625,7 @@ mod tests {
         let recovered = Publications::new(
             RedbPublicationStore::open(&path).unwrap(),
             Accounts::new(),
-            Events::new(MemoryEventStore::new()).unwrap(),
+            event_owner(),
         )
         .unwrap();
         assert_eq!(delivery(&recovered), Some(refused));

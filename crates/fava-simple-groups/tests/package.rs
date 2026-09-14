@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::Fava;
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_model::{Delivery, Source};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_live::Live;
 use fava_publications::{MemoryPublicationStore, Publications};
 use fava_relay::{
@@ -18,12 +20,13 @@ use fava_simple_groups::{
     edit_metadata, join_request, leave_request, put_users, remove_users, saved_by, state_of,
     update_pin_list,
 };
-use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag};
+use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag};
 use serde_json::json;
 use tokio::sync::mpsc;
 
-type App = Fava<MemoryPublicationStore, MemoryEventStore>;
+type App = Fava<MemoryPublicationStore, SqliteEventStore>;
 type Incoming = mpsc::Sender<Result<InboundFrame, TransportError>>;
+static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 /// Relays that accept every write and serve the NIP-11 `self` key the test
 /// sets. Dropping their connections makes them reconnect and fetch again.
@@ -86,8 +89,13 @@ fn group(id: &str, host: RelayUrl) -> SimpleGroup {
 fn signed(keys: &Keys, builder: EventBuilder) -> Event {
     builder.finalize(keys).unwrap()
 }
-fn fixture() -> (App, Events<MemoryEventStore>, Hosts, Keys) {
-    let events = Events::new(MemoryEventStore::new()).unwrap();
+fn fixture() -> (App, Events<SqliteEventStore>, Hosts, Keys) {
+    let path = std::env::temp_dir().join(format!(
+        "fava-simple-groups-{}-{}.db",
+        std::process::id(),
+        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let events = Events::new(SqliteEventStore::create(path, Default::default()).unwrap());
     let accounts = Accounts::new();
     let me = Keys::generate();
     accounts.add_account(me.public_key()).unwrap();
@@ -109,14 +117,23 @@ fn fixture() -> (App, Events<MemoryEventStore>, Hosts, Keys) {
     (fava, events, hosts, me)
 }
 
-fn save(events: &Events<MemoryEventStore>, me: &Keys, groups: &[SimpleGroup]) {
+fn accept(events: &Events<SqliteEventStore>, event: Event, source: Source) {
+    events
+        .accept(Delivery {
+            event: Arc::new(event),
+            source,
+        })
+        .unwrap();
+}
+
+fn save(events: &Events<SqliteEventStore>, me: &Keys, groups: &[SimpleGroup]) {
     let builder = groups.iter().fold(
         EventBuilder::new(Kind::Custom(10009), ""),
         |builder, group| {
             builder.tag(Tag::parse(["group", group.id.as_str(), group.relay.as_str()]).unwrap())
         },
     );
-    events.accept(signed(me, builder), None).unwrap();
+    accept(events, signed(me, builder), Source::Local);
 }
 
 fn metadata(host: &Keys, id: &str, name: &str) -> Event {
@@ -155,12 +172,16 @@ async fn equal_ids_at_different_relays_remain_two_groups_with_their_own_state() 
     let (host1, host2) = (Keys::generate(), Keys::generate());
     hosts.set(&r1, host1.public_key());
     hosts.set(&r2, host2.public_key());
-    events
-        .accept(metadata(&host1, "same", "on one"), Some(r1.clone()))
-        .unwrap();
-    events
-        .accept(metadata(&host2, "same", "on two"), Some(r2.clone()))
-        .unwrap();
+    accept(
+        &events,
+        metadata(&host1, "same", "on one"),
+        Source::Relay(r1.clone()),
+    );
+    accept(
+        &events,
+        metadata(&host2, "same", "on two"),
+        Source::Relay(r2.clone()),
+    );
 
     let saved = saved_by(&fava, Live::fixed(BTreeSet::from([me.public_key()]))).unwrap();
     assert_eq!(*saved.snapshot(), BTreeSet::from(groups.clone()));
@@ -179,6 +200,7 @@ async fn equal_ids_at_different_relays_remain_two_groups_with_their_own_state() 
         ]),
         "each host's state comes only from that host's key"
     );
+    fava.shutdown().await;
 }
 
 #[tokio::test]
@@ -186,15 +208,15 @@ async fn foreign_state_never_becomes_authoritative() {
     let (fava, events, hosts, _) = fixture();
     let host = relay("wss://host.example");
     hosts.set(&host, Keys::generate().public_key());
-    events
-        .accept(
-            metadata(&Keys::generate(), "raw", "forged"),
-            Some(host.clone()),
-        )
-        .unwrap();
+    accept(
+        &events,
+        metadata(&Keys::generate(), "raw", "forged"),
+        Source::Relay(host.clone()),
+    );
     let states = state_of(&fava, Live::fixed(BTreeSet::from([group("raw", host)]))).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(states.snapshot().is_empty());
+    fava.shutdown().await;
 }
 
 #[tokio::test]
@@ -202,18 +224,16 @@ async fn the_hosts_key_change_switches_whose_events_count() {
     let (fava, events, hosts, _) = fixture();
     let host = relay("wss://host.example");
     let (first, second) = (Keys::generate(), Keys::generate());
-    events
-        .accept(
-            metadata(&first, "late", "by the first key"),
-            Some(host.clone()),
-        )
-        .unwrap();
-    events
-        .accept(
-            metadata(&second, "late", "by the second key"),
-            Some(host.clone()),
-        )
-        .unwrap();
+    accept(
+        &events,
+        metadata(&first, "late", "by the first key"),
+        Source::Relay(host.clone()),
+    );
+    accept(
+        &events,
+        metadata(&second, "late", "by the second key"),
+        Source::Relay(host.clone()),
+    );
     let states = state_of(
         &fava,
         Live::fixed(BTreeSet::from([group("late", host.clone())])),
@@ -238,6 +258,7 @@ async fn the_hosts_key_change_switches_whose_events_count() {
         states.first().and_then(name) == Some("by the second key")
     })
     .await;
+    fava.shutdown().await;
 }
 
 #[test]

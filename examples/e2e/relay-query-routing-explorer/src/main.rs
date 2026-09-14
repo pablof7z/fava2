@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fava::{Fava, Item, LiveFilter, RelayReply, ReqItem, Request, Results, Subscription};
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_model::Source;
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_follows::follows;
 use fava_live::{Live, Value};
 use fava_publications::{DeliveryState, MemoryPublicationStore, Publications};
@@ -15,7 +17,8 @@ use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_routing::Routers;
 use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
+    Timestamp,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -23,7 +26,17 @@ const MAX_RELAYS: usize = 3;
 const RELAY_LIMIT: usize = 20;
 const RELAY_WINDOW_SECONDS: u64 = 3_600;
 
-type App = Fava<MemoryPublicationStore, MemoryEventStore>;
+type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
+    let path = std::env::temp_dir().join(format!(
+        "fava2-relay-query-routing-{}-{}.db",
+        std::process::id(),
+        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    Ok(SqliteEventStore::create(path, Default::default())?)
+}
 
 struct Options {
     fixture: RelayUrl,
@@ -90,7 +103,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
 
 fn assembly() -> Result<App, Box<dyn Error>> {
     let accounts = Accounts::new();
-    let events = Events::new(MemoryEventStore::new())?;
+    let events = Events::new(event_store()?);
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),
@@ -101,7 +114,7 @@ fn assembly() -> Result<App, Box<dyn Error>> {
 
 fn routed_assembly(indexer: RelayUrl, fallback: RelayUrl) -> Result<App, Box<dyn Error>> {
     let accounts = Accounts::new();
-    let events = Events::new(MemoryEventStore::new())?;
+    let events = Events::new(event_store()?);
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),
@@ -191,16 +204,31 @@ fn occurrences(
     fava: &App,
     ids: impl IntoIterator<Item = EventId>,
 ) -> Result<BTreeMap<EventId, BTreeSet<RelayUrl>>, io::Error> {
-    let cache = fava
-        .events()
-        .current()
-        .map_err(|_| io::Error::other("reading the event cache failed"))?;
+    let ids = ids.into_iter().collect::<Vec<_>>();
+    let subscription = fava
+        .subscribe(
+            Request::new([Filter::new().ids(ids.clone())]).only_from(Live::fixed(BTreeSet::new())),
+        )
+        .map_err(|error| {
+            io::Error::other(format!("reading stored event sources failed: {error}"))
+        })?;
+    let results = subscription.live().snapshot();
     Ok(ids
         .into_iter()
         .map(|id| {
-            let seen = cache
-                .record(&id)
-                .map(|record| record.occurrences().clone())
+            let seen = results
+                .events
+                .get(&id)
+                .map(|event| {
+                    event
+                        .sources()
+                        .iter()
+                        .filter_map(|source| match source {
+                            Source::Relay(relay) => Some(relay.clone()),
+                            Source::Local => None,
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
             (id, seen)
         })
@@ -553,14 +581,18 @@ fn asked_relays(results: &Results) -> BTreeSet<RelayUrl> {
 
 /// The ids of every kind-1 note in the cache, wherever it came from.
 fn cached_notes(fava: &App) -> Result<BTreeSet<EventId>, io::Error> {
-    let cache = fava
-        .events()
-        .current()
-        .map_err(|_| io::Error::other("reading the event cache failed"))?;
-    Ok(cache
-        .query(&[Filter::new().kind(Kind::TextNote)], None)
-        .iter()
-        .map(|record| record.event().id)
+    let subscription = fava
+        .subscribe(
+            Request::new([Filter::new().kind(Kind::TextNote)])
+                .only_from(Live::fixed(BTreeSet::new())),
+        )
+        .map_err(|error| io::Error::other(format!("reading stored notes failed: {error}")))?;
+    Ok(subscription
+        .live()
+        .snapshot()
+        .events
+        .keys()
+        .copied()
         .collect())
 }
 
@@ -741,7 +773,7 @@ mod tests {
         MAX_RELAYS, OPERATION_TIMEOUT, RELAY_LIMIT, RELAY_WINDOW_SECONDS, failure, reply_name,
     };
     use fava::{RelayReply, Results};
-    use fava_events::RelayUrl;
+    use nostr::prelude::RelayUrl;
 
     #[test]
     fn network_bounds_are_explicit() {

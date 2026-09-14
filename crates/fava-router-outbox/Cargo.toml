@@ -7,6 +7,7 @@ license.workspace = true
 description = "Outbox-model relay routing policy for Fava"
 [dependencies]
 fava.workspace = true
+fava-event-store.workspace = true
 fava-publications.workspace = true
 fava-relay.workspace = true
 fava-relay-pools.workspace = true
@@ -16,6 +17,8 @@ fava-routing.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]
+fava-event-model.workspace = true
+fava-event-store-sqlite.workspace = true
 fava-relay.workspace = true
 fava-accounts.workspace = true
 fava-router-fallback.workspace = true

@@ -7,6 +7,8 @@ license.workspace = true
 description = "Nostr hint-based relay routing policy for Fava"
 [dependencies]
 fava.workspace = true
+fava-event-model.workspace = true
+fava-event-store.workspace = true
 fava-publications.workspace = true
 fava-live.workspace = true
 fava-events.workspace = true
@@ -14,6 +16,7 @@ fava-routing.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]
+fava-event-store-sqlite.workspace = true
 fava-subscriptions.workspace = true
 fava-relay.workspace = true
 tokio.workspace = true

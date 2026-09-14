@@ -11,13 +11,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_accounts::{Accounts, SigningRequest};
-use fava_events::{AcceptanceError, Clock, EventRecord, EventStore, Events, RelayUrl, SystemClock};
+use fava_event_model::{Delivery as EventDelivery, EventRecord, Source};
+use fava_event_store::EventStore;
+use fava_events::{AcceptError, Events};
 use fava_relay::Sent;
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, Routing};
 use nostr::prelude::{
-    Event, EventBuilder, EventId, FinalizeUnsignedEvent, Kind, PublicKey, Tag, Tags, Timestamp,
-    UnsignedEvent,
+    Event, EventBuilder, EventId, FinalizeUnsignedEvent, Kind, PublicKey, RelayUrl, Tag, Tags,
+    Timestamp, UnsignedEvent,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -174,18 +176,16 @@ pub struct AcceptedEventReference {
 impl AcceptedEventReference {
     /// Builds a reference from one Events-owned record.
     ///
-    /// When the record has exactly one occurrence, that relay becomes the hint.
+    /// When the record has exactly one relay source, that relay becomes the hint.
     pub fn from_record(record: &EventRecord) -> Self {
-        let occurrences = record.occurrences();
+        let mut relays = record.sources().iter().filter_map(|source| match source {
+            Source::Relay(relay) => Some(relay),
+            Source::Local => None,
+        });
+        let first = relays.next().cloned();
         Self {
             event: record.event().clone(),
-            relay_hint: (occurrences.len() == 1).then(|| {
-                occurrences
-                    .iter()
-                    .next()
-                    .expect("one occurrence has one relay")
-                    .clone()
-            }),
+            relay_hint: first.filter(|_| relays.next().is_none()),
         }
     }
 
@@ -1009,10 +1009,10 @@ impl PublicationStore for MemoryPublicationStore {
     }
 }
 
-struct Inner<P: PublicationStore, S: EventStore, C: Clock> {
+struct Inner<P: PublicationStore, S: EventStore> {
     store: P,
     accounts: Accounts,
-    events: Events<S, C>,
+    events: Events<S>,
     state: Mutex<PublicationStoreState>,
     condition: Mutex<Condition>,
     signal: watch::Sender<u64>,
@@ -1061,7 +1061,7 @@ struct AdmissionCommitPause {
     release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
-impl<P: PublicationStore, S: EventStore, C: Clock> Drop for Inner<P, S, C> {
+impl<P: PublicationStore, S: EventStore> Drop for Inner<P, S> {
     fn drop(&mut self) {
         self.observer_shutdown.send_replace(true);
         self.tasks.close();
@@ -1070,40 +1070,19 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Drop for Inner<P, S, C> {
 
 /// The sole owner of accepted publication intent and delivery progress.
 #[derive(Clone)]
-pub struct Publications<P: PublicationStore, S: EventStore, C: Clock = SystemClock> {
-    inner: Arc<Inner<P, S, C>>,
+pub struct Publications<P: PublicationStore, S: EventStore> {
+    inner: Arc<Inner<P, S>>,
 }
 
-impl<P: PublicationStore, S: EventStore> Publications<P, S, SystemClock> {
-    /// Creates Publications using the system clock.
+impl<P: PublicationStore, S: EventStore> Publications<P, S> {
+    /// Creates Publications over an explicit Events owner.
     ///
     /// # Arguments
     ///
     /// * `store` - The complete-state persistence owner.
     /// * `accounts` - The account and signer owner.
     /// * `events` - The sole event-acceptance owner.
-    pub fn new(
-        store: P,
-        accounts: Accounts,
-        events: Events<S, SystemClock>,
-    ) -> Result<Self, StoreFailure> {
-        Self::with_clock(store, accounts, events)
-    }
-}
-
-impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
-    /// Creates Publications with an explicit clock implementation.
-    ///
-    /// # Arguments
-    ///
-    /// * `store` - The complete-state persistence owner.
-    /// * `accounts` - The account and signer owner.
-    /// * `events` - The sole event-acceptance owner and clock source.
-    pub fn with_clock(
-        store: P,
-        accounts: Accounts,
-        events: Events<S, C>,
-    ) -> Result<Self, StoreFailure> {
+    pub fn new(store: P, accounts: Accounts, events: Events<S>) -> Result<Self, StoreFailure> {
         let state = store.read()?;
         let unsigned = fava_live::Value::new(unsigned_of(&state));
         let (signal, _) = watch::channel(state.revision);
@@ -1157,7 +1136,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
     /// Stops admission immediately, preserving durable intent and any Failed
     /// fact. Await the returned future for observer and started signing-job
     /// teardown. Owner/Publication/store clones still retain storage afterward.
-    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<P, S, C> {
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<P, S> {
         let (routing, routes, relays, sends, signing) = {
             let _transition = self
                 .inner
@@ -1289,7 +1268,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
     /// # Arguments
     ///
     /// * `id` - The durable publication identity to observe.
-    pub fn publication(&self, id: PublicationId) -> Publication<P, S, C> {
+    pub fn publication(&self, id: PublicationId) -> Publication<P, S> {
         Publication {
             publications: self.clone(),
             id,
@@ -1311,7 +1290,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
     /// # Arguments
     ///
     /// * `input` - The event input and destination policy to retain.
-    pub fn publish(&self, input: PublicationInput) -> Result<Publication<P, S, C>, PublishError> {
+    pub fn publish(&self, input: PublicationInput) -> Result<Publication<P, S>, PublishError> {
         self.publish_as(input, None)
     }
 
@@ -1325,7 +1304,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         &self,
         input: PublicationInput,
         selected_account: Option<PublicKey>,
-    ) -> Result<Publication<P, S, C>, PublishError> {
+    ) -> Result<Publication<P, S>, PublishError> {
         let id = PublicationId::new();
         let _transition = self
             .inner
@@ -1349,7 +1328,7 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         {
             // Fixed now, so the event id is known before signing and stays
             // the same through signing and restarts.
-            builder.created_at = Some(self.inner.events.now());
+            builder.created_at = Some(Timestamp::now());
         }
         let accounts = self.inner.accounts.snapshot();
         let author = match &input.event {
@@ -1825,7 +1804,6 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let mut events_changed = self.inner.events.subscribe_changes();
         let mut publications_changed = self.subscribe_changes();
         let mut shutdown = self.inner.observer_shutdown.subscribe();
         let inner = Arc::downgrade(&self.inner);
@@ -1850,7 +1828,6 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                 publications.advance_event_acceptance();
                 drop(publications);
                 tokio::select! {
-                    changed = events_changed.changed() => if changed.is_err() { return; },
                     changed = publications_changed.changed() => if changed.is_err() { return; },
                     _ = shutdown.changed() => return,
                 }
@@ -1994,7 +1971,10 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
                 _ => return,
             }
         };
-        let acceptance = self.inner.events.accept(event.clone(), None);
+        let acceptance = self.inner.events.accept(EventDelivery {
+            event: Arc::new(event.clone()),
+            source: Source::Local,
+        });
         let _transition = self
             .inner
             .transition
@@ -2005,16 +1985,11 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
         }
         let refused = |message: &str| Progress::Failed(PublicationError::Event(message.into()));
         let progress = match acceptance {
-            Ok(record) if record.event().id == event.id => Progress::Accepted,
-            Ok(_) => return,
-            Err(AcceptanceError::BadId) => refused("the event id does not match its content"),
-            Err(AcceptanceError::BadSignature) => refused("the event signature is invalid"),
-            Err(AcceptanceError::ExpiryBlocked) => refused("event expiry is blocked"),
-            Err(AcceptanceError::Closed) => return,
-            Err(AcceptanceError::Store(_)) => refused("the event store failed"),
-            Err(AcceptanceError::Indeterminate(_)) => {
-                refused("the event store's outcome is unknown")
-            }
+            Ok(()) => Progress::Accepted,
+            Err(AcceptError::BadId) => refused("the event id does not match its content"),
+            Err(AcceptError::BadSignature) => refused("the event signature is invalid"),
+            Err(AcceptError::Closed) => return,
+            Err(AcceptError::Store(_)) => refused("the event store failed"),
         };
         let mut next = self
             .inner
@@ -2141,13 +2116,13 @@ impl<P: PublicationStore, S: EventStore, C: Clock> Publications<P, S, C> {
 
 /// A retained identity; dropping it never changes durable publication state.
 #[derive(Clone)]
-pub struct Publication<P: PublicationStore, S: EventStore, C: Clock = SystemClock> {
-    publications: Publications<P, S, C>,
+pub struct Publication<P: PublicationStore, S: EventStore> {
+    publications: Publications<P, S>,
     id: PublicationId,
     receiver: Arc<tokio::sync::Mutex<watch::Receiver<u64>>>,
 }
 
-impl<P: PublicationStore, S: EventStore, C: Clock> Publication<P, S, C> {
+impl<P: PublicationStore, S: EventStore> Publication<P, S> {
     /// Returns this retained publication's durable identity.
     pub fn id(&self) -> PublicationId {
         self.id
@@ -2536,22 +2511,35 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex, mpsc};
 
     use fava_accounts::{Signer, SignerAvailability, SignerError};
-    use fava_event_store_memory::MemoryEventStore;
-    use fava_events::{
-        EventCoordinate, EventStoreDecision, EventStoreTransactionError, Events, RelayUrl,
-    };
+    use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
+    use fava_events::Events;
     use fava_live::Changes;
     use fava_live::Value;
     use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers};
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{
-        EventBuilder, FinalizeEvent, Keys, Kind, SignEvent, Timestamp, UnsignedEvent,
+        EventBuilder, Filter, FinalizeEvent, Keys, Kind, SignEvent, Timestamp, UnsignedEvent,
     };
 
     use super::*;
 
+    static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
     fn relay(value: &str) -> RelayUrl {
         RelayUrl::parse(value).unwrap()
+    }
+
+    fn event_store() -> SqliteEventStore {
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-{}-{}.db",
+            std::process::id(),
+            NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+        ));
+        SqliteEventStore::create(path, Default::default()).unwrap()
+    }
+
+    fn event_owner() -> Events<SqliteEventStore> {
+        Events::new(event_store())
     }
     fn signed(keys: &Keys, content: &str) -> Event {
         EventBuilder::new(Kind::TextNote, content)
@@ -2561,8 +2549,8 @@ mod tests {
     }
     fn owner(
         store: MemoryPublicationStore,
-    ) -> Publications<MemoryPublicationStore, MemoryEventStore> {
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+    ) -> Publications<MemoryPublicationStore, SqliteEventStore> {
+        let events = event_owner();
         Publications::new(store, Accounts::new(), events).unwrap()
     }
 
@@ -2598,34 +2586,60 @@ mod tests {
 
     #[derive(Clone)]
     struct DelayedAcceptanceStore {
-        inner: MemoryEventStore,
+        inner: SqliteEventStore,
         delay_next: Arc<AtomicBool>,
         entered: mpsc::Sender<()>,
         release: Arc<Mutex<mpsc::Receiver<()>>>,
     }
 
     impl EventStore for DelayedAcceptanceStore {
-        type Error = std::convert::Infallible;
+        type Error = SqliteEventStoreError;
 
-        fn read(&self) -> Result<fava_events::EventsSnapshot, Self::Error> {
-            self.inner.read()
+        fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+            self.inner.has_event_id(id)
         }
 
-        fn transact<T>(
-            &self,
-            decide: impl FnOnce(&fava_events::EventsSnapshot) -> EventStoreDecision<T>,
-        ) -> Result<T, EventStoreTransactionError<Self::Error>> {
+        fn save(&self, deliveries: &[EventDelivery]) -> Result<(), Self::Error> {
             if self.delay_next.swap(false, Ordering::SeqCst) {
                 self.entered.send(()).unwrap();
                 self.release.lock().unwrap().recv().unwrap();
             }
-            self.inner.transact(decide)
+            self.inner.save(deliveries)
+        }
+
+        fn query(
+            &self,
+            filters: &[Filter],
+            sources: Option<&BTreeSet<Source>>,
+        ) -> Result<Vec<EventRecord>, Self::Error> {
+            self.inner.query(filters, sources)
+        }
+
+        fn count(
+            &self,
+            filters: &[Filter],
+            sources: Option<&BTreeSet<Source>>,
+        ) -> Result<u64, Self::Error> {
+            self.inner.count(filters, sources)
         }
     }
 
     fn accepted_reference(event: Event, relay: Option<RelayUrl>) -> AcceptedEventReference {
-        let events = Events::new(MemoryEventStore::new()).unwrap();
-        let record = events.accept(event, relay).unwrap();
+        let events = event_owner();
+        let id = event.id;
+        events
+            .accept(EventDelivery {
+                event: Arc::new(event),
+                source: relay.map_or(Source::Local, Source::Relay),
+            })
+            .unwrap();
+        let record = events
+            .watch(vec![Filter::new().id(id)])
+            .unwrap()
+            .1
+            .into_iter()
+            .find(|record| record.event().id == id)
+            .unwrap();
         AcceptedEventReference::from_record(&record)
     }
 
@@ -2861,12 +2875,8 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
-        let publications = Publications::new(
-            store.clone(),
-            accounts.clone(),
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let publications =
+            Publications::new(store.clone(), accounts.clone(), event_owner()).unwrap();
         let builder = EventBuilder::new(Kind::TextNote, "durable tagged builder")
             .tag_value(Tag::parse(["unknown", "raw"]).unwrap())
             .unwrap()
@@ -2881,12 +2891,7 @@ mod tests {
         drop(publication);
         drop(publications);
 
-        let reopened = Publications::new(
-            store,
-            accounts,
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let reopened = Publications::new(store, accounts, event_owner()).unwrap();
         let snapshot = reopened.current();
         let persisted = snapshot.publications().next().unwrap();
         assert_eq!(persisted.input().tags(), &builder.tags);
@@ -3014,7 +3019,7 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner();
         let publications =
             Publications::new(MemoryPublicationStore::new(), accounts, events).unwrap();
         let publication = publications
@@ -3116,7 +3121,7 @@ mod tests {
     }
 
     async fn wait_for_state(
-        publication: &Publication<MemoryPublicationStore, MemoryEventStore>,
+        publication: &Publication<MemoryPublicationStore, SqliteEventStore>,
         matches: impl Fn(&PublicationState) -> bool,
     ) {
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
@@ -3144,12 +3149,7 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(account.public_key()).unwrap();
-        let publications = Publications::new(
-            store,
-            accounts,
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let publications = Publications::new(store, accounts, event_owner()).unwrap();
         let keys = Keys::generate();
         let event = signed(&keys, "externally signed");
         let publication = publications
@@ -3418,7 +3418,7 @@ mod tests {
         let (entered, observed_entry) = mpsc::channel();
         let (release, released) = mpsc::channel();
         let event_store = DelayedAcceptanceStore {
-            inner: MemoryEventStore::new(),
+            inner: event_store(),
             delay_next: Arc::new(AtomicBool::new(true)),
             entered,
             release: Arc::new(Mutex::new(released)),
@@ -3426,7 +3426,7 @@ mod tests {
         let publications = Publications::new(
             MemoryPublicationStore::new(),
             Accounts::new(),
-            Events::new(event_store).unwrap(),
+            Events::new(event_store),
         )
         .unwrap();
         let publication = publications
@@ -3622,7 +3622,7 @@ mod tests {
         let (transport, mut control) = fava_relay::channel_transport::ChannelTransport::new();
         let pool = RelayPool::new(fava_relay::RelayContext::with_events(
             transport,
-            Events::new(MemoryEventStore::new()).unwrap(),
+            event_owner(),
         ));
 
         // A caller that read the delivery as Waiting before the answer was
@@ -3672,7 +3672,7 @@ mod tests {
             .add_signer(Arc::new(LocalSigner::new(keys.clone())))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner();
         let publications = Publications::new(store, accounts, events).unwrap();
         let publication = publications
             .publish(PublicationInput::builder(
@@ -3704,7 +3704,7 @@ mod tests {
         let publications = Publications::new(
             MemoryPublicationStore::new(),
             accounts.clone(),
-            Events::new(MemoryEventStore::new()).unwrap(),
+            event_owner(),
         )
         .unwrap();
         let publication = publications
@@ -3746,12 +3746,7 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner { keys: keys.clone() }))
             .unwrap();
         offline.select_account(keys.public_key()).unwrap();
-        let before = Publications::new(
-            store.clone(),
-            offline,
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let before = Publications::new(store.clone(), offline, event_owner()).unwrap();
         let id = before
             .publish(PublicationInput::builder(
                 EventBuilder::new(Kind::TextNote, "survives a restart"),
@@ -3766,12 +3761,7 @@ mod tests {
         accounts
             .add_signer(Arc::new(LocalSigner::new(keys.clone())))
             .unwrap();
-        let after = Publications::new(
-            store,
-            accounts,
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let after = Publications::new(store, accounts, event_owner()).unwrap();
         assert_eq!(
             after
                 .unsigned()
@@ -3810,12 +3800,8 @@ mod tests {
             .add_signer(Arc::new(Refusing(keys.clone())))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts,
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let publications =
+            Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
         let publication = publications
             .publish(PublicationInput::builder(
                 EventBuilder::new(Kind::TextNote, "refused"),
@@ -3837,12 +3823,7 @@ mod tests {
         let account = Keys::generate().public_key();
         accounts.add_account(account).unwrap();
         accounts.select_account(account).unwrap();
-        let publications = Publications::new(
-            store.clone(),
-            accounts,
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let publications = Publications::new(store.clone(), accounts, event_owner()).unwrap();
         let before = publications.current();
 
         let error = match publications.publish(PublicationInput::builder(
@@ -3857,12 +3838,7 @@ mod tests {
         );
         assert_eq!(publications.current(), before);
 
-        let reopened = Publications::new(
-            store,
-            Accounts::new(),
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let reopened = Publications::new(store, Accounts::new(), event_owner()).unwrap();
         assert_eq!(reopened.current(), before);
     }
 
@@ -3874,12 +3850,8 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner { keys: keys.clone() }))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts,
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let publications =
+            Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
 
         let publication = publications
             .publish(PublicationInput::builder(
@@ -3903,12 +3875,7 @@ mod tests {
         recovered_accounts
             .select_account(keys.public_key())
             .unwrap();
-        let initial = Publications::new(
-            store.clone(),
-            recovered_accounts,
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let initial = Publications::new(store.clone(), recovered_accounts, event_owner()).unwrap();
         let id = initial
             .publish(PublicationInput::builder(
                 EventBuilder::new(Kind::TextNote, "recovered draft"),
@@ -3924,12 +3891,7 @@ mod tests {
 
         let accounts = Accounts::new();
         accounts.add_account(keys.public_key()).unwrap();
-        let publications = Publications::new(
-            store,
-            accounts.clone(),
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let publications = Publications::new(store, accounts.clone(), event_owner()).unwrap();
         let publication = publications.publication(id);
         accounts
             .add_signer(Arc::new(LocalSigner::new(keys.clone())))
@@ -3965,12 +3927,8 @@ mod tests {
         accounts
             .add_signer(Arc::new(LocalSigner::new(bob.clone())))
             .unwrap();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts,
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let publications =
+            Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
 
         let alice_publication = publications
             .publish_as(
@@ -4129,7 +4087,7 @@ mod tests {
         let publications = Publications::new(
             MemoryPublicationStore::new(),
             accounts.clone(),
-            Events::new(MemoryEventStore::new()).unwrap(),
+            event_owner(),
         )
         .unwrap();
         let r1 = relay("wss://r1.example");
@@ -4345,7 +4303,7 @@ mod tests {
             .add_signer(Arc::new(LocalSigner::new(keys.clone())))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner();
         let publications = Publications::new(store, accounts, events.clone()).unwrap();
         let relay = relay("wss://one.example");
         let publication = publications
@@ -4368,7 +4326,12 @@ mod tests {
             .custom_created_at(Timestamp::from_secs(2))
             .finalize(&keys)
             .unwrap();
-        events.accept(winner.clone(), None).unwrap();
+        events
+            .accept(EventDelivery {
+                event: Arc::new(winner.clone()),
+                source: Source::Local,
+            })
+            .unwrap();
         publications.advance_event_acceptance();
 
         let state = publication.current().unwrap();
@@ -4378,11 +4341,14 @@ mod tests {
             first_id
         );
         assert_eq!(
-            events.current().unwrap().winner(&EventCoordinate {
-                author: keys.public_key(),
-                kind: Kind::Metadata,
-                identifier: String::new(),
-            }),
+            events
+                .watch(vec![
+                    Filter::new().kind(Kind::Metadata).author(keys.public_key())
+                ])
+                .unwrap()
+                .1
+                .first()
+                .map(|record| record.event().id),
             Some(winner.id)
         );
         publications
@@ -4407,7 +4373,7 @@ mod tests {
             .add_signer(Arc::new(LocalSigner::new(keys.clone())))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner();
         let publications = Publications::new(store, accounts, events.clone()).unwrap();
         let relay = relay("wss://one.example");
         let first = publications
@@ -4446,11 +4412,14 @@ mod tests {
         assert_ne!(first_event, second_event);
         assert_eq!(publications.current().test_pending_sends().len(), 2);
         assert_eq!(
-            events.current().unwrap().winner(&EventCoordinate {
-                author: keys.public_key(),
-                kind: Kind::Metadata,
-                identifier: String::new(),
-            }),
+            events
+                .watch(vec![
+                    Filter::new().kind(Kind::Metadata).author(keys.public_key())
+                ])
+                .unwrap()
+                .1
+                .first()
+                .map(|record| record.event().id),
             Some(second_event)
         );
         publications
@@ -4484,7 +4453,7 @@ mod tests {
     fn indeterminate_acceptance_may_reappear_only_after_reconstruction() {
         let durable = MemoryPublicationStore::new();
         let store = CommitThenIndeterminateStore(durable.clone());
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let events = event_owner();
         let publications = Publications::new(store, Accounts::new(), events).unwrap();
         let error = match publications.publish(PublicationInput::signed(
             signed(&Keys::generate(), "maybe"),
@@ -4499,7 +4468,7 @@ mod tests {
         assert!(publications.current().publication(id).is_none());
         drop(publications);
 
-        let recovered_events = Events::new(MemoryEventStore::new()).unwrap();
+        let recovered_events = event_owner();
         let recovered = Publications::new(durable, Accounts::new(), recovered_events).unwrap();
         assert!(recovered.current().publication(id).is_some());
     }
@@ -4536,12 +4505,7 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
-        let publications = Publications::new(
-            store.clone(),
-            accounts,
-            Events::new(MemoryEventStore::new()).unwrap(),
-        )
-        .unwrap();
+        let publications = Publications::new(store.clone(), accounts, event_owner()).unwrap();
         let route = TestRoute::new([AcquiredDestination::new(relay("wss://destination.example"))]);
         publications.install_routing(route.routing());
         publications

@@ -9,7 +9,9 @@ state.
 
 ```rust,ignore
 let accounts = Accounts::new();
-let events = Events::new(MemoryEventStore::new())?;
+let event_store: SqliteEventStore =
+    SqliteEventStore::create("events.sqlite", Default::default())?;
+let events = Events::new(event_store);
 let publications = Publications::new(
     MemoryPublicationStore::new(),
     accounts.clone(),

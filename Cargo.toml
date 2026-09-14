@@ -25,7 +25,6 @@ members = [
     "crates/fava-transport-websocket",
     "examples/crates/event-samples",
     "examples/crates/e2e-support",
-    "examples/e2e/events-lifecycle",
     "examples/e2e/live-identities",
     "examples/e2e/publication-progress",
     "examples/e2e/publish-as-account",

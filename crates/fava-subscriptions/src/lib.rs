@@ -10,14 +10,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava_events::{Change, Clock, EventStore, Events, RelayUrl, Watch};
+use fava_event_store::EventStore;
+use fava_events::{Change, EventRecord, Events, Source, Watch};
 use fava_live::{Input, Live, Value};
 use fava_relay::ReqItem;
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, RoutedRead, Routing};
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::{
-    Event, EventId, Filter, Kind, PublicKey, Signature, SingleLetterTag, Tags, Timestamp,
+    Event, EventId, Filter, Kind, PublicKey, RelayUrl, Signature, SingleLetterTag, Tags, Timestamp,
     UnsignedEvent,
 };
 use tokio::sync::{Notify, mpsc, watch};
@@ -187,55 +188,67 @@ impl<F: Into<LiveFilter>> From<Vec<F>> for Request {
 /// publications that is not signed yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Match {
-    Signed(Arc<Event>),
+    Signed(EventRecord),
     Unsigned(EventId, Arc<UnsignedEvent>),
 }
 
 impl Match {
     pub fn id(&self) -> EventId {
         match self {
-            Match::Signed(event) => event.id,
+            Match::Signed(record) => record.event().id,
             Match::Unsigned(id, _) => *id,
         }
     }
 
     pub fn pubkey(&self) -> PublicKey {
         match self {
-            Match::Signed(event) => event.pubkey,
+            Match::Signed(record) => record.event().pubkey,
             Match::Unsigned(_, event) => event.pubkey,
         }
     }
 
     pub fn kind(&self) -> Kind {
         match self {
-            Match::Signed(event) => event.kind,
+            Match::Signed(record) => record.event().kind,
             Match::Unsigned(_, event) => event.kind,
         }
     }
 
     pub fn created_at(&self) -> Timestamp {
         match self {
-            Match::Signed(event) => event.created_at,
+            Match::Signed(record) => record.event().created_at,
             Match::Unsigned(_, event) => event.created_at,
         }
     }
 
     pub fn tags(&self) -> &Tags {
         match self {
-            Match::Signed(event) => &event.tags,
+            Match::Signed(record) => &record.event().tags,
             Match::Unsigned(_, event) => &event.tags,
         }
     }
 
     pub fn content(&self) -> &str {
         match self {
-            Match::Signed(event) => &event.content,
+            Match::Signed(record) => &record.event().content,
             Match::Unsigned(_, event) => &event.content,
         }
     }
 
     pub fn is_signed(&self) -> bool {
         matches!(self, Match::Signed(_))
+    }
+
+    /// Every source from which this signed match was received.
+    pub fn sources(&self) -> &BTreeSet<Source> {
+        match self {
+            Match::Signed(record) => record.sources(),
+            Match::Unsigned(_, _) => {
+                static EMPTY: std::sync::LazyLock<BTreeSet<Source>> =
+                    std::sync::LazyLock::new(BTreeSet::new);
+                &EMPTY
+            }
+        }
     }
 
     /// Replaceable (author, kind) or addressable (author, kind, `d`) identity.
@@ -314,12 +327,12 @@ impl std::error::Error for SubscribeError {}
 pub type Unsigned = BTreeMap<EventId, Arc<UnsignedEvent>>;
 
 trait Store: Send + Sync + 'static {
-    fn watch(&self, filters: Vec<Filter>) -> Result<Watch, String>;
+    fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), String>;
 }
 
-impl<S: EventStore, C: Clock> Store for Events<S, C> {
-    fn watch(&self, filters: Vec<Filter>) -> Result<Watch, String> {
-        Events::watch(self, filters).map_err(|_| "reading the event store failed".to_owned())
+impl<S: EventStore> Store for Events<S> {
+    fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), String> {
+        Events::watch(self, filters).map_err(|error| error.to_string())
     }
 }
 
@@ -341,7 +354,7 @@ pub struct Subscriptions {
 
 impl Subscriptions {
     /// Subscriptions over `events` only; nothing is asked of relays.
-    pub fn new<S: EventStore, C: Clock>(events: Events<S, C>) -> Self {
+    pub fn new<S: EventStore>(events: Events<S>) -> Self {
         Self {
             store: Arc::new(events),
             cores: Arc::new(Mutex::new(Vec::new())),
@@ -374,32 +387,35 @@ impl Subscriptions {
             return Err(SubscribeError::Search);
         }
         let applied = request.current();
-        let watch = self
+        let (watch, opening) = self
             .store
             .watch(applied.clone())
             .map_err(SubscribeError::Store)?;
+        let initial_watch_changes = {
+            let changes = watch.live().changes();
+            (!changes.is_closed()).then_some(changes)
+        };
         let replies = Value::new(0_u64);
+        let watch_changes = Value::new(0_u64);
         let mut inputs = request.inputs();
-        inputs.push(Input::from(watch.live()));
+        inputs.push(Input::from(watch_changes.live()));
         inputs.push(Input::from(replies.live()));
         if let Some(unsigned) = &self.unsigned {
             inputs.push(Input::from(unsigned));
         }
-        let stored = watch
-            .current()
-            .iter()
-            .map(|record| (record.event().id, record.event_arc()))
-            .collect();
+        let (stored, coordinates) = newest_stored(opening);
         let core = Arc::new(Core {
             store: Mutex::new(Some(Arc::clone(&self.store))),
             request,
             unsigned: self.unsigned.clone(),
             inputs,
             replies,
+            watch_changes,
             state: Mutex::new(CoreState {
                 applied,
                 watch,
                 stored,
+                coordinates,
                 shown: BTreeMap::new(),
                 relays: BTreeMap::new(),
                 readers: BTreeMap::new(),
@@ -417,6 +433,14 @@ impl Subscriptions {
         let holder = Arc::new(Holder {
             core: Arc::clone(&core),
         });
+        if !*self.stop.borrow() {
+            self.tasks.spawn(run_watch(
+                Arc::clone(&core),
+                Arc::downgrade(&holder),
+                self.stop.subscribe(),
+                initial_watch_changes,
+            ));
+        }
         if let Some(network) = &self.network
             && !*self.stop.borrow()
         {
@@ -457,12 +481,20 @@ impl Subscriptions {
 struct CoreState {
     applied: Vec<Filter>,
     watch: Watch,
-    stored: BTreeMap<EventId, Arc<Event>>,
+    stored: BTreeMap<EventId, EventRecord>,
+    coordinates: BTreeMap<CoordinateKey, EventId>,
     shown: BTreeMap<EventId, Match>,
     relays: BTreeMap<RelayUrl, RelayReply>,
-    readers: BTreeMap<u64, Vec<Item>>,
+    readers: BTreeMap<u64, ReaderState>,
     next_reader: u64,
     error: Option<String>,
+}
+
+type CoordinateKey = (PublicKey, Kind, String);
+
+struct ReaderState {
+    queue: Vec<Item>,
+    accepts_ephemeral: bool,
 }
 
 struct Core {
@@ -475,6 +507,7 @@ struct Core {
     /// replies and unsigned publications.
     inputs: Vec<Input>,
     replies: Value<u64>,
+    watch_changes: Value<u64>,
     state: Mutex<CoreState>,
     released: Notify,
 }
@@ -486,7 +519,7 @@ struct Holder {
 
 impl Drop for Holder {
     fn drop(&mut self) {
-        self.core.released.notify_one();
+        self.core.released.notify_waiters();
     }
 }
 
@@ -502,6 +535,58 @@ fn as_event(id: EventId, unsigned: &UnsignedEvent) -> Event {
         unsigned.content.clone(),
         Signature::from_byte_array([0; 64]),
     )
+}
+
+fn newest_stored(
+    records: impl IntoIterator<Item = EventRecord>,
+) -> (
+    BTreeMap<EventId, EventRecord>,
+    BTreeMap<CoordinateKey, EventId>,
+) {
+    let mut stored = BTreeMap::new();
+    let mut coordinates = BTreeMap::new();
+    for record in records {
+        insert_stored(&mut stored, &mut coordinates, record);
+    }
+    (stored, coordinates)
+}
+
+fn insert_stored(
+    stored: &mut BTreeMap<EventId, EventRecord>,
+    coordinates: &mut BTreeMap<CoordinateKey, EventId>,
+    record: EventRecord,
+) {
+    let id = record.event().id;
+    let candidate = Match::Signed(record.clone());
+    if let Some(coordinate) = candidate.coordinate() {
+        if let Some(held_id) = coordinates.get(&coordinate).copied() {
+            let held = stored
+                .get(&held_id)
+                .expect("coordinate index points to a stored event");
+            if !candidate.wins_over(&Match::Signed(held.clone())) {
+                return;
+            }
+            stored.remove(&held_id);
+        }
+        coordinates.insert(coordinate, id);
+    }
+    stored.insert(id, record);
+}
+
+fn remove_stored(
+    stored: &mut BTreeMap<EventId, EventRecord>,
+    coordinates: &mut BTreeMap<CoordinateKey, EventId>,
+    id: EventId,
+) {
+    let Some(record) = stored.remove(&id) else {
+        return;
+    };
+    let matched = Match::Signed(record);
+    if let Some(coordinate) = matched.coordinate()
+        && coordinates.get(&coordinate) == Some(&id)
+    {
+        coordinates.remove(&coordinate);
+    }
 }
 
 pub(crate) fn matches_unsigned(filters: &[Filter], id: EventId, unsigned: &UnsignedEvent) -> bool {
@@ -523,24 +608,53 @@ impl Core {
         // compute from other subscriptions.
         let applied = self.request.current();
         let unsigned = self.unsigned.as_ref().map(Live::snapshot);
+        let reopen = (self.lock().applied != applied).then(|| {
+            self.store
+                .lock()
+                .expect("subscription store poisoned")
+                .as_ref()
+                .ok_or_else(|| "subscription owner is shut down".to_owned())
+                .and_then(|store| store.watch(applied.clone()))
+        });
         let mut state = self.lock();
-        if state.applied != applied {
-            match state.watch.refilter(applied.clone()) {
-                Ok(()) => {
+        if state.applied != applied
+            && let Some(reopen) = reopen
+        {
+            match reopen {
+                Ok((watch, opening)) => {
+                    let (stored, coordinates) = newest_stored(opening);
                     state.applied = applied;
+                    state.watch = watch;
+                    state.stored = stored;
+                    state.coordinates = coordinates;
                     state.error = None;
                 }
                 // Tried again on the next read; results keep the last good level.
                 Err(reason) => state.error = Some(reason),
             }
         }
+        let mut ephemeral = Vec::new();
         for change in state.watch.drain() {
             match change {
                 Change::Added(record) => {
-                    state.stored.insert(record.event().id, record.event_arc());
+                    if record.event().kind.is_ephemeral() {
+                        ephemeral.push(Item::Event(Match::Signed(record)));
+                    } else {
+                        let CoreState {
+                            stored,
+                            coordinates,
+                            ..
+                        } = &mut *state;
+                        insert_stored(stored, coordinates, record);
+                    }
                 }
                 Change::Removed(id) => {
-                    state.stored.remove(&id);
+                    let CoreState {
+                        stored,
+                        coordinates,
+                        ..
+                    } = &mut *state;
+                    remove_stored(stored, coordinates, id);
                 }
             }
         }
@@ -564,8 +678,17 @@ impl Core {
         }
         state.shown = shown;
         if !items.is_empty() {
-            for queue in state.readers.values_mut() {
-                queue.extend(items.iter().cloned());
+            for reader in state.readers.values_mut() {
+                reader.queue.extend(items.iter().cloned());
+            }
+        }
+        if !ephemeral.is_empty() {
+            for reader in state
+                .readers
+                .values_mut()
+                .filter(|reader| reader.accepts_ephemeral)
+            {
+                reader.queue.extend(ephemeral.iter().cloned());
             }
         }
     }
@@ -581,13 +704,19 @@ impl Core {
     }
 
     /// A reader whose queue starts with every current match.
-    fn add_reader(&self) -> u64 {
+    fn add_reader(&self, accepts_ephemeral: bool) -> u64 {
         self.sync();
         let mut state = self.lock();
         state.next_reader += 1;
         let id = state.next_reader;
         let queue = state.shown.values().cloned().map(Item::Event).collect();
-        state.readers.insert(id, queue);
+        state.readers.insert(
+            id,
+            ReaderState {
+                queue,
+                accepts_ephemeral,
+            },
+        );
         id
     }
 
@@ -596,7 +725,7 @@ impl Core {
         self.lock()
             .readers
             .get_mut(&reader)
-            .map(std::mem::take)
+            .map(|reader| std::mem::take(&mut reader.queue))
             .unwrap_or_default()
     }
 
@@ -606,6 +735,16 @@ impl Core {
 
     fn changes(&self) -> fava_live::Changes {
         Live::derived(self.inputs.iter().cloned(), || ()).changes()
+    }
+
+    fn current_watch_changes(&self) -> Option<fava_live::Changes> {
+        let changes = self.lock().watch.live().changes();
+        (!changes.is_closed()).then_some(changes)
+    }
+
+    fn notify_watch_change(&self) {
+        let next = *self.watch_changes.snapshot() + 1;
+        let _ = self.watch_changes.set(next);
     }
 
     /// Records a relay's reply and queues it after the events it follows.
@@ -618,8 +757,8 @@ impl Core {
             }
             state.relays.insert(relay.clone(), reply);
             if let Some(item) = item {
-                for queue in state.readers.values_mut() {
-                    queue.push(item.clone());
+                for reader in state.readers.values_mut() {
+                    reader.queue.push(item.clone());
                 }
             }
         }
@@ -645,12 +784,12 @@ impl Core {
 /// over an unsigned one with the same id, and within one replaceable or
 /// addressable identity only the winner by Events' rule shows.
 fn overlay(
-    stored: &BTreeMap<EventId, Arc<Event>>,
+    stored: &BTreeMap<EventId, EventRecord>,
     pending: BTreeMap<EventId, Match>,
 ) -> BTreeMap<EventId, Match> {
     let mut shown: BTreeMap<EventId, Match> = stored
         .iter()
-        .map(|(id, event)| (*id, Match::Signed(Arc::clone(event))))
+        .map(|(id, record)| (*id, Match::Signed(record.clone())))
         .collect();
     let mut winners: BTreeMap<(PublicKey, Kind, String), Match> = BTreeMap::new();
     for (id, unsigned) in pending {
@@ -711,7 +850,7 @@ impl Subscription {
         let reader = match self.reader {
             Some(reader) => reader,
             None => {
-                let reader = self.core().add_reader();
+                let reader = self.core().add_reader(true);
                 self.reader = Some(reader);
                 reader
             }
@@ -725,8 +864,8 @@ impl Subscription {
                 if !pending.is_empty() {
                     let mut state = self.core().lock();
                     if let Some(queue) = state.readers.get_mut(&reader) {
-                        pending.append(queue);
-                        *queue = pending;
+                        pending.append(&mut queue.queue);
+                        queue.queue = pending;
                     }
                 }
                 return Some(item);
@@ -760,7 +899,7 @@ impl Subscription {
         let core = Arc::clone(self.core());
         let reader = Arc::new(ReaderGuard {
             core: Arc::clone(&core),
-            id: core.add_reader(),
+            id: core.add_reader(false),
         });
         let holder = Arc::clone(&self.holder);
         let counted = Mutex::new(Contributions::default());
@@ -841,6 +980,45 @@ struct OpenReq {
     relay: RelayUrl,
     abort: tokio::task::AbortHandle,
     eose: bool,
+}
+
+/// Bridges the currently installed Events watch into the stable subscription
+/// input set, replacing that watch whenever a live request field changes.
+async fn run_watch(
+    core: Arc<Core>,
+    holder: Weak<Holder>,
+    mut stop: watch::Receiver<bool>,
+    mut watch_changes: Option<fava_live::Changes>,
+) {
+    let mut request_changes = Some(Live::derived(core.request.inputs(), || ()).changes())
+        .filter(|changes| !changes.is_closed());
+    loop {
+        if holder.strong_count() == 0 {
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = stopped(&mut stop) => break,
+            _ = core.released.notified() => {}
+            closed = changed(&mut request_changes) => {
+                if closed {
+                    request_changes = None;
+                }
+                core.sync();
+                core.notify_watch_change();
+                watch_changes = core.current_watch_changes();
+            }
+            closed = changed(&mut watch_changes) => {
+                core.sync();
+                core.notify_watch_change();
+                watch_changes = if closed {
+                    None
+                } else {
+                    core.current_watch_changes()
+                };
+            }
+        }
+    }
 }
 
 /// Keeps the network in step with the subscription's request.

@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
-use fava_events::RelayUrl;
 use fava_live::{Live, Value};
 use futures_util::Stream;
-use nostr::prelude::{Event, EventId, Filter, MatchEventOptions, PublicKey, SingleLetterTag};
+use nostr::prelude::{
+    Event, EventId, Filter, MatchEventOptions, PublicKey, RelayUrl, SingleLetterTag,
+};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 

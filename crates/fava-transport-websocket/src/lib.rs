@@ -89,7 +89,7 @@ impl WebSocketTransport {
 impl Transport for WebSocketTransport {
     fn connect(
         &self,
-        relay: fava_events::RelayUrl,
+        relay: nostr::prelude::RelayUrl,
     ) -> BoxFuture<Result<TransportSession, TransportError>> {
         Box::pin(async move {
             let (socket, _) = tokio_tungstenite::connect_async(relay.as_str())
@@ -193,7 +193,7 @@ impl Transport for WebSocketTransport {
 
     fn document(
         &self,
-        relay: fava_events::RelayUrl,
+        relay: nostr::prelude::RelayUrl,
     ) -> BoxFuture<Result<DocumentResult, TransportError>> {
         let client = self.documents.clone();
         Box::pin(async move {
@@ -328,7 +328,7 @@ mod tests {
         impl fava_relay::EventAcceptor for Accept {
             fn accept(
                 &self,
-                _: fava_events::RelayUrl,
+                _: nostr::prelude::RelayUrl,
                 _: nostr::prelude::Event,
             ) -> BoxFuture<fava_relay::EventAcceptance> {
                 Box::pin(async { fava_relay::EventAcceptance::Accepted })
@@ -465,7 +465,7 @@ mod tests {
     async fn http_fixture(
         status: &str,
         body: &str,
-    ) -> (fava_events::RelayUrl, tokio::task::JoinHandle<()>) {
+    ) -> (nostr::prelude::RelayUrl, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let status = status.to_owned();

@@ -2,12 +2,13 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fava::{Fava, ReqItem};
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_follows::{followed_keys, follows};
 use fava_live::Live;
 use fava_publications::{DeliveryState, MemoryPublicationStore, Publications};
@@ -15,12 +16,13 @@ use fava_router_fallback::Fallback;
 use fava_routing::Routers;
 use fava_simple_groups::{METADATA, SimpleGroupState, saved_by, state_of};
 use nostr::prelude::{
-    Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+    Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag, Timestamp,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 const SAVED_GROUPS: Kind = Kind::Custom(10009);
-type App = Fava<MemoryPublicationStore, MemoryEventStore>;
+type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 type GroupSet = BTreeSet<(String, String)>;
 
 struct Fixture {
@@ -90,7 +92,13 @@ fn fixture() -> Result<Fixture, Box<dyn Error>> {
 
 fn assembly(discovery: RelayUrl) -> Result<App, Box<dyn Error>> {
     let accounts = Accounts::new();
-    let events = Events::new(MemoryEventStore::new())?;
+    let path = std::env::temp_dir().join(format!(
+        "fava2-reactive-feed-{}-{}.db",
+        std::process::id(),
+        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let store: SqliteEventStore = SqliteEventStore::create(path, Default::default())?;
+    let events = Events::new(store);
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),

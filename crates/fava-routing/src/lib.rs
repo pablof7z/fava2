@@ -5,9 +5,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
-use fava_events::RelayUrl;
 use fava_live::{Changes, Live, Value};
 use nostr::nips::nip19::Nip19Event;
+use nostr::prelude::RelayUrl;
 use nostr::prelude::{Filter, Kind, PublicKey, Tags};
 use tokio_util::task::TaskTracker;
 

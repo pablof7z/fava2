@@ -3,11 +3,17 @@ use std::time::Duration;
 
 use fava::{Fava, ReqItem, Request};
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_live::Live;
 use fava_publications::{DeliveryState, MemoryPublicationStore, Publications};
-use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
+use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+
+fn event_owner(name: &str) -> Events<SqliteEventStore> {
+    let path =
+        std::env::temp_dir().join(format!("fava-autonomous-{name}-{}.db", std::process::id()));
+    Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+}
 
 /// Opt-in real-relay proof. The caller owns and bounds the disposable relay.
 #[tokio::test]
@@ -20,7 +26,7 @@ async fn public_fava_api_round_trips_through_an_autonomous_relay() {
         .expect("FAVA_TEST_RELAY_URL must be a relay URL");
 
     let accounts = Accounts::new();
-    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let events = event_owner("round-trip");
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),
@@ -95,7 +101,7 @@ async fn reading_a_relay_is_bounded_and_read_only() {
         .parse()
         .expect("FAVA_READ_RELAY must be a relay URL");
     let accounts = Accounts::new();
-    let events = Events::new(MemoryEventStore::new()).unwrap();
+    let events = event_owner("read-only");
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),

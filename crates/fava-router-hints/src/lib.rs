@@ -1,32 +1,29 @@
 //! Relay hints: relays named in the request, and relays where referenced events were seen.
-use fava::Fava;
-use fava_events::{Change, Clock, EventStore, Events, RelayUrl, SystemClock, Watch};
-use fava_live::Changes;
+use fava::{Fava, Request};
+use fava_event_model::Source;
+use fava_event_store::EventStore;
+use fava_live::{Changes, Live};
 use fava_publications::PublicationStore;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
-use nostr::prelude::{EventId, Filter};
+use nostr::prelude::{EventId, Filter, RelayUrl};
 use std::collections::BTreeSet;
-use std::sync::Mutex;
 
 /// Offers its configured relays, the relays a request names, and the relays
 /// where the local cache has seen the events it references. It only reads the
 /// local cache and covers no one specific.
-pub struct RelayHints<S: EventStore, C: Clock = SystemClock> {
-    events: Events<S, C>,
+pub struct RelayHints<P: PublicationStore, S: EventStore> {
+    fava: Fava<P, S>,
     relays: BTreeSet<RelayUrl>,
 }
-impl<S: EventStore, C: Clock> RelayHints<S, C> {
-    pub fn new<P: PublicationStore>(
-        fava: &Fava<P, S, C>,
-        relays: impl IntoIterator<Item = RelayUrl>,
-    ) -> Self {
+impl<P: PublicationStore, S: EventStore> RelayHints<P, S> {
+    pub fn new(fava: &Fava<P, S>, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         Self {
-            events: fava.events().clone(),
+            fava: fava.clone(),
             relays: relays.into_iter().collect(),
         }
     }
 }
-impl<S: EventStore, C: Clock> Router for RelayHints<S, C> {
+impl<P: PublicationStore, S: EventStore> Router for RelayHints<P, S> {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         let mut hints = self.relays.clone();
         let (ids, filters): (BTreeSet<EventId>, Vec<Filter>) = match request {
@@ -64,20 +61,31 @@ impl<S: EventStore, C: Clock> Router for RelayHints<S, C> {
                 Vec::new(),
             ),
         };
-        // A watch on the local cache only: it asks no relay.
+        // A subscription on the local cache only: it asks no relay or router.
         let seen = (!ids.is_empty())
-            .then(|| self.events.watch(vec![Filter::new().ids(ids)]).ok())
+            .then(|| {
+                self.fava
+                    .subscribe(
+                        Request::new([Filter::new().ids(ids)])
+                            .only_from(Live::fixed(BTreeSet::new())),
+                    )
+                    .ok()
+                    .map(|subscription| {
+                        subscription.flat_map(|matched| {
+                            matched
+                                .sources()
+                                .iter()
+                                .filter_map(|source| match source {
+                                    Source::Relay(relay) => Some(relay.clone()),
+                                    Source::Local => None,
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+            })
             .flatten();
-        if let Some(watch) = &seen {
-            hints.extend(
-                watch
-                    .current()
-                    .iter()
-                    .flat_map(|record| record.occurrences().iter().cloned()),
-            );
-        }
         Box::new(HintsWork {
-            hints: Mutex::new(hints),
+            hints,
             filters,
             seen,
         })
@@ -85,20 +93,21 @@ impl<S: EventStore, C: Clock> Router for RelayHints<S, C> {
 }
 struct HintsWork {
     /// Configured and named relays, plus where referenced events were seen.
-    hints: Mutex<BTreeSet<RelayUrl>>,
+    hints: BTreeSet<RelayUrl>,
     filters: Vec<Filter>,
-    seen: Option<Watch>,
+    seen: Option<Live<BTreeSet<RelayUrl>>>,
 }
 impl RouterWork for HintsWork {
     fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-        let mut hints = self.hints.lock().expect("hints poisoned");
-        for change in self.seen.iter().flat_map(Watch::drain) {
-            if let Change::Added(record) = change {
-                hints.extend(record.occurrences().iter().cloned());
-            }
-        }
-        hints
-            .clone()
+        self.hints
+            .iter()
+            .cloned()
+            .chain(
+                self.seen
+                    .iter()
+                    .flat_map(|seen| seen.snapshot().iter().cloned().collect::<Vec<_>>()),
+            )
+            .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|relay| Destination {
                 relay,
@@ -108,6 +117,6 @@ impl RouterWork for HintsWork {
             .collect()
     }
     fn changes(&self) -> Option<Changes> {
-        self.seen.as_ref().map(Watch::changes)
+        self.seen.as_ref().map(Live::changes)
     }
 }

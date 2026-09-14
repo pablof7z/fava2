@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava_accounts::Signer;
-use fava_events::RelayUrl;
 use fava_relay::{BoxFuture, EventAcceptance, EventAcceptor, RelayContext, ReqItem, Transport};
 use fava_relay_pools::RelayPool;
 use fava_signer_local::LocalSigner;
+use nostr::prelude::RelayUrl;
 use nostr::prelude::{
     Coordinate, Event, EventBuilder, EventId, Filter, FinalizeUnsignedEvent, Keys, Kind, PublicKey,
     SecretKey, Tag, Timestamp,

@@ -15,13 +15,15 @@ event interpretation.
 
 ```rust,ignore
 use fava_accounts::Accounts;
-use fava_event_store_memory::MemoryEventStore;
+use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_publications::Publications;
 use fava_publications_redb::RedbPublicationStore;
 
 let store = RedbPublicationStore::create("publications.redb")?;
-let events = Events::new(MemoryEventStore::new())?;
+let event_store: SqliteEventStore =
+    SqliteEventStore::create("events.sqlite", Default::default())?;
+let events = Events::new(event_store);
 let publications = Publications::new(store, Accounts::new(), events)?;
 
 assert_eq!(publications.current().revision(), 0);

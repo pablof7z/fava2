@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use fava_events::RelayUrl;
 use fava_relay::{Relay, RelayContext, WeakRelay};
+use nostr::prelude::RelayUrl;
 
 /// The app's relays.
 #[derive(Clone)]
@@ -49,11 +49,12 @@ impl RelayPool {
 mod tests {
     use std::time::Duration;
 
-    use fava_event_store_memory::MemoryEventStore;
-    use fava_events::{Events, RelayUrl};
+    use fava_event_model::SystemClock;
+    use fava_event_store_sqlite::SqliteEventStore;
+    use fava_events::Events;
     use fava_relay::channel_transport::ChannelTransport;
     use fava_relay::{OutboundFrame, RelayContext};
-    use nostr::prelude::{Filter, Kind};
+    use nostr::prelude::{Filter, Kind, RelayUrl};
 
     use super::RelayPool;
 
@@ -62,7 +63,12 @@ mod tests {
     #[tokio::test]
     async fn handles_for_one_url_share_one_relay_until_the_last_is_dropped() {
         let (transport, mut control) = ChannelTransport::new();
-        let events = Events::new(MemoryEventStore::new()).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "fava-relay-pools-{}-handles.db",
+            std::process::id()
+        ));
+        let events =
+            Events::new(SqliteEventStore::<SystemClock>::create(path, SystemClock).unwrap());
         let pool = RelayPool::new(RelayContext::with_events(transport, events));
         let url = RelayUrl::parse("wss://relay.example").unwrap();
 

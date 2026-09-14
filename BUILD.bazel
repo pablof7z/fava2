@@ -67,7 +67,6 @@ test_suite(
         "//crates/fava-simple-groups:tests",
         "//crates/fava-subscriptions:tests",
         "//crates/fava-subscriptions:stream",
-        "//examples/e2e/events-lifecycle:test",
         "//examples/e2e/live-identities:test",
         "//examples/crates/e2e-support:auth-profiles",
         "//examples/crates/e2e-support:ordinary-checks",

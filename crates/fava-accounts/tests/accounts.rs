@@ -9,12 +9,13 @@ use std::{
 };
 
 use fava_accounts::{Accounts, SignError, Signer, SignerAvailability, SignerError};
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, ManualClock};
+use fava_event_model::ManualClock;
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{
-    Event, EventBuilder, FinalizeUnsignedEvent, Keys, Kind, PublicKey, SignEvent, Timestamp,
-    UnsignedEvent,
+    Event, EventBuilder, Filter, FinalizeUnsignedEvent, Keys, Kind, PublicKey, SignEvent,
+    Timestamp, UnsignedEvent,
 };
 
 struct ToggleSigner {
@@ -87,13 +88,17 @@ fn direct_signing_does_not_accept_an_event() {
     let event = accounts
         .sign(EventBuilder::new(Kind::TextNote, "direct"), None)
         .unwrap();
-    let events = Events::with_clock(
-        MemoryEventStore::new(),
-        ManualClock::new(Timestamp::from_secs(1)),
-    )
-    .unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "fava-accounts-{}-{}.db",
+        std::process::id(),
+        event.id
+    ));
+    let events = Events::new(
+        SqliteEventStore::create(path, ManualClock::new(Timestamp::from_secs(1))).unwrap(),
+    );
 
-    assert!(events.current().unwrap().record(&event.id).is_none());
+    let (_, opening) = events.watch(vec![Filter::new().id(event.id)]).unwrap();
+    assert!(opening.is_empty());
 }
 
 type Signing = Option<Result<Event, SignError>>;

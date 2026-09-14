@@ -1,12 +1,13 @@
 use std::error::Error;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fava::{Fava, Req, ReqItem, Sent};
 use fava_accounts::{AccountError, Accounts};
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, RelayUrl};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
 use fava_publications::{DeliveryState, MemoryPublicationStore, Publication, Publications};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -14,7 +15,9 @@ use fava_relay::{
 };
 use fava_signer_local::LocalSigner;
 use fava_transport_websocket::WebSocketTransport;
-use nostr::prelude::{EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey};
+use nostr::prelude::{
+    EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
+};
 use tokio::sync::{mpsc, oneshot};
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -23,8 +26,18 @@ const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// settle it within milliseconds.
 const SIGNER_WAIT_OBSERVATION: Duration = Duration::from_millis(500);
 
-type App = Fava<MemoryPublicationStore, MemoryEventStore>;
-type AppPublication = Publication<MemoryPublicationStore, MemoryEventStore>;
+type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+type AppPublication = Publication<MemoryPublicationStore, SqliteEventStore>;
+static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
+    let path = std::env::temp_dir().join(format!(
+        "fava2-relay-auth-{}-{}.db",
+        std::process::id(),
+        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    Ok(SqliteEventStore::create(path, Default::default())?)
+}
 
 struct Options {
     accept: RelayUrl,
@@ -106,7 +119,7 @@ fn account_result<T>(result: Result<T, AccountError>) -> Result<T, io::Error> {
 }
 
 fn assembly(accounts: Accounts) -> Result<(App, PolicyController), Box<dyn Error>> {
-    let events = Events::new(MemoryEventStore::new())?;
+    let events = Events::new(event_store()?);
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         accounts.clone(),

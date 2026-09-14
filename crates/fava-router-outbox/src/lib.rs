@@ -1,13 +1,13 @@
 //! Outbox routing: each pubkey's relays from its NIP-65 kind-10002 relay list.
-use fava::Fava;
-use fava_events::{Change, Clock, EventStore, RelayUrl, SystemClock, Watch};
-use fava_live::Changes;
+use fava::{Fava, Match, Request, Results};
+use fava_event_store::EventStore;
+use fava_live::{Changes, Live};
 use fava_publications::PublicationStore;
 use fava_relay::Req;
 use fava_relay_pools::RelayPool;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
-use nostr::nips::nip65::{RelayMetadata, extract_relay_list};
-use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey};
+use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl};
 use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
@@ -20,37 +20,35 @@ const RELAYS_PER_AUTHOR: usize = 2;
 /// Routes to each pubkey's own relays: reads to authors' write relays,
 /// publications to the author's write relays and each recipient's read relays.
 /// Asks the indexers only about pubkeys with no cached relay list.
-pub struct Outbox<S: EventStore, C: Clock = SystemClock> {
+pub struct Outbox<S: EventStore> {
     shared: Arc<Shared>,
-    _events: PhantomData<fn() -> (S, C)>,
+    _events: PhantomData<fn() -> S>,
 }
 struct Shared {
     relays: RelayPool,
     indexers: BTreeSet<RelayUrl>,
-    /// Every kind-10002 in the local cache. A watch asks no relay, and any
-    /// relay list accepted later arrives through it.
-    cached: Option<Watch>,
+    /// Every kind-10002 in the local cache. This subscription asks no relay.
+    cached: Live<Results>,
     lists: Mutex<Lists>,
 }
-impl<S: EventStore, C: Clock> Outbox<S, C> {
+impl<S: EventStore> Outbox<S> {
     pub fn new<P: PublicationStore>(
-        fava: &Fava<P, S, C>,
+        fava: &Fava<P, S>,
         indexers: impl IntoIterator<Item = RelayUrl>,
     ) -> Self {
         let cached = fava
-            .events()
-            .watch(vec![Filter::new().kind(Kind::RelayList)])
-            .ok();
-        let mut lists = Lists::default();
-        for record in cached.iter().flat_map(Watch::current) {
-            lists.cache(record.event_arc());
-        }
+            .subscribe(
+                Request::new([Filter::new().kind(Kind::RelayList)])
+                    .only_from(Live::fixed(BTreeSet::new())),
+            )
+            .expect("the local relay-list subscription is valid")
+            .live();
         Self {
             shared: Arc::new(Shared {
                 relays: fava.relays().clone(),
                 indexers: indexers.into_iter().collect(),
                 cached,
-                lists: Mutex::new(lists),
+                lists: Mutex::new(Lists::default()),
             }),
             _events: PhantomData,
         }
@@ -60,25 +58,20 @@ impl<S: EventStore, C: Clock> Outbox<S, C> {
     }
 }
 impl Shared {
-    /// The relay lists, brought up to date with the cache.
-    fn lists(&self) -> std::sync::MutexGuard<'_, Lists> {
+    /// Current author-to-list mapping, parsed once per current event id.
+    fn lists(&self) -> BTreeMap<PublicKey, Arc<RelayList>> {
+        let snapshot = self.cached.snapshot();
         let mut lists = self.lists.lock().expect("outbox lists poisoned");
-        for change in self.cached.iter().flat_map(Watch::drain) {
-            match change {
-                Change::Added(record) => lists.cache(record.event_arc()),
-                Change::Removed(id) => lists.uncache(id),
-            }
-        }
-        lists
+        lists.current(&snapshot.events)
     }
 }
-impl<S: EventStore, C: Clock> Router for Outbox<S, C> {
+impl<S: EventStore> Router for Outbox<S> {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         let unknown: BTreeSet<PublicKey> = {
-            let mut lists = self.shared.lists();
+            let lists = self.shared.lists();
             pubkeys(request)
                 .into_iter()
-                .filter(|pubkey| lists.find(pubkey).is_none())
+                .filter(|pubkey| !lists.contains_key(pubkey))
                 .collect()
         };
         // Ask the indexers about pubkeys with no cached list; what they send
@@ -117,7 +110,7 @@ struct OutboxWork {
 }
 impl RouterWork for OutboxWork {
     fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-        let mut lists = self.shared.lists();
+        let lists = self.shared.lists();
         let mut destinations = Vec::new();
         match &self.request {
             RouteRequest::Read(read) => {
@@ -125,7 +118,7 @@ impl RouterWork for OutboxWork {
                 for (filter, picked) in read.filters().iter().zip(picked.iter_mut()) {
                     let mut candidates = BTreeMap::new();
                     for author in filter.authors.iter().flatten() {
-                        if let Some(list) = lists.find(author) {
+                        if let Some(list) = lists.get(author) {
                             candidates.insert(*author, list.write.clone());
                         }
                     }
@@ -142,13 +135,13 @@ impl RouterWork for OutboxWork {
             RouteRequest::Publication(publication) => {
                 let mut covers: BTreeMap<RelayUrl, BTreeSet<PublicKey>> = BTreeMap::new();
                 let author = publication.author();
-                if let Some(list) = lists.find(&author) {
+                if let Some(list) = lists.get(&author) {
                     for relay in &list.write {
                         covers.entry(relay.clone()).or_default().insert(author);
                     }
                 }
                 for recipient in publication.recipients() {
-                    if let Some(list) = lists.find(&recipient) {
+                    if let Some(list) = lists.get(&recipient) {
                         for relay in &list.read {
                             covers.entry(relay.clone()).or_default().insert(recipient);
                         }
@@ -164,7 +157,7 @@ impl RouterWork for OutboxWork {
         destinations
     }
     fn changes(&self) -> Option<Changes> {
-        self.shared.cached.as_ref().map(Watch::changes)
+        Some(self.shared.cached.changes())
     }
 }
 
@@ -233,12 +226,18 @@ struct RelayList {
     write: Vec<RelayUrl>,
 }
 impl RelayList {
-    fn parse(event: &Event) -> Arc<Self> {
+    fn parse(event: &Match) -> Arc<Self> {
         let mut list = Self {
             read: Vec::new(),
             write: Vec::new(),
         };
-        for (relay, metadata) in extract_relay_list(event) {
+        for (relay, metadata) in event.tags().iter().filter_map(|tag| {
+            let Nip65Tag::RelayMetadata {
+                relay_url,
+                metadata,
+            } = Nip65Tag::try_from(tag).ok()?;
+            Some((relay_url, metadata))
+        }) {
             if !matches!(metadata, Some(RelayMetadata::Write)) {
                 list.read.push(relay.clone());
             }
@@ -250,64 +249,47 @@ impl RelayList {
     }
 }
 
-/// Least-recently-used parsed relay lists, kept in step with the local cache.
+/// Least-recently-used parsed relay lists for the current subscription level.
 #[derive(Default)]
 struct Lists {
-    entries: BTreeMap<PublicKey, (Arc<RelayList>, u64)>,
-    by_use: BTreeMap<u64, PublicKey>,
+    entries: BTreeMap<EventId, (Arc<RelayList>, u64)>,
+    by_use: BTreeMap<u64, EventId>,
     tick: u64,
-    /// The newest cached relay-list event of each pubkey.
-    cached: BTreeMap<PublicKey, Arc<Event>>,
 }
 impl Lists {
-    /// A relay list the cache holds. A newer one replaces a held list.
-    fn cache(&mut self, event: Arc<Event>) {
-        let newest = self
-            .cached
-            .get(&event.pubkey)
-            .is_none_or(|held| held.created_at < event.created_at);
-        if !newest {
-            return;
-        }
-        if self.entries.contains_key(&event.pubkey) {
-            self.put(event.pubkey, RelayList::parse(&event));
-        }
-        self.cached.insert(event.pubkey, event);
-    }
-
-    /// A relay list the cache no longer shows: deleted or expired.
-    fn uncache(&mut self, id: EventId) {
-        let Some(pubkey) = self
-            .cached
+    fn current(
+        &mut self,
+        events: &BTreeMap<EventId, Match>,
+    ) -> BTreeMap<PublicKey, Arc<RelayList>> {
+        let current_ids: BTreeSet<_> = events.keys().copied().collect();
+        self.entries.retain(|id, (_, used)| {
+            let keep = current_ids.contains(id);
+            if !keep {
+                self.by_use.remove(used);
+            }
+            keep
+        });
+        let mut current = BTreeMap::new();
+        for (id, event) in events
             .iter()
-            .find(|(_, event)| event.id == id)
-            .map(|(pubkey, _)| *pubkey)
-        else {
-            return;
-        };
-        self.cached.remove(&pubkey);
-        if let Some((_, used)) = self.entries.remove(&pubkey) {
-            self.by_use.remove(&used);
+            .filter(|(_, event)| event.kind() == Kind::RelayList)
+        {
+            let list = self
+                .entries
+                .get(id)
+                .map(|(list, _)| Arc::clone(list))
+                .unwrap_or_else(|| RelayList::parse(event));
+            self.put(*id, Arc::clone(&list));
+            current.insert(event.pubkey(), list);
         }
+        current
     }
-
-    /// `pubkey`'s parsed list, parsed from the cache when it is not held.
-    fn find(&mut self, pubkey: &PublicKey) -> Option<Arc<RelayList>> {
-        if let Some((list, _)) = self.entries.get(pubkey) {
-            let list = Arc::clone(list);
-            self.put(*pubkey, Arc::clone(&list));
-            return Some(list);
-        }
-        let list = RelayList::parse(self.cached.get(pubkey)?);
-        self.put(*pubkey, Arc::clone(&list));
-        Some(list)
-    }
-    fn put(&mut self, pubkey: PublicKey, list: Arc<RelayList>) {
+    fn put(&mut self, id: EventId, list: Arc<RelayList>) {
         self.tick += 1;
-        if let Some((_, used)) = self.entries.insert(pubkey, (list, self.tick)) {
+        if let Some((_, used)) = self.entries.insert(id, (list, self.tick)) {
             self.by_use.remove(&used);
         }
-        self.by_use.insert(self.tick, pubkey);
+        self.by_use.insert(self.tick, id);
         while self.entries.len() > LIST_CAPACITY {
             let Some((_, oldest)) = self.by_use.pop_first() else {
                 break;

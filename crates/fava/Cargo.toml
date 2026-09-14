@@ -8,6 +8,7 @@ description = "Thin production assembly for Fava domain owners"
 
 [dependencies]
 fava-accounts.workspace = true
+fava-event-store.workspace = true
 fava-events.workspace = true
 fava-live.workspace = true
 fava-publications.workspace = true
@@ -22,6 +23,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+fava-event-model.workspace = true
+fava-event-store-sqlite.workspace = true
 fava-publications-redb.workspace = true
 fava-router-app.workspace = true
 fava-router-fallback.workspace = true
