@@ -50,7 +50,7 @@ test_suite(
         "//crates/fava-event-store:conformance",
         "//crates/fava-event-store-sqlite:tests",
         "//crates/fava-events:tests",
-        "//crates/fava-events:owner_transition_tests",
+        "//crates/fava-events:ingest",
         "//crates/fava-events:watch",
         "//crates/fava-follows:tests",
         "//crates/fava-live:tests",
