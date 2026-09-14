@@ -22,6 +22,7 @@ members = [
     "crates/fava-simple-groups",
     "crates/fava-subscriptions",
     "crates/fava-transport-websocket",
+    "examples/crates/event-samples",
     "examples/crates/e2e-support",
     "examples/e2e/events-lifecycle",
     "examples/e2e/live-identities",

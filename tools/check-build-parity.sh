@@ -24,6 +24,7 @@ for package in \
   crates/fava-simple-groups \
   crates/fava-subscriptions \
   crates/fava-transport-websocket \
+  examples/crates/event-samples \
   examples/e2e/events-lifecycle \
   examples/e2e/live-identities \
   examples/e2e/publication-progress \
@@ -44,6 +45,8 @@ done
 test -f "$workspace/examples/crates/e2e-support/Cargo.toml"
 test -f "$workspace/examples/crates/e2e-support/BUILD.bazel"
 test -f "$workspace/examples/crates/e2e-support/src/bin/nip01_wire.rs"
+test -f "$workspace/examples/crates/event-samples/src/bin/sign_events.rs"
+test -f "$workspace/examples/crates/event-samples/src/bin/fetch_events.rs"
 test -f "$workspace/crates/fava-e2e-relay-fixture/Cargo.toml"
 test -f "$workspace/crates/fava-e2e-relay-fixture/src/lib.rs"
 test -f "$workspace/nostr-rs-relay-post-bind.patch"
@@ -58,6 +61,7 @@ if grep -R -n -E 'path = "/|/Users/' \
   "$workspace/Cargo.toml" \
   "$workspace"/crates/*/Cargo.toml \
   "$workspace"/examples/crates/e2e-support/Cargo.toml \
+  "$workspace"/examples/crates/event-samples/Cargo.toml \
   "$workspace"/examples/e2e/events-lifecycle/Cargo.toml \
   "$workspace"/examples/e2e/live-identities/Cargo.toml \
   "$workspace"/examples/e2e/publication-progress/Cargo.toml \
@@ -73,4 +77,4 @@ then
 fi
 
 test ! -e "$workspace/src/main.rs"
-echo "Cargo/Bazel source parity: 20 production crates + 9 e2e apps + fixture inputs"
+echo "Cargo/Bazel source parity: 20 production crates + event samples + 9 e2e apps + fixture inputs"
