@@ -48,13 +48,7 @@ test_suite(
         "//crates/fava-accounts:tests",
         "//crates/fava-event-model:tests",
         "//crates/fava-event-store:conformance",
-<<<<<<< HEAD
-=======
-        "//crates/fava-event-store-memory:conformance",
-        "//crates/fava-event-store-memory:tests",
-        "//crates/fava-event-store-redb:tests",
         "//crates/fava-event-store-sqlite:tests",
->>>>>>> ecs-sqlite
         "//crates/fava-events:tests",
         "//crates/fava-events:owner_transition_tests",
         "//crates/fava-events:watch",
