@@ -69,6 +69,7 @@ test_suite(
         "//crates/fava-router-hints:routed_reads",
         "//crates/fava-router-outbox:outbox",
         "//crates/fava-routing:tests",
+        "//crates/fava-scope:tests",
         "//crates/fava-simple-groups:tests",
         "//crates/fava-subscriptions:tests",
         "//crates/fava-subscriptions:stream",

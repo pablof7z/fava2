@@ -454,6 +454,8 @@ dependencies = [
 name = "fava-live"
 version = "0.1.0"
 dependencies = [
+ "fava-scope",
+ "nostr",
  "tokio",
 ]
 
@@ -581,6 +583,13 @@ dependencies = [
  "nostr",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "fava-scope"
+version = "0.1.0"
+dependencies = [
+ "nostr",
 ]
 
 [[package]]

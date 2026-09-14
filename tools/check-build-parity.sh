@@ -22,6 +22,7 @@ for package in \
   crates/fava-router-hints \
   crates/fava-router-outbox \
   crates/fava-routing \
+  crates/fava-scope \
   crates/fava-signer-local \
   crates/fava-simple-groups \
   crates/fava-subscriptions \
