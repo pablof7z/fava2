@@ -193,6 +193,84 @@ fn scan(events: &[Arc<Event>], filters: &[Filter]) -> Vec<EventId> {
 mod cases {
     use super::*;
 
+    pub(super) fn has_event_id_finds_saved_note_after_reopen<F: StoreFixture>() {
+        let mut harness = Harness::<F>::new(100);
+        let note = event(
+            Keys::generate().public_key(),
+            Kind::TextNote,
+            10,
+            "saved",
+            [],
+        );
+        save(&harness.store(), &[delivery(&note, Source::Local)]);
+        assert!(harness.store().has_event_id(&note.id).unwrap());
+
+        if F::FILE_BACKED {
+            harness.reopen();
+            assert!(harness.store().has_event_id(&note.id).unwrap());
+        }
+    }
+
+    pub(super) fn has_event_id_drops_replaced_note<F: StoreFixture>() {
+        let harness = Harness::<F>::new(100);
+        let store = harness.store();
+        let alice = Keys::generate().public_key();
+        let monday = event(alice, Kind::Metadata, 10, "monday", []);
+        let tuesday = event(alice, Kind::Metadata, 20, "tuesday", []);
+        save(&store, &[delivery(&monday, Source::Local)]);
+        assert!(store.has_event_id(&monday.id).unwrap());
+
+        save(&store, &[delivery(&tuesday, Source::Local)]);
+
+        assert!(!store.has_event_id(&monday.id).unwrap());
+        assert!(store.has_event_id(&tuesday.id).unwrap());
+    }
+
+    pub(super) fn has_event_id_rejects_expired_note<F: StoreFixture>() {
+        let harness = Harness::<F>::new(10);
+        let store = harness.store();
+        let note = event(
+            Keys::generate().public_key(),
+            Kind::TextNote,
+            5,
+            "brief",
+            [Tag::expiration(Timestamp::from_secs(20))],
+        );
+        save(&store, &[delivery(&note, Source::Local)]);
+        assert!(store.has_event_id(&note.id).unwrap());
+
+        harness.clock.set(Timestamp::from_secs(21));
+
+        assert!(!store.has_event_id(&note.id).unwrap());
+    }
+
+    pub(super) fn has_event_id_drops_deleted_note<F: StoreFixture>() {
+        let harness = Harness::<F>::new(100);
+        let store = harness.store();
+        let alice = Keys::generate().public_key();
+        let note = event(alice, Kind::TextNote, 10, "note", []);
+        let deletion = event(alice, Kind::EventDeletion, 11, "", [Tag::event(note.id)]);
+        save(&store, &[delivery(&note, Source::Local)]);
+        assert!(store.has_event_id(&note.id).unwrap());
+
+        save(&store, &[delivery(&deletion, Source::Local)]);
+
+        assert!(!store.has_event_id(&note.id).unwrap());
+    }
+
+    pub(super) fn has_event_id_rejects_unknown_note<F: StoreFixture>() {
+        let harness = Harness::<F>::new(100);
+        let unknown = event(
+            Keys::generate().public_key(),
+            Kind::TextNote,
+            10,
+            "unknown",
+            [],
+        );
+
+        assert!(!harness.store().has_event_id(&unknown.id).unwrap());
+    }
+
     pub(super) fn sources_and_duplicates<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
@@ -1051,6 +1129,31 @@ macro_rules! conformance {
     ($name:ident, $fixture:ty) => {
         mod $name {
             use super::*;
+
+            #[test]
+            fn has_event_id_finds_saved_note_after_reopen() {
+                cases::has_event_id_finds_saved_note_after_reopen::<$fixture>();
+            }
+
+            #[test]
+            fn has_event_id_drops_replaced_note() {
+                cases::has_event_id_drops_replaced_note::<$fixture>();
+            }
+
+            #[test]
+            fn has_event_id_rejects_expired_note() {
+                cases::has_event_id_rejects_expired_note::<$fixture>();
+            }
+
+            #[test]
+            fn has_event_id_drops_deleted_note() {
+                cases::has_event_id_drops_deleted_note::<$fixture>();
+            }
+
+            #[test]
+            fn has_event_id_rejects_unknown_note() {
+                cases::has_event_id_rejects_unknown_note::<$fixture>();
+            }
 
             #[test]
             fn sources_and_duplicates() {

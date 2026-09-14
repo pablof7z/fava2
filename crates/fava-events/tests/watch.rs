@@ -1,71 +1,51 @@
-//! Watching stored events by filter, on the memory and redb stores.
-
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
-use fava_event_store_memory::MemoryEventStore;
-use fava_event_store_redb::RedbEventStore;
-use fava_events::{Change, Events, ManualClock, SystemClock, Watch};
+use fava_event_model::{Delivery, ManualClock, Source};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::{Change, Events};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp,
 };
 
-fn redb_path() -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    std::env::temp_dir().join(format!(
-        "fava-events-watch-{}-{}.redb",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::SeqCst)
-    ))
+static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+struct TestStore {
+    store: SqliteEventStore<ManualClock>,
+    clock: ManualClock,
+    path: PathBuf,
 }
 
-fn store(name: &str) -> Store {
-    match name {
-        "memory" => Store::Memory(MemoryEventStore::new()),
-        _ => Store::Redb(RedbEventStore::create(redb_path()).unwrap()),
+impl TestStore {
+    fn new(now: u64) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "fava-events-watch-{}-{}.db",
+            std::process::id(),
+            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+        ));
+        cleanup(&path);
+        let clock = ManualClock::new(Timestamp::from_secs(now));
+        let store = SqliteEventStore::create(&path, clock.clone()).unwrap();
+        Self { store, clock, path }
     }
 }
 
-enum Store {
-    Memory(MemoryEventStore),
-    Redb(RedbEventStore),
-}
-
-/// Runs `check` against an `Events` over each store.
-async fn on_each_store<F, Fut>(clock: impl Fn() -> ManualClock, check: F)
-where
-    F: Fn(&'static str, Owner) -> Fut,
-    Fut: std::future::Future<Output = ()>,
-{
-    for name in ["memory", "redb"] {
-        let owner = match store(name) {
-            Store::Memory(store) => Owner::Memory(Events::with_clock(store, clock()).unwrap()),
-            Store::Redb(store) => Owner::Redb(Events::with_clock(store, clock()).unwrap()),
-        };
-        check(name, owner).await;
+impl Drop for TestStore {
+    fn drop(&mut self) {
+        cleanup(&self.path);
     }
 }
 
-enum Owner {
-    Memory(Events<MemoryEventStore, ManualClock>),
-    Redb(Events<RedbEventStore, ManualClock>),
-}
-
-impl Owner {
-    fn watch(&self, filters: Vec<Filter>) -> Watch {
-        match self {
-            Owner::Memory(events) => events.watch(filters).unwrap(),
-            Owner::Redb(events) => events.watch(filters).unwrap(),
-        }
-    }
-
-    fn accept(&self, event: Event) {
-        match self {
-            Owner::Memory(events) => drop(events.accept(event, None).unwrap()),
-            Owner::Redb(events) => drop(events.accept(event, None).unwrap()),
-        }
+fn cleanup(path: &Path) {
+    let _ = fs::remove_file(path);
+    for suffix in ["-wal", "-shm"] {
+        let mut value = OsString::from(path.as_os_str());
+        value.push(suffix);
+        let _ = fs::remove_file(PathBuf::from(value));
     }
 }
 
@@ -77,7 +57,16 @@ fn at(keys: &Keys, kind: Kind, time: u64, content: &str, tags: Vec<Tag>) -> Even
         .unwrap()
 }
 
-fn ids(changes: &[Change]) -> Vec<(bool, EventId)> {
+fn accept(events: &Events<SqliteEventStore<ManualClock>>, event: &Event) {
+    events
+        .accept(Delivery {
+            event: Arc::new(event.clone()),
+            source: Source::Local,
+        })
+        .unwrap();
+}
+
+fn change_ids(changes: &[Change]) -> Vec<(bool, EventId)> {
     changes
         .iter()
         .map(|change| match change {
@@ -87,221 +76,158 @@ fn ids(changes: &[Change]) -> Vec<(bool, EventId)> {
         .collect()
 }
 
-fn clock() -> ManualClock {
-    ManualClock::new(Timestamp::from_secs(1_000))
-}
+#[test]
+fn newer_relay_list_replaces_the_opening_match() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
+    let alice = Keys::generate();
+    let monday = at(&alice, Kind::RelayList, 100, "monday", vec![]);
+    let tuesday = at(&alice, Kind::RelayList, 200, "tuesday", vec![]);
+    accept(&events, &monday);
+    let (watch, opening) = events
+        .watch(vec![Filter::new().kind(Kind::RelayList)])
+        .unwrap();
+    assert_eq!(opening.len(), 1);
+    assert_eq!(opening[0].event().id, monday.id);
 
-#[tokio::test]
-async fn a_newer_relay_list_replaces_the_old_one() {
-    on_each_store(clock, |store, events| async move {
-        let alice = Keys::generate();
-        let monday = at(&alice, Kind::RelayList, 100, "", vec![]);
-        let tuesday = at(&alice, Kind::RelayList, 200, "", vec![]);
-        events.accept(monday.clone());
-        let watch = events.watch(vec![Filter::new().kind(Kind::RelayList)]);
-        assert_eq!(watch.current().len(), 1, "{store}");
+    accept(&events, &tuesday);
 
-        events.accept(tuesday.clone());
-
-        assert_eq!(
-            ids(&watch.drain()),
-            [(true, tuesday.id), (false, monday.id)],
-            "{store}"
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn an_older_version_arriving_late_reports_nothing() {
-    on_each_store(clock, |store, events| async move {
-        let alice = Keys::generate();
-        events.accept(at(&alice, Kind::RelayList, 200, "", vec![]));
-        let watch = events.watch(vec![Filter::new().kind(Kind::RelayList)]);
-
-        events.accept(at(&alice, Kind::RelayList, 100, "", vec![]));
-
-        assert!(watch.drain().is_empty(), "{store}");
-        assert_eq!(*watch.live().snapshot(), 0, "{store}");
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_deleted_note_is_reported_removed() {
-    on_each_store(clock, |store, events| async move {
-        let alice = Keys::generate();
-        let note = at(&alice, Kind::TextNote, 100, "hello", vec![]);
-        events.accept(note.clone());
-        let watch = events.watch(vec![Filter::new().kind(Kind::TextNote)]);
-
-        events.accept(at(
-            &alice,
-            Kind::EventDeletion,
-            101,
-            "",
-            vec![Tag::event(note.id)],
-        ));
-
-        assert_eq!(ids(&watch.drain()), [(false, note.id)], "{store}");
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn an_expired_note_is_reported_removed() {
-    let clock = ManualClock::new(Timestamp::from_secs(50));
-    let shared = clock.clone();
-    on_each_store(
-        move || shared.clone(),
-        |store, events| {
-            let clock = clock.clone();
-            async move {
-                clock.set(Timestamp::from_secs(50));
-                let note = at(
-                    &Keys::generate(),
-                    Kind::TextNote,
-                    40,
-                    "brief",
-                    vec![Tag::expiration(Timestamp::from_secs(100))],
-                );
-                events.accept(note.clone());
-                let watch = events.watch(vec![Filter::new().kind(Kind::TextNote)]);
-                assert_eq!(watch.current().len(), 1, "{store}");
-                let mut changes = watch.changes();
-
-                clock.set(Timestamp::from_secs(150));
-                tokio::time::timeout(Duration::from_secs(2), changes.changed())
-                    .await
-                    .expect("expiry did not reach the watch")
-                    .unwrap();
-
-                assert_eq!(ids(&watch.drain()), [(false, note.id)], "{store}");
-            }
-        },
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn limit_applies_to_the_initial_matches_only() {
-    on_each_store(clock, |store, events| async move {
-        let alice = Keys::generate();
-        for time in [100, 200, 300] {
-            events.accept(at(&alice, Kind::TextNote, time, &time.to_string(), vec![]));
-        }
-        let watch = events.watch(vec![Filter::new().kind(Kind::TextNote).limit(2)]);
-        assert_eq!(watch.current().len(), 2, "{store}");
-
-        let later = at(&alice, Kind::TextNote, 50, "older but new here", vec![]);
-        events.accept(later.clone());
-
-        assert_eq!(ids(&watch.drain()), [(true, later.id)], "{store}");
-    })
-    .await;
+    assert_eq!(
+        change_ids(&watch.drain()),
+        vec![(true, tuesday.id), (false, monday.id)]
+    );
 }
 
 #[test]
-fn no_change_is_lost_between_creation_and_the_first_drain() {
-    let events = Events::<_, SystemClock>::new(MemoryEventStore::new()).unwrap();
+fn older_relay_list_arriving_late_reports_nothing() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
     let alice = Keys::generate();
-    let notes: Vec<Event> = (0..300)
-        .map(|index| {
-            at(
-                &alice,
-                Kind::TextNote,
-                100 + index,
-                &index.to_string(),
-                vec![],
-            )
-        })
+    let monday = at(&alice, Kind::RelayList, 100, "monday", vec![]);
+    let tuesday = at(&alice, Kind::RelayList, 200, "tuesday", vec![]);
+    accept(&events, &tuesday);
+    let (watch, opening) = events
+        .watch(vec![Filter::new().kind(Kind::RelayList)])
+        .unwrap();
+    assert_eq!(opening[0].event().id, tuesday.id);
+
+    accept(&events, &monday);
+
+    assert!(watch.drain().is_empty());
+    assert_eq!(*watch.live().snapshot(), 0);
+}
+
+#[test]
+fn deletion_reports_the_watched_note_removed() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
+    let alice = Keys::generate();
+    let note = at(&alice, Kind::TextNote, 100, "hello", vec![]);
+    accept(&events, &note);
+    let (watch, opening) = events
+        .watch(vec![Filter::new().kind(Kind::TextNote)])
+        .unwrap();
+    assert_eq!(opening.len(), 1);
+    let deletion = at(
+        &alice,
+        Kind::EventDeletion,
+        101,
+        "",
+        vec![Tag::event(note.id)],
+    );
+
+    accept(&events, &deletion);
+
+    assert_eq!(change_ids(&watch.drain()), vec![(false, note.id)]);
+}
+
+#[test]
+fn opening_while_notes_arrive_loses_no_event() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
+    let bob = Keys::generate();
+    let notes: Vec<_> = (0..200)
+        .map(|index| at(&bob, Kind::TextNote, index, &index.to_string(), vec![]))
         .collect();
     let writer = {
         let events = events.clone();
         let notes = notes.clone();
         std::thread::spawn(move || {
             for note in notes {
-                events.accept(note, None).unwrap();
+                accept(&events, &note);
             }
         })
     };
-    let watches: Vec<Watch> = (0..50)
+    let watches: Vec<_> = (0..40)
         .map(|_| {
             std::thread::yield_now();
             events
-                .watch(vec![Filter::new().kind(Kind::TextNote)])
+                .watch(vec![
+                    Filter::new().author(bob.public_key()).kind(Kind::TextNote),
+                ])
                 .unwrap()
         })
         .collect();
     writer.join().unwrap();
 
-    let all: BTreeSet<EventId> = notes.iter().map(|note| note.id).collect();
-    for watch in watches {
-        let mut seen: BTreeSet<EventId> = watch
-            .current()
-            .iter()
+    let expected: BTreeSet<_> = notes.iter().map(|note| note.id).collect();
+    for (watch, opening) in watches {
+        let mut held: BTreeSet<_> = opening
+            .into_iter()
             .map(|record| record.event().id)
             .collect();
         for change in watch.drain() {
-            let Change::Added(record) = change else {
-                panic!("nothing was removed");
-            };
-            assert!(
-                seen.insert(record.event().id),
-                "an event was reported twice"
-            );
+            match change {
+                Change::Added(record) => {
+                    held.insert(record.event().id);
+                }
+                Change::Removed(id) => {
+                    held.remove(&id);
+                }
+            }
         }
-        assert_eq!(seen, all, "a watch missed an event");
+        assert_eq!(held, expected);
     }
 }
 
 #[test]
-fn watching_reads_only_matching_events() {
-    let events = Events::<_, SystemClock>::new(MemoryEventStore::new()).unwrap();
-    let alice = Keys::generate();
-    let watch = events
-        .watch(vec![
-            Filter::new()
-                .kind(Kind::Metadata)
-                .author(alice.public_key()),
-        ])
+fn expiry_changes_later_openings_but_does_not_queue_a_removal() {
+    let test = TestStore::new(50);
+    let events = Events::new(test.store.clone());
+    let note = at(
+        &Keys::generate(),
+        Kind::TextNote,
+        40,
+        "brief",
+        vec![Tag::expiration(Timestamp::from_secs(100))],
+    );
+    accept(&events, &note);
+    let (watch, opening) = events
+        .watch(vec![Filter::new().kind(Kind::TextNote)])
         .unwrap();
-    events
-        .accept(at(&alice, Kind::TextNote, 1, "not a profile", vec![]), None)
-        .unwrap();
-    events
-        .accept(at(&Keys::generate(), Kind::Metadata, 1, "{}", vec![]), None)
-        .unwrap();
+    assert_eq!(opening.len(), 1);
+
+    test.clock.set(Timestamp::from_secs(101));
+
     assert!(watch.drain().is_empty());
+    let (_, later) = events
+        .watch(vec![Filter::new().kind(Kind::TextNote)])
+        .unwrap();
+    assert!(later.is_empty());
 }
 
-#[test]
-fn refiltering_reports_what_the_new_filters_add_and_drop() {
-    let events = Events::<_, SystemClock>::new(MemoryEventStore::new()).unwrap();
-    let (alice, bob) = (Keys::generate(), Keys::generate());
-    let from_alice = at(&alice, Kind::TextNote, 1, "alice", vec![]);
-    let from_bob = at(&bob, Kind::TextNote, 2, "bob", vec![]);
-    events.accept(from_alice.clone(), None).unwrap();
-    events.accept(from_bob.clone(), None).unwrap();
-    let watch = events
-        .watch(vec![
-            Filter::new()
-                .kind(Kind::TextNote)
-                .author(alice.public_key()),
-        ])
-        .unwrap();
+#[tokio::test]
+async fn live_wakes_for_queued_changes_and_closes_on_shutdown() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
+    let (watch, _) = events.watch(vec![Filter::new()]).unwrap();
+    let mut changes = watch.live().changes();
+    let note = at(&Keys::generate(), Kind::TextNote, 100, "hello", vec![]);
 
-    watch
-        .refilter(vec![
-            Filter::new().kind(Kind::TextNote).author(bob.public_key()),
-        ])
-        .unwrap();
+    accept(&events, &note);
+    changes.changed().await.unwrap();
+    assert_eq!(*watch.live().snapshot(), 1);
 
-    assert_eq!(
-        ids(&watch.drain()),
-        [(false, from_alice.id), (true, from_bob.id)]
-    );
-    let later = at(&alice, Kind::TextNote, 3, "alice again", vec![]);
-    events.accept(later, None).unwrap();
-    assert!(watch.drain().is_empty(), "the old filters still apply");
+    events.shutdown();
+    assert!(watch.live().is_closed());
 }

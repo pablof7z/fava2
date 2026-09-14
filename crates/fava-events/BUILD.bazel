@@ -9,6 +9,7 @@ rust_library(
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
         "//crates/fava-event-model:lib",
+        "//crates/fava-event-store:lib",
         "//crates/fava-live:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
@@ -24,6 +25,8 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
         "//crates/fava-event-model:lib",
+        "//crates/fava-event-store:lib",
+        "//crates/fava-event-store-sqlite:lib",
         "//crates/fava-live:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
@@ -31,15 +34,18 @@ rust_test(
 )
 
 rust_test(
-    name = "owner_transition_tests",
-    crate_name = "fava_events_owner_transition_tests",
-    crate_root = "tests/owner_transitions.rs",
-    srcs = glob(["tests/**/*.rs"], exclude = ["tests/watch.rs"]),
+    name = "ingest",
+    crate_name = "ingest",
+    crate_root = "tests/ingest.rs",
+    srcs = ["tests/ingest.rs"],
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
         ":lib",
-        "//crates/fava-event-model:lib",        "//crates/fava-live:lib",
+        "//crates/fava-event-model:lib",
+        "//crates/fava-event-store:lib",
+        "//crates/fava-event-store-sqlite:lib",
+        "//crates/fava-live:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml"],
@@ -54,7 +60,10 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
         ":lib",
-        "//crates/fava-event-model:lib",        "//crates/fava-live:lib",
+        "//crates/fava-event-model:lib",
+        "//crates/fava-event-store:lib",
+        "//crates/fava-event-store-sqlite:lib",
+        "//crates/fava-live:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml"],
