@@ -324,7 +324,7 @@ dependencies = [
  "fava-relay-pools",
  "fava-signer-local",
  "fava-transport-websocket",
- "nostr 0.45.3",
+ "nostr",
  "serde_json",
  "tokio",
 ]
