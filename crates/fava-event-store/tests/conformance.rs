@@ -143,6 +143,7 @@ fn delivery(event: &Arc<Event>, source: Source) -> Delivery {
     Delivery {
         event: Arc::clone(event),
         source,
+        searches: Default::default(),
     }
 }
 

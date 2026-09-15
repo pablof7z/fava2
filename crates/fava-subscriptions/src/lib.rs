@@ -2408,6 +2408,7 @@ mod tests {
             events.accept(&[fava_events::Delivery {
                 event: Arc::new(event),
                 source: Source::Local,
+                searches: Default::default(),
             }])[..],
             [Ok(())]
         ));
@@ -2932,6 +2933,7 @@ mod tests {
             let result = accepting.accept(&[fava_events::Delivery {
                 event: Arc::new(unrelated),
                 source: Source::Local,
+                searches: Default::default(),
             }]);
             accepted.send(result).unwrap();
         });
@@ -3164,7 +3166,7 @@ mod tests {
         let owner = test_events();
         let relay = RelayUrl::parse("wss://race.example").unwrap();
         let (transport, _control) = ChannelTransport::new();
-        let pool = RelayPool::new(RelayContext::new(transport, Arc::new(owner.events.clone())));
+        let pool = RelayPool::new(RelayContext::new(transport, owner.events.clone()));
         let subscriptions = Subscriptions::new(owner.events.clone()).with_relays(None, pool);
         let barrier = Arc::new(Barrier::new(3));
         let threads: Vec<_> = (0..2)

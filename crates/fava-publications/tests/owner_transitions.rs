@@ -19,10 +19,7 @@ use fava_publications::{
     DeliveryState, MemoryPublicationStore, PublicationInput, PublicationStore,
     PublicationStoreState, Publications, PublishError, StoreCommit, StoreFailure, WriteRelays,
 };
-use fava_relay::{
-    EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelayContext,
-    channel_transport::ChannelTransport,
-};
+use fava_relay::{InboundFrame, OutboundFrame, RelayContext, channel_transport::ChannelTransport};
 use fava_relay_pools::RelayPool;
 use nostr::prelude::{Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl};
 
@@ -92,14 +89,6 @@ fn signed(content: &str) -> Event {
     EventBuilder::new(Kind::TextNote, content)
         .finalize(&Keys::generate())
         .unwrap()
-}
-
-struct AcceptRelayEvents;
-
-impl EventAcceptor for AcceptRelayEvents {
-    fn accept(&self, deliveries: &[EventDelivery]) -> Vec<EventAcceptance> {
-        vec![EventAcceptance::Accepted; deliveries.len()]
-    }
 }
 
 #[test]
@@ -226,7 +215,7 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
     let store = MemoryPublicationStore::new();
     let publications = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
     let (transport, mut transport_control) = ChannelTransport::new();
-    let relays = RelayPool::new(RelayContext::new(transport, Arc::new(AcceptRelayEvents)));
+    let relays = RelayPool::new(RelayContext::new(transport, event_owner()));
     publications.install_relays(relays.clone());
 
     let event = signed("failure notification reentry");
@@ -335,7 +324,7 @@ async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_a
     )
     .unwrap();
     let (transport, mut control) = ChannelTransport::new();
-    let relays = RelayPool::new(RelayContext::new(transport, Arc::new(AcceptRelayEvents)));
+    let relays = RelayPool::new(RelayContext::new(transport, event_owner()));
     publications.install_relays(relays.clone());
     let event = signed("delivered after a drop");
     let relay = RelayUrl::parse("wss://relay.example").unwrap();

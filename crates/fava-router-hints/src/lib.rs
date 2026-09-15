@@ -269,6 +269,7 @@ mod tests {
             .save(&[Delivery {
                 event: Arc::new(event.clone()),
                 source: Source::Relay(relay.clone()),
+                searches: Default::default(),
             }])
             .unwrap();
         let (fava, _events) = app(store);
@@ -333,10 +334,12 @@ mod tests {
                 Delivery {
                     event: Arc::new(first.clone()),
                     source: Source::Relay(first_relay.clone()),
+                    searches: Default::default(),
                 },
                 Delivery {
                     event: Arc::new(second.clone()),
                     source: Source::Relay(second_relay.clone()),
+                    searches: Default::default(),
                 },
             ])
             .unwrap();

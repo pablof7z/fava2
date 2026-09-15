@@ -40,6 +40,7 @@ fn five_relays_at_once_are_all_recorded_as_sources() {
                     .accept(&[Delivery {
                         event: note,
                         source: Source::Relay(relay),
+                        searches: Default::default(),
                     }])
                     .into_iter()
                     .next()

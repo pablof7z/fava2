@@ -243,6 +243,8 @@ async fn fetch_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava_event_store_sqlite::SqliteEventStore;
+    use fava_events::Events;
     use fava_relay::{InboundFrame, Transport};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -324,15 +326,6 @@ mod tests {
 
     #[tokio::test]
     async fn relay_shutdown_completion_releases_real_socket_with_read_view_retained() {
-        struct Accept;
-        impl fava_relay::EventAcceptor for Accept {
-            fn accept(
-                &self,
-                deliveries: &[fava_events::Delivery],
-            ) -> Vec<fava_relay::EventAcceptance> {
-                vec![fava_relay::EventAcceptance::Accepted; deliveries.len()]
-            }
-        }
         tokio::time::timeout(Duration::from_secs(2), async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
@@ -350,10 +343,13 @@ mod tests {
                     None | Some(Err(_)) | Some(Ok(Message::Close(_)))
                 ));
             });
-            let context = fava_relay::RelayContext::new(
-                Arc::new(WebSocketTransport::new()),
-                Arc::new(Accept),
-            );
+            let path = std::env::temp_dir()
+                .join(format!("fava-websocket-shutdown-{}.db", std::process::id()));
+            let store: SqliteEventStore =
+                SqliteEventStore::create(&path, Default::default()).unwrap();
+            let events = Events::new(store);
+            let context =
+                fava_relay::RelayContext::new(Arc::new(WebSocketTransport::new()), events);
             let relay =
                 fava_relay::Relay::connect(&context, format!("ws://{address}").parse().unwrap());
             let mut read = relay.req([nostr::prelude::Filter::new()]);
@@ -367,6 +363,7 @@ mod tests {
                 .await;
             assert_eq!(read.next().await, None, "shutdown ended the retained REQ");
             server.await.unwrap();
+            let _ = std::fs::remove_file(path);
         })
         .await
         .expect("completed relay shutdown retained a real WebSocket");

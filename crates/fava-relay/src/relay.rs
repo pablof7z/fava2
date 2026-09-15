@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
-use fava_events::{Delivery, Source};
+use fava_events::{Delivery, Search as EventSearch, SearchProvenance, Source};
 use fava_live::{Live, Value};
 use futures_util::Stream;
 use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
@@ -307,6 +307,26 @@ impl Relay {
         }
     }
 
+    /// Searches this relay using NIP-50 and observes only results recorded by
+    /// the cache as answers to this exact relay and text.
+    pub fn search(
+        &self,
+        text: &str,
+        filters: impl IntoIterator<Item = Filter>,
+    ) -> Result<Search, String> {
+        let text = text.to_owned();
+        let results = self.shared().context.search(SearchProvenance::new(
+            self.shared().url.clone(),
+            text.clone(),
+        ))?;
+        let replies = self.req(
+            filters
+                .into_iter()
+                .map(|filter| filter.search(text.clone())),
+        );
+        Ok(Search { replies, results })
+    }
+
     /// Asks the relay for a NIP-45 count.
     pub fn count(
         &self,
@@ -407,6 +427,32 @@ impl Stream for Req {
 impl Drop for Req {
     fn drop(&mut self) {
         self.relay.shared().remove_reader(self.reader);
+    }
+}
+
+/// A NIP-50 REQ's replies and cache-backed result view.
+pub struct Search {
+    replies: Req,
+    results: EventSearch,
+}
+
+impl Search {
+    /// Returns the cache view that owns the search's current results and wakes.
+    pub fn results(&self) -> &EventSearch {
+        &self.results
+    }
+
+    /// Returns the next `EOSE` or `CLOSED` reply from the relay.
+    pub async fn next(&mut self) -> Option<ReqItem> {
+        self.replies.next().await
+    }
+}
+
+impl Stream for Search {
+    type Item = ReqItem;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<Option<ReqItem>> {
+        Pin::new(&mut self.replies).poll_next(context)
     }
 }
 
@@ -916,6 +962,7 @@ impl Shared {
 async fn run_pipeline(
     shared: Arc<Shared>,
     subscription: u64,
+    searches: BTreeSet<SearchProvenance>,
     mut items: mpsc::UnboundedReceiver<(u64, PipelineItem)>,
 ) {
     let mut pending = None;
@@ -929,16 +976,20 @@ async fn run_pipeline(
         };
         match item {
             PipelineItem::Event(event) => {
-                let mut deliveries = vec![Delivery {
-                    event: Arc::new(event),
-                    source: Source::Relay(shared.url.clone()),
-                }];
+                let mut deliveries = vec![Delivery::with_searches(
+                    Arc::new(event),
+                    Source::Relay(shared.url.clone()),
+                    searches.clone(),
+                )];
                 while deliveries.len() < MAX_BATCH {
                     match items.try_recv() {
-                        Ok((_, PipelineItem::Event(event))) => deliveries.push(Delivery {
-                            event: Arc::new(event),
-                            source: Source::Relay(shared.url.clone()),
-                        }),
+                        Ok((_, PipelineItem::Event(event))) => {
+                            deliveries.push(Delivery::with_searches(
+                                Arc::new(event),
+                                Source::Relay(shared.url.clone()),
+                                searches.clone(),
+                            ));
+                        }
                         Ok(reply) => {
                             pending = Some(reply);
                             break;
@@ -1056,10 +1107,15 @@ impl Shared {
             .collect();
         for (id, filters) in pending {
             let (pipeline, items) = mpsc::unbounded_channel();
+            let searches = filters
+                .iter()
+                .filter_map(|filter| filter.search.as_ref())
+                .map(|text| SearchProvenance::new(self.url.clone(), text.clone()))
+                .collect();
             if !self.context.is_shutdown() {
                 self.context
                     .tasks
-                    .spawn(run_pipeline(Arc::clone(self), id, items));
+                    .spawn(run_pipeline(Arc::clone(self), id, searches, items));
             }
             state
                 .subscriptions

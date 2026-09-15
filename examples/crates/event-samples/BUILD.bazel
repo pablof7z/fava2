@@ -3,6 +3,7 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 LOCAL_DEPS = [
     "//crates/fava-accounts:lib",
+    "//crates/fava-event-store-sqlite:lib",
     "//crates/fava-events:lib",
     "//crates/fava-relay-pools:lib",
     "//crates/fava-relay:lib",

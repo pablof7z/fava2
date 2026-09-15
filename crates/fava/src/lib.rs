@@ -18,7 +18,7 @@ use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag};
 
 pub use fava_events::{AcceptError, EventRecord, Source, Watch};
-pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqItem, Sent};
+pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqItem, Search, Sent};
 pub use fava_relay_pools::RelayPool;
 pub use fava_subscriptions::{
     Item, LiveFilter, Match, RelayReply, RelayStatus, Request, Results, SubscribeError,
@@ -74,7 +74,7 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
     pub fn new(accounts: Accounts, events: Events<S>, publications: Publications<P, S>) -> Self {
         let relays = RelayPool::new(RelayContext::new(
             Arc::new(WebSocketTransport::new()),
-            Arc::new(events.clone()),
+            events.clone(),
         ));
         Self::assemble(accounts, events, publications, relays)
     }
@@ -89,7 +89,7 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
     ) -> Self {
         let relays = RelayPool::new(RelayContext::with_authentication(
             transport,
-            Arc::new(events.clone()),
+            events.clone(),
             policy,
             Arc::new(AccountAuthenticationSigner(accounts.clone())),
         ));
@@ -211,10 +211,7 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
     /// Accepts an event as originating from this application.
     pub fn accept(&self, event: Event) -> Result<(), AcceptError<S::Error>> {
         self.events
-            .accept(&[Delivery {
-                event: Arc::new(event),
-                source: Source::Local,
-            }])
+            .accept(&[Delivery::new(Arc::new(event), Source::Local)])
             .into_iter()
             .next()
             .expect("one delivery has one result")

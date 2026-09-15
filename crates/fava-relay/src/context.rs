@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava_event_store::EventStore;
-use fava_events::{AcceptError, Delivery, Events};
+use fava_events::{Delivery, Events, Search, SearchProvenance};
 use fava_live::{Live, Value};
 use nostr::prelude::{Event, Kind, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
@@ -16,37 +16,20 @@ use tokio_util::task::TaskTracker;
 
 use crate::transport::{BoxFuture, DocumentResult, Transport};
 
-/// What storing one relay event in the cache did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EventAcceptance {
-    Accepted,
-    Invalid(String),
-    Failed(String),
+trait Cache: Send + Sync + 'static {
+    fn accept(&self, deliveries: &[Delivery]);
+    fn search(&self, provenance: SearchProvenance) -> Result<Search, String>;
 }
 
-/// An event cache supplied from outside, for tests and adapters.
-pub trait EventAcceptor: Send + Sync + 'static {
-    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance>;
-}
+impl<S: EventStore> Cache for Events<S> {
+    fn accept(&self, deliveries: &[Delivery]) {
+        let _ = Events::accept(self, deliveries);
+    }
 
-impl<S: EventStore> EventAcceptor for Events<S> {
-    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance> {
-        Events::accept(self, deliveries)
-            .into_iter()
-            .map(|result| match result {
-                Ok(()) => EventAcceptance::Accepted,
-                Err(AcceptError::BadId) => EventAcceptance::Invalid("invalid event id".into()),
-                Err(AcceptError::BadSignature) => {
-                    EventAcceptance::Invalid("invalid event signature".into())
-                }
-                Err(AcceptError::Store(_)) => {
-                    EventAcceptance::Failed("Events store rejected acceptance".into())
-                }
-                Err(AcceptError::Closed) => {
-                    EventAcceptance::Failed("Events owner is closed".into())
-                }
-            })
-            .collect()
+    fn search(&self, provenance: SearchProvenance) -> Result<Search, String> {
+        Events::search(self, provenance)
+            .map(|(search, _)| search)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -97,14 +80,10 @@ impl AuthenticationSigner for NoSigner {
     }
 }
 
-enum SignerOwner {
-    Injected(Arc<dyn AuthenticationSigner>),
-}
-
 /// Who decides whether to authenticate, and who signs.
 struct Auth {
     policy: Arc<dyn AuthenticationPolicy>,
-    signer: SignerOwner,
+    signer: Arc<dyn AuthenticationSigner>,
 }
 
 /// A relay's NIP-11 document.
@@ -127,7 +106,7 @@ pub(crate) struct DocumentSlot {
 pub(crate) struct ContextInner {
     pub(crate) transport: Arc<dyn Transport>,
     /// Dropped at shutdown, so a REQ still held cannot keep the store open.
-    cache: Mutex<Option<Arc<dyn EventAcceptor>>>,
+    cache: Mutex<Option<Arc<dyn Cache>>>,
     /// The AUTH policy and signer, dropped at shutdown like the cache.
     auth: Mutex<Option<Arc<Auth>>>,
     pub(crate) reply_timeout: Duration,
@@ -146,9 +125,9 @@ pub struct RelayContext {
 impl RelayContext {
     fn build(
         transport: Arc<dyn Transport>,
-        cache: Arc<dyn EventAcceptor>,
+        cache: Arc<dyn Cache>,
         policy: Arc<dyn AuthenticationPolicy>,
-        signer: SignerOwner,
+        signer: Arc<dyn AuthenticationSigner>,
     ) -> Self {
         Self {
             inner: Arc::new(ContextInner {
@@ -164,25 +143,25 @@ impl RelayContext {
         }
     }
 
-    /// Relays that store into an injected cache and never authenticate.
-    pub fn new(transport: Arc<dyn Transport>, events: Arc<dyn EventAcceptor>) -> Self {
+    /// Relays that store every received event and never authenticate.
+    pub fn new<S: EventStore>(transport: Arc<dyn Transport>, events: Events<S>) -> Self {
         Self::build(
             transport,
-            events,
+            Arc::new(events),
             Arc::new(Decline),
-            SignerOwner::Injected(Arc::new(NoSigner)),
+            Arc::new(NoSigner),
         )
     }
 
-    /// Relays that store into an injected cache and authenticate with `signer`
+    /// Relays that store every received event and authenticate with `signer`
     /// when `policy` agrees.
-    pub fn with_authentication(
+    pub fn with_authentication<S: EventStore>(
         transport: Arc<dyn Transport>,
-        events: Arc<dyn EventAcceptor>,
+        events: Events<S>,
         policy: Arc<dyn AuthenticationPolicy>,
         signer: Arc<dyn AuthenticationSigner>,
     ) -> Self {
-        Self::build(transport, events, policy, SignerOwner::Injected(signer))
+        Self::build(transport, Arc::new(events), policy, signer)
     }
 
     /// Replaces how long a send or count waits for the relay's answer.
@@ -226,34 +205,27 @@ impl ContextInner {
     }
 
     /// Offers `event` to the cache; resolves once the cache has decided.
-    fn cache(&self) -> Option<Arc<dyn EventAcceptor>> {
+    fn cache(&self) -> Option<Arc<dyn Cache>> {
         self.cache.lock().expect("relay cache poisoned").clone()
     }
 
-    pub(crate) fn accept(&self, deliveries: Vec<Delivery>) -> BoxFuture<Vec<EventAcceptance>> {
-        let count = deliveries.len();
+    pub(crate) fn accept(&self, deliveries: Vec<Delivery>) -> BoxFuture<()> {
         let Some(cache) = self.cache() else {
-            return Box::pin(async move {
-                (0..count)
-                    .map(|_| EventAcceptance::Failed("fava shut down".into()))
-                    .collect()
-            });
+            return Box::pin(async {});
         };
         if self.is_shutdown() {
-            return Box::pin(async move {
-                (0..count)
-                    .map(|_| EventAcceptance::Failed("fava shut down".into()))
-                    .collect()
-            });
+            return Box::pin(async {});
         }
         let accepted = self.tasks.spawn_blocking(move || cache.accept(&deliveries));
         Box::pin(async move {
-            accepted.await.unwrap_or_else(|error| {
-                (0..count)
-                    .map(|_| EventAcceptance::Failed(format!("event storage task failed: {error}")))
-                    .collect()
-            })
+            let _ = accepted.await;
         })
+    }
+
+    pub(crate) fn search(&self, provenance: SearchProvenance) -> Result<Search, String> {
+        self.cache()
+            .ok_or_else(|| "fava shut down".to_owned())?
+            .search(provenance)
     }
 
     /// Answers a NIP-42 challenge, as `required` when given.
@@ -280,13 +252,9 @@ impl ContextInner {
         if required.is_some_and(|required| required != account) {
             return Err("chosen account is not the event's author".into());
         }
-        let event = match signer {
-            SignerOwner::Injected(signer) => {
-                signer
-                    .sign(account, relay.clone(), challenge.clone())
-                    .await?
-            }
-        };
+        let event = signer
+            .sign(account, relay.clone(), challenge.clone())
+            .await?;
         let tagged =
             |name: &str, value: &str| event.tags.iter().any(|tag| tag.as_slice() == [name, value]);
         if event.pubkey != account

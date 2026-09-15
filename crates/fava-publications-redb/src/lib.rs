@@ -123,8 +123,7 @@ mod tests {
     use fava_events::{Delivery as EventDelivery, Events, Source};
     use fava_publications::{DeliveryState, PublicationInput, Publications, WriteRelays};
     use fava_relay::{
-        EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelayContext,
-        channel_transport::ChannelTransport,
+        InboundFrame, OutboundFrame, RelayContext, channel_transport::ChannelTransport,
     };
     use fava_relay_pools::RelayPool;
     use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
@@ -365,6 +364,7 @@ mod tests {
             .accept(&[EventDelivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
+                searches: Default::default(),
             }])
             .into_iter()
             .next()
@@ -538,14 +538,6 @@ mod tests {
         }
     }
 
-    struct AcceptRelayEvents;
-
-    impl EventAcceptor for AcceptRelayEvents {
-        fn accept(&self, deliveries: &[fava_events::Delivery]) -> Vec<EventAcceptance> {
-            vec![EventAcceptance::Accepted; deliveries.len()]
-        }
-    }
-
     #[tokio::test]
     async fn a_relay_refusal_and_its_message_survive_a_reopen() {
         let path = std::env::temp_dir().join(format!(
@@ -566,7 +558,7 @@ mod tests {
         )
         .unwrap();
         let (transport, mut control) = ChannelTransport::new();
-        let relays = RelayPool::new(RelayContext::new(transport, Arc::new(AcceptRelayEvents)));
+        let relays = RelayPool::new(RelayContext::new(transport, event_owner()));
         owner.install_relays(relays.clone());
         let publication = owner
             .publish(PublicationInput::signed(
