@@ -1018,6 +1018,142 @@ async fn wait_for(mut check: impl FnMut() -> bool) {
     .expect("condition never held");
 }
 
+/// Waits on the results' own wake, never a polling sleep, until `check` holds.
+async fn wait_on_changes(
+    results: &fava_live::Live<fava_subscriptions::Results>,
+    mut check: impl FnMut() -> bool,
+) {
+    let mut changes = results.changes();
+    while !check() {
+        tokio::time::timeout(BOUND, changes.changed())
+            .await
+            .expect("no result change arrived")
+            .unwrap();
+    }
+}
+
+fn r_shows_eose(results: &fava_live::Live<fava_subscriptions::Results>) -> bool {
+    results
+        .snapshot()
+        .relays
+        .get(&relay_of("r"))
+        .is_some_and(|reply| reply.eose)
+}
+
+#[tokio::test]
+async fn a_relays_eose_is_for_the_request_the_results_show() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let mut net = network(
+        [
+            (alice.public_key(), relay_of("r")),
+            (bob.public_key(), relay_of("r")),
+        ]
+        .into(),
+    );
+    let bob_note = at(&bob, Kind::TextNote, 1, "bob's note", vec![]);
+    accept(&net.events, bob_note.clone(), Source::Local);
+
+    let authors = Value::new(set([alice.public_key()]));
+    let mut notes = net
+        .subscriptions
+        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .unwrap();
+    let results = notes.live();
+
+    let (_, mut connection) = connect(&mut net.control).await;
+    let (alice_sub, _) = req(written(&mut connection).await);
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: alice_sub,
+        }))
+        .await
+        .unwrap();
+    wait_on_changes(&results, || r_shows_eose(&results)).await;
+
+    authors.set(set([bob.public_key()])).unwrap();
+    // Intentionally no `.await` between changing the request and this read.
+    let snapshot = results.snapshot();
+    assert_eq!(
+        snapshot.events.keys().copied().collect::<BTreeSet<_>>(),
+        set([bob_note.id]),
+        "the current results must already show Bob's cached note"
+    );
+    assert!(
+        !snapshot
+            .relays
+            .get(&relay_of("r"))
+            .is_some_and(|reply| reply.eose),
+        "R must show no EOSE: its EOSE was for the request the results no longer reflect"
+    );
+
+    let (bob_sub, filters) = req(written(&mut connection).await);
+    assert_eq!(filters[0].authors, Some(set([bob.public_key()])));
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: bob_sub,
+        }))
+        .await
+        .unwrap();
+    wait_on_changes(&results, || r_shows_eose(&results)).await;
+
+    assert_eq!(added(next(&mut notes).await), bob_note.id);
+    assert_eq!(relay_added(next(&mut notes).await, &relay_of("r")), filters);
+    assert_eq!(next(&mut notes).await, Item::Eose(relay_of("r")));
+}
+
+#[tokio::test]
+async fn a_reader_started_after_eose_yields_it() {
+    let alice = Keys::generate();
+    let mut net = network([(alice.public_key(), relay_of("r"))].into());
+    let mut notes = net
+        .subscriptions
+        .subscribe(
+            Filter::new()
+                .kind(Kind::TextNote)
+                .author(alice.public_key()),
+        )
+        .unwrap();
+    let results = notes.live();
+
+    let (_, mut connection) = connect(&mut net.control).await;
+    let (sub, filters) = req(written(&mut connection).await);
+    let note = at(&alice, Kind::TextNote, 1, "hi", vec![]);
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Event {
+            subscription_id: sub.clone(),
+            event: note.clone(),
+        }))
+        .await
+        .unwrap();
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: sub.clone(),
+        }))
+        .await
+        .unwrap();
+    wait_on_changes(&results, || r_shows_eose(&results)).await;
+
+    // Reading starts only after the live results show the relay's EOSE.
+    assert_eq!(added(next(&mut notes).await), note.id);
+    assert_eq!(relay_added(next(&mut notes).await, &relay_of("r")), filters);
+    assert_eq!(next(&mut notes).await, Item::Eose(relay_of("r")));
+
+    let second = at(&alice, Kind::TextNote, 2, "second", vec![]);
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Event {
+            subscription_id: sub,
+            event: second.clone(),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(added(next(&mut notes).await), second.id);
+}
+
 // ---- Unsigned publications ----
 
 use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};

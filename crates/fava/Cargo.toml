@@ -32,5 +32,10 @@ fava-router-hints.workspace = true
 fava-router-outbox.workspace = true
 fava-signer-local.workspace = true
 futures-util.workspace = true
+rand.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true
+
+[[test]]
+name = "multiplexing"
+path = "tests/multiplexing.rs"

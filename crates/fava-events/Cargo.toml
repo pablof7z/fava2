@@ -15,6 +15,7 @@ nostr.workspace = true
 
 [dev-dependencies]
 fava-event-store-sqlite.workspace = true
+rand.workspace = true
 tokio.workspace = true
 
 [[test]]
@@ -24,3 +25,7 @@ path = "tests/ingest.rs"
 [[test]]
 name = "watch"
 path = "tests/watch.rs"
+
+[[test]]
+name = "workload"
+path = "tests/support/workload.rs"

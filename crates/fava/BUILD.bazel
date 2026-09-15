@@ -142,3 +142,27 @@ rust_test(
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml"],
 )
+
+rust_test(
+    name = "multiplexing",
+    crate_name = "multiplexing",
+    crate_root = "tests/multiplexing.rs",
+    srcs = ["tests/multiplexing.rs", "//crates/fava-events:tests/support/workload.rs"],
+    edition = crate_edition(),
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = all_crate_deps(normal = True, normal_dev = True) + [
+        ":lib",
+        "//crates/fava-accounts:lib",
+        "//crates/fava-event-model:lib",
+        "//crates/fava-event-store:lib",
+        "//crates/fava-event-store-sqlite:lib",
+        "//crates/fava-events:lib",
+        "//crates/fava-live:lib",
+        "//crates/fava-publications:lib",
+        "//crates/fava-relay:lib",
+        "//crates/fava-relay-pools:lib",
+        "//crates/fava-subscriptions:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    compile_data = ["Cargo.toml"],
+)
