@@ -539,17 +539,12 @@ impl Default for Results {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubscribeError {
-    /// NIP-50 search is answered by relays; use a relay handle's `search`.
-    Search,
     Store(String),
 }
 
 impl std::fmt::Display for SubscribeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SubscribeError::Search => {
-                formatter.write_str("search is answered by relays: use a relay's search")
-            }
             SubscribeError::Store(reason) => write!(formatter, "event cache: {reason}"),
         }
     }
@@ -614,13 +609,9 @@ impl Subscriptions {
     }
 
     pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
-        let request = request.into();
-        if request
-            .filters
-            .iter()
-            .any(|filter| filter.filter.search.is_some())
-        {
-            return Err(SubscribeError::Search);
+        let mut request = request.into();
+        for live_filter in &mut request.filters {
+            live_filter.filter.search = None;
         }
         let key = request.key();
         {
@@ -2405,11 +2396,7 @@ mod tests {
 
     fn accept(events: &Events<SqliteEventStore>, event: Event) {
         assert!(matches!(
-            events.accept(&[fava_events::Delivery {
-                event: Arc::new(event),
-                source: Source::Local,
-                searches: Default::default(),
-            }])[..],
+            events.accept(&[fava_events::Delivery::new(Arc::new(event), Source::Local)])[..],
             [Ok(())]
         ));
     }
@@ -2930,11 +2917,10 @@ mod tests {
         let accepting = events.clone();
         let (accepted, accepted_waiting) = std_mpsc::channel();
         let accept_thread = std::thread::spawn(move || {
-            let result = accepting.accept(&[fava_events::Delivery {
-                event: Arc::new(unrelated),
-                source: Source::Local,
-                searches: Default::default(),
-            }]);
+            let result = accepting.accept(&[fava_events::Delivery::new(
+                Arc::new(unrelated),
+                Source::Local,
+            )]);
             accepted.send(result).unwrap();
         });
         let accepted = accepted_waiting

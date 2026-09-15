@@ -1977,7 +1977,6 @@ impl<P: PublicationStore, S: EventStore> Publications<P, S> {
             .accept(&[EventDelivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
-                searches: Default::default(),
             }])
             .into_iter()
             .next()
@@ -2638,7 +2637,6 @@ mod tests {
             .accept(&[EventDelivery {
                 event: Arc::new(event),
                 source: relay.map_or(Source::Local, Source::Relay),
-                searches: Default::default(),
             }])
             .into_iter()
             .next()
@@ -4338,7 +4336,6 @@ mod tests {
             .accept(&[EventDelivery {
                 event: Arc::new(winner.clone()),
                 source: Source::Local,
-                searches: Default::default(),
             }])
             .into_iter()
             .next()

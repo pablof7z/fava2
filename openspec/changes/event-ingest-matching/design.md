@@ -306,7 +306,7 @@ Whether X is in the view is fixed when the first unread item for X is queued, an
 | `Live` has no view identity | `Live::ptr_eq(&self, other: &Live<T>) -> bool` |
 | `Fava::events()`; `Fava::accept(event, source: Option<RelayUrl>)` | removed; `Fava::accept(event)`, `Fava::watch(filters)`, `Fava::query(filters, sources)`, `Fava::count(filters, sources)` |
 
-Unchanged: `AcceptError`, `EventAcceptance`, `Change`, `Events::{new, with_clock, now, watch, query, count, shutdown}`, `Watch::{live, changes}`, `Results::{relays, error}`, `SubscribeError::{Search, Store}`, `RelayReply`.
+Unchanged: `AcceptError`, `EventAcceptance`, `Change`, `Events::{new, with_clock, now, watch, query, count, shutdown}`, `Watch::{live, changes}`, `Results::{relays, error}`, `SubscribeError::Store`, `RelayReply`.
 
 ### 9. Workload, measurements, thresholds
 

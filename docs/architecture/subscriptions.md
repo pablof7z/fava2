@@ -188,11 +188,6 @@ Core lock is released. Stalled readers keep their own queues and cannot block
 acceptance or another reader. Empty queues retain only a small reusable slab
 and unread index.
 
-## Search
-
-A filter with NIP-50 search text is refused with `SubscribeError::Search`.
-A REQ with search text on its filters does the same as any other REQ.
-
 ## Mapping events to values
 
 `subscription.flat_map(f)` turns each match into values and keeps the set of

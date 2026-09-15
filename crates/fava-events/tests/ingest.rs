@@ -63,11 +63,7 @@ fn relay(index: usize) -> Source {
 }
 
 fn delivery(event: &Event, source: Source) -> Delivery {
-    Delivery {
-        event: Arc::new(event.clone()),
-        source,
-        searches: Default::default(),
-    }
+    Delivery::new(Arc::new(event.clone()), source)
 }
 
 fn accept_one(

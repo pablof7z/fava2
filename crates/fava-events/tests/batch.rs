@@ -37,11 +37,7 @@ fn five_relays_at_once_are_all_recorded_as_sources() {
             std::thread::spawn(move || {
                 barrier.wait();
                 events
-                    .accept(&[Delivery {
-                        event: note,
-                        source: Source::Relay(relay),
-                        searches: Default::default(),
-                    }])
+                    .accept(&[Delivery::new(note, Source::Relay(relay))])
                     .into_iter()
                     .next()
                     .unwrap()

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use fava_event_model::{Delivery, EventRecord, SearchProvenance, Source};
+use fava_event_model::{Delivery, EventRecord, Source};
 use nostr::prelude::{EventId, Filter};
 
 /// Stores visible Nostr events and applies event-cache rules atomically.
@@ -33,14 +33,4 @@ pub trait EventStore: Clone + Send + Sync + 'static {
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
     ) -> Result<u64, Self::Error>;
-
-    /// Returns stored events recorded as answers to one relay search.
-    fn query_search(&self, provenance: &SearchProvenance) -> Result<Vec<EventRecord>, Self::Error> {
-        self.query(&[Filter::new()], None).map(|records| {
-            records
-                .into_iter()
-                .filter(|record| record.searches().contains(provenance))
-                .collect()
-        })
-    }
 }

@@ -14,7 +14,7 @@ use fava_relay::{InboundFrame, OutboundFrame, RelayContext, TransportError};
 use fava_relay_pools::RelayPool;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
 use fava_subscriptions::{
-    Item, LiveFilter, Match, RelayStatus, Request, SubscribeError, Subscription, Subscriptions,
+    Item, LiveFilter, Match, RelayStatus, Request, Subscription, Subscriptions,
 };
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
@@ -43,11 +43,7 @@ fn events() -> Events<SqliteEventStore> {
 
 fn accept(events: &Events<SqliteEventStore>, event: Event, source: Source) {
     events
-        .accept(&[Delivery {
-            event: Arc::new(event),
-            source,
-            searches: Default::default(),
-        }])
+        .accept(&[Delivery::new(Arc::new(event), source)])
         .into_iter()
         .next()
         .unwrap()
@@ -360,10 +356,11 @@ async fn per_event_mappings_count_contributions() {
     assert!(liked.snapshot().is_empty());
 }
 
-#[test]
-fn search_is_refused() {
-    let refused = Subscriptions::new(events()).subscribe(Filter::new().search("nostr"));
-    assert!(matches!(refused, Err(SubscribeError::Search)));
+#[tokio::test]
+async fn search_filter_is_stripped_and_subscription_succeeds() {
+    let subs = Subscriptions::new(events());
+    let result = subs.subscribe(Filter::new().kind(Kind::TextNote).search("nostr"));
+    assert!(result.is_ok());
 }
 
 // ---- The network ----

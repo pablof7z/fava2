@@ -36,7 +36,6 @@ let results = reactions.live().snapshot(); // events, per-relay filters/status, 
 - Each relay entry carries the route's exact narrowed filters and a derived
   `WaitingRelay`, `Asked`, `Eosed`, or `Closed(message)` status. The aggregate
   EOSE flag is true only after routing settles and every routed relay finishes.
-- A filter with NIP-50 search text is refused with `SubscribeError::Search`.
 - `flat_map(f)` keeps the set of values that current matches give.
 - Dropping the subscription, and every value derived from it, closes its REQs
   and drops its route.

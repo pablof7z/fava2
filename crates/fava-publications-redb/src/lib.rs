@@ -364,7 +364,6 @@ mod tests {
             .accept(&[EventDelivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
-                searches: Default::default(),
             }])
             .into_iter()
             .next()

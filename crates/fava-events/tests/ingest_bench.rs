@@ -80,11 +80,7 @@ fn ingest_bench() {
             let deliveries: Vec<_> = chunk
                 .iter()
                 .cloned()
-                .map(|event| Delivery {
-                    event: Arc::new(event),
-                    source: Source::Local,
-                    searches: Default::default(),
-                })
+                .map(|event| Delivery::new(Arc::new(event), Source::Local))
                 .collect();
             let started = Instant::now();
             let results = owner.accept(&deliveries);

@@ -18,7 +18,7 @@ use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag};
 
 pub use fava_events::{AcceptError, EventRecord, Source, Watch};
-pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqItem, Search, Sent};
+pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqItem, Sent};
 pub use fava_relay_pools::RelayPool;
 pub use fava_subscriptions::{
     Item, LiveFilter, Match, RelayReply, RelayStatus, Request, Results, SubscribeError,

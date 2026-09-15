@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava_event_store::EventStore;
-use fava_events::{Delivery, Events, Search, SearchProvenance};
+use fava_events::{Delivery, Events};
 use fava_live::{Live, Value};
 use nostr::prelude::{Event, Kind, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
@@ -18,18 +18,11 @@ use crate::transport::{BoxFuture, DocumentResult, Transport};
 
 trait Cache: Send + Sync + 'static {
     fn accept(&self, deliveries: &[Delivery]);
-    fn search(&self, provenance: SearchProvenance) -> Result<Search, String>;
 }
 
 impl<S: EventStore> Cache for Events<S> {
     fn accept(&self, deliveries: &[Delivery]) {
         let _ = Events::accept(self, deliveries);
-    }
-
-    fn search(&self, provenance: SearchProvenance) -> Result<Search, String> {
-        Events::search(self, provenance)
-            .map(|(search, _)| search)
-            .map_err(|error| error.to_string())
     }
 }
 
@@ -220,12 +213,6 @@ impl ContextInner {
         Box::pin(async move {
             let _ = accepted.await;
         })
-    }
-
-    pub(crate) fn search(&self, provenance: SearchProvenance) -> Result<Search, String> {
-        self.cache()
-            .ok_or_else(|| "fava shut down".to_owned())?
-            .search(provenance)
     }
 
     /// Answers a NIP-42 challenge, as `required` when given.

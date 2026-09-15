@@ -358,7 +358,6 @@ fn fill(
         batch.push(Delivery {
             event,
             source: Source::Local,
-            searches: Default::default(),
         });
         if batch.len() == FILL_BATCH || index + 1 == n {
             let started = Instant::now();
@@ -387,7 +386,6 @@ fn timed_singles(store: &SqliteEventStore, events: &[Arc<Event>]) -> BenchResult
         let delivery = Delivery {
             event: Arc::clone(event),
             source: source.clone(),
-            searches: Default::default(),
         };
         let started = Instant::now();
         store.save(std::slice::from_ref(&delivery))?;
@@ -411,7 +409,6 @@ fn timed_batches(
             .map(|event| Delivery {
                 event: Arc::clone(event),
                 source: source.clone(),
-                searches: Default::default(),
             })
             .collect();
         let started = Instant::now();

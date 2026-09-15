@@ -17,58 +17,16 @@ pub enum Source {
     Relay(RelayUrl),
 }
 
-/// A relay result's NIP-50 search provenance.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SearchProvenance {
-    relay: RelayUrl,
-    text: String,
-}
-
-impl SearchProvenance {
-    pub fn new(relay: RelayUrl, text: impl Into<String>) -> Self {
-        Self {
-            relay,
-            text: text.into(),
-        }
-    }
-
-    pub fn relay(&self) -> &RelayUrl {
-        &self.relay
-    }
-
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-}
-
 /// One event delivered to the cache from one source.
 #[derive(Clone, Debug)]
 pub struct Delivery {
     pub event: Arc<Event>,
     pub source: Source,
-    /// Searches this delivery answered. Empty for ordinary delivery.
-    pub searches: BTreeSet<SearchProvenance>,
 }
 
 impl Delivery {
     pub fn new(event: Arc<Event>, source: Source) -> Self {
-        Self {
-            event,
-            source,
-            searches: BTreeSet::new(),
-        }
-    }
-
-    pub fn with_searches(
-        event: Arc<Event>,
-        source: Source,
-        searches: impl IntoIterator<Item = SearchProvenance>,
-    ) -> Self {
-        Self {
-            event,
-            source,
-            searches: searches.into_iter().collect(),
-        }
+        Self { event, source }
     }
 }
 
@@ -77,7 +35,6 @@ impl Delivery {
 pub struct EventRecord {
     event: Arc<Event>,
     sources: Arc<BTreeSet<Source>>,
-    searches: Arc<BTreeSet<SearchProvenance>>,
 }
 
 impl EventRecord {
@@ -86,20 +43,6 @@ impl EventRecord {
         Self {
             event,
             sources: Arc::new(sources.into_iter().collect()),
-            searches: Arc::new(BTreeSet::new()),
-        }
-    }
-
-    /// Creates a stored event record with sources and search provenance.
-    pub fn with_searches(
-        event: Arc<Event>,
-        sources: impl IntoIterator<Item = Source>,
-        searches: impl IntoIterator<Item = SearchProvenance>,
-    ) -> Self {
-        Self {
-            event,
-            sources: Arc::new(sources.into_iter().collect()),
-            searches: Arc::new(searches.into_iter().collect()),
         }
     }
 
@@ -116,11 +59,6 @@ impl EventRecord {
     /// Returns every source the event was received from.
     pub fn sources(&self) -> &BTreeSet<Source> {
         &self.sources
-    }
-
-    /// Returns the relay searches this stored event answered.
-    pub fn searches(&self) -> &BTreeSet<SearchProvenance> {
-        &self.searches
     }
 }
 

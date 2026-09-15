@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-pub use fava_event_model::{Delivery, EventRecord, SearchProvenance, Source};
+pub use fava_event_model::{Delivery, EventRecord, Source};
 use fava_event_store::EventStore;
 use fava_live::{Live, Value};
 use imbl::OrdMap;
@@ -255,6 +255,13 @@ impl Watch {
     }
 
     pub fn refilter(&self, filters: Vec<Filter>) -> Result<(), String> {
+        let filters: Vec<_> = filters
+            .into_iter()
+            .map(|mut f| {
+                f.search = None;
+                f
+            })
+            .collect();
         self.registry
             .matcher
             .lock()
@@ -341,164 +348,6 @@ impl Drop for Watch {
     }
 }
 
-struct SearchShared {
-    provenance: SearchProvenance,
-    state: Mutex<SearchState>,
-    signal: Value<u64>,
-}
-
-struct SearchState {
-    current: OrdMap<EventId, EventRecord>,
-    pending: BTreeMap<EventId, Change>,
-    ephemeral: Vec<EventRecord>,
-    total: u64,
-}
-
-impl SearchShared {
-    fn offer_added(&self, record: EventRecord, ephemeral: bool) {
-        if !record.searches().contains(&self.provenance) {
-            return;
-        }
-        let notification = {
-            let mut state = self.state.lock().expect("search state lock poisoned");
-            if ephemeral {
-                state.ephemeral.push(record);
-            } else {
-                let id = record.event().id;
-                if state.current.contains_key(&id) {
-                    return;
-                }
-                state.current.insert(id, record.clone());
-                if matches!(state.pending.get(&id), Some(Change::Removed(_))) {
-                    state.pending.remove(&id);
-                } else {
-                    state.pending.insert(id, Change::Added(record));
-                }
-            }
-            state.total = state.total.saturating_add(1);
-            self.signal.replace(state.total).ok()
-        };
-        if let Some(notification) = notification {
-            notification.notify();
-        }
-    }
-
-    fn offer_removed(&self, id: EventId) {
-        let notification = {
-            let mut state = self.state.lock().expect("search state lock poisoned");
-            if state.current.remove(&id).is_none() {
-                return;
-            }
-            if matches!(state.pending.get(&id), Some(Change::Added(_))) {
-                state.pending.remove(&id);
-            } else {
-                state.pending.insert(id, Change::Removed(id));
-            }
-            state.total = state.total.saturating_add(1);
-            self.signal.replace(state.total).ok()
-        };
-        if let Some(notification) = notification {
-            notification.notify();
-        }
-    }
-}
-
-#[derive(Default)]
-struct SearchRegistry {
-    searches: Mutex<BTreeMap<SearchProvenance, Vec<Weak<SearchShared>>>>,
-}
-
-impl SearchRegistry {
-    fn register(&self, shared: &Arc<SearchShared>) {
-        self.searches
-            .lock()
-            .expect("search registry lock poisoned")
-            .entry(shared.provenance.clone())
-            .or_default()
-            .push(Arc::downgrade(shared));
-    }
-
-    fn matching(&self, provenances: &BTreeSet<SearchProvenance>) -> Vec<Arc<SearchShared>> {
-        let mut searches = self.searches.lock().expect("search registry lock poisoned");
-        let mut found = Vec::new();
-        for provenance in provenances {
-            if let Some(views) = searches.get_mut(provenance) {
-                views.retain(|view| {
-                    if let Some(view) = view.upgrade() {
-                        found.push(view);
-                        true
-                    } else {
-                        false
-                    }
-                });
-            }
-        }
-        searches.retain(|_, views| !views.is_empty());
-        found
-    }
-
-    fn all(&self) -> Vec<Arc<SearchShared>> {
-        let mut searches = self.searches.lock().expect("search registry lock poisoned");
-        let mut found = Vec::new();
-        for views in searches.values_mut() {
-            views.retain(|view| {
-                if let Some(view) = view.upgrade() {
-                    found.push(view);
-                    true
-                } else {
-                    false
-                }
-            });
-        }
-        searches.retain(|_, views| !views.is_empty());
-        found
-    }
-}
-
-/// A live cache view of the events that answered one relay search.
-pub struct Search {
-    shared: Arc<SearchShared>,
-}
-
-impl Search {
-    pub fn current(&self) -> OrdMap<EventId, EventRecord> {
-        self.shared
-            .state
-            .lock()
-            .expect("search state lock poisoned")
-            .current
-            .clone()
-    }
-
-    pub fn drain(&self) -> Drained {
-        let (pending, ephemeral, current) = {
-            let mut state = self
-                .shared
-                .state
-                .lock()
-                .expect("search state lock poisoned");
-            (
-                std::mem::take(&mut state.pending),
-                std::mem::take(&mut state.ephemeral),
-                state.current.clone(),
-            )
-        };
-        let (mut added, removed): (Vec<_>, Vec<_>) = pending
-            .into_values()
-            .partition(|change| matches!(change, Change::Added(_)));
-        added.extend(ephemeral.into_iter().map(Change::Added));
-        added.extend(removed);
-        Drained {
-            changes: added,
-            current,
-        }
-    }
-
-    pub fn live(&self) -> Live<u64> {
-        self.shared.signal.live()
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Version {
     created_at: Timestamp,
@@ -561,7 +410,6 @@ struct EventsInner<S> {
     versions: Mutex<LruMap<Coordinate, Version>>,
     recent: Mutex<LruMap<EventId, ()>>,
     registry: Arc<Registry>,
-    searches: Arc<SearchRegistry>,
     closed: AtomicBool,
 }
 
@@ -569,9 +417,6 @@ impl<S> Drop for EventsInner<S> {
     fn drop(&mut self) {
         for watch in self.registry.all() {
             watch.signal.close();
-        }
-        for search in self.searches.all() {
-            search.signal.close();
         }
     }
 }
@@ -612,7 +457,6 @@ impl<S: EventStore> Events<S> {
                 versions: Mutex::new(LruMap::new(VERSIONS_CAPACITY)),
                 recent: Mutex::new(LruMap::new(RECENT_CAPACITY)),
                 registry: Arc::new(Registry::new()),
-                searches: Arc::new(SearchRegistry::default()),
                 closed: AtomicBool::new(false),
             }),
         }
@@ -629,7 +473,6 @@ impl<S: EventStore> Events<S> {
             deliveries.iter().map(|_| None).collect();
         let mut valid = Vec::new();
         let mut valid_indices = Vec::new();
-        let mut provenance_updates = Vec::new();
         let mut streams = Vec::new();
         let mut planned_versions = BTreeMap::<Coordinate, Version>::new();
         let mut planned_records = Vec::<EventRecord>::new();
@@ -670,9 +513,6 @@ impl<S: EventStore> Events<S> {
                 Ok(true) => {
                     valid.push(delivery.clone());
                     valid_indices.push(index);
-                    if !delivery.searches.is_empty() {
-                        provenance_updates.push((index, delivery.event.id));
-                    }
                     continue;
                 }
                 Ok(false) => {}
@@ -755,18 +595,6 @@ impl<S: EventStore> Events<S> {
             for index in valid_indices {
                 results[index] = Some(Ok(()));
             }
-            for (index, id) in provenance_updates {
-                match self.inner.store.query(&[Filter::new().id(id)], None) {
-                    Ok(records) => {
-                        for record in records {
-                            for search in self.inner.searches.matching(record.searches()) {
-                                search.offer_added(record.clone(), false);
-                            }
-                        }
-                    }
-                    Err(error) => results[index] = Some(Err(AcceptError::Store(Arc::new(error)))),
-                }
-            }
         }
         for (index, stream) in streams {
             match self.inner.store.has_event_id(&stream.id()) {
@@ -782,6 +610,13 @@ impl<S: EventStore> Events<S> {
     }
 
     pub fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), S::Error> {
+        let filters: Vec<_> = filters
+            .into_iter()
+            .map(|mut f| {
+                f.search = None;
+                f
+            })
+            .collect();
         let store = self.inner.store.clone();
         let query: Arc<Query> = Arc::new(move |filters| {
             store
@@ -834,40 +669,20 @@ impl<S: EventStore> Events<S> {
         ))
     }
 
-    pub fn search(
-        &self,
-        provenance: SearchProvenance,
-    ) -> Result<(Search, Vec<EventRecord>), S::Error> {
-        let shared = Arc::new(SearchShared {
-            provenance,
-            state: Mutex::new(SearchState {
-                current: OrdMap::new(),
-                pending: BTreeMap::new(),
-                ephemeral: Vec::new(),
-                total: 0,
-            }),
-            signal: Value::new(0),
-        });
-        self.inner.searches.register(&shared);
-        let matches = self.inner.store.query_search(&shared.provenance)?;
-        {
-            let mut state = shared.state.lock().expect("search state lock poisoned");
-            for record in &matches {
-                state.current.insert(record.event().id, record.clone());
-            }
-        }
-        if self.inner.closed.load(Ordering::Acquire) {
-            shared.signal.close();
-        }
-        Ok((Search { shared }, matches))
-    }
-
     pub fn query(
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
     ) -> Result<Vec<EventRecord>, S::Error> {
-        self.inner.store.query(filters, sources)
+        let stripped: Vec<_> = filters
+            .iter()
+            .map(|f| {
+                let mut f = f.clone();
+                f.search = None;
+                f
+            })
+            .collect();
+        self.inner.store.query(&stripped, sources)
     }
 
     pub fn count(
@@ -875,7 +690,15 @@ impl<S: EventStore> Events<S> {
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
     ) -> Result<u64, S::Error> {
-        self.inner.store.count(filters, sources)
+        let stripped: Vec<_> = filters
+            .iter()
+            .map(|f| {
+                let mut f = f.clone();
+                f.search = None;
+                f
+            })
+            .collect();
+        self.inner.store.count(&stripped, sources)
     }
 
     pub fn shutdown(&self) {
@@ -884,9 +707,6 @@ impl<S: EventStore> Events<S> {
         }
         for watch in self.inner.registry.all() {
             watch.signal.close();
-        }
-        for search in self.inner.searches.all() {
-            search.signal.close();
         }
     }
 
@@ -989,9 +809,6 @@ impl<S: EventStore> Events<S> {
         for watch in self.inner.registry.matching(record.event()) {
             watch.offer_added(record.clone(), ephemeral);
         }
-        for search in self.inner.searches.matching(record.searches()) {
-            search.offer_added(record.clone(), ephemeral);
-        }
     }
 
     fn stream_replacement(
@@ -1006,9 +823,6 @@ impl<S: EventStore> Events<S> {
                 if watch.could_match(previous, coordinate) {
                     watch.offer_removed(previous.id);
                 }
-            }
-            for search in self.inner.searches.all() {
-                search.offer_removed(previous.id);
             }
         }
     }
@@ -1027,9 +841,6 @@ impl<S: EventStore> Events<S> {
                 if matches {
                     watch.offer_removed(target.event().id);
                 }
-            }
-            for search in self.inner.searches.all() {
-                search.offer_removed(target.event().id);
             }
         }
     }
@@ -1058,18 +869,7 @@ fn verify<E>(event: &Event) -> Result<(), AcceptError<E>> {
 }
 
 fn record(delivery: &Delivery) -> EventRecord {
-    let searches = delivery
-        .searches
-        .iter()
-        .filter(
-            |search| matches!(&delivery.source, Source::Relay(relay) if relay == search.relay()),
-        )
-        .cloned();
-    EventRecord::with_searches(
-        Arc::clone(&delivery.event),
-        [delivery.source.clone()],
-        searches,
-    )
+    EventRecord::new(Arc::clone(&delivery.event), [delivery.source.clone()])
 }
 
 fn filter_could_match(filter: &Filter, version: Version, coordinate: &Coordinate) -> bool {
@@ -1112,11 +912,7 @@ fn refilter_queries(old: &[Filter], new: &[Filter]) -> Vec<Filter> {
 }
 
 fn only_grew_one_set(old: &Filter, new: &Filter) -> Option<Filter> {
-    if old.limit != new.limit
-        || old.since != new.since
-        || old.until != new.until
-        || old.search != new.search
-    {
+    if old.limit != new.limit || old.since != new.since || old.until != new.until {
         return None;
     }
     let mut changes = 0;
@@ -1157,8 +953,7 @@ fn added_values<T: Clone + Ord>(old: &BTreeSet<T>, new: &BTreeSet<T>) -> Option<
 }
 
 fn narrows(old: &Filter, new: &Filter) -> bool {
-    old.search == new.search
-        && limit_narrows(old.limit, new.limit)
+    limit_narrows(old.limit, new.limit)
         && lower_bound_narrows(old.since, new.since)
         && upper_bound_narrows(old.until, new.until)
         && set_narrows(old.ids.as_ref(), new.ids.as_ref())
@@ -1311,11 +1106,7 @@ mod tests {
     }
 
     fn delivery(event: &Event, source: Source) -> Delivery {
-        Delivery {
-            event: Arc::new(event.clone()),
-            source,
-            searches: Default::default(),
-        }
+        Delivery::new(Arc::new(event.clone()), source)
     }
 
     fn relay(index: usize) -> Source {
@@ -1332,6 +1123,29 @@ mod tests {
                 Change::Removed(_) => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn query_strips_filter_search_before_store() {
+        let store = TestStore::default();
+        let events = Events::new(store.clone());
+        let keys = Keys::generate();
+        let event = EventBuilder::new(Kind::TextNote, "needle in a haystack")
+            .custom_created_at(Timestamp::from_secs(1))
+            .finalize(&keys)
+            .unwrap();
+        events.accept(&[delivery(&event, Source::Local)]);
+        let with_search = events
+            .query(&[Filter::new().search("needle")], None)
+            .unwrap();
+        let without_search = events.query(&[Filter::new()], None).unwrap();
+        assert_eq!(
+            with_search.iter().map(|r| r.event().id).collect::<Vec<_>>(),
+            without_search
+                .iter()
+                .map(|r| r.event().id)
+                .collect::<Vec<_>>(),
+        );
     }
 
     #[test]

@@ -162,7 +162,7 @@ fava-router-app              relays always included in routes
 fava-router-hints            relay hints and where referenced events were seen
 fava-router-outbox           NIP-65 relay lists and indexer lookups
 fava-router-fallback         relays for pubkeys no earlier router covers
-fava-relay                   one relay: connection, REQ, search, COUNT, EVENT, NOTICE, AUTH, NIP-11
+fava-relay                   one relay: connection, REQ, COUNT, EVENT, NOTICE, AUTH, NIP-11
 fava-relay-pools             one relay per URL
 fava-subscriptions           subscriptions over the cache and relays
 fava-transport-websocket     WebSocket and NIP-11 HTTP adapter

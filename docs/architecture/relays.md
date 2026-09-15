@@ -80,7 +80,7 @@ relay subscriptions. The comparison uses exactly one set field (`ids`,
   made. The relay is asked only for D.
 - **No coverage.** A new relay subscription is written for the full filter.
 
-A relay subscription with `limit` or search text covers only an equal filter.
+A relay subscription with `limit` covers only an equal filter.
 
 **Debounce (5 ms per relay).** New relay subscriptions are held pending for
 up to 5 ms before being written. While pending, a new filter that equals a

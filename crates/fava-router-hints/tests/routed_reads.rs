@@ -43,7 +43,6 @@ fn accept(events: &event_streams::Events<SqliteEventStore>, event: Event, source
         .accept(&[Delivery {
             event: Arc::new(event),
             source,
-            searches: Default::default(),
         }])
         .into_iter()
         .next()

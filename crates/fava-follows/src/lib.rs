@@ -150,7 +150,6 @@ mod tests {
             .accept(&[Delivery {
                 event: Arc::new(event),
                 source: Source::Local,
-                searches: Default::default(),
             }])
             .into_iter()
             .next()

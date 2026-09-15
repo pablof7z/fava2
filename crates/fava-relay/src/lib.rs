@@ -1,5 +1,5 @@
 //! One Nostr relay: its connection while something needs it, and the NIP-01
-//! verbs on it — REQ, search, COUNT, EVENT, NOTICE — plus NIP-42 AUTH and the
+//! verbs on it — REQ, COUNT, EVENT, NOTICE — plus NIP-42 AUTH and the
 //! relay's NIP-11 document.
 //!
 //! A [`Relay`] handle is the demand for the relay's connection. The
@@ -18,7 +18,7 @@ pub use context::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, AuthenticationSigner, Decline, RelayContext, RelayDocument,
 };
-pub use relay::{Count, Notices, Relay, Req, ReqItem, Search, Sent, WeakRelay};
+pub use relay::{Count, Notices, Relay, Req, ReqItem, Sent, WeakRelay};
 pub use transport::{
     BoxFuture, DocumentResult, Transport, TransportError, TransportSession, TransportWriter,
     channel_transport,

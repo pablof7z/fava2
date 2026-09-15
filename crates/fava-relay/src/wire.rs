@@ -1,7 +1,7 @@
 //! NIP-01 frames and their JSON text, plus NIP-42 AUTH and NIP-45 COUNT.
 
 use nostr::prelude::{Event, EventId, Filter};
-use serde_json::{Value as JsonValue, json};
+use serde_json::{Value as JsonValue, json, value::RawValue};
 
 /// A frame fava writes to a relay.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,11 +79,11 @@ fn with_filters(kind: &str, subscription_id: &str, filters: &[Filter]) -> JsonVa
         JsonValue::String(kind.into()),
         JsonValue::String(subscription_id.into()),
     ];
-    values.extend(
-        filters
-            .iter()
-            .map(|filter| serde_json::to_value(filter).expect("nostr filter serializes")),
-    );
+    values.extend(filters.iter().map(|filter| {
+        let mut filter = filter.clone();
+        filter.search = None;
+        serde_json::to_value(&filter).expect("nostr filter serializes")
+    }));
     JsonValue::Array(values)
 }
 
@@ -107,29 +107,31 @@ pub fn encode(frame: &OutboundFrame) -> Result<String, WireError> {
 /// Reads one relay message. A well-formed message of a type fava does not
 /// handle gives `Ok(None)`: it is ignored, not treated as a broken connection.
 pub fn decode(text: &str) -> Result<Option<InboundFrame>, WireError> {
-    let JsonValue::Array(values) = serde_json::from_str::<JsonValue>(text)
-        .map_err(|error| WireError::new(error.to_string()))?
-    else {
-        return Err(WireError::new("frame is not an array"));
+    let values: Vec<&RawValue> =
+        serde_json::from_str(text).map_err(|error| WireError::new(error.to_string()))?;
+    let kind: String = values
+        .first()
+        .and_then(|raw| serde_json::from_str(raw.get()).ok())
+        .ok_or_else(|| WireError::new("frame has no string kind"))?;
+    let string = |index: usize| -> Result<String, WireError> {
+        serde_json::from_str(
+            values
+                .get(index)
+                .ok_or_else(|| {
+                    WireError::new(format!("{kind} frame field {index} is not a string"))
+                })?
+                .get(),
+        )
+        .map_err(|_| WireError::new(format!("{kind} frame field {index} is not a string")))
     };
-    let Some(kind) = values.first().and_then(JsonValue::as_str) else {
-        return Err(WireError::new("frame has no string kind"));
-    };
-    let string = |index: usize| {
-        values
-            .get(index)
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| WireError::new(format!("{kind} frame field {index} is not a string")))
-    };
-    let frame = match kind {
+    let frame = match kind.as_str() {
         "EVENT" => InboundFrame::Event {
             subscription_id: string(1)?,
-            event: serde_json::from_value(
+            event: serde_json::from_str(
                 values
                     .get(2)
-                    .cloned()
-                    .ok_or_else(|| WireError::new("EVENT is missing event"))?,
+                    .ok_or_else(|| WireError::new("EVENT is missing event"))?
+                    .get(),
             )
             .map_err(|error| WireError::new(error.to_string()))?,
         },
@@ -141,18 +143,27 @@ pub fn decode(text: &str) -> Result<Option<InboundFrame>, WireError> {
             message: string(2)?,
         },
         "OK" => InboundFrame::Ok {
-            event_id: serde_json::from_value(
+            event_id: serde_json::from_str(
                 values
                     .get(1)
-                    .cloned()
-                    .ok_or_else(|| WireError::new("OK is missing event id"))?,
+                    .ok_or_else(|| WireError::new("OK is missing event id"))?
+                    .get(),
             )
             .map_err(|error| WireError::new(error.to_string()))?,
-            accepted: values
-                .get(2)
-                .and_then(JsonValue::as_bool)
-                .ok_or_else(|| WireError::new("OK accepted field is not a bool"))?,
-            message: values.get(3).map(|_| string(3)).transpose()?,
+            accepted: serde_json::from_str(
+                values
+                    .get(2)
+                    .ok_or_else(|| WireError::new("OK accepted field is not a bool"))?
+                    .get(),
+            )
+            .map_err(|_| WireError::new("OK accepted field is not a bool"))?,
+            message: match values.get(3) {
+                None => None,
+                Some(raw) => Some(
+                    serde_json::from_str(raw.get())
+                        .map_err(|_| WireError::new("OK frame field 3 is not a string"))?,
+                ),
+            },
         },
         "AUTH" => InboundFrame::Auth {
             challenge: string(1)?,
@@ -161,9 +172,13 @@ pub fn decode(text: &str) -> Result<Option<InboundFrame>, WireError> {
             message: string(1)?,
         },
         "COUNT" => {
-            let answer = values
-                .get(2)
-                .ok_or_else(|| WireError::new("COUNT is missing its answer"))?;
+            let answer: JsonValue = serde_json::from_str(
+                values
+                    .get(2)
+                    .ok_or_else(|| WireError::new("COUNT is missing its answer"))?
+                    .get(),
+            )
+            .map_err(|error| WireError::new(error.to_string()))?;
             InboundFrame::Count {
                 subscription_id: string(1)?,
                 count: answer
@@ -184,6 +199,26 @@ pub fn decode(text: &str) -> Result<Option<InboundFrame>, WireError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_frame_decodes_subscription_and_event_directly() {
+        use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+        let keys = Keys::generate();
+        let event = EventBuilder::new(Kind::TextNote, "hello world")
+            .finalize(&keys)
+            .unwrap();
+        let text = format!(
+            r#"["EVENT","mysub",{}]"#,
+            serde_json::to_string(&event).unwrap()
+        );
+        assert_eq!(
+            decode(&text).unwrap(),
+            Some(InboundFrame::Event {
+                subscription_id: "mysub".to_owned(),
+                event,
+            })
+        );
+    }
 
     #[test]
     fn notice_count_and_unknown_messages_decode() {

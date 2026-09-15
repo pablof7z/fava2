@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava_event_model::{Clock, Delivery, EventRecord, SearchProvenance, Source, SystemClock};
+use fava_event_model::{Clock, Delivery, EventRecord, Source, SystemClock};
 use fava_event_store::EventStore;
 use nostr::prelude::{Event, EventId, Filter, Kind, RelayUrl, Timestamp};
 use rusqlite::types::Value;
@@ -44,9 +44,6 @@ CREATE TABLE IF NOT EXISTS relays (source INTEGER PRIMARY KEY, url TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS sources (source INTEGER NOT NULL, rank INTEGER NOT NULL, id BLOB NOT NULL,
   event INTEGER NOT NULL, PRIMARY KEY (source, rank, id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS sources_by_event ON sources (event, source);
-CREATE TABLE IF NOT EXISTS searches (relay INTEGER NOT NULL, text TEXT NOT NULL, rank INTEGER NOT NULL,
-  id BLOB NOT NULL, event INTEGER NOT NULL, PRIMARY KEY (relay, text, rank, id)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS searches_by_event ON searches (event, relay, text);
 CREATE TABLE IF NOT EXISTS winners (kind INTEGER NOT NULL, author BLOB NOT NULL, identifier TEXT NOT NULL,
   rank INTEGER NOT NULL, id BLOB NOT NULL, PRIMARY KEY (kind, author, identifier)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS deletions (id BLOB NOT NULL, author BLOB NOT NULL, PRIMARY KEY (id, author)) WITHOUT ROWID;
@@ -68,8 +65,6 @@ const REQUIRED_OBJECTS: &[&str] = &[
     "relays",
     "sources",
     "sources_by_event",
-    "searches",
-    "searches_by_event",
     "winners",
     "deletions",
     "deleted_until",
@@ -319,7 +314,6 @@ fn delete_event(
     })?;
     transaction.execute("DELETE FROM tags WHERE event = ?1", [rowid])?;
     transaction.execute("DELETE FROM sources WHERE event = ?1", [rowid])?;
-    transaction.execute("DELETE FROM searches WHERE event = ?1", [rowid])?;
     transaction.execute("DELETE FROM expirations WHERE event = ?1", [rowid])?;
     transaction.execute("DELETE FROM events WHERE rowid = ?1", [rowid])?;
     updates.push(RecentIdUpdate::Removed(id));
@@ -409,7 +403,6 @@ fn save_delivery(
             "INSERT OR IGNORE INTO sources (source, rank, id, event) VALUES (?1, ?2, ?3, ?4)",
             params![source, event_rank, event_id, rowid],
         )?;
-        save_searches(transaction, delivery, event_rank, event_id, rowid)?;
         updates.push(RecentIdUpdate::Held(event.id, event.tags.expiration()));
         return Ok(());
     }
@@ -567,7 +560,6 @@ fn save_delivery(
         "INSERT INTO sources (source, rank, id, event) VALUES (?1, ?2, ?3, ?4)",
         params![source, event_rank, event_id, rowid],
     )?;
-    save_searches(transaction, delivery, event_rank, event_id, rowid)?;
     if let Some(expiration) = expiration {
         transaction.execute(
             "INSERT INTO expirations (expiration, event) VALUES (?1, ?2)",
@@ -575,26 +567,6 @@ fn save_delivery(
         )?;
     }
     updates.push(RecentIdUpdate::Held(event.id, event.tags.expiration()));
-    Ok(())
-}
-
-fn save_searches(
-    transaction: &Transaction<'_>,
-    delivery: &Delivery,
-    event_rank: i64,
-    event_id: &[u8],
-    rowid: i64,
-) -> Result<(), SqliteEventStoreError> {
-    for search in &delivery.searches {
-        if !matches!(&delivery.source, Source::Relay(relay) if relay == search.relay()) {
-            continue;
-        }
-        let relay = source_id(transaction, &Source::Relay(search.relay().clone()))?;
-        transaction.execute(
-            "INSERT OR IGNORE INTO searches (relay, text, rank, id, event) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![relay, search.text(), event_rank, event_id, rowid],
-        )?;
-    }
     Ok(())
 }
 
@@ -686,11 +658,6 @@ impl<C: Clock> EventStore for SqliteEventStore<C> {
         self.with_reader(|transaction| {
             Ok(query_records_ignoring_limits(transaction, filters, sources, now)?.len() as u64)
         })
-    }
-
-    fn query_search(&self, provenance: &SearchProvenance) -> Result<Vec<EventRecord>, Self::Error> {
-        let now = self.inner.clock.now();
-        self.with_reader(|transaction| query_search(transaction, provenance, now))
     }
 }
 
@@ -1097,42 +1064,6 @@ fn query_records(
     query_records_impl(transaction, filters, sources, now, false)
 }
 
-fn query_search(
-    transaction: &Transaction<'_>,
-    provenance: &SearchProvenance,
-    now: Timestamp,
-) -> Result<Vec<EventRecord>, SqliteEventStoreError> {
-    let mut statement = transaction.prepare(
-        "SELECT s.event, e.json FROM searches AS s \
-         JOIN relays AS r ON r.source = s.relay \
-         JOIN events AS e ON e.rowid = s.event \
-         WHERE r.url = ?1 AND s.text = ?2 \
-         AND (e.expiration IS NULL OR e.expiration >= ?3) \
-         ORDER BY s.rank, s.id",
-    )?;
-    let rows = statement
-        .query_map(
-            params![
-                provenance.relay().to_string(),
-                provenance.text(),
-                ordered(now.as_secs())
-            ],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    rows.into_iter()
-        .map(|(rowid, json)| {
-            let event = serde_json::from_str(&json)?;
-            let (sources, searches) = read_metadata(transaction, rowid)?;
-            Ok(EventRecord::with_searches(
-                Arc::new(event),
-                sources,
-                searches,
-            ))
-        })
-        .collect()
-}
-
 fn query_records_ignoring_limits(
     transaction: &Transaction<'_>,
     filters: &[Filter],
@@ -1234,7 +1165,7 @@ fn query_records_impl(
             if !filter.match_event(&event, Default::default()) {
                 continue;
             }
-            let (event_sources, event_searches) = read_metadata(transaction, candidate.rowid)?;
+            let event_sources = read_metadata(transaction, candidate.rowid)?;
             if let Some(requested) = sources
                 && !event_sources
                     .iter()
@@ -1242,10 +1173,7 @@ fn query_records_impl(
             {
                 continue;
             }
-            union.insert(
-                event.id,
-                EventRecord::with_searches(Arc::new(event), event_sources, event_searches),
-            );
+            union.insert(event.id, EventRecord::new(Arc::new(event), event_sources));
             matched += 1;
             if limit.is_some_and(|limit| matched >= limit) {
                 break;
@@ -1260,45 +1188,30 @@ fn query_records_impl(
 fn read_metadata(
     transaction: &Transaction<'_>,
     event: i64,
-) -> Result<(BTreeSet<Source>, BTreeSet<SearchProvenance>), SqliteEventStoreError> {
+) -> Result<BTreeSet<Source>, SqliteEventStoreError> {
     let mut statement = transaction.prepare(
-        "SELECT 0 AS metadata, s.source, r.url, NULL AS text \
+        "SELECT s.source, r.url \
          FROM sources AS s LEFT JOIN relays AS r ON r.source = s.source WHERE s.event = ?1 \
-         UNION ALL \
-         SELECT 1 AS metadata, s.relay, r.url, s.text \
-         FROM searches AS s JOIN relays AS r ON r.source = s.relay WHERE s.event = ?1 \
-         ORDER BY metadata, 2, 3, 4",
+         ORDER BY 1, 2",
     )?;
     let mut rows = statement.query([event])?;
     let mut sources = BTreeSet::new();
-    let mut searches = BTreeSet::new();
     while let Some(row) = rows.next()? {
-        let metadata: i64 = row.get(0)?;
-        let source: i64 = row.get(1)?;
-        let url: Option<String> = row.get(2)?;
-        if metadata == 0 {
-            if source == 0 {
-                sources.insert(Source::Local);
-                continue;
-            }
-            let url = url.ok_or_else(|| {
-                SqliteEventStoreError::InvalidDatabase("relay source has no URL".to_owned())
-            })?;
-            let url = RelayUrl::parse(&url).map_err(|error| {
-                SqliteEventStoreError::InvalidDatabase(format!("invalid relay URL: {error}"))
-            })?;
-            sources.insert(Source::Relay(url));
+        let source: i64 = row.get(0)?;
+        let url: Option<String> = row.get(1)?;
+        if source == 0 {
+            sources.insert(Source::Local);
             continue;
         }
         let url = url.ok_or_else(|| {
-            SqliteEventStoreError::InvalidDatabase("search provenance has no relay URL".to_owned())
+            SqliteEventStoreError::InvalidDatabase("relay source has no URL".to_owned())
         })?;
-        let relay = RelayUrl::parse(&url).map_err(|error| {
+        let url = RelayUrl::parse(&url).map_err(|error| {
             SqliteEventStoreError::InvalidDatabase(format!("invalid relay URL: {error}"))
         })?;
-        searches.insert(SearchProvenance::new(relay, row.get::<_, String>(3)?));
+        sources.insert(Source::Relay(url));
     }
-    Ok((sources, searches))
+    Ok(sources)
 }
 
 #[cfg(test)]
@@ -1501,7 +1414,6 @@ mod tests {
                             .unwrap(),
                     ),
                     source: Source::Local,
-                    searches: Default::default(),
                 }
             })
             .collect();
@@ -1551,7 +1463,6 @@ mod tests {
                     .unwrap(),
             ),
             source: Source::Local,
-            searches: Default::default(),
         };
         TRACED_STATEMENTS.store(0, Ordering::Relaxed);
         {
@@ -1596,7 +1507,6 @@ mod tests {
                         .unwrap(),
                 ),
                 source: Source::Local,
-                searches: Default::default(),
             })
             .collect();
         store.save(&deliveries).unwrap();
