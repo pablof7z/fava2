@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava_accounts::Signer;
-use fava_relay::{BoxFuture, EventAcceptance, EventAcceptor, RelayContext, ReqItem, Transport};
+use fava_events::{Delivery, Source};
+use fava_relay::{EventAcceptance, EventAcceptor, RelayContext, ReqItem, Transport};
 use fava_relay_pools::RelayPool;
 use fava_signer_local::LocalSigner;
 use nostr::prelude::RelayUrl;
@@ -406,21 +407,26 @@ impl VerifiedAppender {
 }
 
 impl EventAcceptor for VerifiedAppender {
-    fn accept(&self, relay: RelayUrl, event: Event) -> BoxFuture<EventAcceptance> {
-        let acceptance = if let Err(error) = event.verify() {
-            EventAcceptance::Invalid(error.to_string())
-        } else {
-            let mut state = self.state.lock().expect("event output poisoned");
-            if state.total >= self.limit {
-                EventAcceptance::Accepted
-            } else {
-                let write = serde_json::to_writer(&mut state.writer, &event)
+    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance> {
+        let mut state = self.state.lock().expect("event output poisoned");
+        deliveries
+            .iter()
+            .map(|delivery| {
+                if let Err(error) = delivery.event.verify() {
+                    return EventAcceptance::Invalid(error.to_string());
+                }
+                if state.total >= self.limit {
+                    return EventAcceptance::Accepted;
+                }
+                let write = serde_json::to_writer(&mut state.writer, delivery.event.as_ref())
                     .map_err(io::Error::other)
                     .and_then(|()| state.writer.write_all(b"\n"));
                 match write {
                     Ok(()) => {
                         state.total += 1;
-                        *state.counts.entry(relay).or_default() += 1;
+                        if let Source::Relay(relay) = &delivery.source {
+                            *state.counts.entry(relay.clone()).or_default() += 1;
+                        }
                         if state.total == self.limit {
                             self.reached_limit.notify_waiters();
                         }
@@ -432,9 +438,8 @@ impl EventAcceptor for VerifiedAppender {
                         EventAcceptance::Failed(message)
                     }
                 }
-            }
-        };
-        Box::pin(async move { acceptance })
+            })
+            .collect()
     }
 }
 

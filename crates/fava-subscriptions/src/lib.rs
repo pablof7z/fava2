@@ -8,8 +8,11 @@
 //! each relay's EOSE and CLOSED. Relays only bring events into the cache.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::future::poll_fn;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
 
 use fava_event_store::EventStore;
 use fava_events::{Change, EventRecord, Events, Source, Watch};
@@ -32,8 +35,6 @@ use tokio_util::task::TaskTracker;
 const REQ_HANDOFF_GRACE: Duration = Duration::from_millis(20);
 
 #[cfg(test)]
-use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(test)]
 static WATCHES_OPENED: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 static SYNCS_WITH_CHANGES: AtomicU64 = AtomicU64::new(0);
@@ -47,6 +48,23 @@ static REQUEST_MATERIALIZATIONS: AtomicU64 = AtomicU64::new(0);
 static RECOMPUTED_IDS: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 static DERIVED_WAKES: AtomicU64 = AtomicU64::new(0);
+
+static RECORD_SYNC_HOLDS: AtomicBool = AtomicBool::new(false);
+static LONGEST_SYNC_HOLD_NANOS: AtomicU64 = AtomicU64::new(0);
+
+/// Enables the timing probe used by the ignored memory benchmark.
+#[doc(hidden)]
+pub fn begin_sync_hold_measurement() {
+    LONGEST_SYNC_HOLD_NANOS.store(0, Ordering::Relaxed);
+    RECORD_SYNC_HOLDS.store(true, Ordering::Release);
+}
+
+/// Disables the timing probe and returns the longest measured Core lock hold.
+#[doc(hidden)]
+pub fn end_sync_hold_measurement() -> Duration {
+    RECORD_SYNC_HOLDS.store(false, Ordering::Release);
+    Duration::from_nanos(LONGEST_SYNC_HOLD_NANOS.load(Ordering::Acquire))
+}
 #[cfg(test)]
 static QUEUE_REBUILDS: AtomicU64 = AtomicU64::new(0);
 
@@ -632,6 +650,13 @@ impl Subscriptions {
             let changes = watch.live().changes();
             (!changes.is_closed()).then_some(changes)
         };
+        let initial_unsigned_changes = self
+            .unsigned
+            .as_ref()
+            .map(Live::changes)
+            .filter(|changes| !changes.is_closed());
+        let initial_request_changes = Some(Live::derived(request.inputs(), || ()).changes())
+            .filter(|changes| !changes.is_closed());
         let replies = Value::new(0_u64);
         let watch_changes = Value::new(0_u64);
         let connected = Value::new(Vec::<Live<bool>>::new());
@@ -670,8 +695,7 @@ impl Subscriptions {
                 groups: HashMap::new(),
                 coordinates: HashMap::new(),
                 shown: OrdMap::new(),
-                readers: BTreeMap::new(),
-                next_reader: 0,
+                readers: ReaderSlab::default(),
                 initialized: false,
                 error: None,
             }),
@@ -715,6 +739,8 @@ impl Subscriptions {
                 Arc::downgrade(&holder),
                 self.stop.subscribe(),
                 initial_watch_changes,
+                initial_unsigned_changes,
+                initial_request_changes,
             ));
         }
         if let Some(network) = &self.network
@@ -775,8 +801,7 @@ struct CoreState {
     groups: HashMap<CoordinateKey, BTreeSet<EventId>>,
     coordinates: HashMap<EventId, CoordinateKey>,
     shown: OrdMap<EventId, Match>,
-    readers: BTreeMap<u64, ReaderState>,
-    next_reader: u64,
+    readers: ReaderSlab,
     initialized: bool,
     error: Option<String>,
 }
@@ -786,6 +811,93 @@ type CoordinateKey = (PublicKey, Kind, String);
 struct ReaderState {
     queue: ReaderQueue,
     accepts_ephemeral: bool,
+    direct: Option<Item>,
+    waker: Option<Waker>,
+}
+
+#[derive(Default)]
+struct ReaderSlab {
+    slots: Vec<Option<ReaderState>>,
+    free: Vec<usize>,
+    len: usize,
+}
+
+impl ReaderSlab {
+    fn insert(&mut self, reader: ReaderState) -> u64 {
+        let index = if let Some(index) = self.free.pop() {
+            self.slots[index] = Some(reader);
+            index
+        } else {
+            self.slots.push(Some(reader));
+            self.slots.len() - 1
+        };
+        self.len += 1;
+        index as u64 + 1
+    }
+
+    fn get_mut(&mut self, id: u64) -> Option<&mut ReaderState> {
+        let index = usize::try_from(id).ok()?.checked_sub(1)?;
+        self.slots.get_mut(index)?.as_mut()
+    }
+
+    fn remove(&mut self, id: u64) -> Option<ReaderState> {
+        let index = usize::try_from(id).ok()?.checked_sub(1)?;
+        let reader = self.slots.get_mut(index)?.take()?;
+        self.free.push(index);
+        self.len -= 1;
+        Some(reader)
+    }
+
+    #[cfg(test)]
+    fn values(&self) -> impl Iterator<Item = &ReaderState> {
+        self.slots.iter().filter_map(Option::as_ref)
+    }
+
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut ReaderState> {
+        self.slots.iter_mut().filter_map(Option::as_mut)
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Index<&u64> for ReaderSlab {
+    type Output = ReaderState;
+
+    fn index(&self, id: &u64) -> &Self::Output {
+        let index = usize::try_from(*id)
+            .ok()
+            .and_then(|id| id.checked_sub(1))
+            .expect("reader ids start at one");
+        self.slots[index].as_ref().expect("reader is present")
+    }
+}
+
+impl ReaderState {
+    fn push(&mut self, item: Item, tracks_view: bool, advance_view: bool) -> Option<Waker> {
+        if self.waker.is_some() && self.queue.len == 0 && self.direct.is_none() {
+            #[cfg(test)]
+            if tracks_view && matches!(&item, Item::Event(_) | Item::Removed(_)) {
+                READER_PUSHES.fetch_add(1, Ordering::Relaxed);
+            }
+            if advance_view {
+                self.queue.apply_to_view(&item, tracks_view);
+            }
+            self.direct = Some(item);
+            self.waker.take()
+        } else {
+            self.queue.push(item, tracks_view);
+            None
+        }
+    }
+}
+
+fn wake_all(wakers: Vec<Waker>) {
+    for waker in wakers {
+        waker.wake();
+    }
 }
 
 struct QueueEntry {
@@ -804,10 +916,28 @@ struct ReaderQueue {
     tail: Option<usize>,
     len: usize,
     unread: HashMap<EventId, usize>,
-    view: BTreeSet<EventId>,
+    view: OrdMap<EventId, Match>,
+    /// Core-owned queues advance `view` once after each sync batch. Standalone
+    /// queue tests use the default lazy mode and advance it on each pop.
+    eager_view: bool,
 }
 
 impl ReaderQueue {
+    fn apply_to_view(&mut self, item: &Item, tracks_view: bool) {
+        if !tracks_view {
+            return;
+        }
+        match item {
+            Item::Event(event) => {
+                self.view.insert(event.id(), event.clone());
+            }
+            Item::Removed(id) => {
+                self.view.remove(id);
+            }
+            _ => {}
+        }
+    }
+
     fn push(&mut self, item: Item, tracks_view: bool) {
         #[cfg(test)]
         if tracks_view && matches!(&item, Item::Event(_) | Item::Removed(_)) {
@@ -846,11 +976,11 @@ impl ReaderQueue {
                 }
                 return;
             }
-            if matches!(item, Item::Removed(_)) && !self.view.contains(&id) {
+            if matches!(item, Item::Removed(_)) && !self.view.contains_key(&id) {
                 return;
             }
         }
-        let was_in_view = event_id.is_some_and(|id| self.view.contains(&id));
+        let was_in_view = event_id.is_some_and(|id| self.view.contains_key(&id));
         let key = self.allocate(QueueEntry {
             item,
             previous: self.tail,
@@ -921,16 +1051,8 @@ impl ReaderQueue {
     fn pop(&mut self) -> Option<Item> {
         let key = self.head?;
         let entry = self.remove(key);
-        if entry.tracks_view {
-            match &entry.item {
-                Item::Event(event) => {
-                    self.view.insert(event.id());
-                }
-                Item::Removed(id) => {
-                    self.view.remove(id);
-                }
-                _ => {}
-            }
+        if !self.eager_view {
+            self.apply_to_view(&entry.item, entry.tracks_view);
         }
         self.shrink_if_needed();
         Some(entry.item)
@@ -940,16 +1062,8 @@ impl ReaderQueue {
         let mut items = Vec::with_capacity(self.len);
         while let Some(key) = self.head {
             let entry = self.remove(key);
-            if entry.tracks_view {
-                match &entry.item {
-                    Item::Event(event) => {
-                        self.view.insert(event.id());
-                    }
-                    Item::Removed(id) => {
-                        self.view.remove(id);
-                    }
-                    _ => {}
-                }
+            if !self.eager_view {
+                self.apply_to_view(&entry.item, entry.tracks_view);
             }
             items.push(entry.item);
         }
@@ -959,8 +1073,20 @@ impl ReaderQueue {
 
     fn shrink_if_needed(&mut self) {
         if self.len == 0 {
-            self.slots = Vec::new();
-            self.free.clear();
+            // Keep a small empty slab reusable. The common stream shape is one
+            // queued item followed by one pop; discarding that allocation here
+            // made every subsequent delivery allocate once per reader.
+            if self.slots.capacity() > 4 {
+                self.slots = vec![None];
+                self.free = vec![0];
+            }
+            // The unread index can otherwise retain its peak stalled-reader
+            // table after the queue has drained (hundreds of KiB per reader at
+            // 5,000 items). Keep only the small reusable allowance promised by
+            // the queue-storage contract.
+            if self.unread.capacity() > 4 {
+                self.unread.shrink_to(4);
+            }
             return;
         }
         if self.slots.capacity() <= self.len.saturating_mul(4) {
@@ -971,6 +1097,7 @@ impl ReaderQueue {
         let mut rebuilt = ReaderQueue {
             slots: Vec::with_capacity(self.len.saturating_mul(2)),
             view: self.view.clone(),
+            eager_view: self.eager_view,
             ..ReaderQueue::default()
         };
         let mut key = self.head;
@@ -1109,6 +1236,8 @@ impl Core {
         let applied = (self.lock().revisions != revisions).then(|| self.request.current());
         let unsigned_snapshot = self.unsigned.as_ref().map(Live::snapshot);
         let mut state = self.lock();
+        let hold_started = RECORD_SYNC_HOLDS.load(Ordering::Acquire).then(Instant::now);
+        let mut wakers = Vec::with_capacity(state.readers.len());
         let mut request_applied = false;
         if state.revisions != revisions
             && let Some(applied) = applied
@@ -1236,10 +1365,15 @@ impl Core {
         if !items.is_empty() {
             #[cfg(test)]
             SYNCS_WITH_CHANGES.fetch_add(1, Ordering::Relaxed);
+            let synced_view = state.shown.clone();
+            let advance_view = items.len() != 1;
             for reader in state.readers.values_mut() {
                 for item in &items {
-                    reader.queue.push(item.clone(), true);
+                    if let Some(waker) = reader.push(item.clone(), true, advance_view) {
+                        wakers.push(waker);
+                    }
                 }
+                reader.queue.view = synced_view.clone();
             }
         }
         if !ephemeral.is_empty() {
@@ -1249,11 +1383,21 @@ impl Core {
                 .filter(|reader| reader.accepts_ephemeral)
             {
                 for item in &ephemeral {
-                    reader.queue.push(item.clone(), false);
+                    if let Some(waker) = reader.push(item.clone(), false, false) {
+                        wakers.push(waker);
+                    }
                 }
             }
         }
         state.initialized = true;
+        drop(state);
+        if let Some(started) = hold_started {
+            LONGEST_SYNC_HOLD_NANOS.fetch_max(
+                started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+                Ordering::Relaxed,
+            );
+        }
+        wake_all(wakers);
     }
 
     fn results(&self) -> Results {
@@ -1273,9 +1417,10 @@ impl Core {
         self.sync();
         let mut state = self.lock();
         let relays = state.network.results(state.request_number).0;
-        state.next_reader += 1;
-        let id = state.next_reader;
-        let mut queue = ReaderQueue::default();
+        let mut queue = ReaderQueue {
+            eager_view: true,
+            ..ReaderQueue::default()
+        };
         for event in state.shown.values() {
             queue.push(Item::Event(event.clone()), true);
         }
@@ -1294,41 +1439,55 @@ impl Core {
                 queue.push(Item::Closed { relay, message }, false);
             }
         }
-        state.readers.insert(
-            id,
-            ReaderState {
-                queue,
-                accepts_ephemeral,
-            },
-        );
-        id
+        queue.view = state.shown.clone();
+        state.readers.insert(ReaderState {
+            queue,
+            accepts_ephemeral,
+            direct: None,
+            waker: None,
+        })
     }
 
-    fn pop(&self, reader: u64) -> Option<Item> {
-        self.sync();
-        self.lock()
-            .readers
-            .get_mut(&reader)
-            .and_then(|reader| reader.queue.pop())
+    fn poll_next(&self, reader: u64, context: &mut Context<'_>) -> Poll<Option<Item>> {
+        let mut state = self.lock();
+        let Some(reader) = state.readers.get_mut(reader) else {
+            return Poll::Ready(None);
+        };
+        if let Some(item) = reader.direct.take() {
+            return Poll::Ready(Some(item));
+        }
+        if let Some(item) = reader.queue.pop() {
+            Poll::Ready(Some(item))
+        } else {
+            if !reader
+                .waker
+                .as_ref()
+                .is_some_and(|waker| waker.will_wake(context.waker()))
+            {
+                reader.waker = Some(context.waker().clone());
+            }
+            Poll::Pending
+        }
+    }
+
+    #[cfg(test)]
+    fn pop_or_wait(&self, reader: u64) -> Option<Item> {
+        let mut state = self.lock();
+        let reader = state.readers.get_mut(reader)?;
+        reader.direct.take().or_else(|| reader.queue.pop())
     }
 
     fn take_all(&self, reader: u64) -> Vec<Item> {
         self.sync();
         self.lock()
             .readers
-            .get_mut(&reader)
+            .get_mut(reader)
             .map(|reader| reader.queue.take_all())
             .unwrap_or_default()
     }
 
     fn remove_reader(&self, reader: u64) {
-        self.lock().readers.remove(&reader);
-    }
-
-    fn changes(&self) -> fava_live::Changes {
-        #[cfg(test)]
-        DERIVED_WAKES.fetch_add(1, Ordering::Relaxed);
-        Live::derived(self.inputs.iter().cloned(), || ()).changes()
+        self.lock().readers.remove(reader);
     }
 
     fn current_watch_changes(&self) -> Option<fava_live::Changes> {
@@ -1354,6 +1513,7 @@ impl Core {
     fn reply(&self, key: &ReqKey, item: ReqItem, number: u64) -> bool {
         self.sync();
         let mut connected = None;
+        let mut wakers = Vec::new();
         {
             let mut state = self.lock();
             if state.request_number != number {
@@ -1374,7 +1534,11 @@ impl Core {
                     request.eose_revision = Some(request.connected.revision());
                     if !was_eosed && relay_is_eosed(&state.network, &relay) {
                         for reader in state.readers.values_mut() {
-                            reader.queue.push(Item::Eose(relay.clone()), false);
+                            if let Some(waker) =
+                                reader.push(Item::Eose(relay.clone()), false, false)
+                            {
+                                wakers.push(waker);
+                            }
                         }
                     }
                 }
@@ -1395,18 +1559,22 @@ impl Core {
                         },
                     );
                     for reader in state.readers.values_mut() {
-                        reader.queue.push(
+                        if let Some(waker) = reader.push(
                             Item::Closed {
                                 relay: relay.clone(),
                                 message: message.clone(),
                             },
                             false,
-                        );
+                            false,
+                        ) {
+                            wakers.push(waker);
+                        }
                     }
                     connected = Some(state.network.connected());
                 }
             }
         }
+        wake_all(wakers);
         self.network_changed(connected);
         true
     }
@@ -1498,7 +1666,6 @@ pub struct Subscription {
 
 struct SubscriptionReader {
     id: u64,
-    changes: fava_live::Changes,
 }
 
 impl Subscription {
@@ -1510,28 +1677,12 @@ impl Subscription {
     pub async fn next(&mut self) -> Option<Item> {
         if self.reader.is_none() {
             let id = self.core().add_reader(true);
-            self.reader = Some(SubscriptionReader {
-                id,
-                changes: self.core().changes(),
-            });
+            #[cfg(test)]
+            DERIVED_WAKES.fetch_add(1, Ordering::Relaxed);
+            self.reader = Some(SubscriptionReader { id });
         }
-        loop {
-            let reader = self.reader.as_ref().expect("reader was created").id;
-            if let Some(item) = self.core().pop(reader) {
-                return Some(item);
-            }
-            if self
-                .reader
-                .as_mut()
-                .expect("reader was created")
-                .changes
-                .changed()
-                .await
-                .is_err()
-            {
-                return None;
-            }
-        }
+        let reader = self.reader.as_ref().expect("reader was created").id;
+        poll_fn(|context| self.core().poll_next(reader, context)).await
     }
 
     /// The current results, computed when read.
@@ -1555,9 +1706,10 @@ impl Subscription {
         I: IntoIterator<Item = U>,
     {
         let core = Arc::clone(self.core());
+        let id = core.add_reader(false);
         let reader = Arc::new(ReaderGuard {
             core: Arc::clone(&core),
-            id: core.add_reader(false),
+            id,
         });
         let holder = Arc::clone(&self.holder);
         let counted = Mutex::new(Contributions::default());
@@ -1796,9 +1948,9 @@ async fn run_watch(
     holder: Weak<Holder>,
     mut stop: watch::Receiver<bool>,
     mut watch_changes: Option<fava_live::Changes>,
+    mut unsigned_changes: Option<fava_live::Changes>,
+    mut request_changes: Option<fava_live::Changes>,
 ) {
-    let mut request_changes = Some(Live::derived(core.request.inputs(), || ()).changes())
-        .filter(|changes| !changes.is_closed());
     loop {
         if holder.strong_count() == 0 {
             break;
@@ -1818,11 +1970,20 @@ async fn run_watch(
             closed = changed(&mut watch_changes) => {
                 core.sync();
                 core.notify_watch_change();
-                watch_changes = if closed {
-                    None
-                } else {
-                    core.current_watch_changes()
-                };
+                // Keep the same cursor after an ordinary wake. Reattaching at
+                // the latest revision here can miss a delivery that lands
+                // between `sync` draining the watch and creating the new
+                // cursor. Request changes replace the watch and install a new
+                // cursor in their own branch above.
+                if closed {
+                    watch_changes = None;
+                }
+            }
+            closed = changed(&mut unsigned_changes) => {
+                core.sync();
+                if closed {
+                    unsigned_changes = None;
+                }
             }
         }
     }
@@ -1946,8 +2107,9 @@ async fn run_network(
             }
             continue;
         }
-        let (stale, connected, network_changed) = {
+        let (stale, connected, network_changed, wakers) = {
             let mut state = core.lock();
+            let mut wakers = Vec::new();
             let before_results = state.network.results(state.request_number).0;
             let previous_relays = relay_filters(&state.network.wanted);
             let was_initialized = state.network.initialized;
@@ -1989,7 +2151,9 @@ async fn run_network(
             }
             for reader in state.readers.values_mut() {
                 for item in &route_items {
-                    reader.queue.push(item.clone(), false);
+                    if let Some(waker) = reader.push(item.clone(), false, false) {
+                        wakers.push(waker);
+                    }
                 }
             }
             state.network.initialized = true;
@@ -1999,7 +2163,9 @@ async fn run_network(
             for (relay, reply) in &after_results {
                 if reply.eose && !before_results.get(relay).is_some_and(|before| before.eose) {
                     for reader in state.readers.values_mut() {
-                        reader.queue.push(Item::Eose(relay.clone()), false);
+                        if let Some(waker) = reader.push(Item::Eose(relay.clone()), false, false) {
+                            wakers.push(waker);
+                        }
                     }
                 }
             }
@@ -2008,8 +2174,9 @@ async fn run_network(
                 || previous_wanted != state.network.wanted
                 || before_closed != state.network.closed.len();
             let connected = changed.then(|| state.network.connected());
-            (stale, connected, changed)
+            (stale, connected, changed, wakers)
         };
+        wake_all(wakers);
         if opened_any && !stale.is_empty() {
             tokio::time::sleep(REQ_HANDOFF_GRACE).await;
         }
@@ -2291,7 +2458,7 @@ mod tests {
         }
         assert_eq!(queue.len, 100_000);
         while queue.pop().is_some() {}
-        assert!(queue.slots.capacity() <= queue.len.saturating_mul(4));
+        assert!(queue.slots.capacity() <= 4);
         assert!(queue.unread.is_empty());
     }
 
@@ -2306,7 +2473,7 @@ mod tests {
             })
             .collect();
         let mut queue = ReaderQueue::default();
-        let mut current = BTreeSet::new();
+        let mut current = OrdMap::new();
         let mut seed = 0x9e37_79b9_u64;
         for step in 0..1_000 {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -2315,13 +2482,14 @@ mod tests {
                 current.remove(&matched.id());
                 queue.push(Item::Removed(matched.id()), true);
             } else {
-                current.insert(matched.id());
+                current.insert(matched.id(), matched.clone());
                 queue.push(Item::Event(matched), true);
             }
             if seed & 3 == 0 {
                 let _ = queue.pop();
             }
-            assert!(queue.unread.len() <= queue.view.union(&current).count());
+            let bound: BTreeSet<_> = queue.view.keys().chain(current.keys()).copied().collect();
+            assert!(queue.unread.len() <= bound.len());
         }
         while queue.pop().is_some() {}
         assert_eq!(queue.view, current);
@@ -2684,17 +2852,17 @@ mod tests {
         assert_eq!(retry.len(), 1, "the stale-number reply remains queued");
         assert!(core.lock().network.open[&key].eose_revision.is_none());
         assert!(handle_replies(&core, &mut retry, number).is_empty());
-        assert_eq!(core.pop(reader), Some(Item::Eose(relay.clone())));
+        assert_eq!(core.pop_or_wait(reader), Some(Item::Eose(relay.clone())));
 
         let late = core.add_reader(true);
         assert_eq!(
-            core.pop(late),
+            core.pop_or_wait(late),
             Some(Item::RelayAdded {
                 relay: relay.clone(),
                 filters: vec![Filter::new().kind(Kind::TextNote).author(alice)]
             })
         );
-        assert_eq!(core.pop(late), Some(Item::Eose(relay.clone())));
+        assert_eq!(core.pop_or_wait(late), Some(Item::Eose(relay.clone())));
 
         authors.set(BTreeSet::from([bob])).unwrap();
         assert!(

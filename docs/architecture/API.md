@@ -47,6 +47,12 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
     fn routers(self, build: impl FnOnce(&Self) -> Routers) -> Self;
 
     fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError>;
+    fn accept(&self, event: Event) -> Result<(), AcceptError<S::Error>>;
+    fn watch(&self, filters: Vec<Filter>) -> Result<Watch, S::Error>;
+    fn query(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
+        -> Result<Vec<EventRecord>, S::Error>;
+    fn count(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
+        -> Result<u64, S::Error>;
     fn publish(&self, publication: impl Into<PublicationInput>) -> Result<Publication, PublishError>;
     fn to(&self, relays: impl IntoIterator<Item = RelayUrl>) -> WriteAt<'_>;
     fn with_account(&self, account: PublicKey) -> ActingAs<'_>;
@@ -134,7 +140,7 @@ pub enum Item {
 }
 
 pub struct Results {
-    pub events: BTreeMap<EventId, Match>,
+    pub events: imbl::OrdMap<EventId, Match>,
     pub relays: BTreeMap<RelayUrl, RelayReply>,
     pub eose: bool,
     pub error: Option<String>,
@@ -161,13 +167,24 @@ watches. It holds no event bodies, clock, or cache snapshot.
 pub struct Events<S: EventStore>;
 impl<S: EventStore> Events<S> {
     fn new(store: S) -> Self;
-    fn accept(&self, delivery: Delivery) -> Result<(), AcceptError<S::Error>>;
+    fn accept(&self, deliveries: &[Delivery])
+        -> Vec<Result<(), AcceptError<S::Error>>>;
     fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), S::Error>;
+    fn query(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
+        -> Result<Vec<EventRecord>, S::Error>;
+    fn count(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
+        -> Result<u64, S::Error>;
     fn shutdown(&self);
 }
 impl Watch {
-    fn drain(&self) -> Vec<Change>;
-    fn live(&self) -> Live<u64>;
+    fn current(&self) -> imbl::OrdMap<EventId, EventRecord>;
+    fn drain(&self) -> Drained;
+    fn refilter(&self, filters: Vec<Filter>) -> Result<(), String>;
+    fn changes(&self) -> Changes;
+}
+pub struct Drained {
+    pub changes: Vec<Change>,
+    pub current: imbl::OrdMap<EventId, EventRecord>,
 }
 pub enum Change { Added(EventRecord), Removed(EventId) }
 impl EventRecord {
@@ -175,7 +192,8 @@ impl EventRecord {
     fn sources(&self) -> &BTreeSet<Source>;
 }
 ```
-`accept` takes an event and its `Source`. A copy the store already holds is
+`accept` takes a batch of events and their `Source`s and returns one result per
+delivery. A copy the store already holds is
 saved without another verification so the source is recorded, and is not
 streamed. A new event is verified before it is saved and streamed. Coordinate
 versions are compared before verification; a newer version also streams the
@@ -183,15 +201,27 @@ old id's removal. A deletion finds its same-author targets before saving and
 then streams their removals. Ephemeral events are verified and streamed but
 never saved.
 
-`watch` atomically registers filters and returns both the watch and every
-opening match. New filters require a new watch. The watch queues matching
-accepted events and deletion/replacement removals; expiration produces no
-removal, though later openings exclude expired events. See
+`watch` atomically registers filters and returns the opening matches. The watch
+owns a persistent current map and a net per-event queue; `refilter` reuses it
+and queries only newly admitted filter regions. See
 [events](events.md#watching-the-cache).
 
 The SQLite event store is the current engine. Its `save` applies the Nostr
 storage rules and records every delivery source; `has_event_id`, `query`, and
 `count` are the other store operations used by this layer.
+
+### Event-ingest API transition
+
+| After save-before-delivery | Current API |
+| --- | --- |
+| `Events::accept(event, source) -> Result<…>` | `Events::accept(&[Delivery]) -> Vec<Result<…>>` |
+| opening-only `Watch::current()` slice | persistent `OrdMap<EventId, EventRecord>` |
+| `Watch::drain() -> Vec<Change>` | `Drained { changes, current }` |
+| refilter queries every new filter | refilter queries only newly admitted regions |
+| async per-event acceptor | `EventAcceptor::accept(&[Delivery]) -> Vec<EventAcceptance>` |
+| `Results::events: BTreeMap` | `Results::events: imbl::OrdMap` |
+| no live-view identity | `Live::ptr_eq` compares view identity |
+| `Fava::events()` and source-bearing accept | `Fava::{accept, watch, query, count}`; no public source forging |
 
 
 ## `fava-relay` and `fava-relay-pools`

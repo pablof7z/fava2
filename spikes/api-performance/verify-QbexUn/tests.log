@@ -1,0 +1,401 @@
+   Compiling fava-api-perf-spike v0.1.0 (/Users/pablofernandez/Work/fava2/spikes/api-performance)
+warning: unused import: `Tag`
+  --> tests/snapshot_scaling.rs:22:63
+   |
+22 | use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+   |                                                               ^^^
+   |
+   = note: `#[warn(unused_imports)]` on by default
+
+warning: unused import: `kind30023`
+  --> tests/redb_serialization.rs:17:34
+   |
+17 | use fava_api_perf_spike::{Stats, kind30023, print_table, raw_output_path, write_raw_samples};
+   |                                  ^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` on by default
+
+warning: unused imports: `EventSelection` and `ReadRelays`
+  --> tests/query_construction.rs:18:26
+   |
+18 | use fava_subscriptions::{EventSelection, Query, ReadRelays};
+   |                          ^^^^^^^^^^^^^^         ^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` on by default
+
+warning: function `relay` is never used
+  --> tests/snapshot_scaling.rs:24:4
+   |
+24 | fn relay() -> RelayUrl {
+   |    ^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: `fava-api-perf-spike` (test "snapshot_scaling") generated 2 warnings (run `cargo fix --test "snapshot_scaling"` to apply 1 suggestion)
+warning: `fava-api-perf-spike` (test "query_construction") generated 1 warning (run `cargo fix --test "query_construction"` to apply 1 suggestion)
+warning: `fava-api-perf-spike` (test "redb_serialization") generated 1 warning (run `cargo fix --test "redb_serialization"` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 4.89s
+     Running unittests src/lib.rs (spikes/api-performance/target/release/deps/fava_api_perf_spike-d72d3808d9eabf75)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/kind10002_negative.rs (spikes/api-performance/target/release/deps/kind10002_negative-d3aae2d99093d6e4)
+
+running 1 test
+test kind10002_negative ... Setup: 10 kind10002 accepts in 1.35ms
+
+## W5: Kind-10002 subscription revision count under kind-1 accepts
+
+Setup: 10 kind-1 subs (1 shared node), 10 kind-10002 subs (1 shared node); 100 kind-1 accepts.
+Warmup: 1 kind-10002 accept (triggers kind10002 handles via changed()); 1 kind-1 accept.
+Keys: OS-random (secp256k1/OsRng); revision counts and latencies are key-independent.
+Timing: accept() call start → kind1_handles[0].changed(); deadline panics on miss.
+
+| metric                         | value | expected |
+| ------------------------------ | ----- | -------- |
+| kind1_subscription_updates     | 1000  | ~100     |
+| kind10002_subscription_updates | 0     | 0        |
+| accept_p50_us                  | 98.0  | —        |
+| accept_mean_us                 | 97.1  | —        |
+| accepts_measured               | 100   | —        |
+
+Interpretation: kind10002_subscription_updates=0 is consistent with candidate
+narrowing by kind. Cannot distinguish 'evaluate skipped' from 'evaluate called,
+same empty result'. Network-level EOSE suppression not tested (no relay transport).
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/pending_matching.rs (spikes/api-performance/target/release/deps/pending_matching-c43098bce3265e26)
+
+running 1 test
+test pending_matching ...
+## W4a: Pending-item matching — shared node
+
+n_subs handles share ONE shared wildcard query node.
+Fan-out: 1 node re-evaluation, not n_subs independent scans.
+Latency: publish_as() call start → shared wildcard node signals handles[0].
+Asserts: all n_subs handles advance per sample (same watch sender).
+No yield settling; deadline panics on miss.
+
+| pending | subs | total_queued | unsigned_pending | latency_p50_us | latency_max_us | samples |
+| ------- | ---- | ------------ | ---------------- | -------------- | -------------- | ------- |
+| 0       | 10   | 6            | 6                | 20             | 32             | 5       |
+| 0       | 50   | 6            | 6                | 17             | 22             | 5       |
+| 10      | 10   | 16           | 16               | 29             | 33             | 5       |
+| 10      | 50   | 16           | 16               | 25             | 29             | 5       |
+| 50      | 10   | 56           | 56               | 59             | 60             | 5       |
+| 50      | 50   | 56           | 56               | 56             | 72             | 5       |
+| 200     | 10   | 206          | 206              | 171            | 194            | 5       |
+| 200     | 50   | 206          | 206              | 174            | 182            | 5       |
+
+Note: n_subs has negligible effect → confirms 1 shared node, not n_subs scans.
+Re-run with LARGE=1 for n_pending=1000.
+
+## W4b: Distinct nodes — unsigned pending fan-out (5/20/50 nodes × 0/10/50/200 pending)
+
+N subscriptions each with Filter::kinds([Kind::TextNote, Kind::Custom(1000+i)]).
+Each distinct kinds set is a distinct BTreeMap key → N distinct nodes.
+All filters include Kind::TextNote → match unsigned pending kind-1 publications.
+Trigger: publish_as() unsigned kind-1 EventBuilder, Some(author), no signer
+         in Accounts → WaitingForSigner, pending_projection() == true.
+Asserts: active_nodes() == N; all N handles advance; trigger in all pending().
+Timer: publish_as() call start → all N handles confirmed via changed().
+No yield settling; deadline panics on miss.
+
+| n_nodes | n_pending | confirmed_distinct | latency_p50_us | latency_max_us | all_updated | samples |
+| ------- | --------- | ------------------ | -------------- | -------------- | ----------- | ------- |
+| 5       | 0         | 5                  | 21             | 23             | 25/25       | 5       |
+| 5       | 10        | 5                  | 31             | 42             | 25/25       | 5       |
+| 5       | 50        | 5                  | 69             | 70             | 25/25       | 5       |
+| 5       | 200       | 5                  | 213            | 225            | 25/25       | 5       |
+| 20      | 0         | 20                 | 35             | 41             | 100/100     | 5       |
+| 20      | 10        | 20                 | 51             | 56             | 100/100     | 5       |
+| 20      | 50        | 20                 | 112            | 119            | 100/100     | 5       |
+| 20      | 200       | 20                 | 333            | 391            | 100/100     | 5       |
+| 50      | 0         | 50                 | 65             | 73             | 250/250     | 5       |
+| 50      | 10        | 50                 | 93             | 109            | 250/250     | 5       |
+| 50      | 50        | 50                 | 215            | 222            | 250/250     | 5       |
+| 50      | 200       | 50                 | 646            | 767            | 250/250     | 5       |
+
+confirmed_distinct asserted == n_nodes for all rows.
+Note: distinct kind sets (TextNote + Custom(1000+i)) form unique BTreeMap keys.
+Note: all filters match unsigned pending kind-1 publications via kinds check.
+Note: at sample s, total pending in snapshot = n_pending + 1 (warmup) + s (prior triggers).
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/query_construction.rs (spikes/api-performance/target/release/deps/query_construction-87ba9dd514cace37)
+
+running 1 test
+test query_construction ...
+## W3: Query construction — fresh vs cloned
+
+Type: fava_subscriptions::Query (production implementation, not a placeholder).
+Measurement: 10000 iterations, divide for per-call time.
+Warmup: 200 iterations per configuration (not timed).
+Allocation count: unavailable (no allocator shim); wall time only.
+Keys/relay URLs: generated per configuration (OS-random pubkeys; deterministic relay URLs).
+Live<T> reactive: type-only stub in combined spike — not measured.
+
+| authors | kinds | relays | construct_p50_ns | construct_p90_ns | clone_p50_ns | clone_p90_ns | iters |
+| ------- | ----- | ------ | ---------------- | ---------------- | ------------ | ------------ | ----- |
+| 0       | 0     | 0      | 42               | 83               | 42           | 42           | 10000 |
+| 0       | 0     | 5      | 208              | 250              | 84           | 125          | 10000 |
+| 0       | 1     | 0      | 83               | 125              | 42           | 42           | 10000 |
+| 0       | 1     | 5      | 250              | 291              | 125          | 125          | 10000 |
+| 0       | 5     | 0      | 125              | 125              | 42           | 42           | 10000 |
+| 0       | 5     | 5      | 250              | 292              | 84           | 125          | 10000 |
+| 0       | 20    | 0      | 208              | 250              | 83           | 84           | 10000 |
+| 0       | 20    | 5      | 375              | 375              | 125          | 167          | 10000 |
+| 1       | 0     | 0      | 83               | 125              | 42           | 83           | 10000 |
+| 1       | 0     | 5      | 250              | 250              | 125          | 125          | 10000 |
+| 1       | 1     | 0      | 125              | 125              | 42           | 84           | 10000 |
+| 1       | 1     | 5      | 250              | 292              | 125          | 125          | 10000 |
+| 1       | 5     | 0      | 166              | 167              | 42           | 84           | 10000 |
+| 1       | 5     | 5      | 292              | 334              | 125          | 166          | 10000 |
+| 1       | 20    | 0      | 250              | 292              | 83           | 84           | 10000 |
+| 1       | 20    | 5      | 417              | 458              | 166          | 167          | 10000 |
+| 5       | 0     | 0      | 125              | 125              | 42           | 83           | 10000 |
+| 5       | 0     | 5      | 291              | 292              | 125          | 125          | 10000 |
+| 5       | 1     | 0      | 125              | 167              | 42           | 84           | 10000 |
+| 5       | 1     | 5      | 292              | 334              | 125          | 125          | 10000 |
+| 5       | 5     | 0      | 167              | 209              | 42           | 84           | 10000 |
+| 5       | 5     | 5      | 333              | 375              | 125          | 125          | 10000 |
+| 5       | 20    | 0      | 292              | 333              | 83           | 125          | 10000 |
+| 5       | 20    | 5      | 417              | 459              | 167          | 167          | 10000 |
+| 20      | 0     | 0      | 292              | 334              | 83           | 125          | 10000 |
+| 20      | 0     | 5      | 459              | 500              | 166          | 167          | 10000 |
+| 20      | 1     | 0      | 333              | 375              | 84           | 125          | 10000 |
+| 20      | 1     | 5      | 541              | 583              | 167          | 167          | 10000 |
+| 20      | 5     | 0      | 375              | 417              | 84           | 125          | 10000 |
+| 20      | 5     | 5      | 542              | 667              | 167          | 208          | 10000 |
+| 20      | 20    | 0      | 500              | 500              | 125          | 167          | 10000 |
+| 20      | 20    | 5      | 625              | 709              | 208          | 209          | 10000 |
+
+Budget: fresh construction < 1us at 20 authors; clone < 500ns at 5 relays.
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.84s
+
+     Running tests/redb_serialization.rs (spikes/api-performance/target/release/deps/redb_serialization-509694c0f224dba0)
+
+running 1 test
+test redb_serialization ...
+## W8: redb snapshot serialization scaling
+
+Setup: build_snapshot(n, large) — accepts n events into MemoryEventStore (not timed).
+Warmup: 1 encode/decode cycle per (n, size_class) before measurement.
+Keys: OS-random (secp256k1/OsRng) per config; event IDs differ per run.
+Measurements:
+  encode_*: encode_events_snapshot() only (JSON serialization).
+  decode_*: decode_events_snapshot() only (JSON parse + index rebuild).
+  redb_accept_*: Events::accept() on RedbEventStore — timer covers the
+    entire accept() call including read existing snapshot, verify event,
+    clone+rebuild+encode, write to redb, commit (fsync), and signal.
+    No sub-stage timing; all stages are internal and inseparable.
+  read_txn_*: RedbEventStore::read() (decode + index rebuild).
+
+Note: redb_accept timer start = accept() call; end = accept() return.
+      Isolated fsync not separable without redb internals — not reported.
+      decode includes JSON parse AND rebuild_indexes (private, unavoidable).
+
+  setup: build_snapshot(100, short) in 9.1ms
+  setup: build_snapshot(100, large_5kb) in 9.4ms
+  setup: build_snapshot(1000, short) in 266.3ms
+  setup: build_snapshot(1000, large_5kb) in 279.2ms
+| n_events | size_class | blob_bytes | encode_p50_ms | decode_p50_ms | redb_accept_p50_ms | read_txn_p50_ms | samples |
+| -------- | ---------- | ---------- | ------------- | ------------- | ------------------ | --------------- | ------- |
+| 100      | short      | 55982      | 0.07          | 0.13          | 5.02               | 0.11            | 5       |
+| 100      | large_5kb  | 552882     | 0.38          | 0.26          | 5.92               | 0.26            | 5       |
+| 1000     | short      | 466507     | 0.62          | 1.01          | 10.03              | 1.00            | 5       |
+| 1000     | large_5kb  | 5435507    | 4.30          | 2.40          | 21.89              | 2.47            | 5       |
+
+Budget: encode at 10k short events < 50ms.
+Blob size at 10k short events: see table (viability of full-blob-per-commit).
+Re-run with LARGE=1 for 5k/10k sizes.
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 111.95s
+
+     Running tests/slow_consumer.rs (spikes/api-performance/target/release/deps/slow_consumer-4667a30bcaf5d61b)
+
+running 1 test
+test slow_consumer ...
+## W7: Slow observer isolation
+
+Setup: 20 subs on ONE shared wildcard node; events pre-built before timing.
+Warmup: 5 accepts per config (not timed; excluded from measurement).
+Keys: OS-random (secp256k1/OsRng); event IDs/signatures differ per run.
+all_polled: all 20 handles polled after each accept.
+one_unpolled: handles[0] never polled; handles[1..20] polled after each accept.
+Timer: accept() call start → last polled handle confirmed advanced.
+Deadline failures panic (not silently ignored).
+
+Not measured: slow-callback isolation (no public callback path).
+Not measured: held-borrow writer blocking (requires borrow() held across await).
+
+  setup: pre-built 110 events (2×warmup + 2×n_accepts) in 7.3ms
+| config       | handles_polled | accept_p50_us | accept_p90_us | accept_mean_us | samples |
+| ------------ | -------------- | ------------- | ------------- | -------------- | ------- |
+| all_polled   | 20             | 71.6          | 83.8          | 68.3           | 50      |
+| one_unpolled | 19             | 63.3          | 84.8          | 65.9           | 50      |
+
+Expectation: latency distributions comparable between configs.
+watch::send_replace does not block when receivers are behind.
+A held borrow across an await would block a writer — not exercised here.
+Note: all handles share ONE node; polling 20 vs 19 differs by one cheap channel poll.
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/snapshot_scaling.rs (spikes/api-performance/target/release/deps/snapshot_scaling-953021a30521d9f9)
+
+running 1 test
+test snapshot_scaling ...
+## W1: Snapshot clone + index rebuild scaling
+
+Build: macos (release)
+Note: accept_* covers verify + transact (clone+rebuild inside) + signal.
+      clone_* is Events::current() = MemoryEventStore::read() = one snapshot clone.
+      Isolated rebuild_indexes is private — not measured.
+Warmup: 3 accepts per configuration (not timed; excluded from samples).
+Keys: OS-random (secp256k1/OsRng); event IDs/signatures differ per run. Timing is key-independent.
+
+  setup: populate(100, 1) accepted=100 visible=91 in 12.9ms
+  setup: populate(100, 100) accepted=100 visible=100 in 10.8ms
+  setup: populate(1000, 1) accepted=1000 visible=901 in 301.9ms
+  setup: populate(1000, 100) accepted=1000 visible=910 in 309.6ms
+| n_events | authors     | accepted | visible | accept_p50_us | accept_p90_us | accept_mean_us | clone_p50_us | clone_p90_us | samples |
+| -------- | ----------- | -------- | ------- | ------------- | ------------- | -------------- | ------------ | ------------ | ------- |
+| 100      | 1-author    | 100      | 91      | 74.3          | 87.6          | 77.7           | 5.4          | 5.7          | 10      |
+| 100      | 100-authors | 100      | 100     | 99.3          | 112.1         | 100.2          | 6.9          | 7.1          | 10      |
+| 1000     | 1-author    | 1000     | 901     | 471.0         | 525.0         | 474.2          | 31.6         | 32.3         | 10      |
+| 1000     | 100-authors | 1000     | 910     | 461.3         | 485.6         | 465.0          | 31.7         | 32.2         | 10      |
+
+Proposed budget: clone+rebuild at 10k events < 5ms; at 50k events < 30ms.
+Above accept_* includes more than clone+rebuild (verify, lock, signal).
+Re-run with LARGE=1 for 5k/10k/50k sizes.
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+     Running tests/subscription_churn.rs (spikes/api-performance/target/release/deps/subscription_churn-8c958ed784a5b91b)
+
+running 1 test
+test subscription_churn ...
+## W6: Subscription churn
+
+Setup: 50 stable subscriptions retained throughout.
+Churn: half-stable, half cycling open/drop pairs.
+Memory: active_nodes() after cleanup is the observable proxy for leaks.
+RSS not measured (no portable API); allocator high-water marks are not leaks.
+Registry lock contention: indirectly reflected in per-open latency.
+Warmup: 0 (no warmup; first churn open is part of measurement).
+Keys: OS-random; timing is key-independent.
+
+  setup: populate_events(1000) in 317.4ms
+| churn_cycles | stable | events_in_store | open_p50_us | open_p90_us | active_after_cleanup | expected_active           |
+| ------------ | ------ | --------------- | ----------- | ----------- | -------------------- | ------------------------- |
+| 100          | 50     | 1000            | 463.6       | 492.3       | 1                    | 1 (wildcard node, stable) |
+
+Budget: open < 1ms per subscription at 1k events.
+Expected active_after_cleanup = 1 (wildcard stable node; churn node gone).
+Re-run with LARGE=1 for 1000 churn cycles.
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+     Running tests/subscription_fanout.rs (spikes/api-performance/target/release/deps/subscription_fanout-340cd3b218b5c143)
+
+running 1 test
+test subscription_fanout ...
+## W2a: Subscription fan-out cost — shared node
+
+Store: 1000 pre-loaded events (make_events). N handles share ONE query node.
+Matching: timing = accept() call start → handles[0].changed(). Deadline panics.
+Non-matching: timing = accept() call only. Yields outside timing window.
+Warmup: 1 accept per (n_subs, shape) configuration (not timed).
+Keys: OS-random (secp256k1/OsRng); timing is key-independent.
+Setup probe (make_events 1000 accepts): 297.7ms
+
+| n_subs | shape    | observer_count | distinct_queries | updated   | non_matching_updated | latency_p50_us | latency_max_us | samples |
+| ------ | -------- | -------------- | ---------------- | --------- | -------------------- | -------------- | -------------- | ------- |
+| 1      | wildcard | 1              | 1                | 10/10     | n/a                  | 938            | 1074           | 10      |
+| 1      | kind-1   | 1              | 1                | 10/10     | n/a                  | 974            | 1009           | 10      |
+| 1      | author   | 1              | 1                | 10/10     | n/a                  | 990            | 1038           | 10      |
+| 1      | tag      | 1              | 1                | n/a       | 0                    | 447            | 535            | 10      |
+| 10     | wildcard | 10             | 1                | 100/100   | n/a                  | 1001           | 1060           | 10      |
+| 10     | kind-1   | 10             | 1                | 100/100   | n/a                  | 1042           | 1112           | 10      |
+| 10     | author   | 10             | 1                | 100/100   | n/a                  | 981            | 1018           | 10      |
+| 10     | tag      | 10             | 1                | n/a       | 0                    | 436            | 500            | 10      |
+| 50     | wildcard | 50             | 1                | 500/500   | n/a                  | 963            | 990            | 10      |
+| 50     | kind-1   | 50             | 1                | 500/500   | n/a                  | 1120           | 1498           | 10      |
+| 50     | author   | 50             | 1                | 500/500   | n/a                  | 954            | 1013           | 10      |
+| 50     | tag      | 50             | 1                | n/a       | 0                    | 403            | 422            | 10      |
+| 100    | wildcard | 100            | 1                | 1000/1000 | n/a                  | 1021           | 1051           | 10      |
+| 100    | kind-1   | 100            | 1                | 1000/1000 | n/a                  | 1002           | 1058           | 10      |
+| 100    | author   | 100            | 1                | 1000/1000 | n/a                  | 948            | 1023           | 10      |
+| 100    | tag      | 100            | 1                | n/a       | 0                    | 472            | 533            | 10      |
+
+Note: latency_max_us = sorted[count*9/10] = max for n=10 (see Stats formula note).
+Note: all rows use 1 shared query node; fan-out cost is 1 node re-evaluation.
+Candidate narrowing: non-matching 'tag' shape shows 0 non_matching_updated.
+Re-run with LARGE=1 for n=500.
+
+## W2-eq: Equivalent-construction deduplication check
+
+10 handles each created with a fresh Query::routed([Filter::new()]) call
+(independently constructed, not cloned from a shared variable).
+Asserts active_nodes() == 1: deduplication by BTreeMap key, not object identity.
+
+Result: 10 independently constructed wildcard queries → 1 node (asserted == 1).
+
+## W2-nm: Distinct nonmatching nodes
+
+N subscriptions for N distinct authors, each with one event in the store.
+Events accepted are from an unrelated author (no events in store for that author).
+Asserts: active_nodes() == N; no handle advances; wildcard probe advances.
+Warmup: 1 accept per nonmatch author (N total warmup accepts, not timed).
+Keys: OS-random (secp256k1/OsRng); timing and node counts are key-independent.
+
+| n_nonmatch_nodes | confirmed_distinct | nonmatch_updated | probe_updated | samples |
+| ---------------- | ------------------ | ---------------- | ------------- | ------- |
+| 5                | 5                  | 0                | 10/10         | 10      |
+| 20               | 20                 | 0                | 10/10         | 10      |
+| 50               | 50                 | 0                | 10/10         | 10      |
+
+nonmatch_updated=0 asserted. probe_updated confirms accepts were processed.
+
+## W2b: Distinct-node fan-out (N unique query nodes, all matching)
+
+Store: near-empty at subscription creation (warmup accept only; no make_events).
+Queries: Filter::since(i) for i=1..=n_nodes; event ts > n_nodes.
+Each since value produces a distinct BTreeMap key → distinct node.
+Timer: accept() call start → all N handles confirmed advanced.
+Events pre-built; signing excluded from timing.
+confirmed_distinct is active_nodes() and is asserted == n_nodes.
+Warmup: 1 accept per n_nodes configuration (not timed).
+Keys: OS-random (secp256k1/OsRng); timing is key-independent.
+
+| n_nodes | confirmed_distinct | latency_p50_us | latency_max_us | all_updated | samples |
+| ------- | ------------------ | -------------- | -------------- | ----------- | ------- |
+| 5       | 5                  | 50             | 58             | 50/50       | 10      |
+| 20      | 20                 | 83             | 103            | 200/200     | 10      |
+| 50      | 50                 | 150            | 201            | 500/500     | 10      |
+
+Note: latency_max_us = sorted[count*9/10] = max for n=10 (see Stats formula note).
+confirmed_distinct asserted == n_nodes for all rows.
+latency covers: accept() + consume_change scheduling + N node evals + N signals.
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.78s
+
+   Doc-tests fava_api_perf_spike
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

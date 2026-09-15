@@ -1,0 +1,108 @@
+rustc 1.90.0 (1159e78c4 2025-09-14)
+cargo 1.90.0 (840b83a10 2025-07-30)
+=== queries: format ===
+=== queries: tests ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running unittests src/lib.rs (spikes/api-contract/queries/target/debug/deps/fava_api_contract_queries-1260909fd920810e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/contract.rs (spikes/api-contract/queries/target/debug/deps/contract-af81f37d70115949)
+
+running 4 tests
+test automatic_and_explicit_empty_relays_are_not_conflated ... ok
+test scoped_views_share_fava_without_making_queries_cross_fava_policy ... ok
+test scoped_and_unscoped_queries_compile_with_real_nostr_types ... ok
+test fixed_and_live_follow_queries_have_identical_scope_rules ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests fava_api_contract_queries
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== queries: all targets ===
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+=== publishing: format ===
+=== publishing: tests ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (spikes/api-contract/publishing/target/debug/deps/fava_api_contract_publishing_spike-5f70a4c451cc75bb)
+
+running 10 tests
+test tests::queue_snapshot_and_live_placeholder_are_named_without_notifications ... ok
+test tests::automatic_routing_must_finish_before_completion ... ok
+test tests::standalone_closure_binding_can_use_an_explicit_state_annotation ... ok
+test tests::inline_closure_field_infers_state_and_is_reinstalled_on_rebuild ... ok
+test tests::custom_rule_requires_relay1_relay2_and_another ... ok
+test tests::default_needs_two_distinct_successes_except_the_sole_explicit_relay ... ok
+test tests::explicitly_empty_scoped_relays_reject_on_await_before_queueing ... ok
+test tests::readonly_rejects_before_queueing_but_unavailable_supported_signer_queues_pending ... ok
+test tests::scoped_publish_uses_struct_literal_scope_and_result_future ... ok
+test tests::unscoped_future_keeps_alices_author_when_selected_session_switches_before_await ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests fava_api_contract_publishing_spike
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== publishing: all targets ===
+    Checking fava-api-contract-publishing-spike v0.0.0 (/Users/pablofernandez/Work/fava2/spikes/api-contract/publishing)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.25s
+=== assembly: format ===
+=== assembly: tests ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+     Running unittests src/lib.rs (spikes/api-contract/assembly/target/debug/deps/fava_api_contract_assembly_spike-f6fb040155251ee9)
+
+running 5 tests
+test tests::heterogeneous_builtins_and_concrete_store_backends_compile ... ok
+test tests::custom_router_is_owned_by_the_built_fava ... ok
+test tests::sync_async_and_custom_policies_observe_order ... ok
+test tests::native_custom_and_fava_evaluation_futures_are_send ... ok
+test tests::login_read_only_and_with_session_preserve_bound_identity ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests fava_api_contract_assembly_spike
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== assembly: all targets ===
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+=== combined: format ===
+=== combined: tests ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running unittests src/lib.rs (spikes/api-contract/combined/target/debug/deps/fava_api_contract_combined-dd441a01eb2446ef)
+
+running 9 tests
+test tests::one_non_generic_fava_assembles_and_parent_helpers_need_no_backend_or_closure_types ... ok
+test tests::fresh_build_supplies_its_callback_for_a_fake_recovered_publication_fixture ... ok
+test tests::completion_requires_finished_automatic_routing_or_the_explicit_sole_relay ... ok
+test tests::scoped_query_keeps_nested_author_branches_independent ... ok
+test tests::native_async_auth_is_ordered_and_private_erasure_stays_private ... ok
+test tests::empty_relay_rules_and_signer_result_cases_are_preserved ... ok
+test tests::signed_event_publish_needs_no_session_and_preserves_its_exact_event ... ok
+test tests::query_snapshots_allow_app_rendering_of_events_and_unsigned_pending_publications ... ok
+test tests::tui_task_can_own_future_from_temporary_session_scoped_view ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests fava_api_contract_combined
+
+running 1 test
+test src/lib.rs - Query<Event>::authors (line 825) - compile fail ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+=== combined: all targets ===
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+=== combined: clippy ===
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s

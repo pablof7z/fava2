@@ -18,8 +18,12 @@ The contract is deliberately narrow: `has_event_id`, `save`, `query` and `count`
 A future engine implements the `EventStore` trait and passes the conformance suite in `fava-event-store/tests/conformance.rs`; nothing else in fava is aware of it.
 
 
-## Accepting an event
-`Events::accept(delivery)`:
+## Accepting events
+`Events::accept(&deliveries)` accepts a batch and returns one result per
+delivery, in order. The whole batch is checked before its one store `save`;
+watches are notified only after that save succeeds. Relay pipelines pass at
+most `MAX_BATCH` deliveries at once. App code uses `fava.accept(event)`, which
+supplies one local delivery to the same path.
 
 1. **Held copy**: if the store already holds an event with that id, save it again to record the new source; do not verify and do not stream.
 2. **Replaceable or addressable**: compare with the best known version of its coordinate. A version that is not newer is ignored. A newer version is verified, saved and streamed together with `Removed` for the version it replaced, sent to watches that could match the old version.
@@ -31,28 +35,35 @@ A bad id or bad signature is the only refusal. Malformed protocol-specific field
 
 
 ## Watching the cache
-A watch follows the stored events that match some filters. It reads only the local store and asks no relay.
+A watch follows the stored events that match some filters. It reads only the local store and asks no relay. An indexed matcher files each watch by ids, authors, kinds, and tag anchors, then runs the full filter predicate only for candidates; accepting an unrelated event does not scan every watch.
 ```rust
-let (lists, current) = events.watch(vec![Filter::new().kind(Kind::RelayList)])?;
-// current: the matches when the watch was made, newest first
-let mut wake = lists.live();
+let lists = fava.watch(vec![Filter::new().kind(Kind::RelayList)])?;
+let current = lists.current(); // imbl::OrdMap<EventId, EventRecord>
+let mut wake = lists.changes();
 wake.changed().await?;
-for change in lists.drain() {
+let drained = lists.drain();
+for change in drained.changes {
     // Change::Added(record) or Change::Removed(id), in delivery order
 }
+let current = drained.current; // coherent with the drained changes
 ```
 - A watch holds Alice's relay list from Monday. Her list from Tuesday is stored. The watch queues Tuesday's list, then the removal of Monday's.
 - A watch holds Alice's list from Tuesday. Her list from Monday arrives late. The watch queues nothing: Monday's list never becomes visible.
 - A watched note is deleted by its author's NIP-09 deletion. The watch queues its removal.
 - An expired event does not produce a removal on existing watches; later openings exclude expired events.
 
-`watch` atomically registers filters and returns both the watch and every opening match, so no change falls between the two. New filters require a new watch. Dropping a watch unregisters it.
+`Watch::current` and `drain` clone one persistent `OrdMap`; they do not copy all records. The pending queue is net per event since the previous drain. `Watch::refilter` atomically installs new filters, removes records that no longer match, and queries only newly admitted filter regions. Dropping a watch unregisters it. Delivery updates each candidate watch under its own short lock and waits on no observer.
 
 Subscriptions and the Outbox and RelayHints routers read the cache through watches.
 
 
 ## Query reads
-`events.watch(filters)` returns the opening matches together with the watch. `EventStore::query(filters, sources)` answers NIP-01 filters over the visible events. With `Some(sources)` it keeps only events received from at least one of those sources; a relay uses this to replay what it already sent to a joining REQ. Events performs no acquisition. The raw event and every recorded relay occurrence remain unchanged.
+`fava.watch(filters)` opens the watch. `fava.query(filters, sources)` and
+`fava.count(filters, sources)` answer NIP-01 filters over visible cached events.
+With `Some(sources)`, query keeps only events received from at least one of
+those sources; a relay uses this to replay what it already sent to a joining
+REQ. Events performs no acquisition. The raw event and every recorded relay
+occurrence remain unchanged.
 
 The minimum ordered indexes are:
 ```text
@@ -77,6 +88,11 @@ while let Some(Item::Event(event)) = custom.next().await {
 }
 ```
 Apps receive raw events through `fava.subscribe`. Unknown kinds and unrecognized tags are ordinary input. Routers read cached events through `fava.subscribe` snapshots, not a separate events door.
+
+The cache facade is deliberately small: `fava.accept(event)` for a local
+event, `fava.watch(filters)` for a live local view, and `fava.query` /
+`fava.count` for point-in-time reads. Delivery sources remain internal to
+relay `EventAcceptor` batches and publication acceptance.
 
 
 ## Reading rules

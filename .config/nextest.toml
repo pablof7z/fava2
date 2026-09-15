@@ -18,3 +18,10 @@ failure-output = "immediate-final"
 success-output = "never"
 status-level = "leak"
 final-status-level = "leak"
+
+# This test measures a hard ten-millisecond end-to-end latency bound. Reserve
+# the whole nextest worker pool so unrelated test binaries cannot consume its
+# CPU budget while the assertion is running.
+[[profile.default.overrides]]
+filter = 'package(fava-relay) & test(the_batch_head_is_delivered_before_the_next_batch_finishes)'
+threads-required = "num-test-threads"

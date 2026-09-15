@@ -57,6 +57,10 @@ results.eose;                         // every routed relay is Eosed or Closed
 results.error;                        // the last cache read failure, until a read succeeds
 ```
 
+`results.events` is an `imbl::OrdMap<EventId, Match>`. Snapshots and readers
+share its persistent structure; cloning results does not rebuild the event
+map.
+
 `results.relays` lists every relay the current request runs on. Its filters are
 the route's narrowed filters, not a reconstruction of the original request.
 Status is derived when read from the subscription's open, EOSE and CLOSED facts
@@ -108,6 +112,9 @@ each of Eve's reactions.
 
 - A live field replaces the filter's own value for that field. For a union,
   build the union as a live value.
+- Relay destinations and live set fields only add during one routed request's
+  lifetime. Removing a value starts a new applied request; old replies cannot
+  update the new request's status.
 - A filter whose live set is empty matches nothing and opens no REQ.
 - A filter's `limit` applies when the cache is read: when the subscription
   opens and when its request changes. Events that arrive later are added
@@ -159,6 +166,27 @@ watch, as each relay subscription offers them to the event cache.
 
 A growing request does not fetch again what a relay already sent. The relay
 handles that: see [relays](relays.md#sharing-reqs).
+
+## Shared cores and readers
+
+Requests with equal closed values share one `Core`, even when their
+`Live::fixed` handles were built separately. Requests that share the same open
+live handles also share; distinct open live inputs do not. One Core owns one
+cache watch, one applied request, relay reply state, the persistent results
+map, and every reader queue.
+
+A request change is materialized, its watch is refiltered, and its request
+number and results are committed in one Core-lock hold. Relay EOSE/CLOSED
+replies carry that number and are ignored when they belong to an older applied
+request.
+
+A newly created reader is seeded with every current match and current relay
+status. Thereafter its slab and unread-id index keep at most one unread change
+per event. Push and pop are O(1); a reader that is already blocked receives a
+direct slot, and all of a sync batch's stored wakers are dispatched after the
+Core lock is released. Stalled readers keep their own queues and cannot block
+acceptance or another reader. Empty queues retain only a small reusable slab
+and unread index.
 
 ## Search
 

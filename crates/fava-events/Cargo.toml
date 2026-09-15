@@ -34,3 +34,7 @@ path = "tests/batch.rs"
 [[test]]
 name = "workload"
 path = "tests/support/workload.rs"
+
+[[test]]
+name = "ingest_bench"
+path = "tests/ingest_bench.rs"

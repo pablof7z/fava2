@@ -180,8 +180,8 @@ everyone. `AppRelays` and `RelayHints` cover no one, so listing them before
 
 ### Outbox
 
-`Outbox::new` opens a `fava.subscribe` snapshot of every kind 10002 in the
-local cache. It asks no relay. Any relay list stored later, whatever REQ brought it in, reaches the
+`Outbox::new` opens a local kind-10002 cache watch with `fava.watch`. It asks
+no relay. Any relay list stored later, whatever REQ brought it in, reaches the
 watch. Outbox keeps up to 1000 parsed lists (`read`, `write`) in a
 least-recently-used map. A newer list replaces the held one; a deleted or
 expired list is dropped. So a warm start routes cached pubkeys in the first
@@ -192,6 +192,11 @@ In `open`, pubkeys with no cached list get one REQ on each indexer
 (`relay.req([Filter::new().kind(Kind::RelayList).authors(unknown)])`). The
 lists they send are stored and reach the watch, which wakes every Outbox work.
 The REQs live as long as the request's work.
+
+`RelayHints` keeps one local watch created with `fava.watch(vec![])`. As open
+routes add or remove referenced event ids, it refilters that same watch once to
+the complete live id set and reads relay sources from `Watch::current()`; it
+does not replace the watch or open a subscription.
 
 ### Router lookups
 

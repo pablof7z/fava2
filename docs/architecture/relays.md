@@ -44,6 +44,12 @@ the event cache, not through the REQ. Each event the relay sends on a relay
 subscription is offered to the event cache once, however many REQs hold that
 relay subscription. The REQ itself yields only `Eose` and `Closed`.
 
+Inbound events are offered through the synchronous batch
+`EventAcceptor::accept(&[Delivery])`. One relay pipeline preserves frame order,
+collects up to `MAX_BATCH` currently queued events, and waits for that batch's
+acceptance before advancing to EOSE/CLOSED. `MAX_BATCH` is 30, derived from the
+recorded single-accept baseline; batching policy has no other relay-facing API.
+
 - `Eose` comes only after every event sent before it was offered to the cache.
 - `Closed` ends the REQ with the relay's message; nothing follows.
 - A REQ does not report connection steps.

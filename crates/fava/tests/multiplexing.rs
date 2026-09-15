@@ -31,13 +31,14 @@
 #[path = "../../fava-events/tests/support/workload.rs"]
 mod workload;
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use fava::Fava;
@@ -45,11 +46,14 @@ use fava_accounts::Accounts;
 use fava_event_model::{Delivery, Source};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_live::Live;
+use fava_live::{Live, Value};
 use fava_publications::{MemoryPublicationStore, Publications};
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{Decline, InboundFrame, OutboundFrame};
-use fava_subscriptions::{Item, Request, Subscription};
+use fava_subscriptions::{
+    Item, LiveFilter, Request, Results, Subscription, begin_sync_hold_measurement,
+    end_sync_hold_measurement,
+};
 use nostr::prelude::*;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
@@ -57,6 +61,44 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use workload::{Corpus, Watch as WorkloadWatch};
+
+static BENCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+const ACCEPT_BASELINE_P50_US: f64 = 155.542;
+
+struct CountingAllocator;
+
+// SAFETY: every operation is delegated to `System` with the original pointer
+// and layout; the atomics only account for successfully allocated bytes.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let pointer = unsafe { System.alloc(layout) };
+        if !pointer.is_null() {
+            LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        }
+        pointer
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(pointer, layout) };
+        LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let replacement = unsafe { System.realloc(pointer, layout, new_size) };
+        if !replacement.is_null() {
+            if new_size >= layout.size() {
+                LIVE_BYTES.fetch_add(new_size - layout.size(), Ordering::Relaxed);
+            } else {
+                LIVE_BYTES.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
+            }
+        }
+        replacement
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 // ---------------------------------------------------------------------
 // Iteration-count knobs (see the module doc's "Scope note"). Every one
@@ -71,10 +113,10 @@ fn env_usize(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-/// Spec: 100,000. Reduced default: 5,000, overridable with
+/// Spec: 100,000, overridable with
 /// `FAVA_BENCH_FAN_IN_EVENTS`.
 fn fan_in_events() -> usize {
-    env_usize("FAVA_BENCH_FAN_IN_EVENTS", 5_000)
+    env_usize("FAVA_BENCH_FAN_IN_EVENTS", 100_000)
 }
 
 /// Spec: W = 1,000. Overridable with `FAVA_BENCH_FAN_IN_WATCHES` (for fast
@@ -90,16 +132,18 @@ fn fan_in_quiescence_timeout_secs() -> u64 {
     env_usize("FAVA_BENCH_FAN_IN_QUIESCENCE_SECS", 180) as u64
 }
 
-/// Spec: 1,000 events per k. Reduced default: 20, overridable with
+/// Spec: 1,000 events per k, overridable with
 /// `FAVA_BENCH_FAN_OUT_EVENTS_PER_K`.
 fn fan_out_events_per_k() -> usize {
-    env_usize("FAVA_BENCH_FAN_OUT_EVENTS_PER_K", 20)
+    env_usize("FAVA_BENCH_FAN_OUT_EVENTS_PER_K", 1_000)
 }
 
-/// Spec: W = 10,000 open, the rest (beyond k) matching nothing. Reduced
-/// default: 1,000 decoys, overridable with `FAVA_BENCH_FAN_OUT_DECOYS`.
-fn fan_out_decoys() -> usize {
-    env_usize("FAVA_BENCH_FAN_OUT_DECOYS", 1_000)
+/// Spec: W = 10,000 open, the rest (beyond k) matching nothing.
+fn fan_out_decoys(k: usize) -> usize {
+    env::var("FAVA_BENCH_FAN_OUT_DECOYS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| 10_000usize.saturating_sub(k))
 }
 
 /// Spec: unspecified trial count for single-event W runs. Default: 20,
@@ -108,13 +152,13 @@ fn observer_latency_trials() -> usize {
     env_usize("FAVA_BENCH_OBSERVER_TRIALS", 20)
 }
 
-/// Spec: bursts of 500 and 5,000. Reduced default: 100 and 500,
+/// Spec: bursts of 500 and 5,000,
 /// overridable with `FAVA_BENCH_OBSERVER_BURST_SMALL` /
 /// `FAVA_BENCH_OBSERVER_BURST_LARGE`.
 fn observer_latency_bursts() -> (usize, usize) {
     (
-        env_usize("FAVA_BENCH_OBSERVER_BURST_SMALL", 100),
-        env_usize("FAVA_BENCH_OBSERVER_BURST_LARGE", 500),
+        env_usize("FAVA_BENCH_OBSERVER_BURST_SMALL", 500),
+        env_usize("FAVA_BENCH_OBSERVER_BURST_LARGE", 5_000),
     )
 }
 
@@ -126,13 +170,16 @@ fn load_events(path: &Path, limit: usize) -> Vec<Event> {
     let Ok(file) = File::open(path) else {
         // Portable fallback (design decision 9 / task 1.1): a machine
         // without the sample file still gets a real, seeded corpus.
+        let mut seen = BTreeSet::new();
         return workload::fallback_events(20_260_914, limit.saturating_mul(2))
             .into_iter()
             .filter(timed_event)
+            .filter(|event| seen.insert(event.id))
             .take(limit)
             .collect();
     };
     let mut events = Vec::with_capacity(limit.min(1_000_000));
+    let mut seen = BTreeSet::new();
     for line in BufReader::new(file).lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -140,6 +187,7 @@ fn load_events(path: &Path, limit: usize) -> Vec<Event> {
         }
         if let Ok(event) = Event::from_json(&line)
             && timed_event(&event)
+            && seen.insert(event.id)
         {
             events.push(event);
         }
@@ -170,6 +218,26 @@ fn corpus_and_events(limit: usize) -> (Corpus, Vec<Event>) {
     (corpus, events)
 }
 
+fn non_matching_watches(
+    corpus: &Corpus,
+    count: usize,
+    rng: &mut Xoshiro256PlusPlus,
+    probe: &Event,
+) -> Vec<WorkloadWatch> {
+    let mut watches = Vec::with_capacity(count);
+    while watches.len() < count {
+        let remaining = count - watches.len();
+        watches.extend(
+            corpus
+                .draw_sweep(remaining.saturating_mul(2).saturating_add(7), rng)
+                .into_iter()
+                .filter(|watch| !watch.filter.match_event(probe, MatchEventOptions::new())),
+        );
+    }
+    watches.truncate(count);
+    watches
+}
+
 // ---------------------------------------------------------------------
 // Relay fixture: one task per accepted connection, answering every REQ
 // with EOSE at once (these are live feeds, never historical replay: this
@@ -181,15 +249,41 @@ fn corpus_and_events(limit: usize) -> (Corpus, Vec<Event>) {
 
 struct RelaySink {
     events: mpsc::UnboundedSender<Arc<Event>>,
+    raw_bursts: mpsc::UnboundedSender<Vec<Arc<Event>>>,
+}
+
+struct FrameRegistry(HashMap<EventId, OnceLock<Instant>>);
+
+impl FrameRegistry {
+    fn new(events: &[Arc<Event>]) -> Self {
+        Self(
+            events
+                .iter()
+                .map(|event| (event.id, OnceLock::new()))
+                .collect(),
+        )
+    }
+
+    fn record(&self, id: EventId, at: Instant) {
+        if let Some(frame) = self.0.get(&id) {
+            let _ = frame.set(at);
+        }
+    }
+
+    fn get(&self, id: EventId) -> Option<Instant> {
+        self.0.get(&id).and_then(OnceLock::get).copied()
+    }
 }
 
 #[derive(Default)]
 struct Fixture {
     relays: Mutex<HashMap<RelayUrl, RelaySink>>,
+    active_reqs: Mutex<HashMap<RelayUrl, HashMap<String, Vec<Filter>>>>,
     /// Instant of the first `EVENT` frame any relay fixture wrote since
     /// the last [`Fixture::reset_first_frame`].
     first_frame: Mutex<Option<Instant>>,
     event_frames: Mutex<HashMap<EventId, Instant>>,
+    frame_registry: Mutex<Option<Arc<FrameRegistry>>>,
     frames_sent: AtomicU64,
     reqs_seen: AtomicU64,
     /// Every background task this fixture owns: `dispatch_connections` and
@@ -212,6 +306,14 @@ impl Fixture {
             .expect("fixture frame lock poisoned")
             .entry(id)
             .or_insert(now);
+        if let Some(registry) = self
+            .frame_registry
+            .lock()
+            .expect("fixture frame registry poisoned")
+            .as_ref()
+        {
+            registry.record(id, now);
+        }
         self.frames_sent.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -236,6 +338,15 @@ impl Fixture {
             .copied()
     }
 
+    fn install_frame_registry(&self, events: &[Arc<Event>]) -> Arc<FrameRegistry> {
+        let registry = Arc::new(FrameRegistry::new(events));
+        *self
+            .frame_registry
+            .lock()
+            .expect("fixture frame registry poisoned") = Some(Arc::clone(&registry));
+        registry
+    }
+
     fn track(&self, handle: JoinHandle<()>) {
         self.tasks
             .lock()
@@ -251,8 +362,10 @@ impl Fixture {
 }
 
 async fn run_relay_fixture(
+    relay: RelayUrl,
     mut connection: ChannelConnection,
     mut event_rx: mpsc::UnboundedReceiver<Arc<Event>>,
+    mut raw_burst_rx: mpsc::UnboundedReceiver<Vec<Arc<Event>>>,
     fixture: Arc<Fixture>,
 ) {
     // `connection.incoming` (capacity 16, like `connection.writes`) is the
@@ -262,11 +375,22 @@ async fn run_relay_fixture(
     // app task is itself blocked writing a REQ into `connection.writes`
     // (also capacity 16) before it next reads `incoming`, and this loop is
     // blocked pushing into a full `incoming` before it next reads
-    // `connection.writes`, neither side can make progress. Sending on a
-    // cloned handle from a spawned task keeps this loop always available
-    // to drain `connection.writes`, so it can never be the blocked half of
-    // that cycle.
+    // `connection.writes`, neither side can make progress. One ordered
+    // outbound pump owns that await while this loop stays available to drain
+    // writes; unlike a task per frame, it remains bounded in task count.
     let incoming = connection.incoming.clone();
+    let (outbound, mut outbound_rx) = mpsc::unbounded_channel::<(Option<EventId>, InboundFrame)>();
+    let outbound_fixture = Arc::clone(&fixture);
+    fixture.track(tokio::spawn(async move {
+        while let Some((event_id, frame)) = outbound_rx.recv().await {
+            if let Some(event_id) = event_id {
+                outbound_fixture.note_frame(event_id);
+            }
+            if incoming.send(Ok(frame)).await.is_err() {
+                break;
+            }
+        }
+    }));
     let mut reqs: HashMap<String, Vec<Filter>> = HashMap::new();
     let mut events_open = true;
     loop {
@@ -276,16 +400,15 @@ async fn run_relay_fixture(
                 match &write.frame {
                     OutboundFrame::Req { subscription_id, filters } => {
                         reqs.insert(subscription_id.clone(), filters.clone());
+                        fixture.active_reqs.lock().expect("fixture lock poisoned").insert(relay.clone(), reqs.clone());
                         fixture.reqs_seen.fetch_add(1, Ordering::Relaxed);
                         let subscription_id = subscription_id.clone();
                         write.complete();
-                        let incoming = incoming.clone();
-                        tokio::spawn(async move {
-                            let _ = incoming.send(Ok(InboundFrame::Eose { subscription_id })).await;
-                        });
+                        let _ = outbound.send((None, InboundFrame::Eose { subscription_id }));
                     }
                     OutboundFrame::Close { subscription_id } => {
                         reqs.remove(subscription_id);
+                        fixture.active_reqs.lock().expect("fixture lock poisoned").insert(relay.clone(), reqs.clone());
                         write.complete();
                     }
                     _ => write.complete(),
@@ -298,19 +421,28 @@ async fn run_relay_fixture(
                 };
                 for (subscription_id, filters) in reqs.iter() {
                     if filters.iter().any(|filter| filter.match_event(&event, MatchEventOptions::new())) {
-                        fixture.note_frame(event.id);
-                        let incoming = incoming.clone();
                         let subscription_id = subscription_id.clone();
-                        let event = Arc::clone(&event);
-                        tokio::spawn(async move {
-                            let _ = incoming
-                                .send(Ok(InboundFrame::Event {
-                                    subscription_id,
-                                    event: (*event).clone(),
-                                }))
-                                .await;
-                        });
+                        let _ = outbound.send((
+                            Some(event.id),
+                            InboundFrame::Event {
+                                subscription_id,
+                                event: (*event).clone(),
+                            },
+                        ));
                     }
+                }
+            }
+            burst = raw_burst_rx.recv() => {
+                let Some(burst) = burst else { continue };
+                let Some(subscription_id) = reqs.keys().next().cloned() else { continue };
+                for event in burst {
+                    let _ = outbound.send((
+                        Some(event.id),
+                        InboundFrame::Event {
+                            subscription_id: subscription_id.clone(),
+                            event: (*event).clone(),
+                        },
+                    ));
                 }
             }
         }
@@ -325,12 +457,19 @@ async fn dispatch_connections(mut control: Control, fixture: Arc<Fixture>) {
                 let relay = connect.relay.clone();
                 let connection = connect.succeed();
                 let (events_tx, events_rx) = mpsc::unbounded_channel();
+                let (raw_bursts_tx, raw_bursts_rx) = mpsc::unbounded_channel();
                 fixture
                     .relays
                     .lock()
                     .expect("fixture lock poisoned")
-                    .insert(relay, RelaySink { events: events_tx });
-                let handle = tokio::spawn(run_relay_fixture(connection, events_rx, Arc::clone(&fixture)));
+                    .insert(relay.clone(), RelaySink { events: events_tx, raw_bursts: raw_bursts_tx });
+                let handle = tokio::spawn(run_relay_fixture(
+                    relay,
+                    connection,
+                    events_rx,
+                    raw_bursts_rx,
+                    Arc::clone(&fixture),
+                ));
                 fixture.track(handle);
             }
             document = control.documents.recv() => {
@@ -369,6 +508,7 @@ fn relay_url(index: usize) -> RelayUrl {
 /// and its running delivered count.
 struct Observed {
     handle: JoinHandle<()>,
+    live: Option<Live<Results>>,
     last_delivery_nanos: Arc<AtomicU64>,
     delivered: Arc<AtomicU64>,
     latencies_ms: Arc<Mutex<Vec<f64>>>,
@@ -418,15 +558,53 @@ impl Bench {
     /// Opens one subscription for `filter`, `only_from` every relay this
     /// bench has, and reads it in a background task.
     fn open_subscription(&self, filter: Filter, epoch: Instant) -> Observed {
+        self.open_request_with_frame_timing(
+            Request::new([filter]).only_from(Live::fixed(self.relay_set())),
+            epoch,
+            false,
+            None,
+            0,
+        )
+    }
+
+    fn open_timed_subscription(
+        &self,
+        filter: Filter,
+        epoch: Instant,
+        registry: Option<Arc<FrameRegistry>>,
+        expected_deliveries: usize,
+    ) -> Observed {
+        self.open_request_with_frame_timing(
+            Request::new([filter]).only_from(Live::fixed(self.relay_set())),
+            epoch,
+            false,
+            registry,
+            expected_deliveries,
+        )
+    }
+
+    fn open_direct_request(&self, request: Request, epoch: Instant, keep_live: bool) -> Observed {
+        self.open_request_with_frame_timing(request, epoch, keep_live, None, 0)
+    }
+
+    fn open_request_with_frame_timing(
+        &self,
+        request: Request,
+        epoch: Instant,
+        keep_live: bool,
+        frame_registry: Option<Arc<FrameRegistry>>,
+        expected_deliveries: usize,
+    ) -> Observed {
         let mut subscription: Subscription = self
             .fava
-            .subscribe(Request::new([filter]).only_from(Live::fixed(self.relay_set())))
+            .subscribe(request)
             .expect("subscribe never fails on the benchmark SQLite store");
+        let live = keep_live.then(|| subscription.live());
         let last_delivery_nanos = Arc::new(AtomicU64::new(0));
         let delivered = Arc::new(AtomicU64::new(0));
         let last_task = Arc::clone(&last_delivery_nanos);
         let delivered_task = Arc::clone(&delivered);
-        let latencies_ms = Arc::new(Mutex::new(Vec::new()));
+        let latencies_ms = Arc::new(Mutex::new(Vec::with_capacity(expected_deliveries)));
         let latencies_task = Arc::clone(&latencies_ms);
         let fixture = Arc::clone(&self.fixture);
         let handle = tokio::spawn(async move {
@@ -436,7 +614,17 @@ impl Bench {
                     let nanos = now.saturating_duration_since(epoch).as_nanos() as u64;
                     last_task.fetch_max(nanos, Ordering::Relaxed);
                     delivered_task.fetch_add(1, Ordering::Relaxed);
-                    if let Some(frame) = fixture.frame_for(event.id()) {
+                    let frame = frame_registry
+                        .as_ref()
+                        .and_then(|registry| registry.get(event.id()))
+                        .or_else(|| {
+                            if expected_deliveries != 0 {
+                                fixture.frame_for(event.id())
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(frame) = frame {
                         latencies_task
                             .lock()
                             .expect("observer latency lock poisoned")
@@ -447,6 +635,7 @@ impl Bench {
         });
         Observed {
             handle,
+            live,
             last_delivery_nanos,
             delivered,
             latencies_ms,
@@ -464,15 +653,18 @@ impl Bench {
         }
     }
 
-    fn accept(&self, event: Event, source: Source) {
-        self.events
-            .accept(&[Delivery {
-                event: Arc::new(event),
-                source,
-            }])
-            .into_iter()
-            .next()
-            .unwrap()
+    fn send_raw_burst(&self, events: Vec<Arc<Event>>, relay_index: usize) {
+        let relays = self.fixture.relays.lock().expect("fixture lock poisoned");
+        let url = &self.relay_urls[relay_index];
+        relays[url]
+            .raw_bursts
+            .send(events)
+            .expect("relay fixture remains open");
+    }
+
+    fn accept(&self, event: Event) {
+        self.fava
+            .accept(event)
             .expect("fresh valid event is accepted by SQLite");
     }
 }
@@ -657,6 +849,56 @@ async fn wait_for_relay_connections(fixture: &Fixture, r: usize, timeout: Durati
     }
 }
 
+/// Waits until every assigned relay has an active REQ covering each event that
+/// the workload says should be delivered. REQ packing can differ by relay, so
+/// equal REQ counts are neither necessary nor sufficient.
+async fn wait_for_relay_coverage(
+    fixture: &Fixture,
+    relay_urls: &[RelayUrl],
+    events: &[Arc<Event>],
+    assignment: &HashMap<EventId, Vec<usize>>,
+    expected_pairs: &HashMap<EventId, usize>,
+    timeout: Duration,
+) -> bool {
+    let start = Instant::now();
+    loop {
+        let missing = {
+            let requests = fixture.active_reqs.lock().expect("fixture lock poisoned");
+            events
+                .iter()
+                .find(|event| {
+                    expected_pairs.get(&event.id).copied().unwrap_or(0) > 0
+                        && assignment
+                            .get(&event.id)
+                            .into_iter()
+                            .flatten()
+                            .any(|index| {
+                                requests.get(&relay_urls[*index]).is_none_or(|reqs| {
+                                    !reqs.values().flatten().any(|filter| {
+                                        filter.match_event(event, MatchEventOptions::new())
+                                    })
+                                })
+                            })
+                })
+                .map(|event| event.id)
+        };
+        if missing.is_none() {
+            return true;
+        }
+        if start.elapsed() >= timeout {
+            let requests = fixture.active_reqs.lock().expect("fixture lock poisoned");
+            let mut counts: Vec<_> = requests.values().map(HashMap::len).collect();
+            counts.sort_unstable();
+            println!(
+                "relay coverage timeout: active REQ counts={counts:?}, first missing event={}",
+                missing.expect("missing was checked")
+            );
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 fn abort_all(observed: impl IntoIterator<Item = Observed>) {
     for o in observed {
         o.handle.abort();
@@ -741,6 +983,43 @@ fn latency_samples(observed: &[Observed]) -> Vec<f64> {
     samples
 }
 
+fn expected_pairs_by_event(
+    watches: &[WorkloadWatch],
+    events: &[Arc<Event>],
+) -> HashMap<EventId, usize> {
+    events
+        .iter()
+        .map(|event| {
+            let pairs = watches
+                .iter()
+                .filter(|watch| watch.filter.match_event(event, MatchEventOptions::new()))
+                .count();
+            (event.id, pairs)
+        })
+        .collect()
+}
+
+fn expected_pairs_with_watch_counts(
+    watches: &[WorkloadWatch],
+    events: &[Arc<Event>],
+) -> (HashMap<EventId, usize>, Vec<usize>) {
+    let mut by_watch = vec![0; watches.len()];
+    let by_event = events
+        .iter()
+        .map(|event| {
+            let mut pairs = 0;
+            for (index, watch) in watches.iter().enumerate() {
+                if watch.filter.match_event(event, MatchEventOptions::new()) {
+                    pairs += 1;
+                    by_watch[index] += 1;
+                }
+            }
+            (event.id, pairs)
+        })
+        .collect();
+    (by_event, by_watch)
+}
+
 /// Polls `sum` (a closure reading whatever counters this call cares
 /// about) until it has reached `at_least` and stayed unchanged for
 /// `quiet`, or until `timeout` elapses. Returns whether it settled by
@@ -785,129 +1064,214 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 // fan_in
 // ---------------------------------------------------------------------
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore]
-async fn fan_in() {
+fn fan_in() {
+    let _serial = BENCH_LOCK.blocking_lock();
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .max_blocking_threads(4)
+        .enable_all()
+        .build()
+        .expect("fan-in runtime builds")
+        .block_on(fan_in_measure());
+}
+
+fn benchmark_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("benchmark runtime builds")
+}
+
+async fn fan_in_measure() {
     let event_count = fan_in_events();
     let (corpus, events) = corpus_and_events(event_count);
     let events: Vec<Arc<Event>> = events.into_iter().map(Arc::new).collect();
-    println!(
-        "fan_in: {} distinct events (spec: 100,000; see module doc's Scope note)",
-        events.len()
-    );
+    println!("fan_in: {} distinct events (spec: 100,000)", events.len());
 
     let r_values: Vec<usize> = env::var("FAVA_BENCH_FAN_IN_R")
         .ok()
         .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
         .unwrap_or_else(|| vec![1, 10, 50]);
+    let mut measured: HashMap<(usize, bool), Vec<FanInMetrics>> = HashMap::new();
     for r in r_values {
         let mut rng = Xoshiro256PlusPlus::seed_from_u64(4_100 + r as u64);
         let watches: Vec<WorkloadWatch> = corpus.draw_sweep(fan_in_watches(), &mut rng);
+        let expected_by_event = expected_pairs_by_event(&watches, &events);
         println!("fan_in R={r}: {} watches", watches.len());
 
         for (label, with_copies) in [("without copies", false), ("with copies", true)] {
-            let bench = Bench::assemble(r);
-            let epoch = Instant::now();
-            let mut readers = Vec::with_capacity(watches.len());
-            for watch in &watches {
-                readers.push(bench.open_subscription(watch.filter.clone(), epoch));
+            let repetitions = usize::from(!with_copies && matches!(r, 1 | 10)) + 1;
+            for run in 0..repetitions {
+                let relay_assignment = with_copies.then(|| {
+                    corpus.relay_assignment(
+                        r,
+                        &mut Xoshiro256PlusPlus::seed_from_u64(9_000 + r as u64),
+                    )
+                });
+                let result = run_fan_in_cell(
+                    r,
+                    label,
+                    relay_assignment,
+                    run + 1,
+                    &events,
+                    &watches,
+                    &expected_by_event,
+                )
+                .await;
+                measured.entry((r, with_copies)).or_default().push(result);
             }
-            // Let every relay connect and every REQ register (and get its
-            // EOSE) before sending.
-            let connected =
-                wait_for_relay_connections(&bench.fixture, r, Duration::from_secs(10)).await;
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            if env::var_os("FAVA_BENCH_DIAG").is_some() {
-                eprintln!(
-                    "diag fan_in R={r} {label}: connected={connected} \
-                     connected_relays={}/{r} reqs_seen={}",
-                    bench
-                        .fixture
-                        .relays
-                        .lock()
-                        .expect("fixture lock poisoned")
-                        .len(),
-                    bench.fixture.reqs_seen.load(Ordering::Relaxed)
-                );
-            }
-            assert!(
-                connected,
-                "fan_in R={r} {label}: not every relay connected within 10s"
-            );
-            bench.fixture.reset_first_frame();
-
-            let relay_assignment: HashMap<EventId, Vec<usize>> = if with_copies {
-                corpus.relay_assignment(r, &mut Xoshiro256PlusPlus::seed_from_u64(9_000 + r as u64))
-            } else {
-                HashMap::new()
-            };
-
-            let send_start = Instant::now();
-            for (i, event) in events.iter().enumerate() {
-                let relays = if with_copies {
-                    relay_assignment
-                        .get(&event.id)
-                        .cloned()
-                        .unwrap_or_else(|| vec![i % r])
-                } else {
-                    vec![i % r]
-                };
-                bench.send_event(event, &relays);
-            }
-            let send_elapsed = send_start.elapsed();
-
-            let reached = wait_for_quiescence(
-                || sum_delivered(&readers),
-                1,
-                Duration::from_millis(400),
-                Duration::from_secs(fan_in_quiescence_timeout_secs()),
-            )
-            .await;
-
-            let last_nanos = max_last_nanos(&readers);
-            let delivered_total = sum_delivered(&readers);
-            let first_frame = bench.fixture.first_frame();
-            let frames_sent = bench.fixture.frames_sent.load(Ordering::Relaxed);
-
-            assert!(
-                reached,
-                "fan_in R={r} {label}: did not go quiescent within {}s \
-                 (deliveries stalled at {delivered_total}); the run is invalid, not just slow \
-                 -- rerun with a longer FAVA_BENCH_FAN_IN_QUIESCENCE_SECS or a smaller \
-                 FAVA_BENCH_FAN_IN_EVENTS/FAVA_BENCH_FAN_IN_WATCHES instead of trusting this number",
-                fan_in_quiescence_timeout_secs()
-            );
-            assert!(
-                delivered_total > 0,
-                "fan_in R={r} {label}: zero deliveries -- either the harness is broken \
-                 (see harness_delivers_one_matching_event_through_one_relay) or this corpus slice \
-                 has no event matching any of the {} drawn watches",
-                watches.len()
-            );
-            assert!(
-                first_frame.is_some(),
-                "fan_in R={r} {label}: deliveries happened with no frame ever recorded"
-            );
-
-            let first = first_frame.expect("checked above");
-            let last = epoch + Duration::from_nanos(last_nanos);
-            let window = last.saturating_duration_since(first);
-            assert!(
-                window > Duration::ZERO,
-                "fan_in R={r} {label}: zero-width window with {delivered_total} deliveries \
-                 -- first frame and last delivery landed at the same instant, which is not \
-                 credible at this scale"
-            );
-            let events_per_sec = events.len() as f64 / window.as_secs_f64();
-            let frames_per_sec = frames_sent as f64 / window.as_secs_f64();
-            println!(
-                "fan_in R={r} {label}: quiescent={reached} send_wall={send_elapsed:?} \
-                 window={window:?} distinct_events/s={events_per_sec:.1} frames/s={frames_per_sec:.1} \
-                 deliveries={delivered_total} frames={frames_sent}"
-            );
-
-            finish(bench, readers).await;
         }
+    }
+
+    if let (Some(r1), Some(r50)) = (measured.get(&(1, false)), measured.get(&(50, false))) {
+        let baseline_low = r1
+            .iter()
+            .map(|run| run.events_per_second)
+            .fold(f64::INFINITY, f64::min);
+        let spread = r1
+            .iter()
+            .map(|run| run.events_per_second)
+            .fold(0.0_f64, f64::max)
+            - baseline_low;
+        let floor = (baseline_low - spread.max(baseline_low * 0.10)).max(0.0);
+        assert!(
+            r50[0].events_per_second >= floor,
+            "fan_in R=50 without copies {:.1} events/s is below R=1 baseline margin {:.1}",
+            r50[0].events_per_second,
+            floor
+        );
+    }
+    if let (Some(without), Some(with)) = (measured.get(&(10, false)), measured.get(&(10, true))) {
+        let baseline_low = without
+            .iter()
+            .map(|run| run.frames_per_second)
+            .fold(f64::INFINITY, f64::min);
+        let spread = without
+            .iter()
+            .map(|run| run.frames_per_second)
+            .fold(0.0_f64, f64::max)
+            - baseline_low;
+        let floor = (baseline_low - spread.max(baseline_low * 0.10)).max(0.0);
+        assert!(
+            with[0].frames_per_second >= floor,
+            "fan_in R=10 with copies {:.1} frames/s is below no-copy baseline margin {:.1}",
+            with[0].frames_per_second,
+            floor
+        );
+    }
+
+    if env::var_os("FAVA_BENCH_FAN_IN_R").is_none() {
+        for threads in [1usize, 2, 4] {
+            let events = events.clone();
+            let mut rng = Xoshiro256PlusPlus::seed_from_u64(4_101);
+            let watches = corpus.draw_sweep(fan_in_watches(), &mut rng);
+            let expected_by_event = expected_pairs_by_event(&watches, &events);
+            let handle = tokio::task::spawn_blocking(move || {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(threads)
+                    .max_blocking_threads(threads)
+                    .enable_all()
+                    .build()
+                    .expect("benchmark runtime builds")
+                    .block_on(run_fan_in_cell(
+                        1,
+                        &format!("without copies workers={threads} blocking={threads}"),
+                        None,
+                        1,
+                        &events,
+                        &watches,
+                        &expected_by_event,
+                    ))
+            });
+            let _ = handle.await.expect("fan-in runtime thread completes");
+        }
+    }
+}
+
+struct FanInMetrics {
+    events_per_second: f64,
+    frames_per_second: f64,
+}
+
+async fn run_fan_in_cell(
+    r: usize,
+    label: &str,
+    relay_assignment: Option<HashMap<EventId, Vec<usize>>>,
+    run: usize,
+    events: &[Arc<Event>],
+    watches: &[WorkloadWatch],
+    expected_by_event: &HashMap<EventId, usize>,
+) -> FanInMetrics {
+    let bench = Bench::assemble(r);
+    let epoch = Instant::now();
+    let mut readers = Vec::with_capacity(watches.len());
+    for watch in watches {
+        readers.push(bench.open_subscription(watch.filter.clone(), epoch));
+    }
+    assert!(
+        wait_for_relay_connections(&bench.fixture, r, Duration::from_secs(10)).await,
+        "fan_in R={r} {label}: not every relay connected within 10s"
+    );
+    let relay_assignment = relay_assignment.unwrap_or_else(|| {
+        events
+            .iter()
+            .enumerate()
+            .map(|(index, event)| (event.id, vec![index % r]))
+            .collect()
+    });
+    assert!(
+        wait_for_relay_coverage(
+            &bench.fixture,
+            &bench.relay_urls,
+            events,
+            &relay_assignment,
+            expected_by_event,
+            Duration::from_secs(fan_in_quiescence_timeout_secs()),
+        )
+        .await,
+        "fan_in R={r} {label}: assigned relays lacked matching REQs"
+    );
+    bench.fixture.reset_first_frame();
+    let send_start = Instant::now();
+    for (index, event) in events.iter().enumerate() {
+        let relays = relay_assignment
+            .get(&event.id)
+            .cloned()
+            .unwrap_or_else(|| vec![index % r]);
+        bench.send_event(event, &relays);
+    }
+    let send_elapsed = send_start.elapsed();
+    let reached = wait_for_quiescence(
+        || sum_delivered(&readers),
+        expected_by_event.values().sum::<usize>() as u64,
+        Duration::from_millis(400),
+        Duration::from_secs(fan_in_quiescence_timeout_secs()),
+    )
+    .await;
+    let delivered_total = sum_delivered(&readers);
+    assert!(
+        reached && delivered_total > 0,
+        "fan_in R={r} {label}: invalid incomplete run, deliveries={delivered_total}"
+    );
+    let first = bench.fixture.first_frame().expect("at least one frame");
+    let last = epoch + Duration::from_nanos(max_last_nanos(&readers));
+    let window = last.saturating_duration_since(first);
+    assert!(window > Duration::ZERO);
+    let frames = bench.fixture.frames_sent.load(Ordering::Relaxed);
+    let events_per_second = events.len() as f64 / window.as_secs_f64();
+    let frames_per_second = frames as f64 / window.as_secs_f64();
+    println!(
+        "fan_in R={r} {label} run={run}: send_wall={send_elapsed:?} window={window:?} distinct_events/s={events_per_second:.1} delivered_pairs/s={:.1} frames/s={frames_per_second:.1} frames/distinct={:.3} deliveries={delivered_total} frames={frames}",
+        delivered_total as f64 / window.as_secs_f64(),
+        frames as f64 / events.len() as f64
+    );
+    finish(bench, readers).await;
+    FanInMetrics {
+        events_per_second,
+        frames_per_second,
     }
 }
 
@@ -925,6 +1289,16 @@ async fn frame_fan_out(k: usize, events_per_k: usize) {
     let mut readers = Vec::with_capacity(k);
     for _ in 0..k {
         readers.push(bench.open_subscription(filter.clone(), epoch));
+    }
+    let (corpus, _decoy_events) = corpus_and_events(200);
+    let probe = EventBuilder::new(Kind::TextNote, "fan_out frame decoy probe")
+        .finalize(&author)
+        .expect("probe signs");
+    let mut decoy_rng = Xoshiro256PlusPlus::seed_from_u64(15_500 + k as u64);
+    let decoy_watches = non_matching_watches(&corpus, fan_out_decoys(k), &mut decoy_rng, &probe);
+    let mut decoy_readers = Vec::with_capacity(decoy_watches.len());
+    for watch in decoy_watches {
+        decoy_readers.push(bench.open_subscription(watch.filter, epoch));
     }
     assert!(
         wait_for_relay_connections(&bench.fixture, 1, Duration::from_secs(10)).await,
@@ -967,124 +1341,261 @@ async fn frame_fan_out(k: usize, events_per_k: usize) {
         percentile(&samples, 0.99),
         samples.len()
     );
-    finish(bench, readers).await;
+    finish(bench, readers.into_iter().chain(decoy_readers)).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore]
-async fn fan_out() {
+fn fan_out() {
+    let _serial = BENCH_LOCK.blocking_lock();
+    benchmark_runtime().block_on(fan_out_measure());
+}
+
+async fn fan_out_measure() {
     let events_per_k = fan_out_events_per_k();
-    let decoys = fan_out_decoys();
-    println!(
-        "fan_out: {events_per_k} events per k (spec: 1,000), {decoys} decoy watches \
-         (spec: W=10,000 total open; see module doc's Scope note)"
+    println!("fan_out: {events_per_k} events per k (spec: 1,000), W=10,000 total open");
+
+    for shape in [
+        FanOutShape::Shared,
+        FanOutShape::SharedHandle,
+        FanOutShape::Unshared,
+    ] {
+        for held_results in [false, true] {
+            let mut metrics = Vec::new();
+            for k in [1usize, 100, 10_000] {
+                metrics.push(run_fan_out(shape, held_results, k, events_per_k).await);
+            }
+            let early = metrics[0].cost_to(&metrics[1]);
+            let late = metrics[1].cost_to(&metrics[2]);
+            println!(
+                "fan_out {} held_results={held_results}: cost per extra subscription k=1..100 {early:.3}us, k=100..10000 {late:.3}us",
+                shape.name()
+            );
+            if events_per_k >= 1_000
+                && !held_results
+                && matches!(shape, FanOutShape::Shared | FanOutShape::Unshared)
+            {
+                let repeat_low = run_fan_out(shape, false, 1, events_per_k).await;
+                let repeat_high = run_fan_out(shape, false, 100, events_per_k).await;
+                let repeated_early = repeat_low.cost_to(&repeat_high);
+                let baseline = early.max(repeated_early);
+                let margin = (early - repeated_early).abs().max(baseline * 0.10);
+                let limit = baseline + margin;
+                println!(
+                    "fan_out {} slope baseline repeat: first={early:.3}us second={repeated_early:.3}us limit={limit:.3}us",
+                    shape.name()
+                );
+                assert!(
+                    late <= limit,
+                    "fan_out {}: later slope {late:.3} us exceeds repeated early-slope margin {limit:.3} us",
+                    shape.name()
+                );
+            }
+        }
+    }
+    for k in [1usize, 100, 10_000] {
+        frame_fan_out(k, events_per_k).await;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FanOutShape {
+    Shared,
+    SharedHandle,
+    Unshared,
+}
+
+impl FanOutShape {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::SharedHandle => "shared-handle",
+            Self::Unshared => "unshared",
+        }
+    }
+}
+
+struct FanOutMetrics {
+    k: usize,
+    p50_ms: f64,
+}
+
+impl FanOutMetrics {
+    fn cost_to(&self, other: &Self) -> f64 {
+        ((other.p50_ms - self.p50_ms).max(0.0) * 1_000.0) / (other.k - self.k) as f64
+    }
+}
+
+async fn run_fan_out(
+    shape: FanOutShape,
+    held_results: bool,
+    k: usize,
+    events_per_k: usize,
+) -> FanOutMetrics {
+    let decoys = fan_out_decoys(k);
+    let bench = Bench::assemble(1);
+    let epoch = Instant::now();
+    let matching_author = Keys::generate();
+    let matching_filter = Filter::new()
+        .kind(Kind::TextNote)
+        .author(matching_author.public_key());
+    let relay_value = Value::new(bench.relay_set());
+    let relay_handle = relay_value.live();
+    let mut live_kinds = Vec::with_capacity(
+        matches!(shape, FanOutShape::Unshared)
+            .then_some(k)
+            .unwrap_or(0),
     );
+    let mut matching_readers = Vec::with_capacity(k);
+    for _ in 0..k {
+        let request = match shape {
+            FanOutShape::Shared => {
+                Request::new([matching_filter.clone()]).only_from(Live::fixed(bench.relay_set()))
+            }
+            FanOutShape::SharedHandle => {
+                Request::new([matching_filter.clone()]).only_from(relay_handle.clone())
+            }
+            FanOutShape::Unshared => {
+                let kinds = Value::new(BTreeSet::from([Kind::TextNote]));
+                let request = Request::new([LiveFilter::from(
+                    Filter::new().author(matching_author.public_key()),
+                )
+                .kinds(kinds.live())])
+                .only_from(Live::fixed(bench.relay_set()));
+                live_kinds.push(kinds);
+                request
+            }
+        };
+        matching_readers.push(bench.open_direct_request(request, epoch, held_results));
+    }
 
-    let mut direct_p50 = Vec::new();
-    for &k in &[1usize, 100, 10_000] {
-        let bench = Bench::assemble(1);
-        let epoch = Instant::now();
+    let (corpus, _decoy_events) = corpus_and_events(200);
+    let mut decoy_rng = Xoshiro256PlusPlus::seed_from_u64(5_500 + k as u64);
+    let decoy_probe = EventBuilder::new(Kind::TextNote, "fan_out decoy probe")
+        .finalize(&matching_author)
+        .expect("probe signs");
+    let decoy_watches = non_matching_watches(&corpus, decoys, &mut decoy_rng, &decoy_probe);
+    let mut decoy_readers = Vec::with_capacity(decoy_watches.len());
+    for watch in &decoy_watches {
+        decoy_readers.push(bench.open_subscription(watch.filter.clone(), epoch));
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
 
-        let matching_author = Keys::generate();
-        let matching_filter = Filter::new()
-            .kind(Kind::TextNote)
-            .author(matching_author.public_key());
-
-        let mut matching_readers = Vec::with_capacity(k);
-        for _ in 0..k {
-            matching_readers.push(bench.open_subscription(matching_filter.clone(), epoch));
-        }
-
-        // Decoy watches over mixes 1-7 that never match this run's events.
-        let (corpus, _decoy_events) = corpus_and_events(200);
-        let mut decoy_rng = Xoshiro256PlusPlus::seed_from_u64(5_500 + k as u64);
-        let decoy_watches: Vec<WorkloadWatch> = corpus.draw_sweep(decoys, &mut decoy_rng);
-        let mut decoy_readers = Vec::with_capacity(decoy_watches.len());
-        for watch in &decoy_watches {
-            decoy_readers.push(bench.open_subscription(watch.filter.clone(), epoch));
-        }
-
-        tokio::time::sleep(Duration::from_millis(200)).await;
-
-        // A non-matching author interleaved with the matching accepts
-        // (design decision 9's fan_out row: "throughout, a thread
-        // accepting non-matching events"). No watch here holds this
-        // author's notes, so its own `accept` return time isolates what
-        // the delivery lock and matcher cost an unrelated accept while
-        // k holders (and the decoys) exist, separate from the matching
-        // accept's own delivery fan-out.
-        let non_matching_author = Keys::generate();
-        let mut accept_to_last_ms = Vec::with_capacity(events_per_k);
-        let mut accept_return_ms = Vec::with_capacity(events_per_k);
-        let mut non_matching_accept_ms = Vec::with_capacity(events_per_k);
-        for i in 0..events_per_k {
-            let note = EventBuilder::new(Kind::TextNote, format!("fan_out k={k} i={i}"))
+    if held_results {
+        for i in 0..100 {
+            let note = EventBuilder::new(Kind::TextNote, format!("fan_out held seed {k}/{i}"))
                 .finalize(&matching_author)
                 .expect("note signs");
             let before = sum_delivered(&matching_readers);
-            let accept_start = Instant::now();
-            bench.accept(note, Source::Local);
-            accept_return_ms.push(accept_start.elapsed().as_secs_f64() * 1_000.0);
-            let target = before + k as u64;
+            bench.accept(note);
+            assert!(
+                wait_for_quiescence(
+                    || sum_delivered(&matching_readers),
+                    before + k as u64,
+                    Duration::from_millis(5),
+                    Duration::from_secs(30),
+                )
+                .await,
+                "fan_out {} held-results seed {i} did not reach every reader",
+                shape.name()
+            );
+        }
+    }
+    let _held: Vec<_> = matching_readers
+        .iter()
+        .filter_map(|reader| reader.live.as_ref().map(Live::snapshot))
+        .collect();
+    if held_results {
+        assert_eq!(_held.len(), k);
+        assert!(_held.iter().all(|results| results.events.len() == 100));
+    }
+
+    let non_matching_author = Keys::generate();
+    let mut accept_to_last_ms = Vec::with_capacity(events_per_k);
+    let mut accept_return_ms = Vec::with_capacity(events_per_k);
+    let mut non_matching_accept_ms = Vec::with_capacity(events_per_k);
+    for i in 0..events_per_k {
+        let note = EventBuilder::new(
+            Kind::TextNote,
+            format!("fan_out {} held={held_results} k={k} i={i}", shape.name()),
+        )
+        .finalize(&matching_author)
+        .expect("note signs");
+        let before = sum_delivered(&matching_readers);
+        let accept_start = Instant::now();
+        bench.accept(note);
+        accept_return_ms.push(accept_start.elapsed().as_secs_f64() * 1_000.0);
+        assert!(
             wait_for_quiescence(
                 || sum_delivered(&matching_readers),
-                target,
+                before + k as u64,
                 Duration::from_millis(20),
                 Duration::from_secs(30),
             )
-            .await;
-            let last_nanos = max_last_nanos(&matching_readers);
-            let last = epoch + Duration::from_nanos(last_nanos);
-            let elapsed = last.saturating_duration_since(accept_start);
-            accept_to_last_ms.push(elapsed.as_secs_f64() * 1_000.0);
+            .await,
+            "fan_out {} held_results={held_results} k={k} event {i} did not reach every reader",
+            shape.name()
+        );
+        let last = epoch + Duration::from_nanos(max_last_nanos(&matching_readers));
+        accept_to_last_ms
+            .push(last.saturating_duration_since(accept_start).as_secs_f64() * 1_000.0);
 
-            let non_matching =
-                EventBuilder::new(Kind::TextNote, format!("non-matching k={k} i={i}"))
-                    .finalize(&non_matching_author)
-                    .expect("note signs");
-            let non_matching_start = Instant::now();
-            bench.accept(non_matching, Source::Local);
-            non_matching_accept_ms.push(non_matching_start.elapsed().as_secs_f64() * 1_000.0);
+        let non_matching = EventBuilder::new(
+            Kind::TextNote,
+            format!(
+                "non-matching {} held={held_results} k={k} i={i}",
+                shape.name()
+            ),
+        )
+        .finalize(&non_matching_author)
+        .expect("note signs");
+        let non_matching_start = Instant::now();
+        bench.accept(non_matching);
+        non_matching_accept_ms.push(non_matching_start.elapsed().as_secs_f64() * 1_000.0);
+    }
+    accept_to_last_ms.sort_by(|a, b| a.total_cmp(b));
+    accept_return_ms.sort_by(|a, b| a.total_cmp(b));
+    non_matching_accept_ms.sort_by(|a, b| a.total_cmp(b));
+    let p50 = percentile(&accept_to_last_ms, 0.50);
+    let p99 = percentile(&accept_to_last_ms, 0.99);
+    println!(
+        "fan_out {} held_results={held_results} k={k}: accept p50={:.3}ms p99={:.3}ms; accept-to-last-next p50={p50:.3}ms p99={p99:.3}ms; non-matching p99={:.3}ms max={:.3}ms (n={})",
+        shape.name(),
+        percentile(&accept_return_ms, 0.50),
+        percentile(&accept_return_ms, 0.99),
+        percentile(&non_matching_accept_ms, 0.99),
+        non_matching_accept_ms.last().copied().unwrap_or(0.0),
+        accept_to_last_ms.len()
+    );
+    if k == 10_000 && !held_results {
+        match shape {
+            FanOutShape::Shared | FanOutShape::SharedHandle => assert!(
+                p99 <= 10.0,
+                "fan_out {} k=10000 p99 {p99:.3} ms exceeds 10.000 ms",
+                shape.name()
+            ),
+            FanOutShape::Unshared => assert!(
+                p99 <= 136.0,
+                "fan_out unshared k=10000 p99 {p99:.3} ms exceeds 136.000 ms"
+            ),
         }
-        accept_to_last_ms.sort_by(|a, b| a.total_cmp(b));
-        accept_return_ms.sort_by(|a, b| a.total_cmp(b));
-        let p50 = percentile(&accept_to_last_ms, 0.50);
-        let p99 = percentile(&accept_to_last_ms, 0.99);
-        let accept_p50 = percentile(&accept_return_ms, 0.50);
-        let accept_p99 = percentile(&accept_return_ms, 0.99);
-        let non_matching_max = non_matching_accept_ms
-            .iter()
-            .cloned()
-            .fold(0.0_f64, f64::max);
-        println!(
-            "fan_out k={k}: accept() return p50={accept_p50:.3}ms p99={accept_p99:.3}ms; \
-             non-matching accept() max={non_matching_max:.3}ms"
-        );
-        println!(
-            "fan_out k={k}: accept-to-last-next() p50={p50:.3}ms p99={p99:.3}ms (n={})",
-            accept_to_last_ms.len()
-        );
-
-        direct_p50.push((k, p50));
-
-        finish(bench, matching_readers.into_iter().chain(decoy_readers)).await;
-        frame_fan_out(k, events_per_k).await;
     }
-    for pair in direct_p50.windows(2) {
-        let (from_k, from) = pair[0];
-        let (to_k, to) = pair[1];
-        let cost_us = (to - from) * 1_000.0 / (to_k - from_k) as f64;
-        println!("fan_out direct cost per extra holder k={from_k}..{to_k}: {cost_us:.3}us");
-    }
+    finish(bench, matching_readers.into_iter().chain(decoy_readers)).await;
+    FanOutMetrics { k, p50_ms: p50 }
 }
 
 // ---------------------------------------------------------------------
 // observer_latency
 // ---------------------------------------------------------------------
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore]
-async fn observer_latency() {
+fn observer_latency() {
+    let _serial = BENCH_LOCK.blocking_lock();
+    benchmark_runtime().block_on(observer_latency_measure());
+}
+
+async fn observer_latency_measure() {
     let trials = observer_latency_trials();
     let (small_burst, large_burst) = observer_latency_bursts();
 
@@ -1100,10 +1611,31 @@ async fn observer_latency() {
         // an always-matching watch 0 would time out every trial below.
         // The remaining w - 1 watches are the real decoy draw.
         let watches: Vec<WorkloadWatch> = corpus.draw_sweep(w.saturating_sub(1), &mut rng);
+        let author = Keys::generate();
+        let notes: Vec<_> = (0..trials)
+            .map(|i| {
+                Arc::new(
+                    EventBuilder::new(Kind::TextNote, format!("observer_latency w={w} i={i}"))
+                        .finalize(&author)
+                        .expect("note signs"),
+                )
+            })
+            .collect();
+        let registry = bench.fixture.install_frame_registry(&notes);
         let mut readers = Vec::with_capacity(watches.len() + 1);
-        readers.push(bench.open_subscription(Filter::new().kind(Kind::TextNote), epoch));
+        readers.push(bench.open_timed_subscription(
+            Filter::new().kind(Kind::TextNote),
+            epoch,
+            Some(Arc::clone(&registry)),
+            trials,
+        ));
         for watch in &watches {
-            readers.push(bench.open_subscription(watch.filter.clone(), epoch));
+            readers.push(bench.open_timed_subscription(
+                watch.filter.clone(),
+                epoch,
+                Some(Arc::clone(&registry)),
+                trials,
+            ));
         }
         assert!(
             wait_for_relay_connections(&bench.fixture, 1, Duration::from_secs(10)).await,
@@ -1112,16 +1644,10 @@ async fn observer_latency() {
         tokio::time::sleep(Duration::from_millis(200)).await;
         bench.fixture.reset_first_frame();
 
-        let author = Keys::generate();
         // Watch 0 always matches (kind 1), so it always sees the probe.
-        for i in 0..trials {
-            let note = Arc::new(
-                EventBuilder::new(Kind::TextNote, format!("observer_latency w={w} i={i}"))
-                    .finalize(&author)
-                    .expect("note signs"),
-            );
+        for note in &notes {
             let before = readers[0].delivered.load(Ordering::Relaxed);
-            bench.send_event(&note, &[0]);
+            bench.send_event(note, &[0]);
             let target = before + 1;
             wait_for_quiescence(
                 || readers[0].delivered.load(Ordering::Relaxed),
@@ -1150,6 +1676,11 @@ async fn observer_latency() {
             samples.last().copied().unwrap_or(0.0),
             samples.len()
         );
+        let p99 = percentile(&samples, 0.99);
+        assert!(
+            p99 <= 10.0,
+            "observer_latency single W={w} p99 {p99:.3} ms exceeds 10.000 ms"
+        );
 
         finish(bench, readers).await;
     }
@@ -1161,27 +1692,46 @@ async fn observer_latency() {
     {
         let w = 10_000usize;
         let r = 10usize;
-        for &burst in &[small_burst, large_burst] {
+        for burst in BTreeSet::from([small_burst, large_burst]) {
             let bench = Bench::assemble(r);
             let epoch = Instant::now();
             let (corpus, corpus_events) = corpus_and_events(burst);
             let batch: Vec<Arc<Event>> = corpus_events.into_iter().map(Arc::new).collect();
             let mut rng = Xoshiro256PlusPlus::seed_from_u64(7_700 + burst as u64);
             let watches: Vec<WorkloadWatch> = corpus.draw_sweep(w, &mut rng);
+            let (expected_by_event, expected_by_watch) =
+                expected_pairs_with_watch_counts(&watches, &batch);
+            let expected_pairs: usize = expected_by_event.values().sum();
+            let registry = bench.fixture.install_frame_registry(&batch);
             let mut readers = Vec::with_capacity(watches.len());
-            for watch in &watches {
-                readers.push(bench.open_subscription(watch.filter.clone(), epoch));
+            for (watch, expected) in watches.iter().zip(expected_by_watch) {
+                readers.push(bench.open_timed_subscription(
+                    watch.filter.clone(),
+                    epoch,
+                    Some(Arc::clone(&registry)),
+                    expected,
+                ));
             }
             let connected =
                 wait_for_relay_connections(&bench.fixture, r, Duration::from_secs(10)).await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
             assert!(
                 connected,
                 "observer_latency W={w} R={r} burst={burst}: not every relay connected within 10s"
             );
-
             let mut assign_rng = Xoshiro256PlusPlus::seed_from_u64(8_800 + burst as u64);
             let assignment = corpus.relay_assignment(r, &mut assign_rng);
+            assert!(
+                wait_for_relay_coverage(
+                    &bench.fixture,
+                    &bench.relay_urls,
+                    &batch,
+                    &assignment,
+                    &expected_by_event,
+                    Duration::from_secs(60),
+                )
+                .await,
+                "observer_latency W={w} R={r} burst={burst}: assigned relays lacked matching REQs"
+            );
             bench.fixture.reset_first_frame();
             let sent_at = Instant::now();
             for (i, event) in batch.iter().enumerate() {
@@ -1193,7 +1743,7 @@ async fn observer_latency() {
             }
             let reached = wait_for_quiescence(
                 || sum_delivered(&readers),
-                1,
+                expected_pairs as u64,
                 Duration::from_millis(500),
                 Duration::from_secs(120),
             )
@@ -1226,9 +1776,484 @@ async fn observer_latency() {
                 percentile(&samples, 0.99),
                 samples.last().copied().unwrap_or(0.0),
             );
+            if delivered_total as usize != expected_pairs {
+                for event in &batch {
+                    let expected = expected_by_event[&event.id];
+                    if expected > 0
+                        && bench
+                            .fava
+                            .count(&[Filter::new().id(event.id)], None)
+                            .expect("SQLite count succeeds")
+                            == 0
+                    {
+                        println!(
+                            "observer_latency missing event {} expected_pairs={expected} relays={:?}",
+                            event.id,
+                            assignment.get(&event.id)
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                delivered_total as usize, expected_pairs,
+                "observer_latency burst delivered-pair count differs from the linear match"
+            );
+            let bound_ms = 10.0
+                + burst as f64 * (ACCEPT_BASELINE_P50_US + 50.0) / 1_000.0
+                + expected_pairs as f64 / 1_000.0;
+            let p99 = percentile(&samples, 0.99);
+            assert!(
+                p99 <= bound_ms,
+                "observer_latency burst={burst} p99 {p99:.3} ms exceeds formula bound {bound_ms:.3} ms (P={expected_pairs}, a50={ACCEPT_BASELINE_P50_US:.3} us)"
+            );
 
             finish(bench, readers).await;
         }
+    }
+
+    batch_head_latency().await;
+}
+
+async fn batch_head_latency() {
+    const BURST: usize = 1_000;
+    let trials = env_usize("FAVA_BENCH_BATCH_HEAD_TRIALS", 100);
+    let bench = Bench::assemble(1);
+    let epoch = Instant::now();
+    let matching = Keys::generate();
+    let other = Keys::generate();
+    let filter = Filter::new()
+        .kind(Kind::TextNote)
+        .author(matching.public_key());
+    let readers = vec![bench.open_timed_subscription(filter, epoch, None, trials)];
+    assert!(
+        wait_for_relay_connections(&bench.fixture, 1, Duration::from_secs(10)).await,
+        "observer_latency batch head: relay did not connect"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    for trial in 0..trials {
+        let mut events = Vec::with_capacity(BURST);
+        events.push(Arc::new(
+            EventBuilder::new(Kind::TextNote, format!("batch head {trial}"))
+                .finalize(&matching)
+                .expect("note signs"),
+        ));
+        for index in 1..BURST {
+            events.push(Arc::new(
+                EventBuilder::new(Kind::TextNote, format!("batch tail {trial}/{index}"))
+                    .finalize(&other)
+                    .expect("note signs"),
+            ));
+        }
+        let first = events[0].id;
+        let last = events[BURST - 1].id;
+        let before = readers[0].delivered.load(Ordering::Relaxed);
+        bench.send_raw_burst(events, 0);
+        assert!(
+            wait_for_quiescence(
+                || readers[0].delivered.load(Ordering::Relaxed),
+                before + 1,
+                Duration::from_millis(5),
+                Duration::from_secs(10),
+            )
+            .await,
+            "observer_latency batch head trial {trial} was not delivered"
+        );
+        let start = Instant::now();
+        while bench
+            .fava
+            .count(&[Filter::new().id(last)], None)
+            .expect("SQLite count succeeds")
+            == 0
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "observer_latency batch head trial {trial} tail was not accepted"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert!(bench.fixture.frame_for(first).is_some());
+    }
+    let samples = latency_samples(&readers);
+    assert_eq!(samples.len(), trials);
+    let p99 = percentile(&samples, 0.99);
+    println!(
+        "observer_latency batch head D={BURST}: p50={:.3}ms p99={p99:.3}ms max={:.3}ms (n={})",
+        percentile(&samples, 0.50),
+        samples.last().copied().unwrap_or(0.0),
+        samples.len()
+    );
+    assert!(
+        p99 <= 10.0,
+        "observer_latency batch head p99 {p99:.3} ms exceeds 10.000 ms"
+    );
+    finish(bench, readers).await;
+}
+
+#[test]
+#[ignore]
+fn slow_observer() {
+    let _serial = BENCH_LOCK.blocking_lock();
+    benchmark_runtime().block_on(slow_observer_measure());
+}
+
+async fn slow_observer_measure() {
+    let burst = env_usize("FAVA_BENCH_SLOW_OBSERVER_EVENTS", 5_000);
+    let first = run_slow_observer("a1", burst, SlowObserverKind::Baseline).await;
+    let second = run_slow_observer("a2", burst, SlowObserverKind::Baseline).await;
+    let stalled = run_slow_observer("b", burst, SlowObserverKind::Stalled).await;
+    let sleeping = run_slow_observer("c", burst, SlowObserverKind::Sleeping).await;
+
+    let p99_spread = (first.p99_ms - second.p99_ms).abs();
+    let p99_limit =
+        first.p99_ms.max(second.p99_ms) + p99_spread.max(first.p99_ms.max(second.p99_ms) * 0.10);
+    let rate_spread = (first.events_per_second - second.events_per_second).abs();
+    let rate_floor = (first.events_per_second.min(second.events_per_second)
+        - rate_spread.max(first.events_per_second.min(second.events_per_second) * 0.10))
+    .max(0.0);
+    for measured in [&stalled, &sleeping] {
+        assert!(
+            measured.p99_ms <= p99_limit,
+            "slow_observer {} p99 {:.3} ms exceeds baseline margin {:.3} ms",
+            measured.label,
+            measured.p99_ms,
+            p99_limit
+        );
+        assert!(
+            measured.events_per_second >= rate_floor,
+            "slow_observer {} rate {:.1} events/s is below baseline margin {:.1}",
+            measured.label,
+            measured.events_per_second,
+            rate_floor
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SlowObserverKind {
+    Baseline,
+    Stalled,
+    Sleeping,
+}
+
+struct SlowObserverMetrics {
+    label: &'static str,
+    p99_ms: f64,
+    events_per_second: f64,
+}
+
+async fn run_slow_observer(
+    label: &'static str,
+    burst: usize,
+    kind: SlowObserverKind,
+) -> SlowObserverMetrics {
+    let bench = Bench::assemble(10);
+    let epoch = Instant::now();
+    let (corpus, corpus_events) = corpus_and_events(burst);
+    let batch: Vec<Arc<Event>> = corpus_events.into_iter().map(Arc::new).collect();
+    let mut rng = Xoshiro256PlusPlus::seed_from_u64(9_900 + burst as u64);
+    let watches = corpus.draw_sweep(10_000, &mut rng);
+    let (expected_by_event, expected_by_watch) = expected_pairs_with_watch_counts(&watches, &batch);
+    let expected_pairs: usize = expected_by_event.values().sum();
+    let registry = bench.fixture.install_frame_registry(&batch);
+    let mut readers = Vec::with_capacity(watches.len());
+    for (watch, expected) in watches.iter().zip(expected_by_watch) {
+        readers.push(bench.open_timed_subscription(
+            watch.filter.clone(),
+            epoch,
+            Some(Arc::clone(&registry)),
+            expected,
+        ));
+    }
+
+    let mut extra_handles = Vec::new();
+    let mut stalled_live = None;
+    let mut flat = None;
+    if !matches!(kind, SlowObserverKind::Baseline) {
+        let request = Request::new([Filter::new().kind(Kind::TextNote)])
+            .only_from(Live::fixed(bench.relay_set()));
+        let mut slow = bench.fava.subscribe(request).expect("slow observer opens");
+        stalled_live = Some(slow.live());
+        extra_handles.push(match kind {
+            SlowObserverKind::Stalled => tokio::spawn(async move {
+                let _ = slow.next().await;
+                std::future::pending::<()>().await;
+            }),
+            SlowObserverKind::Sleeping => tokio::spawn(async move {
+                while slow.next().await.is_some() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }),
+            SlowObserverKind::Baseline => unreachable!(),
+        });
+        if matches!(kind, SlowObserverKind::Stalled) {
+            flat = Some(
+                bench
+                    .fava
+                    .subscribe(
+                        Request::new([Filter::new().kind(Kind::TextNote)])
+                            .only_from(Live::fixed(bench.relay_set())),
+                    )
+                    .expect("flat-map observer opens")
+                    .flat_map(|matched| [matched.id()]),
+            );
+        }
+    }
+
+    assert!(
+        wait_for_relay_connections(&bench.fixture, 10, Duration::from_secs(10)).await,
+        "slow_observer {label}: relays did not connect"
+    );
+    let mut assignment_rng = Xoshiro256PlusPlus::seed_from_u64(10_100 + burst as u64);
+    let assignment = corpus.relay_assignment(10, &mut assignment_rng);
+    assert!(
+        wait_for_relay_coverage(
+            &bench.fixture,
+            &bench.relay_urls,
+            &batch,
+            &assignment,
+            &expected_by_event,
+            Duration::from_secs(60),
+        )
+        .await,
+        "slow_observer {label}: assigned relays lacked matching REQs"
+    );
+    bench.fixture.reset_first_frame();
+    for (index, event) in batch.iter().enumerate() {
+        let relays = assignment
+            .get(&event.id)
+            .cloned()
+            .unwrap_or_else(|| vec![index % 10]);
+        bench.send_event(event, &relays);
+    }
+    assert!(
+        wait_for_quiescence(
+            || sum_delivered(&readers),
+            expected_pairs as u64,
+            Duration::from_millis(500),
+            Duration::from_secs(300),
+        )
+        .await,
+        "slow_observer {label}: fast readers did not settle"
+    );
+    let samples = latency_samples(&readers);
+    assert!(!samples.is_empty());
+    let first_frame = bench.fixture.first_frame().expect("at least one frame");
+    let last = epoch + Duration::from_nanos(max_last_nanos(&readers));
+    let window = last.saturating_duration_since(first_frame);
+    let events_per_second = burst as f64 / window.as_secs_f64();
+    let p99_ms = percentile(&samples, 0.99);
+    println!(
+        "slow_observer {label}: p99={p99_ms:.3}ms max={:.3}ms distinct_events/s={events_per_second:.1} deliveries={} stalled_live_events={} flat_map_held={}",
+        samples.last().copied().unwrap_or(0.0),
+        sum_delivered(&readers),
+        stalled_live
+            .as_ref()
+            .map_or(0, |live| live.snapshot().events.len()),
+        flat.is_some()
+    );
+    for handle in extra_handles {
+        handle.abort();
+    }
+    drop(flat);
+    drop(stalled_live);
+    finish(bench, readers).await;
+    SlowObserverMetrics {
+        label,
+        p99_ms,
+        events_per_second,
+    }
+}
+
+#[test]
+#[ignore]
+fn memory() {
+    let _serial = BENCH_LOCK.blocking_lock();
+    benchmark_runtime().block_on(memory_measure());
+}
+
+async fn memory_measure() {
+    for shape in [FanOutShape::Shared, FanOutShape::Unshared] {
+        memory_fan_out(shape).await;
+    }
+
+    let readers = env_usize("FAVA_BENCH_MEMORY_READERS", 1_000);
+    let churn = env_usize("FAVA_BENCH_MEMORY_CHURN", 5_000);
+    let twin = memory_queue_run(readers, churn, true).await;
+    let stalled = memory_queue_run(readers, churn, false).await;
+    let queued_items =
+        readers.saturating_mul(churn.saturating_sub(1)) + readers.saturating_mul(churn);
+    let queue_bytes = stalled.peak_delta.saturating_sub(twin.peak_delta);
+    let bytes_per_item = queue_bytes as f64 / queued_items.max(1) as f64;
+    let entry_size = std::mem::size_of::<Item>() + 2 * std::mem::size_of::<usize>();
+    let per_item_limit = 2 * entry_size + 94;
+    let retained = stalled.final_delta.saturating_sub(twin.final_delta);
+    let retained_limit = readers * (4 * entry_size + 94);
+    println!(
+        "memory stalled-together readers={readers} flat_maps={readers} churn={churn}: queue_bytes={queue_bytes} queued_items={queued_items} bytes/item={bytes_per_item:.1} limit={per_item_limit}; retained_after_read={retained} limit={retained_limit}; longest_core_sync={:?}",
+        stalled.longest_sync_hold
+    );
+    assert!(
+        bytes_per_item <= per_item_limit as f64,
+        "memory queued item uses {bytes_per_item:.1} B, exceeds {per_item_limit} B"
+    );
+    assert!(
+        retained <= retained_limit,
+        "memory retained {retained} B after readers caught up, exceeds {retained_limit} B"
+    );
+}
+
+async fn memory_fan_out(shape: FanOutShape) {
+    let bench = Bench::assemble(1);
+    let epoch = Instant::now();
+    let author = Keys::generate();
+    let filter = Filter::new()
+        .kind(Kind::TextNote)
+        .author(author.public_key());
+    let before = LIVE_BYTES.load(Ordering::Relaxed);
+    let mut live_kinds = Vec::new();
+    let mut readers = Vec::with_capacity(10_000);
+    for _ in 0..10_000 {
+        let request = match shape {
+            FanOutShape::Shared => {
+                Request::new([filter.clone()]).only_from(Live::fixed(bench.relay_set()))
+            }
+            FanOutShape::Unshared => {
+                let kinds = Value::new(BTreeSet::from([Kind::TextNote]));
+                let request =
+                    Request::new([LiveFilter::from(Filter::new().author(author.public_key()))
+                        .kinds(kinds.live())])
+                    .only_from(Live::fixed(bench.relay_set()));
+                live_kinds.push(kinds);
+                request
+            }
+            FanOutShape::SharedHandle => unreachable!(),
+        };
+        readers.push(bench.open_direct_request(request, epoch, false));
+    }
+    let opened = LIVE_BYTES.load(Ordering::Relaxed);
+    let note = EventBuilder::new(Kind::TextNote, "memory fan out")
+        .finalize(&author)
+        .unwrap();
+    bench.accept(note);
+    assert!(
+        wait_for_quiescence(
+            || sum_delivered(&readers),
+            10_000,
+            Duration::from_millis(20),
+            Duration::from_secs(30),
+        )
+        .await,
+        "memory {} event did not reach every reader",
+        shape.name()
+    );
+    let delivered = LIVE_BYTES.load(Ordering::Relaxed);
+    println!(
+        "memory {}: open_bytes={} bytes/subscription={:.1}; one_event_bytes={} bytes/reader={:.1}",
+        shape.name(),
+        opened.saturating_sub(before),
+        opened.saturating_sub(before) as f64 / 10_000.0,
+        delivered.saturating_sub(opened),
+        delivered.saturating_sub(opened) as f64 / 10_000.0
+    );
+    drop(live_kinds);
+    finish(bench, readers).await;
+}
+
+struct MemoryQueueMetrics {
+    peak_delta: usize,
+    final_delta: usize,
+    longest_sync_hold: Duration,
+}
+
+async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> MemoryQueueMetrics {
+    let bench = Bench::assemble(1);
+    let author = Keys::generate();
+    let request = Request::new([Filter::new()
+        .kind(Kind::TextNote)
+        .author(author.public_key())])
+    .only_from(Live::fixed(BTreeSet::new()));
+    let mut subscriptions: Vec<_> = (0..readers)
+        .map(|_| bench.fava.subscribe(request.clone()).unwrap())
+        .collect();
+    let flat_maps: Vec<_> = (0..readers)
+        .map(|_| {
+            bench
+                .fava
+                .subscribe(request.clone())
+                .unwrap()
+                .flat_map(|matched| [matched.id()])
+        })
+        .collect();
+    let delivered = Arc::new(AtomicU64::new(0));
+    let mut handles = Vec::new();
+    if keep_up {
+        for mut subscription in subscriptions.drain(..) {
+            let delivered = Arc::clone(&delivered);
+            handles.push(tokio::spawn(async move {
+                while let Some(item) = subscription.next().await {
+                    if matches!(item, Item::Event(_)) {
+                        delivered.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }));
+        }
+    } else {
+        for subscription in &mut subscriptions {
+            let _ = tokio::time::timeout(Duration::from_millis(1), subscription.next()).await;
+        }
+    }
+    let baseline = LIVE_BYTES.load(Ordering::Relaxed);
+    let mut level = (!keep_up).then(|| subscriptions[0].live());
+    begin_sync_hold_measurement();
+    for index in 0..churn {
+        let note = EventBuilder::new(Kind::TextNote, format!("memory churn {index}"))
+            .finalize(&author)
+            .unwrap();
+        bench.accept(note);
+        if keep_up {
+            while delivered.load(Ordering::Relaxed) < ((index + 1) * readers) as u64 {
+                tokio::task::yield_now().await;
+            }
+            for flat in &flat_maps {
+                let _ = flat.snapshot();
+            }
+        } else if let Some(level) = &mut level {
+            let _ = level.changed().await;
+            let _ = level.snapshot();
+        }
+    }
+    let longest_sync_hold = end_sync_hold_measurement();
+    let peak = LIVE_BYTES.load(Ordering::Relaxed);
+    if !keep_up {
+        for subscription in &mut subscriptions {
+            for _ in 0..churn {
+                assert!(matches!(subscription.next().await, Some(Item::Event(_))));
+            }
+        }
+        for flat in &flat_maps {
+            let _ = flat.snapshot();
+        }
+    }
+    // `changed()` and the reader loops prove the values were consumed, but
+    // their wake tasks can still be unwinding on sibling workers. Measure the
+    // settled post-read level, not transient task teardown allocations.
+    let mut final_bytes = LIVE_BYTES.load(Ordering::Relaxed);
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+        final_bytes = final_bytes.min(LIVE_BYTES.load(Ordering::Relaxed));
+    }
+    for handle in handles {
+        handle.abort();
+    }
+    drop(level);
+    drop(subscriptions);
+    drop(flat_maps);
+    finish(bench, []).await;
+    MemoryQueueMetrics {
+        peak_delta: peak.saturating_sub(baseline),
+        final_delta: final_bytes.saturating_sub(baseline),
+        longest_sync_hold,
     }
 }
 
@@ -1239,6 +2264,7 @@ async fn observer_latency() {
 #[test]
 #[ignore]
 fn accept_baseline() {
+    let _serial = BENCH_LOCK.blocking_lock();
     const PREFILL: usize = 50_000;
     const MEASURED: usize = 10_000;
     let corpus = load_events(&workload::events_path(), PREFILL + MEASURED);

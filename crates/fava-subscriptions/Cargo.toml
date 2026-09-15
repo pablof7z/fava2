@@ -25,3 +25,7 @@ fava-event-store-sqlite.workspace = true
 fava-publications.workspace = true
 fava-signer-local.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[[test]]
+name = "sync_bench"
+path = "tests/sync_bench.rs"

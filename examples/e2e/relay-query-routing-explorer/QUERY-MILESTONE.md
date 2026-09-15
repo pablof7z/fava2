@@ -10,6 +10,6 @@ the same subscription proves three states:
 2. follow replacement: exactly direct + new-follow; old-follow retracts;
 3. live author update from direct to old-follow: exactly direct + old-follow + new-follow, because the fixed direct branch remains selected.
 
-each state also requires an `Item::Eose` from the owned relay after the change, so the relay has answered the request as it stands; an `Item::Closed` or a `Results::relays` entry with a CLOSED message is an error. output uses `Subscription::live().snapshot().events` (`Match::id`, `Match::created_at`) and `EventRecord::occurrences` from one cache snapshot to print only role, event id, timestamp, and factual occurrences.
+each state also requires the owned relay's EOSE level in `Results::relays` after the change, so the relay has answered the request as it stands; a CLOSED relay level or message is an error. output uses `Subscription::live().snapshot().events` (`Match::id`, `Match::created_at`) and `EventRecord::occurrences` from one cache snapshot to print only role, event id, timestamp, and factual occurrences.
 
 optional relay reads remain read-only and bounded to zero through three explicit `wss://` relays, kind 1, one hour, limit 20, and ten seconds. writes only target the loopback fixture.

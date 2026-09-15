@@ -1,0 +1,18 @@
+{
+  "w1_accept.csv": "79ab86b0ce7e0909bc8cf5f6447a8efb309a884dbe3a89941f55c21fbe0953e3",
+  "w1_clone.csv": "75ea91f3d4e5b4e1e844f7abed2c8fac5eaf62e4159cf4d9e7d9c07ffaff51e6",
+  "w2a_fanout_shared.csv": "bbf7785351aa028cec265735da10ec4df898ce3e6e7d1a846f21b708725058b8",
+  "w2b_fanout_distinct.csv": "807cf499939bb026e7eb820899ded440376bb0b6553b5d3cd2224c2d122ab3b2",
+  "w2nm_fanout_nonmatch.csv": "8be3576617c69046c23d051f04788995f6be37181bbc18703d6c37256f712f1b",
+  "w3_clone.csv": "144b714dddb658a06a6077c58a4b2b83a06ac591cd01f2fe15acaba61e0378aa",
+  "w3_construct.csv": "0c82db7d38ad2c4027cba8e8bbc11ed1ee25bc4e2dbf75f87d67a56d4455a111",
+  "w4a_pending_shared.csv": "20be274c413dc7bbec14f7d56386c83df2be06f9895847f2cbd51f0f54dfc38b",
+  "w4b_pending_distinct.csv": "39a5a42e3eeb9d4d337dbf97564d718ecd0e1826afecd382bc45c6dec05a9780",
+  "w5_kind10002_negative.csv": "20d98588ea5ea71d3fe109858b429b6f7ee026f3dede5f0b29c9ad8acb0fccec",
+  "w6_subscription_churn.csv": "519e3c73908932f0c8849c6331b59de7e2e976e22357c3ece1c57268b7d4ba5d",
+  "w7_slow_consumer.csv": "4f3360acf800192dd846688d846a0905536aeae809973ce3f5657493eace85c9",
+  "w8_decode.csv": "c49f1b0ec413a2185945fa930326a2319ce695fe97553fe02983069cdfed5523",
+  "w8_encode.csv": "4d9dc0022dc75fa6c36d45d37b4fdccad8f4845777c9177a2ba346dcfdc97e1d",
+  "w8_read_txn.csv": "7373c54e5cac6432ed36ac3dbe84d6bcec3f48fdbfd7097cc6292ee6ce5969de",
+  "w8_redb_accept.csv": "5cbc1afca995b70e5c20629d99e20bb78afa0c3680d609f68b1ec9be8796ea03"
+}

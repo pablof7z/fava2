@@ -58,6 +58,43 @@ settings, not timeouts added to the SDK.
 nextest does not run doctests, so keep the separate Cargo doctest command.
 Bazel uses its own native test timeouts; nextest settings do not govern Bazel.
 
+## performance
+
+Performance runs are release-only diagnostics, not part of the gates above.
+Generate or refresh the corpora with network access:
+
+```sh
+mkdir -p tmp/bench
+tools/cargow run -p event-samples --release --bin fetch-events -- \
+  --out tmp/bench/real.jsonl --limit 200000
+tools/cargow run -p event-samples --release --bin sign-events -- \
+  --count 1000000 --out tmp/bench/signed-1m.jsonl \
+  --from tmp/bench/real.jsonl
+```
+
+Run multiplexing first, then its secondary measures, from an otherwise idle
+checkout. `FAVA_BENCH_EVENTS` may point at either corpus; threshold-scale runs
+need at least the requested number of removal-safe distinct events.
+
+```sh
+FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
+  tools/cargow test -p fava --release --test multiplexing --locked --offline -- \
+  --ignored --nocapture
+
+FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
+  tools/cargow test -p fava-events --release --lib matcher::tests::bench \
+  --locked --offline -- --ignored --nocapture
+FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
+  tools/cargow test -p fava-events --release --test ingest_bench \
+  --locked --offline -- --ignored --nocapture
+FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
+  tools/cargow test -p fava-subscriptions --release --test sync_bench \
+  --locked --offline -- --ignored --nocapture
+```
+
+Record commands, corpus size, machine core count, every threshold result, and
+any structurally unavailable cell in the owning change's `benchmarks.md`.
+
 ## relay process cleanup
 
 the shared `examples/crates/e2e-support/live/run-supervised.py` launcher owns

@@ -22,6 +22,7 @@ rust_library(
 
 rust_test(
     name = "tests",
+    args = ["--test-threads=1"],
     crate_name = "fava_subscriptions_tests",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
@@ -59,6 +60,22 @@ rust_test(
         "//crates/fava-relay-pools:lib",
         "//crates/fava-routing:lib",
         "//crates/fava-signer-local:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    compile_data = ["Cargo.toml"],
+)
+
+rust_test(
+    name = "sync_bench",
+    crate_name = "sync_bench",
+    srcs = ["tests/sync_bench.rs"],
+    edition = crate_edition(),
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = all_crate_deps(normal = True, normal_dev = True) + [
+        ":lib",
+        "//crates/fava-event-model:lib",
+        "//crates/fava-event-store-sqlite:lib",
+        "//crates/fava-events:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml"],

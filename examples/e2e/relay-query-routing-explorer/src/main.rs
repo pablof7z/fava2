@@ -5,9 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{
-    Fava, Item, LiveFilter, Match, RelayReply, RelayStatus, Request, Results, Subscription,
-};
+use fava::{Fava, Item, LiveFilter, Match, RelayReply, RelayStatus, Request, Results};
 use fava_accounts::Accounts;
 use fava_event_model::Source;
 use fava_event_store_sqlite::SqliteEventStore;
@@ -350,39 +348,6 @@ async fn relay_sent(
         .collect())
 }
 
-/// Waits for `relay`'s EOSE to the request as it stands now, and for exactly
-/// `expected` in the results.
-async fn wait_for_ids(
-    subscription: &mut Subscription,
-    relay: &RelayUrl,
-    expected: &BTreeSet<EventId>,
-) -> Result<Arc<Results>, Box<dyn Error>> {
-    let live = subscription.live();
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        let mut answered = false;
-        loop {
-            let results = live.snapshot();
-            failure(&results)?;
-            if answered && event_ids(&results) == *expected {
-                return Ok::<_, io::Error>(results);
-            }
-            match subscription.next().await {
-                Some(Item::Eose(from)) if from == *relay => answered = true,
-                Some(Item::Closed { relay, message }) => {
-                    return Err(io::Error::other(format!(
-                        "{relay} closed the query: {message}"
-                    )));
-                }
-                Some(_) => {}
-                None => return Err(io::Error::other("query observation closed")),
-            }
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other("query observation exceeded ten seconds"))?
-    .map_err(Into::into)
-}
-
 fn print_query_state(
     fava: &App,
     stage: &str,
@@ -489,7 +454,7 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
                 .chain(followed.iter().copied())
                 .collect::<BTreeSet<PublicKey>>()
         });
-    let mut subscription = fava.subscribe(
+    let subscription = fava.subscribe(
         Request::new([LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors)])
             .only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
     )?;
@@ -498,12 +463,13 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
         (old_note.id, "old-follow"),
         (new_note.id, "new-follow"),
     ];
+    let live = subscription.live();
 
-    let initial = wait_for_ids(
-        &mut subscription,
-        &relay,
-        &BTreeSet::from([direct_note.id, old_note.id]),
-    )
+    let initial_expected = BTreeSet::from([direct_note.id, old_note.id]);
+    let initial = wait_for(&live, "initial query", |results| {
+        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eose)
+            && event_ids(results) == initial_expected)
+    })
     .await?;
     print_query_state(fava, "initial", &initial, &roles)?;
 
@@ -518,20 +484,20 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
             io::Error::other("the fixture relay did not send the replacing follow list").into(),
         );
     }
-    let replaced = wait_for_ids(
-        &mut subscription,
-        &relay,
-        &BTreeSet::from([direct_note.id, new_note.id]),
-    )
+    let replaced_expected = BTreeSet::from([direct_note.id, new_note.id]);
+    let replaced = wait_for(&live, "replaced follow query", |results| {
+        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eose)
+            && event_ids(results) == replaced_expected)
+    })
     .await?;
     print_query_state(fava, "follow-replaced", &replaced, &roles)?;
 
     live_author.set(old_follow.public_key())?;
-    let live_changed = wait_for_ids(
-        &mut subscription,
-        &relay,
-        &BTreeSet::from([direct_note.id, old_note.id, new_note.id]),
-    )
+    let live_expected = BTreeSet::from([direct_note.id, old_note.id, new_note.id]);
+    let live_changed = wait_for(&live, "live author query", |results| {
+        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eose)
+            && event_ids(results) == live_expected)
+    })
     .await?;
     print_query_state(fava, "live-author-changed", &live_changed, &roles)?;
     Ok(())

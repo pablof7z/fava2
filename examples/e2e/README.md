@@ -8,7 +8,6 @@ the shared [fixture instructions](../crates/e2e-support/live/README.md) describe
 
 | Directory | What the app does |
 | --- | --- |
-| [`events-lifecycle/`](events-lifecycle/) | exercises retained event acceptance and replacement, deletion, source occurrence, expiry, and invalid-signature behavior. |
 | [`live-identities/`](live-identities/) | exercises live account snapshots, signer attachment, selection, signing, removal, and observer closure. |
 | [`relay-query-routing-explorer/`](relay-query-routing-explorer/) | observes NIP-11, performs a disposable signed-event round trip through an owned local relay, and optionally performs bounded read-only relay reads. |
 | [`publish-as-account/`](publish-as-account/) | Publishing and accounts. Publishes with the current or one-call account, signs directly without creating work, and publishes signed Events without changing their authors—including an author absent from Accounts. |
