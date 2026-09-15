@@ -1,0 +1,411 @@
+diff --git a/crates/fava-events/Cargo.toml b/crates/fava-events/Cargo.toml
+index 3e67e68..ae02085 100644
+--- a/crates/fava-events/Cargo.toml
++++ b/crates/fava-events/Cargo.toml
+@@ -26,3 +26,7 @@ path = "tests/owner_transitions.rs"
+ [[test]]
+ name = "watch"
+ path = "tests/watch.rs"
++
++[[test]]
++name = "before_bench"
++path = "tests/before_bench.rs"
+diff --git a/crates/fava-events/tests/before_bench.rs b/crates/fava-events/tests/before_bench.rs
+new file mode 100644
+index 0000000..5604c62
+--- /dev/null
++++ b/crates/fava-events/tests/before_bench.rs
+@@ -0,0 +1,393 @@
++//! One-off, pre-change benchmark for OpenSpec event-cache-stores task 6.3.
++//!
++//! This intentionally remains an ignored integration test: it benchmarks the
++//! legacy Events owner without changing workspace membership.
++
++use std::collections::BTreeSet;
++use std::fmt::Debug;
++use std::fs::{self, File, OpenOptions};
++use std::io::{BufRead, BufReader, Write};
++use std::path::{Path, PathBuf};
++use std::process::Command;
++use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
++
++use fava_event_store_memory::MemoryEventStore;
++use fava_event_store_redb::RedbEventStore;
++use fava_events::{EventStore, Events};
++use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, SingleLetterTag, Timestamp};
++
++const RUNS: usize = 100;
++const SINGLES: usize = 1_000;
++const BATCH: usize = 5_000;
++
++#[derive(Clone)]
++struct Shape {
++    name: &'static str,
++    filter: Filter,
++}
++
++struct Fixture {
++    events: Vec<Event>,
++    shapes: Vec<Shape>,
++}
++
++#[derive(Clone, Copy)]
++struct Summary {
++    p50: Duration,
++    p99: Duration,
++    max: Duration,
++}
++
++fn summary(mut values: Vec<Duration>) -> Summary {
++    values.sort_unstable();
++    let last = values.len() - 1;
++    Summary {
++        p50: values[last * 50 / 100],
++        p99: values[last * 99 / 100],
++        max: values[last],
++    }
++}
++
++fn millis(duration: Duration) -> f64 {
++    duration.as_secs_f64() * 1_000.0
++}
++
++fn command_output(command: &str, args: &[&str]) -> String {
++    match Command::new(command).args(args).output() {
++        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
++        Ok(output) => format!(
++            "unavailable (exit {}; {})",
++            output.status,
++            String::from_utf8_lossy(&output.stderr).trim()
++        ),
++        Err(error) => format!("unavailable ({error})"),
++    }
++}
++
++fn hardware_overview() -> String {
++    match Command::new("system_profiler").arg("SPHardwareDataType").output() {
++        Ok(output) if output.status.success() => output
++            .stdout
++            .split(|byte| *byte == b'\n')
++            .filter_map(|line| std::str::from_utf8(line).ok())
++            .map(str::trim)
++            .filter(|line| {
++                line.starts_with("Model Name:")
++                    || line.starts_with("Chip:")
++                    || line.starts_with("Total Number of Cores:")
++                    || line.starts_with("Memory:")
++            })
++            .collect::<Vec<_>>()
++            .join("; "),
++        Ok(output) => format!("unavailable (exit {})", output.status),
++        Err(error) => format!("unavailable ({error})"),
++    }
++}
++
++fn append(path: &Path, text: &str) -> Result<(), String> {
++    OpenOptions::new()
++        .append(true)
++        .open(path)
++        .map_err(|error| format!("open {}: {error}", path.display()))?
++        .write_all(text.as_bytes())
++        .map_err(|error| format!("write {}: {error}", path.display()))
++}
++
++fn write_patch(root: &Path) -> Result<(), String> {
++    let mut patch = Command::new("git")
++        .args(["diff", "--", "crates/fava-events/Cargo.toml"])
++        .current_dir(root)
++        .output()
++        .map_err(|error| format!("run git diff: {error}"))?
++        .stdout;
++    let harness = Command::new("git")
++        .args([
++            "diff",
++            "--no-index",
++            "--",
++            "/dev/null",
++            "crates/fava-events/tests/before_bench.rs",
++        ])
++        .current_dir(root)
++        .output()
++        .map_err(|error| format!("run git diff --no-index: {error}"))?;
++    // `git diff --no-index` returns 1 when it found the expected difference.
++    if !harness.status.success() && harness.status.code() != Some(1) {
++        return Err(format!(
++            "git diff --no-index failed: {}",
++            String::from_utf8_lossy(&harness.stderr)
++        ));
++    }
++    patch.extend_from_slice(&harness.stdout);
++    fs::write(root.join("bench-diff.patch"), patch)
++        .map_err(|error| format!("write bench-diff.patch: {error}"))
++}
++
++fn first_word(content: &str) -> Option<String> {
++    content
++        .split(|character: char| !character.is_ascii_alphanumeric())
++        .find(|word| word.len() >= 8)
++        .map(str::to_owned)
++}
++
++fn fixture(path: &Path, required: usize) -> Result<Fixture, String> {
++    let file = File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
++    let mut events = Vec::with_capacity(required);
++    let mut metadata_author = None;
++    let mut authors = BTreeSet::new();
++    let mut p_value = None;
++    let mut e_value = None;
++    let mut t_value = None;
++    let mut addressable = None;
++    let mut reaction_e_value = None;
++    let mut window_start = None;
++    let mut search = None;
++
++    for (line_number, line) in BufReader::new(file).lines().enumerate() {
++        let line = line.map_err(|error| format!("read line {}: {error}", line_number + 1))?;
++        let event: Event = serde_json::from_str(&line)
++            .map_err(|error| format!("parse line {}: {error}", line_number + 1))?;
++
++        if events.len() < required {
++            if event.kind == Kind::Metadata {
++                metadata_author.get_or_insert(event.pubkey);
++            }
++            authors.insert(event.pubkey);
++            if p_value.is_none() {
++                p_value = event.tags.public_keys().next();
++            }
++            if e_value.is_none() {
++                e_value = event.tags.event_ids().next();
++            }
++            if t_value.is_none() {
++                t_value = event.tags.hashtags().next().map(str::to_owned);
++            }
++            if addressable.is_none() && event.kind == Kind::LongFormTextNote {
++                if let Some(identifier) = event.tags.identifier() {
++                    addressable = Some((event.pubkey, identifier));
++                }
++            }
++            if reaction_e_value.is_none() && event.kind == Kind::Reaction {
++                reaction_e_value = event.tags.event_ids().next();
++            }
++            window_start.get_or_insert(event.created_at);
++            if search.is_none() {
++                search = first_word(&event.content);
++            }
++            events.push(event);
++        }
++
++        if events.len() == required
++            && metadata_author.is_some()
++            && authors.len() >= 50_000
++            && p_value.is_some()
++            && e_value.is_some()
++            && t_value.is_some()
++            && addressable.is_some()
++            && reaction_e_value.is_some()
++            && search.is_some()
++        {
++            break;
++        }
++    }
++
++    if events.len() != required {
++        return Err(format!("fixture has only {} events; need {required}", events.len()));
++    }
++    let ids: Vec<EventId> = events.iter().take(50).map(|event| event.id).collect();
++    let authors: Vec<PublicKey> = authors.into_iter().collect();
++    let metadata_author = metadata_author.ok_or("no kind 0 event in first required input events")?;
++    let p_value = p_value.ok_or("no p tag in first required input events")?;
++    let e_value = e_value.ok_or("no e tag in first required input events")?;
++    let t_value = t_value.ok_or("no t tag in first required input events")?;
++    let (address_author, address_identifier) =
++        addressable.ok_or("no kind 30023 event with d tag in first required input events")?;
++    let reaction_e_value = reaction_e_value.ok_or("no kind 7 event with e tag in first required input events")?;
++    let window_start = window_start.ok_or("no input event for one-hour window")?;
++    let search = search.ok_or("no 8-byte ASCII content token in first required input events")?;
++
++    Ok(Fixture {
++        events,
++        shapes: vec![
++            Shape { name: "50 ids", filter: Filter::new().ids(ids) },
++            Shape { name: "one author kind 0", filter: Filter::new().author(metadata_author).kind(Kind::Metadata) },
++            Shape { name: "100 authors x kind 1 limit 100", filter: Filter::new().authors(authors[..100].iter().copied()).kind(Kind::TextNote).limit(100) },
++            Shape { name: "2,000 authors x kinds [1,6] limit 100", filter: Filter::new().authors(authors[..2_000].iter().copied()).kinds([Kind::TextNote, Kind::Custom(6)]).limit(100) },
++            Shape { name: "50,000 authors x kind 1 limit 100", filter: Filter::new().authors(authors[..50_000].iter().copied()).kind(Kind::TextNote).limit(100) },
++            Shape { name: "#p one value kinds [1,7] limit 50", filter: Filter::new().pubkey(p_value).kinds([Kind::TextNote, Kind::Reaction]).limit(50) },
++            Shape { name: "#e one value", filter: Filter::new().event(e_value) },
++            Shape { name: "#t one value limit 50", filter: Filter::new().hashtag(t_value).limit(50) },
++            Shape { name: "kind 1 limit 50", filter: Filter::new().kind(Kind::TextNote).limit(50) },
++            Shape { name: "kind 30023 + author + #d", filter: Filter::new().kind(Kind::LongFormTextNote).author(address_author).identifier(address_identifier) },
++            Shape { name: "one-hour window limit 100", filter: Filter::new().since(window_start).until(Timestamp::from_secs(window_start.as_secs() + 3_600)).limit(100) },
++            Shape { name: "match-everything limit 100", filter: Filter::new().limit(100) },
++            Shape { name: "search limit 20", filter: Filter::new().search(search).limit(20) },
++            Shape { name: "count kind 7 #e one value", filter: Filter::new().kind(Kind::Reaction).custom_tag(SingleLetterTag::LOWERCASE_E, reaction_e_value.to_string()) },
++        ],
++    })
++}
++
++fn run_store<S>(
++    name: &str,
++    store: S,
++    fixture: &Fixture,
++    n: usize,
++    file_size: impl FnOnce() -> Result<String, String>,
++) -> Result<String, String>
++where
++    S: EventStore,
++    S::Error: Debug,
++{
++    let events = Events::new(store).map_err(|error| format!("create Events: {error:?}"))?;
++    let mut batches = Vec::with_capacity(n / BATCH);
++    let fill_start = Instant::now();
++    for batch in fixture.events[..n].chunks(BATCH) {
++        let started = Instant::now();
++        for event in batch {
++            events
++                .accept(event.clone(), None)
++                .map_err(|error| format!("{name} fill accept: {error:?}"))?;
++        }
++        batches.push(started.elapsed());
++    }
++    let fill_elapsed = fill_start.elapsed();
++    let accepted = events
++        .current()
++        .map_err(|error| format!("{name} fill current: {error:?}"))?
++        .accepted_len();
++    let size = file_size()?;
++
++    let mut output = format!(
++        "## {name}, N = {n}\n\n| Metric | Result count | p50 ms | p99 ms | max ms |\n|---|---:|---:|---:|---:|\n"
++    );
++    let batch_summary = summary(batches);
++    output.push_str(&format!(
++        "| fill accepts in groups of 5,000: {:.2} events/s; accepted after fill {accepted}; {size} | — | {:.3} | {:.3} | {:.3} |\n",
++        n as f64 / fill_elapsed.as_secs_f64(),
++        millis(batch_summary.p50),
++        millis(batch_summary.p99),
++        millis(batch_summary.max),
++    ));
++
++    for shape in &fixture.shapes {
++        let mut elapsed = Vec::with_capacity(RUNS);
++        let mut counts = BTreeSet::new();
++        for _ in 0..RUNS {
++            let started = Instant::now();
++            let count = events
++                .current()
++                .map_err(|error| format!("{name} {} current: {error:?}", shape.name))?
++                .query(&[shape.filter.clone()], None)
++                .len();
++            elapsed.push(started.elapsed());
++            counts.insert(count);
++        }
++        let query = summary(elapsed);
++        let count = counts.into_iter().map(|count| count.to_string()).collect::<Vec<_>>().join(",");
++        output.push_str(&format!(
++            "| {} | {} | {:.3} | {:.3} | {:.3} |\n",
++            shape.name,
++            count,
++            millis(query.p50),
++            millis(query.p99),
++            millis(query.max),
++        ));
++    }
++
++    let mut singles = Vec::with_capacity(SINGLES);
++    for event in &fixture.events[n..n + SINGLES] {
++        let started = Instant::now();
++        events
++            .accept(event.clone(), None)
++            .map_err(|error| format!("{name} single accept: {error:?}"))?;
++        singles.push(started.elapsed());
++    }
++    let singles = summary(singles);
++    output.push_str(&format!(
++        "| single accepts, 1,000 after query phase (population N..N+999) | — | {:.3} | {:.3} | {:.3} |\n\n",
++        millis(singles.p50),
++        millis(singles.p99),
++        millis(singles.max),
++    ));
++    Ok(output)
++}
++
++fn report_header(input: &Path, sizes: &[usize]) -> String {
++    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
++    format!(
++        "# event-cache-stores task 6.3: BEFORE numbers\n\n\
++Commit: `{}\n`\n\
++Generated Unix time: `{now}`\n\n\
++## Machine\n\n\
++- CPU (`sysctl -n machdep.cpu.brand_string`): {}\n\
++- physical core count (`sysctl -n hw.physicalcpu`): {}\n\
++- RAM bytes (`sysctl -n hw.memsize`): {}\n\
++- Hardware overview (fallback because this sandbox denies `sysctl`): {}\n\
++- OS: {}\n\n\
++## Input and method\n\n\
++- Input: `{}` (read only)\n\
++- N values: {}\n\
++- Clock: `Events::new`, therefore the legacy default `SystemClock`.\n\
++- Fill timings are consecutive groups of 5,000 individual `Events::accept` calls; the event/s value covers all fill accepts and the latency columns summarize group wall times.\n\
++- Each query timing is the complete `events.current()?.query(&[filter], None)` expression, repeated 100 times. p50 is sorted index 49 and p99 is sorted index 98.\n\
++- The final “count” shape is the length of that legacy `query` result because this commit exposes no separate snapshot count API.\n\
++- Queries run immediately after the N-event fill. The 1,000 single accepts run afterward, so their first/last measured populations are N and N+999.\n\
++- Redb file size is taken immediately after fill, before query/single-accept phases; the temporary file is removed after its cell finishes.\n\n\
++## Exact command\n\n```sh\n\
++FAVA_BENCH_EVENTS={} FAVA_BENCH_SIZES={} tools/cargow test -p fava-events --release --test before_bench --locked --offline -- --ignored --nocapture\n\
++```\n\n\
++`bench-diff.patch` is generated by this harness and includes the complete throwaway harness diff.\n\n",
++        command_output("git", &["rev-parse", "HEAD"]),
++        command_output("sysctl", &["-n", "machdep.cpu.brand_string"]),
++        command_output("sysctl", &["-n", "hw.physicalcpu"]),
++        command_output("sysctl", &["-n", "hw.memsize"]),
++        hardware_overview(),
++        command_output("sw_vers", &["-productVersion"]),
++        input.display(),
++        sizes.iter().map(usize::to_string).collect::<Vec<_>>().join(","),
++        input.display(),
++        sizes.iter().map(usize::to_string).collect::<Vec<_>>().join(","),
++    )
++}
++
++#[test]
++#[ignore = "one-off OpenSpec task 6.3 benchmark"]
++fn before_numbers() {
++    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
++    let input = std::env::var_os("FAVA_BENCH_EVENTS")
++        .map(PathBuf::from)
++        .unwrap_or_else(|| root.join("tmp/bench/signed-1m.jsonl"));
++    let sizes = std::env::var("FAVA_BENCH_SIZES")
++        .unwrap_or_else(|_| "10000,100000".to_owned())
++        .split(',')
++        .map(|part| part.parse::<usize>().map_err(|error| format!("bad FAVA_BENCH_SIZES value {part:?}: {error}")))
++        .collect::<Result<Vec<_>, _>>()
++        .expect("parse FAVA_BENCH_SIZES");
++    let required = sizes.iter().copied().max().expect("at least one size") + SINGLES;
++    let fixture = fixture(&input, required).expect("load benchmark fixture and shapes");
++    let report = root.join("before-numbers.md");
++    fs::write(&report, report_header(&input, &sizes)).expect("write report header");
++    write_patch(&root).expect("write complete harness diff");
++
++    for n in sizes {
++        let memory = run_store("MemoryEventStore", MemoryEventStore::new(), &fixture, n, || {
++            Ok("file size: n/a (in memory)".to_owned())
++        });
++        append(&report, &memory.unwrap_or_else(|error| format!("## MemoryEventStore, N = {n}\n\nMEASUREMENT IMPOSSIBLE: {error}\n\n")))
++            .expect("append memory result");
++
++        let redb_path = root.join(format!("before-bench-redb-{n}.redb"));
++        let _ = fs::remove_file(&redb_path);
++        let redb = match RedbEventStore::create(&redb_path) {
++            Ok(store) => run_store("RedbEventStore", store, &fixture, n, || {
++                fs::metadata(&redb_path)
++                    .map(|metadata| format!("file size: {} bytes", metadata.len()))
++                    .map_err(|error| format!("stat {}: {error}", redb_path.display()))
++            }),
++            Err(error) => Err(format!("create {}: {error}", redb_path.display())),
++        };
++        append(&report, &redb.unwrap_or_else(|error| format!("## RedbEventStore, N = {n}\n\nMEASUREMENT IMPOSSIBLE: {error}\n\n")))
++            .expect("append redb result");
++        fs::remove_file(&redb_path).expect("remove only this temporary redb file");
++    }
++}

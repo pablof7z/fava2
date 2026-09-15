@@ -6,24 +6,31 @@ Let an app ask for events by filter and receive the ones it has, then everything
 ## Requirements
 
 ### Requirement: The event cache can be watched by filter
-The event cache SHALL let a caller watch filters: first every stored event that currently matches, then each matching event that becomes visible and the id of each watched event that stops being visible — because it was deleted, expired, or replaced by a newer version. An event that arrives already superseded SHALL NOT be reported. Watching SHALL NOT make any network request.
+fava SHALL let a caller watch filters. A watch SHALL start from every stored event that currently matches. After that it SHALL receive each matching event fava ingests, and the removal of each event a newer version replaces or a deletion removes. Watches SHALL belong to `fava-events`, never to the store. Opening a watch SHALL lose no event accepted at the same time. When an event's expiration passes while a watch is open, later openings SHALL NOT include it, and the open watch SHALL NOT report it as removed. Watching SHALL NOT make any network request.
 
 #### Scenario: A newer relay list replaces the old one
-- **WHEN** a watch on kind 10002 holds Alice's list from Monday and Alice's list from Tuesday is stored
+- **WHEN** a watch on kind 10002 started from Alice's list from Monday, and Alice's list from Tuesday is accepted
 - **THEN** the watch reports Tuesday's list and the removal of Monday's
 
 #### Scenario: An older version arrives late
-- **WHEN** Alice's list from Tuesday is watched and her list from Monday is stored afterwards
+- **WHEN** Alice's list from Tuesday is watched and her list from Monday is accepted afterwards
 - **THEN** the watch reports nothing
 
 #### Scenario: Deletion
 - **WHEN** a watched note is deleted by its author's NIP-09 deletion
 - **THEN** the watch reports its removal
 
+#### Scenario: Opening while notes arrive
+- **WHEN** 40 watches on Bob's notes open while 200 of Bob's notes are being accepted
+- **THEN** each watch, with its opening matches and queued changes applied by id, holds all 200 notes
+
 ### Requirement: A subscription streams its results
 Subscribing to filters SHALL give a subscription that yields first each current match, then, as they happen:
+
 - each event that starts matching;
 - the id of each event that stops matching;
+- each relay the route asks, with the filters asked on it, when the route first asks it;
+- the removal of a relay the route no longer asks;
 - for each relay it reads from, EOSE once that relay has sent `EOSE` for every REQ the subscription has open on it;
 - the relay's message when that relay sends `CLOSED`.
 
@@ -32,6 +39,14 @@ Each event SHALL be yielded once however many relays send it. A relay's EOSE SHA
 #### Scenario: Cached first, then the network
 - **WHEN** an app subscribes to Bob's notes, two are cached, and relay R sends a third, then `EOSE`
 - **THEN** the subscription yields the two cached notes, then the third, then EOSE for R
+
+#### Scenario: A relay joins the request
+- **WHEN** a subscription reads relay1 with Alice's narrowed filter and the route later adds relay2 with Bob's narrowed filter
+- **THEN** the subscription yields relay2 with the filters asked there, and relay2's events and EOSE are yielded afterwards
+
+#### Scenario: The route drops a relay
+- **WHEN** the route no longer asks relay2 and no other covered author needs it
+- **THEN** the subscription yields relay2's removal
 
 #### Scenario: Two relays send the same event
 - **WHEN** relays R and S both send note N
@@ -42,11 +57,49 @@ Each event SHALL be yielded once however many relays send it. A relay's EOSE SHA
 - **THEN** the subscription yields the new profile and the removal of the old one
 
 ### Requirement: A subscription's current results can be read at any time
-A subscription SHALL give its current results as a live value: every current match; for each relay it reads from, whether that relay has sent EOSE for the current request and the message of its `CLOSED`, if any; and the last failure reading the event cache, until a later read succeeds.
+A subscription SHALL give its current results as a live value:
+
+- every current match;
+- for each relay its current request runs on, the filters asked on that relay and that relay's execution status:
+  - **WaitingRelay**: the relay is not connected and its REQ is held until the relay connects;
+  - **Asked**: its REQ has been sent on the open connection and the relay has not yet sent `EOSE` for every REQ the subscription has open on it;
+  - **Eosed**: that relay has sent `EOSE` for every REQ the subscription has open on it;
+  - **Closed**: the relay has sent `CLOSED` for those REQs and none remain open on it, with the relay's message;
+- whether every relay the request runs on is Eosed or Closed, so an app can know when the subscription as a whole has finished its stored events;
+- the last failure reading the event cache, until a later read succeeds.
+
+A relay reported Eosed SHALL be reported Asked again once its connection drops, because its REQ is sent again when the relay reconnects.
+
+#### Scenario: What was asked where
+- **WHEN** a subscription to `kinds: [0], authors: [alice, bob]` routes alice to relay1 and bob to relay2
+- **THEN** the current results list relay1 with the filters asked on relay1 and relay2 with the filters asked on relay2
 
 #### Scenario: Waiting for relay R
 - **WHEN** an app wants to know whether relay R has sent everything it had stored
-- **THEN** it reads R's EOSE flag from the subscription's current results
+- **THEN** it reads R's status as Eosed from the subscription's current results
+
+#### Scenario: Waiting for an offline relay
+- **WHEN** an app subscribes and relay R is not connected
+- **THEN** R's status reads WaitingRelay
+- **AND** R's status reads Asked once R connects and its REQ has been sent
+
+#### Scenario: Different relays in different states
+- **WHEN** relay R has sent `EOSE` and relay S was asked but has not answered
+- **THEN** the current results report R as Eosed and S as Asked
+- **AND** the whole-subscription flag reads false
+
+#### Scenario: All stored events received
+- **WHEN** every relay the subscription's request runs on has sent `EOSE`, or has Closed with nothing left open
+- **THEN** the whole-subscription flag reads true
+
+#### Scenario: Connection drops after EOSE
+- **WHEN** relay R is Eosed and its connection drops
+- **THEN** R's status reads Asked
+- **AND** reads Eosed again once R reconnects and answers its re-sent REQ
+
+#### Scenario: A relay refuses the request
+- **WHEN** relay R answers `CLOSED` with `restricted: members only`
+- **THEN** R's status reads Closed with that message
 
 ### Requirement: Unsigned publications appear at once and keep their identity
 Publishing SHALL fix the event's `created_at` when the input has none, so the event id is known before signing. A publication that is not yet signed and matches a subscription SHALL appear in it at once as an unsigned event with that id. When it is signed, the subscription SHALL yield the signed event with the same id, without yielding its removal. If signing fails, the subscription SHALL yield its removal. An unsigned replaceable or addressable event SHALL hide the stored version it would replace from subscriptions, without changing the stored events. An unsigned deletion SHALL take effect once it is signed and stored.
@@ -92,7 +145,7 @@ When a subscription's request changes, it SHALL be routed again as a new request
 - **AND** REQs on relays that the new route no longer uses are closed after the new REQs are open
 
 ### Requirement: Search is answered by relays, not by subscriptions
-Subscribing with a filter that carries NIP-50 search text SHALL be refused with an error naming search. Search SHALL go through a relay handle.
+Subscribing with a filter that carries NIP-50 search text SHALL be refused with an error naming search.
 
 #### Scenario: Subscribing with search
 - **WHEN** an app subscribes with a filter whose search text is `nostr`
