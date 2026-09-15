@@ -13,7 +13,12 @@ nostr.workspace = true
 
 [dev-dependencies]
 fava-event-store-sqlite.workspace = true
+serde_json.workspace = true
 
 [[test]]
 name = "conformance"
 path = "tests/conformance.rs"
+
+[[test]]
+name = "bench"
+path = "tests/bench.rs"

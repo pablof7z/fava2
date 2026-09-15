@@ -48,6 +48,7 @@ test_suite(
         "//crates/fava-accounts:tests",
         "//crates/fava-event-model:tests",
         "//crates/fava-event-store:conformance",
+        "//crates/fava-event-store:bench",
         "//crates/fava-event-store-sqlite:tests",
         "//crates/fava-events:tests",
         "//crates/fava-events:ingest",
