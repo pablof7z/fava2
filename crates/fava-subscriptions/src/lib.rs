@@ -1398,7 +1398,6 @@ async fn run_network(
             received_item = received.recv() => {
                 let Some((key, item)) = received_item else { continue };
                 match item {
-                    ReqItem::Event(_) => {}
                     ReqItem::Eose => {
                         core.sync();
                         let changed = {

@@ -10,7 +10,7 @@ use fava_accounts::Accounts;
 use fava_event_store::EventStore;
 use fava_events::{AcceptError, Delivery, Events, Source};
 use fava_live::{Live, Value};
-use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag};
+use nostr::prelude::{Event, EventBuilder, Kind, PublicKey, RelayUrl, Tag};
 use serde_json::Value as JsonValue;
 use tokio::sync::watch;
 use tokio_util::task::TaskTracker;
@@ -30,11 +30,9 @@ pub trait EventAcceptor: Send + Sync + 'static {
     fn accept(&self, relay: RelayUrl, event: Event) -> BoxFuture<EventAcceptance>;
 }
 
-/// The cache a relay stores into and replays from.
+/// The cache a relay stores into.
 trait Cache: Send + Sync + 'static {
     fn accept(&self, relay: RelayUrl, event: Event) -> EventAcceptance;
-    /// Stored events matching `filters` that `relay` has sent.
-    fn seen_on(&self, relay: &RelayUrl, filters: &[Filter]) -> Vec<Arc<Event>>;
 }
 
 impl<S: EventStore> Cache for Events<S> {
@@ -56,17 +54,6 @@ impl<S: EventStore> Cache for Events<S> {
             }
             Err(AcceptError::Closed) => EventAcceptance::Failed("Events owner is closed".into()),
         }
-    }
-
-    fn seen_on(&self, relay: &RelayUrl, filters: &[Filter]) -> Vec<Arc<Event>> {
-        let Ok((_watch, records)) = self.watch(filters.to_vec()) else {
-            return Vec::new();
-        };
-        records
-            .into_iter()
-            .filter(|record| record.sources().contains(&Source::Relay(relay.clone())))
-            .map(|record| record.event_arc())
-            .collect()
     }
 }
 
@@ -307,13 +294,6 @@ impl ContextInner {
                     })
                 })
             }
-        }
-    }
-
-    pub(crate) fn seen_on(&self, relay: &RelayUrl, filters: &[Filter]) -> Vec<Arc<Event>> {
-        match self.cache().as_deref() {
-            None | Some(CacheOwner::Injected(_)) => Vec::new(),
-            Some(CacheOwner::Direct(cache)) => cache.seen_on(relay, filters),
         }
     }
 

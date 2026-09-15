@@ -500,7 +500,11 @@
           "REPO_MAPPING:rules_rust+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:rules_rust+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_rust+,rules_cc rules_cc+",
+<<<<<<< HEAD
           "FILE:@@//Cargo.lock 43f628c1339c555135fafe2be0ad34d6305eddd40f5c1691494f331c417ed49e",
+=======
+          "FILE:@@//Cargo.lock 308e89ff1845330d0ba6264e7f8a9127f87d73668cdc9bd4000067b392cd90a3",
+>>>>>>> rss-apply
           "FILE:@@//Cargo.toml 84b5b81d05d2137b08556525f697600b55951c312b3a10adbec271da850dea0c",
           "FILE:@@//crates/fava/Cargo.toml dbc4122c87a2527f533a9f43f0adb3776bd00f3a79aaa8b7be46c42b2a3e6382",
           "FILE:@@//crates/fava-accounts/Cargo.toml 496b954b9a7418ecfab277be6def2e32788e3d61e71a64af38fe03b692feb930",
@@ -528,16 +532,16 @@
           "FILE:@@//examples/crates/e2e-support/Cargo.toml 50092260c81f3da0e7d94819f8820b156def9ec735381da9d46768ef705cfbb1",
           "FILE:@@//examples/e2e/live-identities/Cargo.toml c27f4f503752247c5bbd747b965761dc4111de2a4909c04785f2bdbfd13e04e8",
           "FILE:@@//examples/e2e/publication-progress/Cargo.toml 18c6a33c6af3883d6bf2baa51af6497cb76946562bb5b3550a57fc4bd5944a48",
-          "FILE:@@//examples/e2e/publish-as-account/Cargo.toml 8c3015fb7e620a44d7cc32cacdd14435a3531625a3bfd8fc430f7ed10767b335",
+          "FILE:@@//examples/e2e/publish-as-account/Cargo.toml baf946abbb0d2047ab6a6b47816b604935ea2bd169f18b13e1fcc6755f5e641d",
           "FILE:@@//examples/e2e/reactive-feed/Cargo.toml 1db1fe761d52fc105a280f7e82efe0a9d2383476ddccf66d44c2751f0f15f193",
-          "FILE:@@//examples/e2e/relay-auth/Cargo.toml 98478a77a033f94664393e85d18a0aaddf93b554ccf3e12c11e014c1bb47d109",
+          "FILE:@@//examples/e2e/relay-auth/Cargo.toml 402837427c423f6f7ce7d7ac7f4c2a88c8a99a0c5553797950c0cbd79c1410d2",
           "FILE:@@//examples/e2e/relay-query-routing-explorer/Cargo.toml ceca29ec8cdb47da15482656351117e9041892338f5fb416779eb3770f87d937",
           "FILE:@@//examples/e2e/replaceable-update/Cargo.toml 0be43d3f377716847cff41df761dff987fd8c160e33591742d3b41024544015b",
           "FILE:@@//examples/e2e/simple-groups/Cargo.toml 0551189d135816e6ee45f3fc91fce9bf5dccd134589a1df5706480adb49a6b4e",
           "FILE:@@//fixtures/nostr-rs-relay/Cargo.lock 7dabf0650e6b607e21529841b678d2a9692a07a612aa160727ab68d7e94a7ef0",
           "FILE:@@//fixtures/nostr-rs-relay/Cargo.toml 0d98c602aec7420c0ccc2a87bda38b35997ca38b12f2c71760b435663e2fc4b4",
-          "FILE:@@//tmp/bazel-output/3340d451014997b370bdf50a3c66b296/external/+http_archive+verse_groups_relay/Cargo.lock e93e85ae8c433ec18a4a9045e2e7029c633a4052729e566d2da667a2f2b47124",
-          "FILE:@@//tmp/bazel-output/3340d451014997b370bdf50a3c66b296/external/+http_archive+verse_groups_relay/Cargo.toml 7c0068de1d1ce56a846b5f61d13c1ae19dae584b1e931dd1f4ac17d915c80843",
+          "FILE:@@//tmp/bazel-output/da19d0e3d90be7e4865323cb17a05b65/external/+http_archive+verse_groups_relay/Cargo.lock e93e85ae8c433ec18a4a9045e2e7029c633a4052729e566d2da667a2f2b47124",
+          "FILE:@@//tmp/bazel-output/da19d0e3d90be7e4865323cb17a05b65/external/+http_archive+verse_groups_relay/Cargo.toml 7c0068de1d1ce56a846b5f61d13c1ae19dae584b1e931dd1f4ac17d915c80843",
           "FILE:@@//verse-groups-relay.Cargo.Bazel.lock 2a184c7649bc50ce0224b9a839652cd26ee98943f18c60a38506d9035fdf76f5"
         ],
         "generatedRepoSpecs": {

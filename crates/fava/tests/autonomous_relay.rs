@@ -118,7 +118,6 @@ async fn reading_a_relay_is_bounded_and_read_only() {
         loop {
             match req.next().await {
                 Some(ReqItem::Eose) => break,
-                Some(ReqItem::Event(_)) => {}
                 Some(ReqItem::Closed(message)) => panic!("relay closed the REQ: {message}"),
                 None => panic!("the REQ ended before EOSE"),
             }

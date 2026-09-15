@@ -1,8 +1,8 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava_event_store_sqlite::SqliteEventStore;
@@ -12,6 +12,7 @@ use nostr::prelude::{
     Timestamp,
 };
 use serde_json::json;
+use tokio::sync::Semaphore;
 
 use crate::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use crate::{
@@ -96,6 +97,58 @@ impl EventAcceptor for Accept {
     }
 }
 
+struct CountingAccept(Arc<AtomicU64>);
+
+impl EventAcceptor for CountingAccept {
+    fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { EventAcceptance::Accepted })
+    }
+}
+
+struct GatedAccept {
+    offered: Mutex<Vec<EventId>>,
+    releases: Arc<Semaphore>,
+}
+
+impl GatedAccept {
+    fn new() -> Self {
+        Self {
+            offered: Mutex::new(Vec::new()),
+            releases: Arc::new(Semaphore::new(0)),
+        }
+    }
+
+    fn offered(&self) -> Vec<EventId> {
+        self.offered
+            .lock()
+            .expect("offered events poisoned")
+            .clone()
+    }
+
+    fn release(&self) {
+        self.releases.add_permits(1);
+    }
+}
+
+impl EventAcceptor for GatedAccept {
+    fn accept(&self, _: RelayUrl, event: Event) -> BoxFuture<EventAcceptance> {
+        self.offered
+            .lock()
+            .expect("offered events poisoned")
+            .push(event.id);
+        let releases = Arc::clone(&self.releases);
+        Box::pin(async move {
+            releases
+                .acquire()
+                .await
+                .expect("accept gate closed")
+                .forget();
+            EventAcceptance::Accepted
+        })
+    }
+}
+
 struct Policy(Option<PublicKey>);
 
 impl AuthenticationPolicy for Policy {
@@ -174,6 +227,15 @@ async fn nothing_written(connection: &mut ChannelConnection) {
     );
 }
 
+async fn nothing_yielded(req: &mut crate::Req) {
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), req.next())
+            .await
+            .is_err(),
+        "the REQ yielded an item"
+    );
+}
+
 async fn send(connection: &ChannelConnection, frame: InboundFrame) {
     connection.incoming.send(Ok(frame)).await.unwrap();
 }
@@ -194,13 +256,6 @@ async fn next(req: &mut crate::Req) -> Option<ReqItem> {
         .expect("REQ yielded nothing")
 }
 
-fn event_of(item: Option<ReqItem>) -> Arc<Event> {
-    match item {
-        Some(ReqItem::Event(event)) => event,
-        other => panic!("expected an event, got {other:?}"),
-    }
-}
-
 async fn wait_for(mut check: impl FnMut() -> bool) {
     tokio::time::timeout(BOUND, async {
         while !check() {
@@ -212,7 +267,7 @@ async fn wait_for(mut check: impl FnMut() -> bool) {
 }
 
 #[tokio::test]
-async fn events_then_eose_with_each_event_stored_when_yielded() {
+async fn events_are_in_the_cache_when_eose_is_yielded() {
     let mut h = harness();
     let relay = Relay::connect(&h.context, url());
     let mut connection = connect(&mut h.control).await;
@@ -238,9 +293,8 @@ async fn events_then_eose_with_each_event_stored_when_yielded() {
     )
     .await;
 
-    for expected in [&a, &b] {
-        let event = event_of(next(&mut req).await);
-        assert_eq!(event.id, expected.id);
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+    for event in [&a, &b] {
         let stored = stored(&h.events, event.id).unwrap();
         assert!(
             stored
@@ -248,11 +302,10 @@ async fn events_then_eose_with_each_event_stored_when_yielded() {
                 .contains(&fava_events::Source::Relay(url()))
         );
     }
-    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
 }
 
 #[tokio::test]
-async fn events_not_matching_the_filters_are_neither_stored_nor_yielded() {
+async fn every_event_the_relay_sends_reaches_the_cache_and_the_req_yields_nothing() {
     let mut h = harness();
     let relay = Relay::connect(&h.context, url());
     let mut connection = connect(&mut h.control).await;
@@ -275,7 +328,7 @@ async fn events_not_matching_the_filters_are_neither_stored_nor_yielded() {
     )
     .await;
     assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
-    assert!(stored(&h.events, stray.id).is_none());
+    assert!(stored(&h.events, stray.id).is_some());
 }
 
 #[tokio::test]
@@ -392,16 +445,7 @@ async fn a_challenge_is_answered_when_the_policy_agrees_and_open_reqs_are_asked_
         (sub.clone(), filters),
         "the open REQ is asked again as the authenticated account"
     );
-    let private = note(&Keys::generate(), "members only");
-    send(
-        &connection,
-        InboundFrame::Event {
-            subscription_id: sub,
-            event: private.clone(),
-        },
-    )
-    .await;
-    assert_eq!(event_of(next(&mut req).await).id, private.id);
+    drop(req);
 }
 
 #[tokio::test]
@@ -427,8 +471,8 @@ async fn a_reconnect_sends_the_req_again_and_yields_a_new_eose() {
         },
     )
     .await;
-    assert_eq!(event_of(next(&mut req).await).id, event.id);
     assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+    assert!(stored(&h.events, event.id).is_some());
 
     drop(connection);
     let mut connection = connect(&mut h.control).await;
@@ -449,12 +493,12 @@ async fn a_reconnect_sends_the_req_again_and_yields_a_new_eose() {
         },
     )
     .await;
-    assert_eq!(event_of(next(&mut req).await).id, event.id);
     assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+    assert!(stored(&h.events, event.id).is_some());
 }
 
 #[tokio::test]
-async fn a_late_joiner_gets_what_the_relay_already_sent_then_eose() {
+async fn joining_an_answered_subscription_yields_eose_at_once() {
     let mut h = harness();
     let relay = Relay::connect(&h.context, url());
     let mut connection = connect(&mut h.control).await;
@@ -477,45 +521,12 @@ async fn a_late_joiner_gets_what_the_relay_already_sent_then_eose() {
         },
     )
     .await;
-    assert_eq!(event_of(next(&mut first).await).id, event.id);
     assert_eq!(next(&mut first).await, Some(ReqItem::Eose));
+    assert!(stored(&h.events, event.id).is_some());
 
     let mut late = relay.req([filter]);
     nothing_written(&mut connection).await;
-    assert_eq!(event_of(next(&mut late).await).id, event.id);
     assert_eq!(next(&mut late).await, Some(ReqItem::Eose));
-
-    let later = note(&Keys::generate(), "later");
-    send(
-        &connection,
-        InboundFrame::Event {
-            subscription_id: sub,
-            event: later.clone(),
-        },
-    )
-    .await;
-    assert_eq!(event_of(next(&mut late).await).id, later.id);
-    assert_eq!(event_of(next(&mut first).await).id, later.id);
-}
-
-#[tokio::test]
-async fn search_yields_what_the_relay_returns_even_without_the_text() {
-    let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
-    let mut connection = connect(&mut h.control).await;
-    let mut search = relay.search("nostr clients", [Filter::new().kind(Kind::TextNote)]);
-    let (sub, filters) = req_of(written(&mut connection).await);
-    assert_eq!(filters[0].search.as_deref(), Some("nostr clients"));
-    let ranked = note(&Keys::generate(), "an app for the protocol");
-    send(
-        &connection,
-        InboundFrame::Event {
-            subscription_id: sub,
-            event: ranked.clone(),
-        },
-    )
-    .await;
-    assert_eq!(event_of(next(&mut search).await).id, ranked.id);
 }
 
 #[tokio::test]
@@ -544,19 +555,14 @@ async fn a_growing_req_asks_only_for_what_it_adds() {
         },
     )
     .await;
-    event_of(next(&mut first).await);
-    event_of(next(&mut first).await);
     assert_eq!(next(&mut first).await, Some(ReqItem::Eose));
+    assert!(stored(&h.events, a.id).is_some());
+    assert!(stored(&h.events, b.id).is_some());
 
     let mut grown = relay.req([Filter::new().ids([a.id, b.id, c.id])]);
     drop(first);
     let (added, filters) = req_of(written(&mut connection).await);
     assert_eq!(filters, [Filter::new().id(c.id)]);
-    let replayed: Vec<EventId> = vec![
-        event_of(next(&mut grown).await).id,
-        event_of(next(&mut grown).await).id,
-    ];
-    assert!(replayed.contains(&a.id) && replayed.contains(&b.id));
     send(
         &connection,
         InboundFrame::Event {
@@ -572,8 +578,8 @@ async fn a_growing_req_asks_only_for_what_it_adds() {
         },
     )
     .await;
-    assert_eq!(event_of(next(&mut grown).await).id, c.id);
     assert_eq!(next(&mut grown).await, Some(ReqItem::Eose));
+    assert!(stored(&h.events, c.id).is_some());
 }
 
 #[tokio::test]
@@ -584,7 +590,6 @@ async fn fifty_additions_ask_only_for_each_added_author() {
     let authors: Vec<Keys> = (0..51).map(|_| Keys::generate()).collect();
     let mut reqs = Vec::new();
     let mut notes = Vec::new();
-    let mut last_eoses = 0;
 
     for (index, author) in authors.iter().enumerate() {
         let requested = if index == 0 {
@@ -619,19 +624,7 @@ async fn fifty_additions_ask_only_for_each_added_author() {
         .await;
         send(&connection, InboundFrame::Eose { subscription_id }).await;
 
-        loop {
-            match next(reqs.last_mut().unwrap()).await {
-                Some(ReqItem::Event(_)) => {}
-                Some(ReqItem::Eose) => {
-                    if index == authors.len() - 1 {
-                        last_eoses += 1;
-                    }
-                    break;
-                }
-                Some(ReqItem::Closed(message)) => panic!("closed: {message}"),
-                None => panic!("REQ ended before EOSE"),
-            }
-        }
+        assert_eq!(next(reqs.last_mut().unwrap()).await, Some(ReqItem::Eose));
         notes.push(event);
     }
 
@@ -643,7 +636,6 @@ async fn fifty_additions_ask_only_for_each_added_author() {
             event.id
         );
     }
-    assert_eq!(last_eoses, 1, "the last REQ did not yield one EOSE");
     assert!(
         tokio::time::timeout(Duration::from_millis(20), reqs.last_mut().unwrap().next())
             .await
@@ -658,7 +650,7 @@ async fn a_notice_or_unknown_message_leaves_the_connection_and_reqs_open() {
     let relay = Relay::connect(&h.context, url());
     let mut connection = connect(&mut h.control).await;
     let mut notices = relay.notices();
-    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let _req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, _) = req_of(written(&mut connection).await);
     send(
         &connection,
@@ -681,7 +673,7 @@ async fn a_notice_or_unknown_message_leaves_the_connection_and_reqs_open() {
         },
     )
     .await;
-    assert_eq!(event_of(next(&mut req).await).id, event.id);
+    wait_for(|| stored(&h.events, event.id).is_some()).await;
     assert!(*relay.connected().snapshot());
 }
 
@@ -693,7 +685,7 @@ async fn holding_a_handle_or_a_req_is_the_demand() {
     let connected = relay.connected();
     wait_for(|| *connected.snapshot()).await;
 
-    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, _) = req_of(written(&mut connection).await);
     drop(relay);
     let event = note(&Keys::generate(), "kept");
@@ -705,7 +697,7 @@ async fn holding_a_handle_or_a_req_is_the_demand() {
         },
     )
     .await;
-    assert_eq!(event_of(next(&mut req).await).id, event.id);
+    wait_for(|| stored(&h.events, event.id).is_some()).await;
     assert!(
         connection.closed.try_recv().is_err(),
         "closed while a REQ was held"
@@ -716,6 +708,346 @@ async fn holding_a_handle_or_a_req_is_the_demand() {
         .await
         .expect("connection not closed after the last user left")
         .ok();
+}
+
+#[tokio::test]
+async fn an_event_is_offered_once_however_many_reqs_hold_its_subscription() {
+    let (transport, mut control) = ChannelTransport::new();
+    let accepts = Arc::new(AtomicU64::new(0));
+    let context = RelayContext::new(transport, Arc::new(CountingAccept(Arc::clone(&accepts))));
+    let relay = Relay::connect(&context, url());
+    let mut connection = connect(&mut control).await;
+    let filter = Filter::new().kind(Kind::TextNote);
+    let reqs: Vec<_> = (0..1_000).map(|_| relay.req([filter.clone()])).collect();
+    let (sub, _) = req_of(written(&mut connection).await);
+    nothing_written(&mut connection).await;
+
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub,
+            event: note(&Keys::generate(), "once"),
+        },
+    )
+    .await;
+    wait_for(|| accepts.load(Ordering::Relaxed) == 1).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(accepts.load(Ordering::Relaxed), 1);
+    assert_eq!(reqs.len(), 1_000);
+}
+
+#[tokio::test]
+async fn an_eose_from_a_dropped_connection_is_not_yielded() {
+    let (transport, mut control) = ChannelTransport::new();
+    let acceptor = Arc::new(GatedAccept::new());
+    let context = RelayContext::new(transport, acceptor.clone());
+    let relay = Relay::connect(&context, url());
+    let mut connection = connect(&mut control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, filters) = req_of(written(&mut connection).await);
+    let event = note(&Keys::generate(), "before the drop");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub.clone(),
+            event: event.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub.clone(),
+        },
+    )
+    .await;
+    wait_for(|| acceptor.offered() == [event.id]).await;
+
+    drop(connection);
+    let mut connection = connect(&mut control).await;
+    assert_eq!(
+        req_of(written(&mut connection).await),
+        (sub.clone(), filters)
+    );
+    acceptor.release();
+    nothing_yielded(&mut req).await;
+    assert_eq!(acceptor.offered(), [event.id]);
+
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+}
+
+#[tokio::test]
+async fn an_eose_handled_while_reconnecting_is_not_yielded() {
+    let (transport, mut control) = ChannelTransport::new();
+    let acceptor = Arc::new(GatedAccept::new());
+    let context = RelayContext::new(transport, acceptor.clone());
+    let relay = Relay::connect(&context, url());
+    let mut connection = connect(&mut control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, filters) = req_of(written(&mut connection).await);
+    let event = note(&Keys::generate(), "during backoff");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub.clone(),
+            event: event.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub.clone(),
+        },
+    )
+    .await;
+    wait_for(|| acceptor.offered() == [event.id]).await;
+
+    drop(connection);
+    acceptor.release();
+    nothing_yielded(&mut req).await;
+    assert_eq!(acceptor.offered(), [event.id]);
+
+    let mut connection = connect(&mut control).await;
+    assert_eq!(
+        req_of(written(&mut connection).await),
+        (sub.clone(), filters)
+    );
+    nothing_yielded(&mut req).await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+}
+
+#[tokio::test]
+async fn a_sent_subscription_is_not_merged_after_eose() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    wait_for(|| *relay.connected().snapshot()).await;
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+
+    let mut alice_req = relay.req([Filter::new()
+        .kind(Kind::Metadata)
+        .author(alice.public_key())]);
+    let (alice_sub, _) = req_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: alice_sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut alice_req).await, Some(ReqItem::Eose));
+
+    let mut bob_req = relay.req([Filter::new().kind(Kind::Metadata).author(bob.public_key())]);
+    let (bob_sub, _) = req_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: bob_sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut bob_req).await, Some(ReqItem::Eose));
+    nothing_written(&mut connection).await;
+}
+
+#[tokio::test]
+async fn a_req_asks_only_for_what_open_subscriptions_do_not_cover() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let keys = Keys::generate();
+    let (a, b, c, d) = (
+        note(&keys, "a"),
+        note(&keys, "b"),
+        note(&keys, "c"),
+        note(&keys, "d"),
+    );
+
+    let mut first = relay.req([Filter::new().ids([a.id, b.id])]);
+    let (first_sub, _) = req_of(written(&mut connection).await);
+    for event in [&a, &b] {
+        send(
+            &connection,
+            InboundFrame::Event {
+                subscription_id: first_sub.clone(),
+                event: event.clone(),
+            },
+        )
+        .await;
+    }
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: first_sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut first).await, Some(ReqItem::Eose));
+
+    let mut second = relay.req([Filter::new().id(c.id)]);
+    let (second_sub, _) = req_of(written(&mut connection).await);
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: second_sub.clone(),
+            event: c.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: second_sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut second).await, Some(ReqItem::Eose));
+
+    let mut uncovered = relay.req([Filter::new().ids([b.id, c.id, d.id])]);
+    let (uncovered_sub, filters) = req_of(written(&mut connection).await);
+    assert_eq!(filters, [Filter::new().id(d.id)]);
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: uncovered_sub.clone(),
+            event: d.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: uncovered_sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut uncovered).await, Some(ReqItem::Eose));
+    assert!(stored(&h.events, d.id).is_some());
+}
+
+#[tokio::test]
+async fn a_covered_req_asks_nothing() {
+    {
+        let mut h = harness();
+        let relay = Relay::connect(&h.context, url());
+        let mut connection = connect(&mut h.control).await;
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        let mut broad = relay.req([Filter::new()
+            .kind(Kind::TextNote)
+            .authors([alice.public_key(), bob.public_key()])]);
+        let (sub, _) = req_of(written(&mut connection).await);
+        for event in [note(&alice, "alice"), note(&bob, "bob")] {
+            send(
+                &connection,
+                InboundFrame::Event {
+                    subscription_id: sub.clone(),
+                    event,
+                },
+            )
+            .await;
+        }
+        send(
+            &connection,
+            InboundFrame::Eose {
+                subscription_id: sub,
+            },
+        )
+        .await;
+        assert_eq!(next(&mut broad).await, Some(ReqItem::Eose));
+
+        let mut covered = relay.req([Filter::new().kind(Kind::TextNote).author(bob.public_key())]);
+        nothing_written(&mut connection).await;
+        assert_eq!(next(&mut covered).await, Some(ReqItem::Eose));
+    }
+
+    {
+        let mut h = harness();
+        let relay = Relay::connect(&h.context, url());
+        let mut connection = connect(&mut h.control).await;
+        let bob = Keys::generate();
+        let _broad = relay.req([Filter::new().kind(Kind::TextNote)]);
+        let _ = written(&mut connection).await;
+        let _narrow = relay.req([Filter::new().kind(Kind::TextNote).author(bob.public_key())]);
+        let (_, filters) = req_of(written(&mut connection).await);
+        assert_eq!(
+            filters,
+            [Filter::new().kind(Kind::TextNote).author(bob.public_key())]
+        );
+    }
+
+    {
+        let mut h = harness();
+        let relay = Relay::connect(&h.context, url());
+        let mut connection = connect(&mut h.control).await;
+        let alice = Keys::generate();
+        let _all_time = relay.req([Filter::new()
+            .kind(Kind::TextNote)
+            .author(alice.public_key())]);
+        let _ = written(&mut connection).await;
+        let since = Timestamp::from_secs(1);
+        let _recent = relay.req([Filter::new()
+            .kind(Kind::TextNote)
+            .author(alice.public_key())
+            .since(since)]);
+        let (_, filters) = req_of(written(&mut connection).await);
+        assert_eq!(
+            filters,
+            [Filter::new()
+                .kind(Kind::TextNote)
+                .author(alice.public_key())
+                .since(since)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn reqs_made_together_are_sent_as_one() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    wait_for(|| *relay.connected().snapshot()).await;
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let _alice = relay.req([Filter::new()
+        .kind(Kind::Metadata)
+        .author(alice.public_key())]);
+    let _bob = relay.req([Filter::new().kind(Kind::Metadata).author(bob.public_key())]);
+
+    let (_, filters) = req_of(written(&mut connection).await);
+    assert_eq!(
+        filters,
+        [Filter::new()
+            .kind(Kind::Metadata)
+            .authors([alice.public_key(), bob.public_key()])]
+    );
+    nothing_written(&mut connection).await;
+}
+
+#[tokio::test]
+async fn a_req_dropped_before_it_is_sent_writes_nothing() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    wait_for(|| *relay.connected().snapshot()).await;
+    drop(relay.req([Filter::new().kind(Kind::Metadata)]));
+    nothing_written(&mut connection).await;
 }
 
 #[tokio::test]

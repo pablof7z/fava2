@@ -490,7 +490,6 @@ pub async fn fetch_events(
         tasks.spawn(async move {
             let outcome = loop {
                 match req.next().await {
-                    Some(ReqItem::Event(_)) => {}
                     Some(ReqItem::Eose) => break "eose".to_owned(),
                     Some(ReqItem::Closed(reason)) => break format!("closed: {reason}"),
                     None => break "connection ended".to_owned(),

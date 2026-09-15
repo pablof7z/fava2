@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, ReqItem};
+use fava::{Fava, Item, Match, Request};
 use fava_accounts::{AccountError, Accounts, Signer, SignerAvailability, SignerError};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
+use fava_events::{Events, Source};
+use fava_live::Live;
 use fava_publications::{
     DeliveryState, EventInput, MemoryPublicationStore, Publication, PublicationState, Publications,
     PublishError, WriteRelays,
@@ -162,7 +163,7 @@ async fn wait_for_acceptance(
     Ok(event_id)
 }
 
-/// Asks `relay` itself for `requested` and returns what it sends before EOSE.
+/// Asks only `relay` for `requested` and returns what reaches the subscription.
 async fn query_expect(
     fava: &App,
     relay: &RelayUrl,
@@ -170,27 +171,43 @@ async fn query_expect(
     expected: impl IntoIterator<Item = EventId>,
 ) -> Result<Vec<Event>, Box<dyn Error>> {
     let expected = expected.into_iter().collect::<BTreeSet<_>>();
-    let mut req = fava
-        .relays()
-        .relay(relay.clone())
-        .req([Filter::new().ids(requested)]);
-    let events = tokio::time::timeout(OPERATION_TIMEOUT, async {
-        let mut events = Vec::new();
+    let source = Source::Relay(relay.clone());
+    let filters = vec![Filter::new().ids(requested)];
+    let mut subscription = fava.subscribe(
+        Request::new(filters.clone()).only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
+    )?;
+    tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
-            match req.next().await {
-                Some(ReqItem::Event(event)) => events.push(Event::clone(&event)),
-                Some(ReqItem::Eose) => return Ok::<_, io::Error>(events),
-                Some(ReqItem::Closed(message)) => {
+            match subscription.next().await {
+                Some(Item::Eose(answered)) if answered == *relay => return Ok(()),
+                Some(Item::Closed {
+                    relay: closed,
+                    message,
+                }) if closed == *relay => {
                     return Err(io::Error::other(format!(
                         "relay closed the REQ before EOSE: {message}"
                     )));
                 }
-                None => return Err(io::Error::other("relay REQ ended before EOSE")),
+                Some(_) => {}
+                None => return Err(io::Error::other("subscription ended before EOSE")),
             }
         }
     })
     .await
     .map_err(|_| io::Error::other("relay REQ exceeded ten seconds"))??;
+    let cached =
+        fava.subscribe(Request::new(filters).only_from(Live::fixed(BTreeSet::<RelayUrl>::new())))?;
+    let events = cached
+        .live()
+        .snapshot()
+        .events
+        .values()
+        .filter(|event| event.sources().contains(&source))
+        .filter_map(|event| match event {
+            Match::Signed(event) => Some(Event::clone(event.event())),
+            Match::Unsigned(_, _) => None,
+        })
+        .collect::<Vec<_>>();
     let ids = events.iter().map(|event| event.id).collect::<BTreeSet<_>>();
     if ids != expected || ids.len() != events.len() {
         return Err(io::Error::other(format!(

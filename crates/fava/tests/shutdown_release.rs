@@ -264,12 +264,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
             SqliteEventStore::open(&event_path, Default::default()).unwrap();
         let publications = RedbPublicationStore::open(&publication_path).unwrap();
         shutdown_thread.join().unwrap();
-        while let Some(item) = read.next().await {
-            assert!(
-                matches!(item, fava_relay::ReqItem::Event(_)),
-                "only the stored event may precede the end of the REQ"
-            );
-        }
+        assert_eq!(read.next().await, None);
         assert!(
             store
                 .query(&[Filter::new().id(event.id)], None)

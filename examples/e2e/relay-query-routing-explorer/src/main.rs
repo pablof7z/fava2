@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fava::{
-    Fava, Item, LiveFilter, RelayReply, RelayStatus, ReqItem, Request, Results, Subscription,
+    Fava, Item, LiveFilter, Match, RelayReply, RelayStatus, Request, Results, Subscription,
 };
 use fava_accounts::Accounts;
 use fava_event_model::Source;
@@ -306,32 +306,48 @@ async fn wait_for(
     .map_err(Into::into)
 }
 
-/// What `relay` itself sends for `filter`, up to its EOSE. Each event is in
-/// the cache before the REQ yields it.
+/// What reaches a subscription asking only `relay`, up to its EOSE.
 async fn relay_sent(
     fava: &App,
     relay: &RelayUrl,
     filter: Filter,
 ) -> Result<Vec<Arc<Event>>, Box<dyn Error>> {
-    let mut req = fava.relays().relay(relay.clone()).req([filter]);
+    let mut subscription = fava.subscribe(
+        Request::new([filter.clone()]).only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
+    )?;
+    let source = Source::Relay(relay.clone());
     tokio::time::timeout(OPERATION_TIMEOUT, async {
-        let mut sent = Vec::new();
         loop {
-            match req.next().await {
-                Some(ReqItem::Event(event)) => sent.push(event),
-                Some(ReqItem::Eose) => return Ok::<_, io::Error>(sent),
-                Some(ReqItem::Closed(message)) => {
+            match subscription.next().await {
+                Some(Item::Eose(answered)) if answered == *relay => return Ok(()),
+                Some(Item::Closed {
+                    relay: closed,
+                    message,
+                }) if closed == *relay => {
                     return Err(io::Error::other(format!(
                         "{relay} closed the REQ before EOSE: {message}"
                     )));
                 }
-                None => return Err(io::Error::other("REQ ended before EOSE")),
+                Some(_) => {}
+                None => return Err(io::Error::other("subscription ended before EOSE")),
             }
         }
     })
     .await
-    .map_err(|_| io::Error::other(format!("{relay} sent no EOSE within ten seconds")))?
-    .map_err(Into::into)
+    .map_err(|_| io::Error::other(format!("{relay} sent no EOSE within ten seconds")))??;
+    let cached =
+        fava.subscribe(Request::new([filter]).only_from(Live::fixed(BTreeSet::<RelayUrl>::new())))?;
+    Ok(cached
+        .live()
+        .snapshot()
+        .events
+        .values()
+        .filter(|event| event.sources().contains(&source))
+        .filter_map(|event| match event {
+            Match::Signed(event) => Some(event.event_arc()),
+            Match::Unsigned(_, _) => None,
+        })
+        .collect())
 }
 
 /// Waits for `relay`'s EOSE to the request as it stands now, and for exactly
