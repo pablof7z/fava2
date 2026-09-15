@@ -35,8 +35,10 @@ CREATE INDEX IF NOT EXISTS events_all ON events (rank, id, expiration);
 CREATE INDEX IF NOT EXISTS events_by_author ON events (author, rank, id, expiration);
 CREATE INDEX IF NOT EXISTS events_by_kind ON events (kind, rank, id, expiration);
 CREATE INDEX IF NOT EXISTS events_by_author_kind ON events (author, kind, rank, id, expiration);
-CREATE TABLE IF NOT EXISTS tags (letter TEXT NOT NULL, value TEXT NOT NULL, rank INTEGER NOT NULL,
-  id BLOB NOT NULL, event INTEGER NOT NULL, PRIMARY KEY (letter, value, rank, id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS tags (letter TEXT NOT NULL, value TEXT NOT NULL, kind INTEGER NOT NULL,
+  rank INTEGER NOT NULL, id BLOB NOT NULL, event INTEGER NOT NULL,
+  PRIMARY KEY (letter, value, kind, rank, id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS tags_by_value_rank ON tags (letter, value, rank, id, event);
 CREATE INDEX IF NOT EXISTS tags_by_event ON tags (event);
 CREATE TABLE IF NOT EXISTS relays (source INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS sources (source INTEGER NOT NULL, rank INTEGER NOT NULL, id BLOB NOT NULL,
@@ -58,6 +60,7 @@ const REQUIRED_OBJECTS: &[&str] = &[
     "events_by_kind",
     "events_by_author_kind",
     "tags",
+    "tags_by_value_rank",
     "tags_by_event",
     "relays",
     "sources",
@@ -539,8 +542,16 @@ fn save_delivery(
     for tag in event.tags.iter() {
         if let (Some(letter), Some(value)) = (tag.single_letter_tag(), tag.content()) {
             transaction.execute(
-                "INSERT OR IGNORE INTO tags (letter, value, rank, id, event) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![letter.as_str(), value, event_rank, event_id, rowid],
+                "INSERT OR IGNORE INTO tags (letter, value, kind, rank, id, event) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    letter.as_str(),
+                    value,
+                    i64::from(event.kind.as_u16()),
+                    event_rank,
+                    event_id,
+                    rowid
+                ],
             )?;
         }
     }
@@ -667,7 +678,7 @@ impl Candidate {
 #[derive(Clone)]
 enum Driver {
     Ids(Array),
-    Tag(String, String),
+    Tag(String, String, Option<i64>),
     AuthorKind(Vec<u8>, i64),
     Author(Vec<u8>),
     Source(i64),
@@ -761,13 +772,34 @@ fn fetch_page(
             )?;
             rows_to_candidates(statement.query(params![ids, low, high])?)?
         }
-        Driver::Tag(letter, value) => {
+        Driver::Tag(letter, value, Some(kind)) => {
             let sql = if after.is_some() {
                 "SELECT t.event, t.rank, t.id, e.expiration FROM tags AS t INDEXED BY sqlite_autoindex_tags_1 \
+                 JOIN events AS e ON e.rowid = t.event WHERE t.letter = ?1 AND t.value = ?2 AND t.kind = ?3 \
+                 AND (t.rank, t.id) > (?4, ?5) AND t.rank <= ?6 ORDER BY t.rank, t.id LIMIT ?7"
+            } else {
+                "SELECT t.event, t.rank, t.id, e.expiration FROM tags AS t INDEXED BY sqlite_autoindex_tags_1 \
+                 JOIN events AS e ON e.rowid = t.event WHERE t.letter = ?1 AND t.value = ?2 AND t.kind = ?3 \
+                 AND t.rank >= ?4 AND t.rank <= ?5 ORDER BY t.rank, t.id LIMIT ?6"
+            };
+            let mut statement = transaction.prepare(sql)?;
+            if let Some((rank, id)) = after {
+                rows_to_candidates(
+                    statement.query(params![letter, value, kind, rank, id, high, limit])?,
+                )?
+            } else {
+                rows_to_candidates(
+                    statement.query(params![letter, value, kind, low, high, limit])?,
+                )?
+            }
+        }
+        Driver::Tag(letter, value, None) => {
+            let sql = if after.is_some() {
+                "SELECT t.event, t.rank, t.id, e.expiration FROM tags AS t INDEXED BY tags_by_value_rank \
                  JOIN events AS e ON e.rowid = t.event WHERE t.letter = ?1 AND t.value = ?2 \
                  AND (t.rank, t.id) > (?3, ?4) AND t.rank <= ?5 ORDER BY t.rank, t.id LIMIT ?6"
             } else {
-                "SELECT t.event, t.rank, t.id, e.expiration FROM tags AS t INDEXED BY sqlite_autoindex_tags_1 \
+                "SELECT t.event, t.rank, t.id, e.expiration FROM tags AS t INDEXED BY tags_by_value_rank \
                  JOIN events AS e ON e.rowid = t.event WHERE t.letter = ?1 AND t.value = ?2 \
                  AND t.rank >= ?3 AND t.rank <= ?4 ORDER BY t.rank, t.id LIMIT ?5"
             };
@@ -931,6 +963,33 @@ fn source_ids(
         .transpose()
 }
 
+fn tag_drivers(
+    letter: &str,
+    values: &BTreeSet<String>,
+    kinds: Option<&BTreeSet<Kind>>,
+) -> Option<Vec<Driver>> {
+    let range_count = values.len().saturating_mul(kinds.map_or(1, BTreeSet::len));
+    if range_count > MAX_RANGES {
+        return None;
+    }
+
+    let mut drivers = Vec::with_capacity(range_count);
+    for value in values {
+        if let Some(kinds) = kinds {
+            for kind in kinds {
+                drivers.push(Driver::Tag(
+                    letter.to_owned(),
+                    value.clone(),
+                    Some(i64::from(kind.as_u16())),
+                ));
+            }
+        } else {
+            drivers.push(Driver::Tag(letter.to_owned(), value.clone(), None));
+        }
+    }
+    Some(drivers)
+}
+
 fn choose_drivers(filter: &Filter, sources: Option<&BTreeSet<i64>>) -> Vec<Driver> {
     if let Some(ids) = filter.ids.as_ref().filter(|ids| !ids.is_empty()) {
         let values = ids
@@ -945,15 +1004,13 @@ fn choose_drivers(filter: &Filter, sources: Option<&BTreeSet<i64>>) -> Vec<Drive
         .iter()
         .filter(|(letter, values)| "epaq".contains(letter.as_char()) && !values.is_empty())
         .min_by_key(|(_, values)| values.len());
-    if let Some((letter, values)) = special.filter(|(_, values)| values.len() <= MAX_RANGES) {
-        return values
-            .iter()
-            .map(|value| Driver::Tag(letter.as_str().to_owned(), value.clone()))
-            .collect();
-    }
-
     let authors = filter.authors.as_ref().filter(|values| !values.is_empty());
     let kinds = filter.kinds.as_ref().filter(|values| !values.is_empty());
+    if let Some((letter, values)) = special
+        && let Some(drivers) = tag_drivers(letter.as_str(), values, kinds)
+    {
+        return drivers;
+    }
     if let (Some(authors), Some(kinds)) = (authors, kinds)
         && authors.len().saturating_mul(kinds.len()) <= MAX_RANGES
     {
@@ -979,13 +1036,11 @@ fn choose_drivers(filter: &Filter, sources: Option<&BTreeSet<i64>>) -> Vec<Drive
     if let Some((letter, values)) = filter
         .generic_tags
         .iter()
-        .filter(|(_, values)| !values.is_empty() && values.len() <= MAX_RANGES)
+        .filter(|(_, values)| !values.is_empty())
         .min_by_key(|(_, values)| values.len())
+        && let Some(drivers) = tag_drivers(letter.as_str(), values, kinds)
     {
-        return values
-            .iter()
-            .map(|value| Driver::Tag(letter.as_str().to_owned(), value.clone()))
-            .collect();
+        return drivers;
     }
     if let Some(kinds) = kinds.filter(|values| values.len() <= MAX_RANGES) {
         return kinds
@@ -1162,7 +1217,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use fava_event_model::ManualClock;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 
     use super::*;
 
@@ -1274,8 +1329,12 @@ mod tests {
                 "events_by_author_kind",
             ),
             (
-                "SELECT t.event, t.rank, t.id, e.expiration FROM tags AS t INDEXED BY sqlite_autoindex_tags_1 JOIN events AS e ON e.rowid=t.event WHERE t.letter='t' AND t.value='x' AND t.rank >= 0 AND t.rank <= 1 ORDER BY t.rank,t.id LIMIT 32",
+                "SELECT t.event, t.rank, t.id, e.expiration FROM tags AS t INDEXED BY sqlite_autoindex_tags_1 JOIN events AS e ON e.rowid=t.event WHERE t.letter='t' AND t.value='x' AND t.kind=1 AND t.rank >= 0 AND t.rank <= 1 ORDER BY t.rank,t.id LIMIT 32",
                 "USING PRIMARY KEY",
+            ),
+            (
+                "SELECT t.event, t.rank, t.id, e.expiration FROM tags AS t INDEXED BY tags_by_value_rank JOIN events AS e ON e.rowid=t.event WHERE t.letter='t' AND t.value='x' AND t.rank >= 0 AND t.rank <= 1 ORDER BY t.rank,t.id LIMIT 32",
+                "tags_by_value_rank",
             ),
             (
                 "SELECT s.event, s.rank, s.id, e.expiration FROM sources AS s INDEXED BY sqlite_autoindex_sources_1 JOIN events AS e ON e.rowid=s.event WHERE s.source=0 AND s.rank >= 0 AND s.rank <= 1 ORDER BY s.rank,s.id LIMIT 32",
@@ -1299,6 +1358,75 @@ mod tests {
             assert!(!plan.contains("TEMP B-TREE"), "{index}: {plan}");
         }
         drop(connection);
+        drop(store);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn tag_driver_ranges_include_kinds_and_keep_the_cap() {
+        let values = ["x".to_owned(), "y".to_owned()].into_iter().collect();
+        let kinds = [Kind::TextNote, Kind::Reaction].into_iter().collect();
+        let drivers = tag_drivers("p", &values, Some(&kinds)).unwrap();
+        assert_eq!(drivers.len(), 4);
+        assert!(
+            drivers
+                .iter()
+                .all(|driver| matches!(driver, Driver::Tag(_, _, Some(_))))
+        );
+
+        let drivers = tag_drivers("p", &values, None).unwrap();
+        assert_eq!(drivers.len(), 2);
+        assert!(
+            drivers
+                .iter()
+                .all(|driver| matches!(driver, Driver::Tag(_, _, None)))
+        );
+
+        let values: BTreeSet<_> = (0..=MAX_RANGES / 2)
+            .map(|value| value.to_string())
+            .collect();
+        assert!(tag_drivers("p", &values, Some(&kinds)).is_none());
+    }
+
+    #[test]
+    fn tag_kind_driver_does_not_read_other_kinds() {
+        let path = path("tag-kind-limit");
+        let store = SqliteEventStore::create(&path, clock()).unwrap();
+        let keys = Keys::generate();
+        let tagged = Keys::generate().public_key();
+        let deliveries: Vec<_> = (0..104)
+            .map(|index| {
+                let kind = if index < 100 {
+                    Kind::Custom(6)
+                } else {
+                    Kind::TextNote
+                };
+                Delivery {
+                    event: Arc::new(
+                        EventBuilder::new(kind, index.to_string())
+                            .tag(Tag::public_key(tagged))
+                            .custom_created_at(Timestamp::from_secs(index))
+                            .finalize(&keys)
+                            .unwrap(),
+                    ),
+                    source: Source::Local,
+                }
+            })
+            .collect();
+        store.save(&deliveries).unwrap();
+
+        RANGE_ROWS_READ.set(0);
+        let results = store
+            .query(
+                &[Filter::new()
+                    .pubkey(tagged)
+                    .kinds([Kind::TextNote, Kind::Reaction])
+                    .limit(50)],
+                None,
+            )
+            .unwrap();
+        assert_eq!(results.len(), 4);
+        assert_eq!(RANGE_ROWS_READ.get(), 4);
         drop(store);
         cleanup(&path);
     }
