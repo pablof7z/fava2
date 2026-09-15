@@ -26,7 +26,7 @@ exports_files(
 filegroup(
     name = "fixture_files",
     srcs = [
-        "@crates//:nostr-rs-relay__nostr-rs-relay",
+        "@nostr_rs_relay_crates//:nostr-rs-relay__nostr-rs-relay",
         "prepare-relay-fixture.sh",
         "run-local-relay.sh",
         "run-failure-endpoint.py",
