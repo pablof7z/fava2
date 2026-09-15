@@ -7,8 +7,9 @@
 //! current request, holds a REQ for each routed relay and filter, and reports
 //! each relay's EOSE and CLOSED. Relays only bring events into the cache.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use fava_event_store::EventStore;
 use fava_events::{Change, EventRecord, Events, Source, Watch};
@@ -16,6 +17,7 @@ use fava_live::{Input, Live, Value};
 use fava_relay::ReqItem;
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, RoutedRead, Routing};
+use imbl::OrdMap;
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::{
     Event, EventId, Filter, Kind, PublicKey, RelayUrl, Signature, SingleLetterTag, Tags, Timestamp,
@@ -23,6 +25,30 @@ use nostr::prelude::{
 };
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::task::TaskTracker;
+
+// Relay readers attach synchronously, while their shared REQ frame is
+// debounced for 5 ms. Keep the old reader long enough for open-before-close
+// to hold at the wire without changing fava-relay's sharing API.
+const REQ_HANDOFF_GRACE: Duration = Duration::from_millis(20);
+
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
+static WATCHES_OPENED: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static SYNCS_WITH_CHANGES: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static READER_PUSHES: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static REQS_OPENED: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static REQUEST_MATERIALIZATIONS: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static RECOMPUTED_IDS: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static DERIVED_WAKES: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static QUEUE_REBUILDS: AtomicU64 = AtomicU64::new(0);
 
 /// A filter whose set fields may follow live sets.
 ///
@@ -79,6 +105,13 @@ impl LiveFilter {
         inputs
     }
 
+    fn revisions(&self, revisions: &mut Vec<u64>) {
+        revisions.extend(self.ids.iter().map(Live::revision));
+        revisions.extend(self.authors.iter().map(Live::revision));
+        revisions.extend(self.kinds.iter().map(Live::revision));
+        revisions.extend(self.tags.values().map(Live::revision));
+    }
+
     /// The filter as it stands now, or `None` if a live set is empty.
     fn current(&self) -> Option<Filter> {
         fn set<T: Clone + Ord>(live: &Live<BTreeSet<T>>) -> Option<BTreeSet<T>> {
@@ -107,6 +140,19 @@ enum Where {
     Routed,
     From(Live<BTreeSet<RelayUrl>>),
     OnlyFrom(Live<BTreeSet<RelayUrl>>),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum AppliedWhere {
+    Routed,
+    From(BTreeSet<RelayUrl>),
+    OnlyFrom(BTreeSet<RelayUrl>),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct AppliedRequest {
+    filters: Vec<Filter>,
+    relays: AppliedWhere,
 }
 
 /// What to subscribe to: filters (any of them matches), and where to ask.
@@ -152,12 +198,139 @@ impl Request {
         inputs
     }
 
-    fn current(&self) -> Vec<Filter> {
-        self.filters
+    fn revisions(&self) -> Vec<u64> {
+        let mut revisions = Vec::new();
+        for filter in &self.filters {
+            filter.revisions(&mut revisions);
+        }
+        if let Where::From(relays) | Where::OnlyFrom(relays) = &self.relays {
+            revisions.push(relays.revision());
+        }
+        revisions
+    }
+
+    fn current(&self) -> AppliedRequest {
+        #[cfg(test)]
+        REQUEST_MATERIALIZATIONS.fetch_add(1, Ordering::Relaxed);
+        let filters = self
+            .filters
             .iter()
             .filter_map(LiveFilter::current)
-            .collect()
+            .collect();
+        let relays = match &self.relays {
+            Where::Routed => AppliedWhere::Routed,
+            Where::From(relays) => AppliedWhere::From((*relays.snapshot()).clone()),
+            Where::OnlyFrom(relays) => AppliedWhere::OnlyFrom((*relays.snapshot()).clone()),
+        };
+        AppliedRequest { filters, relays }
     }
+
+    fn key(&self) -> RequestKey {
+        RequestKey {
+            filters: self.filters.iter().map(LiveFilter::key).collect(),
+            relays: match &self.relays {
+                Where::Routed => WhereKey::Routed,
+                Where::From(_) => WhereKey::From,
+                Where::OnlyFrom(_) => WhereKey::OnlyFrom,
+            },
+            event_references: self.event_references.clone(),
+        }
+    }
+
+    fn same_live_inputs(&self, other: &Request) -> bool {
+        self.filters.len() == other.filters.len()
+            && self
+                .filters
+                .iter()
+                .zip(&other.filters)
+                .all(|(left, right)| left.same_live_inputs(right))
+            && match (&self.relays, &other.relays) {
+                (Where::Routed, Where::Routed) => true,
+                (Where::From(left), Where::From(right))
+                | (Where::OnlyFrom(left), Where::OnlyFrom(right)) => same_live(left, right),
+                _ => false,
+            }
+    }
+}
+
+impl LiveFilter {
+    fn key(&self) -> LiveFilterKey {
+        let mut filter = self.filter.clone();
+        if self.ids.is_some() {
+            filter.ids = None;
+        }
+        if self.authors.is_some() {
+            filter.authors = None;
+        }
+        if self.kinds.is_some() {
+            filter.kinds = None;
+        }
+        for tag in self.tags.keys() {
+            filter.generic_tags.remove(tag);
+        }
+        LiveFilterKey {
+            filter,
+            ids: self.ids.is_some(),
+            authors: self.authors.is_some(),
+            kinds: self.kinds.is_some(),
+            tags: self.tags.keys().copied().collect(),
+        }
+    }
+
+    fn same_live_inputs(&self, other: &LiveFilter) -> bool {
+        same_optional_live(&self.ids, &other.ids)
+            && same_optional_live(&self.authors, &other.authors)
+            && same_optional_live(&self.kinds, &other.kinds)
+            && self.tags.len() == other.tags.len()
+            && self.tags.iter().all(|(tag, left)| {
+                other
+                    .tags
+                    .get(tag)
+                    .is_some_and(|right| same_live(left, right))
+            })
+    }
+}
+
+fn same_optional_live<T: PartialEq + Send + Sync + 'static>(
+    left: &Option<Live<T>>,
+    right: &Option<Live<T>>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => same_live(left, right),
+        _ => false,
+    }
+}
+
+fn same_live<T: PartialEq + Send + Sync + 'static>(left: &Live<T>, right: &Live<T>) -> bool {
+    if left.is_closed() && right.is_closed() {
+        left.snapshot() == right.snapshot()
+    } else {
+        left.ptr_eq(right)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct LiveFilterKey {
+    filter: Filter,
+    ids: bool,
+    authors: bool,
+    kinds: bool,
+    tags: BTreeSet<SingleLetterTag>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum WhereKey {
+    Routed,
+    From,
+    OnlyFrom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RequestKey {
+    filters: Vec<LiveFilterKey>,
+    relays: WhereKey,
+    event_references: BTreeSet<Nip19Event>,
 }
 
 impl From<Filter> for Request {
@@ -327,7 +500,7 @@ pub struct RelayReply {
 /// A subscription's current results.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Results {
-    pub events: BTreeMap<EventId, Match>,
+    pub events: OrdMap<EventId, Match>,
     pub relays: BTreeMap<RelayUrl, RelayReply>,
     /// True when routing is settled and every routed relay is Eosed or Closed.
     pub eose: bool,
@@ -338,7 +511,7 @@ pub struct Results {
 impl Default for Results {
     fn default() -> Self {
         Self {
-            events: BTreeMap::new(),
+            events: OrdMap::new(),
             relays: BTreeMap::new(),
             eose: true,
             error: None,
@@ -389,6 +562,7 @@ struct Network {
 pub struct Subscriptions {
     store: Arc<dyn Store>,
     cores: Arc<Mutex<Vec<Weak<Core>>>>,
+    holders: Arc<Mutex<HashMap<RequestKey, Vec<Weak<Holder>>>>>,
     network: Option<Arc<Network>>,
     unsigned: Option<Live<Unsigned>>,
     tasks: TaskTracker,
@@ -401,6 +575,7 @@ impl Subscriptions {
         Self {
             store: Arc::new(events),
             cores: Arc::new(Mutex::new(Vec::new())),
+            holders: Arc::new(Mutex::new(HashMap::new())),
             network: None,
             unsigned: None,
             tasks: TaskTracker::new(),
@@ -429,10 +604,29 @@ impl Subscriptions {
         {
             return Err(SubscribeError::Search);
         }
+        let key = request.key();
+        {
+            let mut holders = self.holders.lock().expect("subscription holders poisoned");
+            if let Some(bucket) = holders.get_mut(&key) {
+                bucket.retain(|holder| holder.strong_count() != 0);
+                if let Some(holder) = bucket
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .find(|holder| holder.matches(&request, self.unsigned.as_ref()))
+                {
+                    return Ok(Subscription {
+                        holder,
+                        reader: None,
+                    });
+                }
+            }
+        }
         let applied = request.current();
+        #[cfg(test)]
+        WATCHES_OPENED.fetch_add(1, Ordering::Relaxed);
         let (watch, opening) = self
             .store
-            .watch(applied.clone())
+            .watch(applied.filters.clone())
             .map_err(SubscribeError::Store)?;
         let initial_watch_changes = {
             let changes = watch.live().changes();
@@ -448,10 +642,11 @@ impl Subscriptions {
         if let Some(unsigned) = &self.unsigned {
             inputs.push(Input::from(unsigned));
         }
-        let (stored, coordinates) = newest_stored(opening);
+        drop(opening);
+        let revisions = request.revisions();
         let core = Arc::new(Core {
             store: Mutex::new(Some(Arc::clone(&self.store))),
-            request,
+            request: request.clone(),
             unsigned: self.unsigned.clone(),
             inputs,
             replies,
@@ -460,36 +655,60 @@ impl Subscriptions {
             state: Mutex::new(CoreState {
                 network: NetworkState {
                     initialized: self.network.is_none(),
-                    applied: if self.network.is_none() {
-                        applied.clone()
-                    } else {
-                        Vec::new()
-                    },
+                    number: if self.network.is_none() { 1 } else { 0 },
                     wanted: BTreeMap::new(),
                     open: BTreeMap::new(),
                     closed: BTreeMap::new(),
                     next_closed: 0,
                 },
+                revisions,
                 applied,
+                request_number: 1,
                 watch,
-                stored,
-                coordinates,
-                shown: BTreeMap::new(),
+                unsigned_snapshot: None,
+                unsigned: HashMap::new(),
+                groups: HashMap::new(),
+                coordinates: HashMap::new(),
+                shown: OrdMap::new(),
                 readers: BTreeMap::new(),
                 next_reader: 0,
+                initialized: false,
                 error: None,
             }),
             released: Notify::new(),
         });
         core.sync();
+        let holder = Arc::new(Holder {
+            core: Arc::clone(&core),
+            holders: Arc::downgrade(&self.holders),
+            key: key.clone(),
+        });
+        let holder = {
+            let mut holders = self.holders.lock().expect("subscription holders poisoned");
+            let bucket = holders.entry(key).or_default();
+            bucket.retain(|holder| holder.strong_count() != 0);
+            if let Some(shared) = bucket
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|shared| shared.matches(&request, self.unsigned.as_ref()))
+            {
+                shared
+            } else {
+                bucket.push(Arc::downgrade(&holder));
+                Arc::clone(&holder)
+            }
+        };
+        if !Arc::ptr_eq(&holder.core, &core) {
+            return Ok(Subscription {
+                holder,
+                reader: None,
+            });
+        }
         {
             let mut cores = self.cores.lock().expect("subscriptions poisoned");
             cores.retain(|core| core.strong_count() != 0);
             cores.push(Arc::downgrade(&core));
         }
-        let holder = Arc::new(Holder {
-            core: Arc::clone(&core),
-        });
         if !*self.stop.borrow() {
             self.tasks.spawn(run_watch(
                 Arc::clone(&core),
@@ -533,25 +752,259 @@ impl Subscriptions {
         let tasks = self.tasks.clone();
         async move { tasks.wait().await }
     }
+
+    #[cfg(test)]
+    fn holder_count(&self) -> usize {
+        self.holders
+            .lock()
+            .expect("subscription holders poisoned")
+            .values()
+            .map(Vec::len)
+            .sum()
+    }
 }
 
 struct CoreState {
     network: NetworkState,
-    applied: Vec<Filter>,
+    revisions: Vec<u64>,
+    applied: AppliedRequest,
+    request_number: u64,
     watch: Watch,
-    stored: BTreeMap<EventId, EventRecord>,
-    coordinates: BTreeMap<CoordinateKey, EventId>,
-    shown: BTreeMap<EventId, Match>,
+    unsigned_snapshot: Option<Arc<Unsigned>>,
+    unsigned: HashMap<EventId, Match>,
+    groups: HashMap<CoordinateKey, BTreeSet<EventId>>,
+    coordinates: HashMap<EventId, CoordinateKey>,
+    shown: OrdMap<EventId, Match>,
     readers: BTreeMap<u64, ReaderState>,
     next_reader: u64,
+    initialized: bool,
     error: Option<String>,
 }
 
 type CoordinateKey = (PublicKey, Kind, String);
 
 struct ReaderState {
-    queue: Vec<Item>,
+    queue: ReaderQueue,
     accepts_ephemeral: bool,
+}
+
+struct QueueEntry {
+    item: Item,
+    previous: Option<usize>,
+    next: Option<usize>,
+    tracks_view: bool,
+    was_in_view: bool,
+}
+
+#[derive(Default)]
+struct ReaderQueue {
+    slots: Vec<Option<QueueEntry>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+    len: usize,
+    unread: HashMap<EventId, usize>,
+    view: BTreeSet<EventId>,
+}
+
+impl ReaderQueue {
+    fn push(&mut self, item: Item, tracks_view: bool) {
+        #[cfg(test)]
+        if tracks_view && matches!(&item, Item::Event(_) | Item::Removed(_)) {
+            READER_PUSHES.fetch_add(1, Ordering::Relaxed);
+        }
+        let event_id = match &item {
+            Item::Event(event) => Some(event.id()),
+            Item::Removed(id) => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = event_id
+            && tracks_view
+        {
+            if let Some(key) = self.unread.get(&id).copied() {
+                let was_in_view = self.slots[key]
+                    .as_ref()
+                    .expect("unread index points to a queue entry")
+                    .was_in_view;
+                match item {
+                    Item::Event(_) => {
+                        self.slots[key]
+                            .as_mut()
+                            .expect("unread index points to a queue entry")
+                            .item = item;
+                    }
+                    Item::Removed(_) if was_in_view => {
+                        self.slots[key]
+                            .as_mut()
+                            .expect("unread index points to a queue entry")
+                            .item = item;
+                    }
+                    Item::Removed(_) => {
+                        self.remove(key);
+                    }
+                    _ => unreachable!(),
+                }
+                return;
+            }
+            if matches!(item, Item::Removed(_)) && !self.view.contains(&id) {
+                return;
+            }
+        }
+        let was_in_view = event_id.is_some_and(|id| self.view.contains(&id));
+        let key = self.allocate(QueueEntry {
+            item,
+            previous: self.tail,
+            next: None,
+            tracks_view,
+            was_in_view,
+        });
+        if let Some(tail) = self.tail {
+            self.slots[tail]
+                .as_mut()
+                .expect("queue tail is occupied")
+                .next = Some(key);
+        } else {
+            self.head = Some(key);
+        }
+        self.tail = Some(key);
+        if let Some(id) = event_id
+            && tracks_view
+        {
+            self.unread.insert(id, key);
+        }
+    }
+
+    fn allocate(&mut self, entry: QueueEntry) -> usize {
+        self.len += 1;
+        if let Some(key) = self.free.pop() {
+            self.slots[key] = Some(entry);
+            key
+        } else {
+            self.slots.push(Some(entry));
+            self.slots.len() - 1
+        }
+    }
+
+    fn remove(&mut self, key: usize) -> QueueEntry {
+        let entry = self.slots[key].take().expect("queue entry is occupied");
+        if let Some(previous) = entry.previous {
+            self.slots[previous]
+                .as_mut()
+                .expect("previous queue entry is occupied")
+                .next = entry.next;
+        } else {
+            self.head = entry.next;
+        }
+        if let Some(next) = entry.next {
+            self.slots[next]
+                .as_mut()
+                .expect("next queue entry is occupied")
+                .previous = entry.previous;
+        } else {
+            self.tail = entry.previous;
+        }
+        if let Item::Event(event) = &entry.item
+            && entry.tracks_view
+        {
+            self.unread.remove(&event.id());
+        }
+        if let Item::Removed(id) = &entry.item
+            && entry.tracks_view
+        {
+            self.unread.remove(id);
+        }
+        self.free.push(key);
+        self.len -= 1;
+        entry
+    }
+
+    fn pop(&mut self) -> Option<Item> {
+        let key = self.head?;
+        let entry = self.remove(key);
+        if entry.tracks_view {
+            match &entry.item {
+                Item::Event(event) => {
+                    self.view.insert(event.id());
+                }
+                Item::Removed(id) => {
+                    self.view.remove(id);
+                }
+                _ => {}
+            }
+        }
+        self.shrink_if_needed();
+        Some(entry.item)
+    }
+
+    fn take_all(&mut self) -> Vec<Item> {
+        let mut items = Vec::with_capacity(self.len);
+        while let Some(key) = self.head {
+            let entry = self.remove(key);
+            if entry.tracks_view {
+                match &entry.item {
+                    Item::Event(event) => {
+                        self.view.insert(event.id());
+                    }
+                    Item::Removed(id) => {
+                        self.view.remove(id);
+                    }
+                    _ => {}
+                }
+            }
+            items.push(entry.item);
+        }
+        self.shrink_if_needed();
+        items
+    }
+
+    fn shrink_if_needed(&mut self) {
+        if self.len == 0 {
+            self.slots = Vec::new();
+            self.free.clear();
+            return;
+        }
+        if self.slots.capacity() <= self.len.saturating_mul(4) {
+            return;
+        }
+        #[cfg(test)]
+        QUEUE_REBUILDS.fetch_add(1, Ordering::Relaxed);
+        let mut rebuilt = ReaderQueue {
+            slots: Vec::with_capacity(self.len.saturating_mul(2)),
+            view: self.view.clone(),
+            ..ReaderQueue::default()
+        };
+        let mut key = self.head;
+        while let Some(current) = key {
+            let mut entry = self.slots[current]
+                .take()
+                .expect("linked queue entry is occupied");
+            key = entry.next;
+            entry.previous = rebuilt.tail;
+            entry.next = None;
+            let event_id = match &entry.item {
+                Item::Event(event) => Some(event.id()),
+                Item::Removed(id) => Some(*id),
+                _ => None,
+            };
+            let tracks_view = entry.tracks_view;
+            let next_key = rebuilt.allocate(entry);
+            if let Some(tail) = rebuilt.tail {
+                rebuilt.slots[tail]
+                    .as_mut()
+                    .expect("rebuilt queue tail is occupied")
+                    .next = Some(next_key);
+            } else {
+                rebuilt.head = Some(next_key);
+            }
+            rebuilt.tail = Some(next_key);
+            if let Some(id) = event_id
+                && tracks_view
+            {
+                rebuilt.unread.insert(id, next_key);
+            }
+        }
+        *self = rebuilt;
+    }
 }
 
 struct Core {
@@ -573,11 +1026,38 @@ struct Core {
 /// Keeps a subscription's work alive while held.
 struct Holder {
     core: Arc<Core>,
+    holders: Weak<Mutex<HashMap<RequestKey, Vec<Weak<Holder>>>>>,
+    key: RequestKey,
+}
+
+impl Holder {
+    fn matches(&self, request: &Request, unsigned: Option<&Live<Unsigned>>) -> bool {
+        self.core.request.same_live_inputs(request)
+            && match (&self.core.unsigned, unsigned) {
+                (None, None) => true,
+                (Some(left), Some(right)) => same_live(left, right),
+                _ => false,
+            }
+    }
 }
 
 impl Drop for Holder {
     fn drop(&mut self) {
         self.core.released.notify_waiters();
+        let Some(holders) = self.holders.upgrade() else {
+            return;
+        };
+        let mut holders = holders.lock().expect("subscription holders poisoned");
+        let remove_bucket = if let Some(bucket) = holders.get_mut(&self.key) {
+            let this = self as *const Holder;
+            bucket.retain(|holder| holder.as_ptr() != this && holder.strong_count() != 0);
+            bucket.is_empty()
+        } else {
+            false
+        };
+        if remove_bucket {
+            holders.remove(&self.key);
+        }
     }
 }
 
@@ -595,56 +1075,16 @@ fn as_event(id: EventId, unsigned: &UnsignedEvent) -> Event {
     )
 }
 
-fn newest_stored(
-    records: impl IntoIterator<Item = EventRecord>,
-) -> (
-    BTreeMap<EventId, EventRecord>,
-    BTreeMap<CoordinateKey, EventId>,
-) {
-    let mut stored = BTreeMap::new();
-    let mut coordinates = BTreeMap::new();
-    for record in records {
-        insert_stored(&mut stored, &mut coordinates, record);
-    }
-    (stored, coordinates)
-}
-
-fn insert_stored(
-    stored: &mut BTreeMap<EventId, EventRecord>,
-    coordinates: &mut BTreeMap<CoordinateKey, EventId>,
-    record: EventRecord,
-) {
-    let id = record.event().id;
-    let candidate = Match::Signed(record.clone());
-    if let Some(coordinate) = candidate.coordinate() {
-        if let Some(held_id) = coordinates.get(&coordinate).copied() {
-            let held = stored
-                .get(&held_id)
-                .expect("coordinate index points to a stored event");
-            if !candidate.wins_over(&Match::Signed(held.clone())) {
-                return;
-            }
-            stored.remove(&held_id);
-        }
-        coordinates.insert(coordinate, id);
-    }
-    stored.insert(id, record);
-}
-
-fn remove_stored(
-    stored: &mut BTreeMap<EventId, EventRecord>,
-    coordinates: &mut BTreeMap<CoordinateKey, EventId>,
+fn candidate(
+    current: &OrdMap<EventId, EventRecord>,
+    unsigned: &HashMap<EventId, Match>,
     id: EventId,
-) {
-    let Some(record) = stored.remove(&id) else {
-        return;
-    };
-    let matched = Match::Signed(record);
-    if let Some(coordinate) = matched.coordinate()
-        && coordinates.get(&coordinate) == Some(&id)
-    {
-        coordinates.remove(&coordinate);
-    }
+) -> Option<Match> {
+    current
+        .get(&id)
+        .cloned()
+        .map(Match::Signed)
+        .or_else(|| unsigned.get(&id).cloned())
 }
 
 pub(crate) fn matches_unsigned(filters: &[Filter], id: EventId, unsigned: &UnsignedEvent) -> bool {
@@ -662,82 +1102,144 @@ impl Core {
     /// Brings results up to date with the current inputs, queueing an item
     /// for each change to every reader.
     fn sync(&self) {
-        // Read inputs before taking the lock: they may be derived values that
-        // compute from other subscriptions.
-        let applied = self.request.current();
-        let unsigned = self.unsigned.as_ref().map(Live::snapshot);
-        let reopen = (self.lock().applied != applied).then(|| {
-            self.store
-                .lock()
-                .expect("subscription store poisoned")
-                .as_ref()
-                .ok_or_else(|| "subscription owner is shut down".to_owned())
-                .and_then(|store| store.watch(applied.clone()))
-        });
+        // Read live inputs before taking the lock: a derived input may compute
+        // from another subscription. Applying their materialized request is
+        // still one operation under this Core's lock.
+        let revisions = self.request.revisions();
+        let applied = (self.lock().revisions != revisions).then(|| self.request.current());
+        let unsigned_snapshot = self.unsigned.as_ref().map(Live::snapshot);
         let mut state = self.lock();
-        if state.applied != applied
-            && let Some(reopen) = reopen
+        let mut request_applied = false;
+        if state.revisions != revisions
+            && let Some(applied) = applied
         {
-            match reopen {
-                Ok((watch, opening)) => {
-                    let (stored, coordinates) = newest_stored(opening);
-                    state.applied = applied;
-                    state.watch = watch;
-                    state.stored = stored;
-                    state.coordinates = coordinates;
+            match state.watch.refilter(applied.filters.clone()) {
+                Ok(()) => {
+                    state.revisions = revisions;
+                    if state.applied != applied {
+                        state.applied = applied;
+                        state.request_number = state.request_number.wrapping_add(1);
+                    }
                     state.error = None;
+                    request_applied = true;
                 }
                 // Tried again on the next read; results keep the last good level.
                 Err(reason) => state.error = Some(reason),
             }
         }
+        let drained = state.watch.drain();
+        let current = drained.current;
         let mut ephemeral = Vec::new();
-        for change in state.watch.drain() {
-            match change {
+        let mut touched = BTreeSet::new();
+        if !state.initialized {
+            touched.extend(current.keys().copied());
+        }
+        for change in drained.changes {
+            match &change {
                 Change::Added(record) => {
                     if record.event().kind.is_ephemeral() {
-                        ephemeral.push(Item::Event(Match::Signed(record)));
+                        ephemeral.push(Item::Event(Match::Signed(record.clone())));
                     } else {
-                        let CoreState {
-                            stored,
-                            coordinates,
-                            ..
-                        } = &mut *state;
-                        insert_stored(stored, coordinates, record);
+                        touched.insert(record.event().id);
                     }
                 }
                 Change::Removed(id) => {
-                    let CoreState {
-                        stored,
-                        coordinates,
-                        ..
-                    } = &mut *state;
-                    remove_stored(stored, coordinates, id);
+                    touched.insert(*id);
                 }
             }
         }
-        let pending: BTreeMap<EventId, Match> = unsigned
-            .iter()
-            .flat_map(|unsigned| unsigned.iter())
-            .filter(|(id, event)| matches_unsigned(&state.applied, **id, event))
-            .map(|(id, event)| (*id, Match::Unsigned(*id, Arc::clone(event))))
-            .collect();
-        let shown = overlay(&state.stored, pending);
+
+        let unsigned_changed = match (&state.unsigned_snapshot, &unsigned_snapshot) {
+            (Some(left), Some(right)) => !Arc::ptr_eq(left, right),
+            (None, None) => false,
+            _ => true,
+        };
+        if unsigned_changed || request_applied || !state.initialized {
+            let next: HashMap<_, _> = unsigned_snapshot
+                .iter()
+                .flat_map(|unsigned| unsigned.iter())
+                .filter(|(id, event)| matches_unsigned(&state.applied.filters, **id, event))
+                .map(|(id, event)| (*id, Match::Unsigned(*id, Arc::clone(event))))
+                .collect();
+            touched.extend(state.unsigned.keys().copied());
+            touched.extend(next.keys().copied());
+            state.unsigned = next;
+            state.unsigned_snapshot = unsigned_snapshot;
+        }
+
+        let before = state.shown.clone();
+        let mut touched_groups = BTreeSet::new();
+        for id in &touched {
+            if let Some(old) = state.coordinates.remove(id) {
+                if let Some(group) = state.groups.get_mut(&old) {
+                    group.remove(id);
+                    if group.is_empty() {
+                        state.groups.remove(&old);
+                    }
+                }
+                touched_groups.insert(old);
+            }
+            let next = candidate(&current, &state.unsigned, *id);
+            if let Some(coordinate) = next.as_ref().and_then(Match::coordinate) {
+                state.coordinates.insert(*id, coordinate.clone());
+                state
+                    .groups
+                    .entry(coordinate.clone())
+                    .or_default()
+                    .insert(*id);
+                touched_groups.insert(coordinate);
+                state.shown.remove(id);
+            } else if let Some(next) = next {
+                state.shown.insert(*id, next);
+            } else {
+                state.shown.remove(id);
+            }
+        }
+
+        let mut affected = touched;
+        for coordinate in touched_groups {
+            let members = state.groups.get(&coordinate).cloned().unwrap_or_default();
+            affected.extend(members.iter().copied());
+            let winner = members
+                .iter()
+                .filter_map(|id| candidate(&current, &state.unsigned, *id))
+                .reduce(|winner, next| {
+                    if next.wins_over(&winner) {
+                        next
+                    } else {
+                        winner
+                    }
+                });
+            for id in members {
+                state.shown.remove(&id);
+            }
+            if let Some(winner) = winner {
+                state.shown.insert(winner.id(), winner);
+            }
+        }
+        #[cfg(test)]
+        RECOMPUTED_IDS.fetch_add(affected.len() as u64, Ordering::Relaxed);
+
         let mut items = Vec::new();
-        for (id, current) in &shown {
-            if state.shown.get(id) != Some(current) {
+        for id in &affected {
+            if let Some(current) = state.shown.get(id)
+                && before.get(id) != Some(current)
+            {
                 items.push(Item::Event(current.clone()));
             }
         }
-        for id in state.shown.keys() {
-            if !shown.contains_key(id) {
+        for id in &affected {
+            if before.contains_key(id) && !state.shown.contains_key(id) {
                 items.push(Item::Removed(*id));
             }
         }
-        state.shown = shown;
         if !items.is_empty() {
+            #[cfg(test)]
+            SYNCS_WITH_CHANGES.fetch_add(1, Ordering::Relaxed);
             for reader in state.readers.values_mut() {
-                reader.queue.extend(items.iter().cloned());
+                for item in &items {
+                    reader.queue.push(item.clone(), true);
+                }
             }
         }
         if !ephemeral.is_empty() {
@@ -746,15 +1248,18 @@ impl Core {
                 .values_mut()
                 .filter(|reader| reader.accepts_ephemeral)
             {
-                reader.queue.extend(ephemeral.iter().cloned());
+                for item in &ephemeral {
+                    reader.queue.push(item.clone(), false);
+                }
             }
         }
+        state.initialized = true;
     }
 
     fn results(&self) -> Results {
         self.sync();
         let state = self.lock();
-        let (relays, eose) = state.network.results(&state.applied);
+        let (relays, eose) = state.network.results(state.request_number);
         Results {
             events: state.shown.clone(),
             relays,
@@ -767,14 +1272,28 @@ impl Core {
     fn add_reader(&self, accepts_ephemeral: bool) -> u64 {
         self.sync();
         let mut state = self.lock();
-        let relays = state.network.results(&state.applied).0;
+        let relays = state.network.results(state.request_number).0;
         state.next_reader += 1;
         let id = state.next_reader;
-        let mut queue: Vec<Item> = state.shown.values().cloned().map(Item::Event).collect();
-        queue.extend(relays.into_iter().map(|(relay, reply)| Item::RelayAdded {
-            relay,
-            filters: reply.filters,
-        }));
+        let mut queue = ReaderQueue::default();
+        for event in state.shown.values() {
+            queue.push(Item::Event(event.clone()), true);
+        }
+        for (relay, reply) in relays {
+            queue.push(
+                Item::RelayAdded {
+                    relay: relay.clone(),
+                    filters: reply.filters,
+                },
+                false,
+            );
+            if reply.eose {
+                queue.push(Item::Eose(relay.clone()), false);
+            }
+            if let Some(message) = reply.closed {
+                queue.push(Item::Closed { relay, message }, false);
+            }
+        }
         state.readers.insert(
             id,
             ReaderState {
@@ -785,12 +1304,20 @@ impl Core {
         id
     }
 
-    fn take(&self, reader: u64) -> Vec<Item> {
+    fn pop(&self, reader: u64) -> Option<Item> {
         self.sync();
         self.lock()
             .readers
             .get_mut(&reader)
-            .map(|reader| std::mem::take(&mut reader.queue))
+            .and_then(|reader| reader.queue.pop())
+    }
+
+    fn take_all(&self, reader: u64) -> Vec<Item> {
+        self.sync();
+        self.lock()
+            .readers
+            .get_mut(&reader)
+            .map(|reader| reader.queue.take_all())
             .unwrap_or_default()
     }
 
@@ -799,6 +1326,8 @@ impl Core {
     }
 
     fn changes(&self) -> fava_live::Changes {
+        #[cfg(test)]
+        DERIVED_WAKES.fetch_add(1, Ordering::Relaxed);
         Live::derived(self.inputs.iter().cloned(), || ()).changes()
     }
 
@@ -820,6 +1349,66 @@ impl Core {
         }
         let next = *self.replies.snapshot() + 1;
         let _ = self.replies.set(next);
+    }
+
+    fn reply(&self, key: &ReqKey, item: ReqItem, number: u64) -> bool {
+        self.sync();
+        let mut connected = None;
+        {
+            let mut state = self.lock();
+            if state.request_number != number {
+                return false;
+            }
+            match item {
+                ReqItem::Eose => {
+                    let Some(relay) = state
+                        .network
+                        .open
+                        .get(key)
+                        .map(|request| request.relay.clone())
+                    else {
+                        return false;
+                    };
+                    let was_eosed = relay_is_eosed(&state.network, &relay);
+                    let request = state.network.open.get_mut(key).expect("open REQ");
+                    request.eose_revision = Some(request.connected.revision());
+                    if !was_eosed && relay_is_eosed(&state.network, &relay) {
+                        for reader in state.readers.values_mut() {
+                            reader.queue.push(Item::Eose(relay.clone()), false);
+                        }
+                    }
+                }
+                ReqItem::Closed(message) => {
+                    let Some(request) = state.network.open.remove(key) else {
+                        return false;
+                    };
+                    state.network.next_closed += 1;
+                    let sequence = state.network.next_closed;
+                    let relay = request.relay;
+                    state.network.closed.insert(
+                        key.clone(),
+                        ClosedReq {
+                            relay: relay.clone(),
+                            connected: request.connected,
+                            message: message.clone(),
+                            sequence,
+                        },
+                    );
+                    for reader in state.readers.values_mut() {
+                        reader.queue.push(
+                            Item::Closed {
+                                relay: relay.clone(),
+                                message: message.clone(),
+                            },
+                            false,
+                        );
+                    }
+                    connected = Some(state.network.connected());
+                }
+            }
+        }
+        self.network_changed(connected);
+        true
     }
 }
 
@@ -865,51 +1454,36 @@ fn whole_subscription_eose(
 /// Stored matches with the unsigned ones laid over them: a signed event wins
 /// over an unsigned one with the same id, and within one replaceable or
 /// addressable identity only the winner by Events' rule shows.
-fn overlay(
-    stored: &BTreeMap<EventId, EventRecord>,
-    pending: BTreeMap<EventId, Match>,
-) -> BTreeMap<EventId, Match> {
-    let mut shown: BTreeMap<EventId, Match> = stored
+#[cfg(test)]
+fn overlay_reference(
+    current: &OrdMap<EventId, EventRecord>,
+    unsigned: &HashMap<EventId, Match>,
+) -> OrdMap<EventId, Match> {
+    let mut shown = OrdMap::new();
+    let mut winners: BTreeMap<CoordinateKey, Match> = BTreeMap::new();
+    let candidates = current
         .iter()
-        .map(|(id, record)| (*id, Match::Signed(record.clone())))
-        .collect();
-    let mut winners: BTreeMap<(PublicKey, Kind, String), Match> = BTreeMap::new();
-    for (id, unsigned) in pending {
-        if shown.contains_key(&id) {
-            continue;
-        }
-        if let Some(coordinate) = unsigned.coordinate() {
+        .map(|(_, record)| Match::Signed(record.clone()))
+        .chain(
+            unsigned
+                .iter()
+                .filter(|(id, _)| !current.contains_key(*id))
+                .map(|(_, event)| event.clone()),
+        );
+    for candidate in candidates {
+        if let Some(coordinate) = candidate.coordinate() {
             match winners.get(&coordinate) {
-                Some(held) if !unsigned.wins_over(held) => continue,
+                Some(winner) if !candidate.wins_over(winner) => {}
                 _ => {
-                    winners.insert(coordinate, unsigned.clone());
+                    winners.insert(coordinate, candidate);
                 }
             }
+        } else {
+            shown.insert(candidate.id(), candidate);
         }
-        shown.insert(id, unsigned);
     }
-    for (coordinate, unsigned) in winners {
-        let losers: Vec<EventId> = shown
-            .iter()
-            .filter(|(id, candidate)| {
-                **id != unsigned.id()
-                    && candidate.coordinate().as_ref() == Some(&coordinate)
-                    && !candidate.wins_over(&unsigned)
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        let hidden_by_stored = shown.iter().any(|(id, candidate)| {
-            *id != unsigned.id()
-                && candidate.is_signed()
-                && candidate.coordinate().as_ref() == Some(&coordinate)
-                && candidate.wins_over(&unsigned)
-        });
-        for id in losers {
-            shown.remove(&id);
-        }
-        if hidden_by_stored {
-            shown.remove(&unsigned.id());
-        }
+    for winner in winners.into_values() {
+        shown.insert(winner.id(), winner);
     }
     shown
 }
@@ -919,7 +1493,12 @@ fn overlay(
 /// Dropping it, and every value derived from it, releases its REQs and route.
 pub struct Subscription {
     holder: Arc<Holder>,
-    reader: Option<u64>,
+    reader: Option<SubscriptionReader>,
+}
+
+struct SubscriptionReader {
+    id: u64,
+    changes: fava_live::Changes,
 }
 
 impl Subscription {
@@ -929,30 +1508,27 @@ impl Subscription {
 
     /// The next change: first each current match, then what happens.
     pub async fn next(&mut self) -> Option<Item> {
-        let reader = match self.reader {
-            Some(reader) => reader,
-            None => {
-                let reader = self.core().add_reader(true);
-                self.reader = Some(reader);
-                reader
-            }
-        };
-        let mut changes = self.core().changes();
-        let mut pending = Vec::new();
+        if self.reader.is_none() {
+            let id = self.core().add_reader(true);
+            self.reader = Some(SubscriptionReader {
+                id,
+                changes: self.core().changes(),
+            });
+        }
         loop {
-            pending.extend(self.core().take(reader));
-            if !pending.is_empty() {
-                let item = pending.remove(0);
-                if !pending.is_empty() {
-                    let mut state = self.core().lock();
-                    if let Some(queue) = state.readers.get_mut(&reader) {
-                        pending.append(&mut queue.queue);
-                        queue.queue = pending;
-                    }
-                }
+            let reader = self.reader.as_ref().expect("reader was created").id;
+            if let Some(item) = self.core().pop(reader) {
                 return Some(item);
             }
-            if changes.changed().await.is_err() {
+            if self
+                .reader
+                .as_mut()
+                .expect("reader was created")
+                .changes
+                .changed()
+                .await
+                .is_err()
+            {
                 return None;
             }
         }
@@ -988,7 +1564,7 @@ impl Subscription {
         Live::derived(core.inputs.clone(), move || {
             let _held = &holder;
             let mut counted = counted.lock().expect("contributions poisoned");
-            for item in reader.core.take(reader.id) {
+            for item in reader.core.take_all(reader.id) {
                 match item {
                     Item::Event(current) => {
                         let values: Vec<U> = f(&current).into_iter().collect();
@@ -1008,8 +1584,8 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        if let Some(reader) = self.reader {
-            self.core().remove_reader(reader);
+        if let Some(reader) = &self.reader {
+            self.core().remove_reader(reader.id);
         }
     }
 }
@@ -1066,6 +1642,7 @@ struct OpenReq {
     connected: Live<bool>,
     abort: tokio::task::AbortHandle,
     eose_revision: Option<u64>,
+    token: u64,
 }
 
 struct ClosedReq {
@@ -1077,7 +1654,7 @@ struct ClosedReq {
 
 struct NetworkState {
     initialized: bool,
-    applied: Vec<Filter>,
+    number: u64,
     wanted: BTreeMap<ReqKey, (RelayUrl, Filter)>,
     open: BTreeMap<ReqKey, OpenReq>,
     closed: BTreeMap<ReqKey, ClosedReq>,
@@ -1097,8 +1674,9 @@ impl NetworkState {
             .collect()
     }
 
-    fn results(&self, applied: &[Filter]) -> (BTreeMap<RelayUrl, RelayReply>, bool) {
-        let routing_pending = !self.initialized || self.applied != applied;
+    fn results(&self, number: u64) -> (BTreeMap<RelayUrl, RelayReply>, bool) {
+        let routing_pending = !self.initialized || self.number != number;
+        let replies_current = !routing_pending;
         let mut filters_by_relay: BTreeMap<RelayUrl, Vec<Filter>> = BTreeMap::new();
         for (relay, filter) in self.wanted.values() {
             filters_by_relay
@@ -1131,10 +1709,12 @@ impl NetworkState {
                     .iter()
                     .map(|request| EoseState {
                         ever: request.eose_revision.is_some(),
-                        current: connected && request.eose_revision == revision,
+                        current: replies_current && connected && request.eose_revision == revision,
                     })
                     .collect();
-                let last_closed = closed.iter().max_by_key(|request| request.sequence);
+                let last_closed = replies_current
+                    .then(|| closed.iter().max_by_key(|request| request.sequence))
+                    .flatten();
                 let status = relay_status(
                     true,
                     connected,
@@ -1187,6 +1767,28 @@ fn relay_is_eosed(state: &NetworkState, relay: &RelayUrl) -> bool {
             .all(|request| request.eose_revision == Some(connected.revision()))
 }
 
+fn reply_token_matches(core: &Core, key: &ReqKey, token: u64) -> bool {
+    core.lock()
+        .network
+        .open
+        .get(key)
+        .is_some_and(|request| request.token == token)
+}
+
+fn handle_replies(
+    core: &Core,
+    replies: &mut VecDeque<(ReqKey, u64, ReqItem)>,
+    number: u64,
+) -> VecDeque<(ReqKey, u64, ReqItem)> {
+    let mut refused = VecDeque::new();
+    while let Some((key, token, item)) = replies.pop_front() {
+        if reply_token_matches(core, &key, token) && !core.reply(&key, item.clone(), number) {
+            refused.push_back((key, token, item));
+        }
+    }
+    refused
+}
+
 /// Bridges the currently installed Events watch into the stable subscription
 /// input set, replacing that watch whenever a live request field changes.
 async fn run_watch(
@@ -1234,8 +1836,11 @@ async fn run_network(
     mut stop: watch::Receiver<bool>,
     tasks: TaskTracker,
 ) {
-    let (items, mut received) = mpsc::unbounded_channel::<(ReqKey, ReqItem)>();
+    let (items, mut received) = mpsc::unbounded_channel::<(ReqKey, u64, ReqItem)>();
     let mut route: Option<(Vec<Filter>, Route)> = None;
+    let mut next_token = 0_u64;
+    let mut retry: VecDeque<(ReqKey, u64, ReqItem)> = VecDeque::new();
+    let mut deferred: VecDeque<(ReqKey, u64, ReqItem)> = VecDeque::new();
     // A request with no live field never changes: its cursor is closed.
     let mut wanted_changes = Some(Live::derived(core.request.inputs(), || ()).changes())
         .filter(|changes| !changes.is_closed());
@@ -1243,14 +1848,20 @@ async fn run_network(
         if holder.strong_count() == 0 {
             break;
         }
-        // What the request asks for now, and where.
-        let filters = core.request.current();
+        core.sync();
+        // The filters, relay selection and number come from one applied
+        // request level under the Core lock.
+        let (applied, number) = {
+            let state = core.lock();
+            (state.applied.clone(), state.request_number)
+        };
+        let filters = applied.filters;
         let mut wanted: BTreeMap<ReqKey, (RelayUrl, Filter)> = BTreeMap::new();
         let mut want = |relay: &RelayUrl, filter: &Filter| {
             let key = (relay.clone(), filter_key(filter));
             wanted.insert(key, (relay.clone(), filter.clone()));
         };
-        let routed = !matches!(core.request.relays, Where::OnlyFrom(_));
+        let routed = !matches!(&applied.relays, AppliedWhere::OnlyFrom(_));
         if routed && !filters.is_empty() {
             if let Some(routing) = &network.routing
                 && route
@@ -1275,8 +1886,8 @@ async fn run_network(
                 }
             }
         }
-        if let Where::From(relays) | Where::OnlyFrom(relays) = &core.request.relays {
-            for relay in relays.snapshot().iter() {
+        if let AppliedWhere::From(relays) | AppliedWhere::OnlyFrom(relays) = &applied.relays {
+            for relay in relays {
                 for filter in &filters {
                     want(relay, filter);
                 }
@@ -1298,6 +1909,10 @@ async fn run_network(
         // Open what is new before closing what is no longer wanted.
         let mut opened = Vec::new();
         for (key, relay, filter) in to_open {
+            #[cfg(test)]
+            REQS_OPENED.fetch_add(1, Ordering::Relaxed);
+            next_token = next_token.wrapping_add(1);
+            let token = next_token;
             let relay_handle = network.relays.relay(relay.clone());
             let connected = relay_handle.connected();
             let req = relay_handle.req([filter]);
@@ -1306,7 +1921,7 @@ async fn run_network(
             let handle = tasks.spawn(async move {
                 let mut req = req;
                 while let Some(item) = req.next().await {
-                    if sender.send((forwarded.clone(), item)).is_err() {
+                    if sender.send((forwarded.clone(), token, item)).is_err() {
                         break;
                     }
                 }
@@ -1318,16 +1933,25 @@ async fn run_network(
                     connected,
                     abort: handle.abort_handle(),
                     eose_revision: None,
+                    token,
                 },
             ));
         }
 
+        let opened_any = !opened.is_empty();
         core.sync();
+        if core.lock().request_number != number {
+            for (_, request) in opened {
+                request.abort.abort();
+            }
+            continue;
+        }
         let (stale, connected, network_changed) = {
             let mut state = core.lock();
+            let before_results = state.network.results(state.request_number).0;
             let previous_relays = relay_filters(&state.network.wanted);
             let was_initialized = state.network.initialized;
-            let previous_applied = state.network.applied.clone();
+            let previous_number = state.network.number;
             let previous_wanted = state.network.wanted.clone();
             let before_closed = state.network.closed.len();
             state
@@ -1364,24 +1988,40 @@ async fn run_network(
                 }
             }
             for reader in state.readers.values_mut() {
-                reader.queue.extend(route_items.iter().cloned());
+                for item in &route_items {
+                    reader.queue.push(item.clone(), false);
+                }
             }
             state.network.initialized = true;
-            state.network.applied = filters.clone();
+            state.network.number = number;
             state.network.wanted = wanted;
+            let after_results = state.network.results(state.request_number).0;
+            for (relay, reply) in &after_results {
+                if reply.eose && !before_results.get(relay).is_some_and(|before| before.eose) {
+                    for reader in state.readers.values_mut() {
+                        reader.queue.push(Item::Eose(relay.clone()), false);
+                    }
+                }
+            }
             let changed = !was_initialized
-                || previous_applied != state.network.applied
+                || previous_number != state.network.number
                 || previous_wanted != state.network.wanted
                 || before_closed != state.network.closed.len();
             let connected = changed.then(|| state.network.connected());
             (stale, connected, changed)
         };
+        if opened_any && !stale.is_empty() {
+            tokio::time::sleep(REQ_HANDOFF_GRACE).await;
+        }
         for abort in stale {
             abort.abort();
         }
         if network_changed {
             core.network_changed(connected);
         }
+
+        let refused_again = handle_replies(&core, &mut retry, number);
+        deferred.extend(refused_again);
 
         let mut route_changes = route
             .as_ref()
@@ -1396,67 +2036,14 @@ async fn run_network(
             // filters it out and keeps the relays already routed.
             _ = changed(&mut route_changes) => {}
             received_item = received.recv() => {
-                let Some((key, item)) = received_item else { continue };
-                match item {
-                    ReqItem::Eose => {
-                        core.sync();
-                        let changed = {
-                            let mut state = core.lock();
-                            let Some(relay) = state
-                                .network
-                                .open
-                                .get(&key)
-                                .map(|request| request.relay.clone())
-                            else {
-                                continue;
-                            };
-                            let was_eosed = relay_is_eosed(&state.network, &relay);
-                            let request = state.network.open.get_mut(&key).expect("open REQ");
-                            request.eose_revision = Some(request.connected.revision());
-                            let is_eosed = relay_is_eosed(&state.network, &relay);
-                            if !was_eosed && is_eosed {
-                                for reader in state.readers.values_mut() {
-                                    reader.queue.push(Item::Eose(relay.clone()));
-                                }
-                            }
-                            true
-                        };
-                        if changed {
-                            core.network_changed(None);
-                        }
-                    }
-                    ReqItem::Closed(message) => {
-                        core.sync();
-                        let connected = {
-                            let mut state = core.lock();
-                            let Some(request) = state.network.open.remove(&key) else {
-                                continue;
-                            };
-                            state.network.next_closed += 1;
-                            let sequence = state.network.next_closed;
-                            let relay = request.relay;
-                            state.network.closed.insert(
-                                key,
-                                ClosedReq {
-                                    relay: relay.clone(),
-                                    connected: request.connected,
-                                    message: message.clone(),
-                                    sequence,
-                                },
-                            );
-                            for reader in state.readers.values_mut() {
-                                reader.queue.push(Item::Closed {
-                                    relay: relay.clone(),
-                                    message: message.clone(),
-                                });
-                            }
-                            state.network.connected()
-                        };
-                        core.network_changed(Some(connected));
-                    }
+                let Some((key, token, item)) = received_item else { continue };
+                let token_matches = reply_token_matches(&core, &key, token);
+                if token_matches && !core.reply(&key, item.clone(), number) {
+                    retry.push_back((key, token, item));
                 }
             }
         }
+        retry.append(&mut deferred);
     }
     let open = std::mem::take(&mut core.lock().network.open);
     for (_, req) in open {
@@ -1495,9 +2082,977 @@ fn filter_key(filter: &Filter) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Barrier, Condvar, mpsc as std_mpsc};
+    use std::time::Duration;
+
+    use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
+    use fava_relay::{RelayContext, channel_transport::ChannelTransport};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag};
 
     use super::*;
+
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+    struct TestEvents {
+        events: Events<SqliteEventStore>,
+        path: PathBuf,
+    }
+
+    #[derive(Default)]
+    struct QueryGate {
+        state: Mutex<QueryGateState>,
+        changed: Condvar,
+    }
+
+    #[derive(Default)]
+    struct QueryGateState {
+        armed: bool,
+        entered: bool,
+        released: bool,
+    }
+
+    impl QueryGate {
+        fn arm(&self) {
+            let mut state = self.state.lock().unwrap();
+            state.armed = true;
+            state.entered = false;
+            state.released = false;
+        }
+
+        fn wait_until_entered(&self) {
+            let mut state = self.state.lock().unwrap();
+            while !state.entered {
+                state = self.changed.wait(state).unwrap();
+            }
+        }
+
+        fn release(&self) {
+            let mut state = self.state.lock().unwrap();
+            state.released = true;
+            self.changed.notify_all();
+        }
+    }
+
+    #[derive(Clone)]
+    struct GatedStore {
+        inner: SqliteEventStore,
+        gate: Arc<QueryGate>,
+    }
+
+    impl EventStore for GatedStore {
+        type Error = SqliteEventStoreError;
+
+        fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+            self.inner.has_event_id(id)
+        }
+
+        fn save(&self, deliveries: &[fava_events::Delivery]) -> Result<(), Self::Error> {
+            self.inner.save(deliveries)
+        }
+
+        fn query(
+            &self,
+            filters: &[Filter],
+            sources: Option<&BTreeSet<Source>>,
+        ) -> Result<Vec<EventRecord>, Self::Error> {
+            let mut state = self.gate.state.lock().unwrap();
+            if state.armed {
+                state.entered = true;
+                self.gate.changed.notify_all();
+                while !state.released {
+                    state = self.gate.changed.wait(state).unwrap();
+                }
+                state.armed = false;
+            }
+            drop(state);
+            self.inner.query(filters, sources)
+        }
+
+        fn count(
+            &self,
+            filters: &[Filter],
+            sources: Option<&BTreeSet<Source>>,
+        ) -> Result<u64, Self::Error> {
+            self.inner.count(filters, sources)
+        }
+    }
+
+    impl Drop for TestEvents {
+        fn drop(&mut self) {
+            self.events.shutdown();
+            cleanup(&self.path);
+        }
+    }
+
+    fn cleanup(path: &Path) {
+        let _ = fs::remove_file(path);
+        for suffix in ["-wal", "-shm"] {
+            let mut value = OsString::from(path.as_os_str());
+            value.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(value));
+        }
+    }
+
+    fn test_events() -> TestEvents {
+        let path = std::env::temp_dir().join(format!(
+            "fava-subscriptions-unit-{}-{}.db",
+            std::process::id(),
+            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+        ));
+        cleanup(&path);
+        TestEvents {
+            events: Events::new(SqliteEventStore::create(&path, Default::default()).unwrap()),
+            path,
+        }
+    }
+
+    fn event(keys: &Keys, kind: Kind, created_at: u64, content: &str) -> Event {
+        EventBuilder::new(kind, content)
+            .custom_created_at(Timestamp::from_secs(created_at))
+            .finalize(keys)
+            .unwrap()
+    }
+
+    fn record(event: Event) -> EventRecord {
+        EventRecord::new(Arc::new(event), [Source::Local])
+    }
+
+    fn id(index: u64) -> EventId {
+        let mut bytes = [0_u8; 32];
+        bytes[24..].copy_from_slice(&index.to_be_bytes());
+        EventId::from_byte_array(bytes)
+    }
+
+    fn unsigned(keys: &Keys, index: u64) -> Arc<UnsignedEvent> {
+        Arc::new(UnsignedEvent::new(
+            keys.public_key(),
+            Timestamp::from_secs(index),
+            Kind::TextNote,
+            Vec::<Tag>::new(),
+            format!("unsigned {index}"),
+        ))
+    }
+
+    fn accept(events: &Events<SqliteEventStore>, event: Event) {
+        assert!(matches!(
+            events.accept(&[fava_events::Delivery {
+                event: Arc::new(event),
+                source: Source::Local,
+            }])[..],
+            [Ok(())]
+        ));
+    }
+
+    #[test]
+    fn reader_queue_replaces_drops_and_reuses_entries() {
+        let relay = RelayUrl::parse("wss://queue.example").unwrap();
+        let signed = Match::Signed(record(event(&Keys::generate(), Kind::TextNote, 1, "one")));
+        let id = signed.id();
+        let mut queue = ReaderQueue::default();
+
+        queue.push(Item::Eose(relay.clone()), false);
+        queue.push(Item::Event(signed.clone()), true);
+        assert_eq!(queue.slots.len(), 2);
+        queue.push(Item::Removed(id), true);
+        assert_eq!(queue.len, 1, "an unread add-and-remove was dropped");
+        queue.push(
+            Item::Closed {
+                relay: relay.clone(),
+                message: "done".into(),
+            },
+            false,
+        );
+        assert_eq!(queue.slots.len(), 2, "the freed slab entry was reused");
+        assert_eq!(queue.pop(), Some(Item::Eose(relay.clone())));
+        assert_eq!(
+            queue.pop(),
+            Some(Item::Closed {
+                relay,
+                message: "done".into()
+            })
+        );
+
+        queue.push(Item::Event(signed.clone()), true);
+        assert_eq!(queue.pop(), Some(Item::Event(signed.clone())));
+        queue.push(Item::Event(signed), true);
+        queue.push(Item::Removed(id), true);
+        assert_eq!(queue.pop(), Some(Item::Removed(id)));
+    }
+
+    #[test]
+    fn a_large_stalled_queue_shrinks_after_it_is_read() {
+        let relay = RelayUrl::parse("wss://stalled.example").unwrap();
+        let mut queue = ReaderQueue::default();
+        for _ in 0..100_000 {
+            queue.push(Item::Eose(relay.clone()), false);
+        }
+        assert_eq!(queue.len, 100_000);
+        while queue.pop().is_some() {}
+        assert!(queue.slots.capacity() <= queue.len.saturating_mul(4));
+        assert!(queue.unread.is_empty());
+    }
+
+    #[test]
+    fn reader_queue_tracks_a_randomly_popped_view() {
+        let matches: Vec<_> = (0..50)
+            .map(|index| {
+                Match::Unsigned(
+                    id(index),
+                    unsigned(&Keys::generate(), index.saturating_add(1)),
+                )
+            })
+            .collect();
+        let mut queue = ReaderQueue::default();
+        let mut current = BTreeSet::new();
+        let mut seed = 0x9e37_79b9_u64;
+        for step in 0..1_000 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let matched = matches[(seed as usize) % matches.len()].clone();
+            if step % 3 == 0 {
+                current.remove(&matched.id());
+                queue.push(Item::Removed(matched.id()), true);
+            } else {
+                current.insert(matched.id());
+                queue.push(Item::Event(matched), true);
+            }
+            if seed & 3 == 0 {
+                let _ = queue.pop();
+            }
+            assert!(queue.unread.len() <= queue.view.union(&current).count());
+        }
+        while queue.pop().is_some() {}
+        assert_eq!(queue.view, current);
+        assert!(queue.unread.is_empty());
+    }
+
+    #[test]
+    fn stalled_readers_are_never_rebuilt_by_pushes() {
+        QUEUE_REBUILDS.store(0, Ordering::Relaxed);
+        let matches: Vec<_> = (0..100)
+            .map(|index| {
+                Match::Unsigned(
+                    id(index),
+                    unsigned(&Keys::generate(), index.saturating_add(1)),
+                )
+            })
+            .collect();
+        let mut readers: Vec<_> = (0..1_000).map(|_| ReaderQueue::default()).collect();
+        for step in 0..5_000 {
+            let matched = matches[step % matches.len()].clone();
+            for reader in &mut readers {
+                reader.push(Item::Event(matched.clone()), true);
+            }
+        }
+        assert_eq!(QUEUE_REBUILDS.load(Ordering::Relaxed), 0);
+        assert!(
+            readers
+                .iter()
+                .all(|reader| reader.len == 100 && reader.unread.len() == 100)
+        );
+    }
+
+    #[test]
+    fn overlay_ties_use_the_same_order_as_nostr_events() {
+        let keys = Keys::generate();
+        let first = event(&keys, Kind::Metadata, 7, "a");
+        let second = event(&keys, Kind::Metadata, 7, "b");
+        let (winner, loser) = if first.id < second.id {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let winner_match = Match::Signed(record(winner.clone()));
+        let loser_match = Match::Signed(record(loser.clone()));
+        assert_eq!(winner_match.wins_over(&loser_match), winner < loser);
+
+        let current = [
+            (loser.id, record(loser.clone())),
+            (winner.id, record(winner.clone())),
+        ]
+        .into_iter()
+        .collect();
+        let shown = overlay_reference(&current, &HashMap::new());
+        assert_eq!(
+            shown.keys().copied().collect::<Vec<_>>(),
+            [winner_match.id()]
+        );
+
+        let reversed = [
+            (winner.id, record(winner.clone())),
+            (loser.id, record(loser.clone())),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(overlay_reference(&reversed, &HashMap::new()), shown);
+
+        let cached_loser = [(loser.id, record(loser.clone()))].into_iter().collect();
+        let live_winner = HashMap::from([(
+            winner.id,
+            Match::Unsigned(winner.id, Arc::new(UnsignedEvent::from(winner.clone()))),
+        )]);
+        assert_eq!(
+            overlay_reference(&cached_loser, &live_winner)
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [winner.id]
+        );
+
+        let cached_winner = [(winner.id, record(winner.clone()))].into_iter().collect();
+        let live_loser = HashMap::from([(
+            loser.id,
+            Match::Unsigned(loser.id, Arc::new(UnsignedEvent::from(loser))),
+        )]);
+        assert_eq!(
+            overlay_reference(&cached_winner, &live_loser)
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [winner.id]
+        );
+    }
+
+    #[tokio::test]
+    async fn ten_thousand_results_recompute_one_id_and_clone_in_constant_time() {
+        let owner = test_events();
+        let keys = Keys::generate();
+        let pending: Unsigned = (0..10_000)
+            .map(|index| (id(index), unsigned(&keys, index.saturating_add(1))))
+            .collect();
+        let pending = Value::new(pending);
+        let subscription = Subscriptions::new(owner.events.clone())
+            .with_unsigned(pending.live())
+            .subscribe(Filter::new().kind(Kind::TextNote))
+            .unwrap();
+        assert_eq!(subscription.live().snapshot().events.len(), 10_000);
+
+        RECOMPUTED_IDS.store(0, Ordering::Relaxed);
+        accept(
+            &owner.events,
+            event(&Keys::generate(), Kind::TextNote, 20_000, "one change"),
+        );
+        assert_eq!(subscription.live().snapshot().events.len(), 10_001);
+        assert_eq!(RECOMPUTED_IDS.load(Ordering::Relaxed), 1);
+
+        let first = subscription.live().snapshot();
+        let second = subscription.live().snapshot();
+        assert!(OrdMap::ptr_eq(&first.events, &second.events));
+    }
+
+    #[tokio::test]
+    async fn repeated_results_share_the_persistent_event_map() {
+        let owner = test_events();
+        let note = event(&Keys::generate(), Kind::TextNote, 1, "cached");
+        accept(&owner.events, note);
+        let subscription = Subscriptions::new(owner.events.clone())
+            .subscribe(Filter::new().kind(Kind::TextNote))
+            .unwrap();
+        let first = subscription.live().snapshot();
+        let second = subscription.live().snapshot();
+        assert!(OrdMap::ptr_eq(&first.events, &second.events));
+    }
+
+    #[tokio::test]
+    async fn unchanged_reads_skip_request_materialization() {
+        REQUEST_MATERIALIZATIONS.store(0, Ordering::Relaxed);
+        let owner = test_events();
+        let subscription = Subscriptions::new(owner.events.clone())
+            .subscribe(Filter::new().kind(Kind::TextNote))
+            .unwrap();
+        assert_eq!(REQUEST_MATERIALIZATIONS.load(Ordering::Relaxed), 1);
+        for _ in 0..100 {
+            let _ = subscription.live().snapshot();
+        }
+        assert_eq!(REQUEST_MATERIALIZATIONS.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_reader_reuses_one_changes_cursor_for_one_thousand_items() {
+        DERIVED_WAKES.store(0, Ordering::Relaxed);
+        let owner = test_events();
+        let keys = Keys::generate();
+        let pending: Unsigned = (0..1_000)
+            .map(|index| (id(index), unsigned(&keys, index.saturating_add(1))))
+            .collect();
+        let mut subscription = Subscriptions::new(owner.events.clone())
+            .with_unsigned(Live::fixed(pending))
+            .subscribe(Filter::new().kind(Kind::TextNote))
+            .unwrap();
+        for _ in 0..1_000 {
+            assert!(matches!(subscription.next().await, Some(Item::Event(_))));
+        }
+        assert_eq!(DERIVED_WAKES.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn flat_map_empties_its_unread_index() {
+        let owner = test_events();
+        let keys = Keys::generate();
+        let pending: Unsigned = (0..1_000)
+            .map(|index| (id(index), unsigned(&keys, index.saturating_add(1))))
+            .collect();
+        let subscription = Subscriptions::new(owner.events.clone())
+            .with_unsigned(Live::fixed(pending))
+            .subscribe(Filter::new().kind(Kind::TextNote))
+            .unwrap();
+        let core = Arc::clone(subscription.core());
+        let mapped = subscription.flat_map(|matched| [matched.id()]);
+        assert_eq!(mapped.snapshot().len(), 1_000);
+        let state = core.lock();
+        let reader = state.readers.values().next().expect("flat-map reader");
+        assert_eq!(reader.queue.len, 0);
+        assert!(reader.queue.unread.is_empty());
+    }
+
+    #[tokio::test]
+    async fn incremental_sync_matches_the_full_overlay_reference() {
+        let owner = test_events();
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        for index in 0..50 {
+            accept(
+                &owner.events,
+                event(
+                    if index % 2 == 0 { &alice } else { &bob },
+                    Kind::TextNote,
+                    index,
+                    &format!("note {index}"),
+                ),
+            );
+        }
+        let authors = Value::new(BTreeSet::from([alice.public_key()]));
+        let unsigned = Value::new(Unsigned::new());
+        let subscription = Subscriptions::new(owner.events.clone())
+            .with_unsigned(unsigned.live())
+            .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+            .unwrap();
+        let core = subscription.core();
+
+        let assert_reference = || {
+            core.sync();
+            let state = core.lock();
+            let current = state.watch.current();
+            assert_eq!(
+                state.shown,
+                overlay_reference(&current, &state.unsigned),
+                "incremental results diverged from the full rebuild"
+            );
+        };
+        assert_reference();
+        for index in 50..250 {
+            if index % 5 == 0 {
+                authors
+                    .set(BTreeSet::from([if index % 10 == 0 {
+                        bob.public_key()
+                    } else {
+                        alice.public_key()
+                    }]))
+                    .unwrap();
+            } else if index % 3 == 0 {
+                let signed = event(
+                    if index % 2 == 0 { &alice } else { &bob },
+                    Kind::TextNote,
+                    index,
+                    &format!("unsigned {index}"),
+                );
+                unsigned
+                    .set(BTreeMap::from([(
+                        signed.id,
+                        Arc::new(UnsignedEvent::from(signed)),
+                    )]))
+                    .unwrap();
+            } else {
+                accept(
+                    &owner.events,
+                    event(
+                        if index % 2 == 0 { &alice } else { &bob },
+                        Kind::TextNote,
+                        index,
+                        &format!("live {index}"),
+                    ),
+                );
+            }
+            assert_reference();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "release-only secondary benchmark"]
+    async fn subscription_bench() {
+        fn percentile(mut samples: Vec<Duration>, percent: usize) -> Duration {
+            samples.sort_unstable();
+            samples[(samples.len() - 1) * percent / 100]
+        }
+
+        let owner = test_events();
+        let keys = Keys::generate();
+        let pending: Unsigned = (0..10_000)
+            .map(|index| (id(index), unsigned(&keys, index.saturating_add(1))))
+            .collect();
+        let subscription = Subscriptions::new(owner.events.clone())
+            .with_unsigned(Live::fixed(pending))
+            .subscribe(Filter::new().kind(Kind::TextNote))
+            .unwrap();
+        let core = subscription.core();
+        assert_eq!(core.results().events.len(), 10_000);
+
+        let (current, unsigned) = {
+            let state = core.lock();
+            (state.watch.current(), state.unsigned.clone())
+        };
+        let before: Vec<_> = (0..100)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                assert_eq!(overlay_reference(&current, &unsigned).len(), 10_000);
+                started.elapsed()
+            })
+            .collect();
+
+        let mut updates = Vec::new();
+        for index in 10_000..10_100 {
+            accept(
+                &owner.events,
+                event(&Keys::generate(), Kind::TextNote, index, "update"),
+            );
+            let started = std::time::Instant::now();
+            let _ = core.results();
+            updates.push(started.elapsed());
+        }
+
+        let reads: Vec<_> = (0..10_000)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let _ = core.results();
+                started.elapsed()
+            })
+            .collect();
+        let before_p50 = percentile(before, 50);
+        let update_p99 = percentile(updates, 99);
+        let read_p99 = percentile(reads, 99);
+        eprintln!(
+            "subscription overlay_reference p50={before_p50:?}, incremental update p99={update_p99:?}, results read p99={read_p99:?}"
+        );
+        assert!(
+            update_p99 <= Duration::from_micros(50),
+            "subscription update p99 {update_p99:?} exceeds 50 us"
+        );
+        assert!(
+            read_p99 <= Duration::from_micros(1),
+            "results read p99 {read_p99:?} exceeds 1 us"
+        );
+    }
+
+    #[tokio::test]
+    async fn replies_follow_the_applied_request_number_and_seed_late_readers() {
+        let owner = test_events();
+        let alice = Keys::generate().public_key();
+        let bob = Keys::generate().public_key();
+        let authors = Value::new(BTreeSet::from([alice]));
+        let subscription = Subscriptions::new(owner.events.clone())
+            .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+            .unwrap();
+        let core = Arc::clone(subscription.core());
+        let reader = core.add_reader(true);
+        let relay = RelayUrl::parse("wss://reply.example").unwrap();
+        let filter = Filter::new().kind(Kind::TextNote).author(alice);
+        let key = (relay.clone(), filter_key(&filter));
+        let connected = Value::new(true);
+        let task = tokio::spawn(std::future::pending::<()>());
+        {
+            let mut state = core.lock();
+            state
+                .network
+                .wanted
+                .insert(key.clone(), (relay.clone(), filter));
+            state.network.open.insert(
+                key.clone(),
+                OpenReq {
+                    relay: relay.clone(),
+                    connected: connected.live(),
+                    abort: task.abort_handle(),
+                    eose_revision: None,
+                    token: 7,
+                },
+            );
+        }
+        let number = core.lock().request_number;
+        let mut retry = VecDeque::from([(key.clone(), 7, ReqItem::Eose)]);
+        let mut retry = handle_replies(&core, &mut retry, number.wrapping_sub(1));
+        assert_eq!(retry.len(), 1, "the stale-number reply remains queued");
+        assert!(core.lock().network.open[&key].eose_revision.is_none());
+        assert!(handle_replies(&core, &mut retry, number).is_empty());
+        assert_eq!(core.pop(reader), Some(Item::Eose(relay.clone())));
+
+        let late = core.add_reader(true);
+        assert_eq!(
+            core.pop(late),
+            Some(Item::RelayAdded {
+                relay: relay.clone(),
+                filters: vec![Filter::new().kind(Kind::TextNote).author(alice)]
+            })
+        );
+        assert_eq!(core.pop(late), Some(Item::Eose(relay.clone())));
+
+        authors.set(BTreeSet::from([bob])).unwrap();
+        assert!(
+            !core.reply(&key, ReqItem::Eose, number),
+            "reply's own sync applied the new request and refused the stale number"
+        );
+        assert!(!core.results().relays[&relay].eose);
+        {
+            let mut state = core.lock();
+            let request = state.network.open.get_mut(&key).unwrap();
+            request.token = 8;
+            request.eose_revision = None;
+        }
+        assert!(!reply_token_matches(&core, &key, 7));
+        let mut late = VecDeque::from([(key.clone(), 7, ReqItem::Eose)]);
+        let current_number = core.lock().request_number;
+        assert!(handle_replies(&core, &mut late, current_number).is_empty());
+        assert!(core.lock().network.open[&key].eose_revision.is_none());
+        task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn request_refilter_holds_only_its_core_lock() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-subscriptions-gated-{}-{}.db",
+            std::process::id(),
+            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
+        ));
+        cleanup(&path);
+        let gate = Arc::new(QueryGate::default());
+        let events = Events::new(GatedStore {
+            inner: SqliteEventStore::create(&path, Default::default()).unwrap(),
+            gate: Arc::clone(&gate),
+        });
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        let authors = Value::new(BTreeSet::from([alice.public_key()]));
+        let subscriptions = Subscriptions::new(events.clone());
+        let subscription = subscriptions
+            .subscribe(LiveFilter::from(Filter::new()).authors(authors.live()))
+            .unwrap();
+        let results = subscription.live();
+
+        gate.arm();
+        authors.set(BTreeSet::from([bob.public_key()])).unwrap();
+        let first_results = results.clone();
+        let first = std::thread::spawn(move || first_results.snapshot());
+        gate.wait_until_entered();
+
+        let second_results = results.clone();
+        let (second_done, second_waiting) = std_mpsc::channel();
+        let second = std::thread::spawn(move || {
+            let snapshot = second_results.snapshot();
+            second_done.send(()).unwrap();
+            snapshot
+        });
+        assert!(
+            second_waiting
+                .recv_timeout(Duration::from_millis(50))
+                .is_err()
+        );
+
+        let unrelated = event(&Keys::generate(), Kind::TextNote, 5, "unrelated");
+        let accepting = events.clone();
+        let (accepted, accepted_waiting) = std_mpsc::channel();
+        let accept_thread = std::thread::spawn(move || {
+            let result = accepting.accept(&[fava_events::Delivery {
+                event: Arc::new(unrelated),
+                source: Source::Local,
+            }]);
+            accepted.send(result).unwrap();
+        });
+        let accepted = accepted_waiting
+            .recv_timeout(Duration::from_secs(1))
+            .expect("an unrelated accept waited on the Core");
+        assert!(matches!(accepted[..], [Ok(())]));
+
+        gate.release();
+        first.join().unwrap();
+        second.join().unwrap();
+        accept_thread.join().unwrap();
+        subscriptions.shutdown().await;
+        events.shutdown();
+        cleanup(&path);
+    }
+
+    #[tokio::test]
+    async fn identical_requests_share_and_open_live_inputs_do_not() {
+        WATCHES_OPENED.store(0, Ordering::Relaxed);
+        let owner = test_events();
+        let subscriptions = Subscriptions::new(owner.events.clone());
+        let fixed = Filter::new().kind(Kind::TextNote);
+        let first = subscriptions.subscribe(fixed.clone()).unwrap();
+        let second = subscriptions.subscribe(fixed).unwrap();
+        assert!(Arc::ptr_eq(first.core(), second.core()));
+        assert_eq!(WATCHES_OPENED.load(Ordering::Relaxed), 1);
+
+        let alice = Keys::generate().public_key();
+        let left = Value::new(BTreeSet::from([alice]));
+        let right = Value::new(BTreeSet::from([alice]));
+        let left = subscriptions
+            .subscribe(LiveFilter::from(Filter::new()).authors(left.live()))
+            .unwrap();
+        let right = subscriptions
+            .subscribe(LiveFilter::from(Filter::new()).authors(right.live()))
+            .unwrap();
+        assert!(!Arc::ptr_eq(left.core(), right.core()));
+        assert_eq!(WATCHES_OPENED.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn equal_open_values_do_not_share_or_change_each_other() {
+        let owner = test_events();
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        let alice_note = event(&alice, Kind::TextNote, 1, "alice");
+        let bob_note = event(&bob, Kind::TextNote, 2, "bob");
+        accept(&owner.events, alice_note.clone());
+        accept(&owner.events, bob_note.clone());
+        let left = Value::new(BTreeSet::from([alice.public_key()]));
+        let right = Value::new(BTreeSet::from([alice.public_key()]));
+        let subscriptions = Subscriptions::new(owner.events.clone());
+        let left_subscription = subscriptions
+            .subscribe(LiveFilter::from(Filter::new()).authors(left.live()))
+            .unwrap();
+        let right_subscription = subscriptions
+            .subscribe(LiveFilter::from(Filter::new()).authors(right.live()))
+            .unwrap();
+        assert!(!Arc::ptr_eq(
+            left_subscription.core(),
+            right_subscription.core()
+        ));
+
+        left.set(BTreeSet::from([bob.public_key()])).unwrap();
+        assert_eq!(
+            left_subscription
+                .live()
+                .snapshot()
+                .events
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [bob_note.id]
+        );
+        assert_eq!(
+            right_subscription
+                .live()
+                .snapshot()
+                .events
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [alice_note.id]
+        );
+    }
+
+    #[tokio::test]
+    async fn every_live_request_input_participates_in_sharing() {
+        let owner = test_events();
+        let base = Subscriptions::new(owner.events.clone());
+        let relay = RelayUrl::parse("wss://sharing.example").unwrap();
+        let relays = Value::new(BTreeSet::from([relay.clone()]));
+        let clone_a = base
+            .subscribe(Request::new([Filter::new()]).only_from(relays.live()))
+            .unwrap();
+        let clone_b = base
+            .subscribe(Request::new([Filter::new()]).only_from(relays.live()))
+            .unwrap();
+        assert!(Arc::ptr_eq(clone_a.core(), clone_b.core()));
+
+        let other_relays = Value::new(BTreeSet::from([relay.clone()]));
+        let other = base
+            .subscribe(Request::new([Filter::new()]).only_from(other_relays.live()))
+            .unwrap();
+        assert!(!Arc::ptr_eq(clone_a.core(), other.core()));
+
+        let fixed_a = base
+            .subscribe(
+                Request::new([Filter::new()])
+                    .only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
+            )
+            .unwrap();
+        let fixed_b = base
+            .subscribe(
+                Request::new([Filter::new()]).only_from(Live::fixed(BTreeSet::from([relay]))),
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(fixed_a.core(), fixed_b.core()));
+
+        let reference = Nip19Event::new(id(42));
+        let referenced = base
+            .subscribe(Request::new([Filter::new()]).event_references([reference]))
+            .unwrap();
+        let unreferenced = base.subscribe(Filter::new()).unwrap();
+        assert!(!Arc::ptr_eq(referenced.core(), unreferenced.core()));
+
+        let left_unsigned = Value::new(Unsigned::new());
+        let right_unsigned = Value::new(Unsigned::new());
+        let left = base
+            .clone()
+            .with_unsigned(left_unsigned.live())
+            .subscribe(Filter::new())
+            .unwrap();
+        let right = base
+            .clone()
+            .with_unsigned(right_unsigned.live())
+            .subscribe(Filter::new())
+            .unwrap();
+        assert!(!Arc::ptr_eq(left.core(), right.core()));
+    }
+
+    #[tokio::test]
+    async fn sharing_seeds_each_reader_without_changing_an_existing_reader() {
+        let owner = test_events();
+        let note = event(&Keys::generate(), Kind::TextNote, 1, "cached");
+        accept(&owner.events, note.clone());
+        let subscriptions = Subscriptions::new(owner.events.clone());
+        let mut first = subscriptions
+            .subscribe(Filter::new().kind(Kind::TextNote))
+            .unwrap();
+        assert!(matches!(first.next().await, Some(Item::Event(_))));
+        let first_reader = first.reader.as_ref().unwrap().id;
+        assert_eq!(first.core().lock().readers[&first_reader].queue.len, 0);
+
+        let mut second = subscriptions
+            .subscribe(Filter::new().kind(Kind::TextNote))
+            .unwrap();
+        assert!(Arc::ptr_eq(first.core(), second.core()));
+        assert_eq!(
+            second.next().await,
+            Some(Item::Event(Match::Signed(record(note))))
+        );
+        assert_eq!(first.core().lock().readers[&first_reader].queue.len, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn k_identical_subscriptions_apply_one_change_once() {
+        for count in [1_usize, 100, 10_000] {
+            WATCHES_OPENED.store(0, Ordering::Relaxed);
+            SYNCS_WITH_CHANGES.store(0, Ordering::Relaxed);
+            READER_PUSHES.store(0, Ordering::Relaxed);
+            let owner = test_events();
+            let subscriptions = Subscriptions::new(owner.events.clone());
+            let mut opened: Vec<_> = (0..count)
+                .map(|_| {
+                    subscriptions
+                        .subscribe(Filter::new().kind(Kind::TextNote))
+                        .unwrap()
+                })
+                .collect();
+            let core = Arc::clone(opened[0].core());
+            let mut readers = tokio::task::JoinSet::new();
+            for mut subscription in opened.drain(..) {
+                readers.spawn(async move { subscription.next().await });
+            }
+            while core.lock().readers.len() != count {
+                tokio::task::yield_now().await;
+            }
+            SYNCS_WITH_CHANGES.store(0, Ordering::Relaxed);
+            READER_PUSHES.store(0, Ordering::Relaxed);
+            let note = event(&Keys::generate(), Kind::TextNote, 1, "shared");
+            let id = note.id;
+            accept(&owner.events, note);
+            while let Some(result) = readers.join_next().await {
+                assert_eq!(
+                    result.unwrap(),
+                    Some(Item::Event(core.results().events[&id].clone()))
+                );
+            }
+            assert_eq!(WATCHES_OPENED.load(Ordering::Relaxed), 1, "k={count}");
+            assert_eq!(SYNCS_WITH_CHANGES.load(Ordering::Relaxed), 1, "k={count}");
+            assert_eq!(
+                READER_PUSHES.load(Ordering::Relaxed),
+                count as u64,
+                "k={count}"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_live_values_match_but_event_references_do_not() {
+        let relay = RelayUrl::parse("wss://same.example").unwrap();
+        let left =
+            Request::new([Filter::new()]).only_from(Live::fixed(BTreeSet::from([relay.clone()])));
+        let right = Request::new([Filter::new()]).only_from(Live::fixed(BTreeSet::from([relay])));
+        assert_eq!(left.key(), right.key());
+        assert!(left.same_live_inputs(&right));
+
+        let referenced = right
+            .clone()
+            .event_references([Nip19Event::new(EventId::from_byte_array([0; 32]))]);
+        assert_ne!(right.key(), referenced.key());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn simultaneous_identical_subscribes_converge_on_one_core() {
+        WATCHES_OPENED.store(0, Ordering::Relaxed);
+        REQS_OPENED.store(0, Ordering::Relaxed);
+        let owner = test_events();
+        let relay = RelayUrl::parse("wss://race.example").unwrap();
+        let (transport, _control) = ChannelTransport::new();
+        let pool = RelayPool::new(RelayContext::new(transport, Arc::new(owner.events.clone())));
+        let subscriptions = Subscriptions::new(owner.events.clone()).with_relays(None, pool);
+        let barrier = Arc::new(Barrier::new(3));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let subscriptions = subscriptions.clone();
+                let barrier = Arc::clone(&barrier);
+                let relay = relay.clone();
+                let runtime = tokio::runtime::Handle::current();
+                std::thread::spawn(move || {
+                    let _entered = runtime.enter();
+                    barrier.wait();
+                    subscriptions
+                        .subscribe(
+                            Request::new([Filter::new().kind(Kind::TextNote)])
+                                .only_from(Live::fixed(BTreeSet::from([relay]))),
+                        )
+                        .unwrap()
+                })
+            })
+            .collect();
+        barrier.wait();
+        let mut opened: Vec<_> = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect();
+        assert!(Arc::ptr_eq(opened[0].core(), opened[1].core()));
+        assert!(WATCHES_OPENED.load(Ordering::Relaxed) <= 2);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while REQS_OPENED.load(Ordering::Relaxed) != 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the winning Core did not open its REQ");
+        assert_eq!(REQS_OPENED.load(Ordering::Relaxed), 1);
+        assert_eq!(subscriptions.holder_count(), 1);
+        drop(opened.pop());
+        assert_eq!(subscriptions.holder_count(), 1);
+        drop(opened.pop());
+        assert_eq!(subscriptions.holder_count(), 0);
+        subscriptions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn dropping_many_distinct_requests_empties_holders() {
+        let owner = test_events();
+        let subscriptions = Subscriptions::new(owner.events.clone());
+        for kind in 1_000..11_000 {
+            drop(
+                subscriptions
+                    .subscribe(Filter::new().kind(Kind::Custom(kind)))
+                    .unwrap(),
+            );
+        }
+        assert_eq!(subscriptions.holder_count(), 0);
+    }
 
     #[test]
     fn relay_status_is_derived_for_every_request_branch() {

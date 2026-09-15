@@ -20,7 +20,7 @@ use fava_publications::{
     PublicationStoreState, Publications, PublishError, StoreCommit, StoreFailure, WriteRelays,
 };
 use fava_relay::{
-    BoxFuture, EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelayContext,
+    EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelayContext,
     channel_transport::ChannelTransport,
 };
 use fava_relay_pools::RelayPool;
@@ -97,8 +97,8 @@ fn signed(content: &str) -> Event {
 struct AcceptRelayEvents;
 
 impl EventAcceptor for AcceptRelayEvents {
-    fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
-        Box::pin(async { EventAcceptance::Accepted })
+    fn accept(&self, deliveries: &[EventDelivery]) -> Vec<EventAcceptance> {
+        vec![EventAcceptance::Accepted; deliveries.len()]
     }
 }
 

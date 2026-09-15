@@ -62,7 +62,7 @@ impl Shared {
     fn lists(&self) -> BTreeMap<PublicKey, Arc<RelayList>> {
         let snapshot = self.cached.snapshot();
         let mut lists = self.lists.lock().expect("outbox lists poisoned");
-        lists.current(&snapshot.events)
+        lists.current(snapshot.events.iter())
     }
 }
 impl<S: EventStore> Router for Outbox<S> {
@@ -257,11 +257,12 @@ struct Lists {
     tick: u64,
 }
 impl Lists {
-    fn current(
+    fn current<'a>(
         &mut self,
-        events: &BTreeMap<EventId, Match>,
+        events: impl IntoIterator<Item = (&'a EventId, &'a Match)>,
     ) -> BTreeMap<PublicKey, Arc<RelayList>> {
-        let current_ids: BTreeSet<_> = events.keys().copied().collect();
+        let events: Vec<_> = events.into_iter().collect();
+        let current_ids: BTreeSet<_> = events.iter().map(|(id, _)| **id).collect();
         self.entries.retain(|id, (_, used)| {
             let keep = current_ids.contains(id);
             if !keep {
@@ -271,7 +272,7 @@ impl Lists {
         });
         let mut current = BTreeMap::new();
         for (id, event) in events
-            .iter()
+            .into_iter()
             .filter(|(_, event)| event.kind() == Kind::RelayList)
         {
             let list = self

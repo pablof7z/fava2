@@ -436,7 +436,7 @@ struct Net {
 fn network(relays: BTreeMap<PublicKey, RelayUrl>) -> Net {
     let events = events();
     let (transport, control) = ChannelTransport::new();
-    let pool = RelayPool::new(RelayContext::with_events(transport, events.clone()));
+    let pool = RelayPool::new(RelayContext::new(transport, Arc::new(events.clone())));
     let router = ByAuthor {
         relays: Arc::new(relays),
         opened: Arc::new(AtomicUsize::new(0)),
@@ -705,6 +705,7 @@ async fn scenario_a_relay_joins_the_request() {
     let (_, mut relay_two) = connect(&mut net.control).await;
     let (subscription_id, written_filters) = req(written(&mut relay_two).await);
     assert_eq!(added_filters, written_filters);
+    assert_eq!(next(&mut notes).await, Item::Eose(relay_of("one")));
 
     let note = at(&bob, Kind::TextNote, 1, "from bob", vec![]);
     relay_two

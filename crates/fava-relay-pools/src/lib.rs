@@ -47,6 +47,7 @@ impl RelayPool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
     use fava_event_model::SystemClock;
@@ -69,7 +70,7 @@ mod tests {
         ));
         let events =
             Events::new(SqliteEventStore::<SystemClock>::create(path, SystemClock).unwrap());
-        let pool = RelayPool::new(RelayContext::with_events(transport, events));
+        let pool = RelayPool::new(RelayContext::new(transport, Arc::new(events)));
         let url = RelayUrl::parse("wss://relay.example").unwrap();
 
         let first = pool.relay(url.clone());

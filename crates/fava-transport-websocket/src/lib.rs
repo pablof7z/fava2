@@ -328,10 +328,9 @@ mod tests {
         impl fava_relay::EventAcceptor for Accept {
             fn accept(
                 &self,
-                _: nostr::prelude::RelayUrl,
-                _: nostr::prelude::Event,
-            ) -> BoxFuture<fava_relay::EventAcceptance> {
-                Box::pin(async { fava_relay::EventAcceptance::Accepted })
+                deliveries: &[fava_events::Delivery],
+            ) -> Vec<fava_relay::EventAcceptance> {
+                vec![fava_relay::EventAcceptance::Accepted; deliveries.len()]
             }
         }
         tokio::time::timeout(Duration::from_secs(2), async {

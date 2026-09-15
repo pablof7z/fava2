@@ -540,6 +540,20 @@ impl<T> Clone for Live<T> {
 }
 
 impl<T> Live<T> {
+    /// Returns true when both handles are the same view; false says nothing
+    /// about the values they hold.
+    pub fn ptr_eq(&self, other: &Live<T>) -> bool {
+        match (&self.view, &other.view) {
+            (View::Source { shared: left, .. }, View::Source { shared: right, .. }) => {
+                Arc::ptr_eq(left, right)
+            }
+            (View::Derived { node: left, .. }, View::Derived { node: right, .. }) => {
+                Arc::ptr_eq(left, right)
+            }
+            _ => false,
+        }
+    }
+
     /// Returns the current immutable snapshot without consuming a wake.
     pub fn snapshot(&self) -> Arc<T> {
         self.level().value_arc()
@@ -750,6 +764,23 @@ mod tests {
 
         assert_eq!(value.snapshot().0, 2);
         assert_eq!(live.snapshot().0, 2);
+    }
+
+    #[test]
+    fn pointer_identity_names_one_live_view() {
+        let value = Value::new(7_u64);
+        let first = value.live();
+        let second = value.live();
+        assert!(first.ptr_eq(&second));
+        assert!(first.ptr_eq(&first.clone()));
+
+        let equal = Value::new(7_u64).live();
+        assert!(!first.ptr_eq(&equal));
+
+        let mapped_a = first.map(|value| value + 1);
+        let mapped_b = first.map(|value| value + 1);
+        assert!(!mapped_a.ptr_eq(&mapped_b));
+        assert!(mapped_a.ptr_eq(&mapped_a.clone()));
     }
 
     #[test]

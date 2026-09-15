@@ -531,7 +531,6 @@ dependencies = [
 name = "fava-relay"
 version = "0.1.0"
 dependencies = [
- "fava-accounts",
  "fava-event-store",
  "fava-event-store-sqlite",
  "fava-events",
@@ -677,6 +676,7 @@ dependencies = [
  "fava-relay-pools",
  "fava-routing",
  "fava-signer-local",
+ "imbl",
  "nostr",
  "tokio",
  "tokio-util",

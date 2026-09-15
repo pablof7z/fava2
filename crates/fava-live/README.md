@@ -28,6 +28,8 @@ assert_eq!(*live.snapshot(), "bob");
   such as a fixed set of relays.
 - `Live::derived(inputs, compute)` is the general form. `compute` must read
   only the given inputs.
+- `live.ptr_eq(&other)` reports whether two handles are the same view. A false
+  result says nothing about whether their values are equal.
 
 ```rust,ignore
 let follows = account.live().map(|account| follows_of(account));

@@ -123,13 +123,13 @@ mod tests {
     use fava_events::{Delivery as EventDelivery, Events, Source};
     use fava_publications::{DeliveryState, PublicationInput, Publications, WriteRelays};
     use fava_relay::{
-        BoxFuture, EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelayContext,
+        EventAcceptance, EventAcceptor, InboundFrame, OutboundFrame, RelayContext,
         channel_transport::ChannelTransport,
     };
     use fava_relay_pools::RelayPool;
     use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
     use fava_signer_local::LocalSigner;
-    use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
     use redb::{Database, ReadableDatabase};
 
@@ -541,8 +541,8 @@ mod tests {
     struct AcceptRelayEvents;
 
     impl EventAcceptor for AcceptRelayEvents {
-        fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
-            Box::pin(async { EventAcceptance::Accepted })
+        fn accept(&self, deliveries: &[fava_events::Delivery]) -> Vec<EventAcceptance> {
+            vec![EventAcceptance::Accepted; deliveries.len()]
         }
     }
 

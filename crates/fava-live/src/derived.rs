@@ -158,7 +158,9 @@ impl<T: Send + Sync + 'static> Live<T> {
     ///
     /// The value is computed when read and reused until an input changes;
     /// the view wakes whenever an input wakes. `compute` must read only the
-    /// given inputs, or its result can go stale without a wake.
+    /// given inputs, or its result can go stale without a wake. A derivation
+    /// with no inputs is closed from the start, so matching it by value relies
+    /// on `compute` reading only its inputs.
     pub fn derived(
         inputs: impl IntoIterator<Item = Input>,
         compute: impl Fn() -> T + Send + Sync + 'static,

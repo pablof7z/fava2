@@ -13,6 +13,7 @@ fava-live.workspace = true
 fava-relay.workspace = true
 fava-relay-pools.workspace = true
 fava-routing.workspace = true
+imbl.workspace = true
 nostr.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

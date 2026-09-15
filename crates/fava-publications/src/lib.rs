@@ -3629,9 +3629,9 @@ mod tests {
             )
             .unwrap();
         let (transport, mut control) = fava_relay::channel_transport::ChannelTransport::new();
-        let pool = RelayPool::new(fava_relay::RelayContext::with_events(
+        let pool = RelayPool::new(fava_relay::RelayContext::new(
             transport,
-            event_owner(),
+            Arc::new(event_owner()),
         ));
 
         // A caller that read the delivery as Waiting before the answer was

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
+use fava_events::{Delivery, Source};
 use fava_live::{Live, Value};
 use futures_util::Stream;
 use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
@@ -25,6 +26,7 @@ use crate::transport::{BoxFuture, TransportSession};
 use crate::wire::{InboundFrame, OutboundFrame};
 
 const REQ_DEBOUNCE: Duration = Duration::from_millis(5);
+pub(crate) const MAX_BATCH: usize = 30;
 
 /// What a relay sent for a REQ.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -916,10 +918,36 @@ async fn run_pipeline(
     subscription: u64,
     mut items: mpsc::UnboundedReceiver<(u64, PipelineItem)>,
 ) {
-    while let Some((attempt, item)) = items.recv().await {
+    let mut pending = None;
+    loop {
+        let next = match pending.take() {
+            Some(item) => Some(item),
+            None => items.recv().await,
+        };
+        let Some((attempt, item)) = next else {
+            break;
+        };
         match item {
             PipelineItem::Event(event) => {
-                let _ = shared.context.accept(shared.url.clone(), event).await;
+                let mut deliveries = vec![Delivery {
+                    event: Arc::new(event),
+                    source: Source::Relay(shared.url.clone()),
+                }];
+                while deliveries.len() < MAX_BATCH {
+                    match items.try_recv() {
+                        Ok((_, PipelineItem::Event(event))) => deliveries.push(Delivery {
+                            event: Arc::new(event),
+                            source: Source::Relay(shared.url.clone()),
+                        }),
+                        Ok(reply) => {
+                            pending = Some(reply);
+                            break;
+                        }
+                        Err(mpsc::error::TryRecvError::Empty) => break,
+                        Err(mpsc::error::TryRecvError::Disconnected) => break,
+                    }
+                }
+                let _ = shared.context.accept(deliveries).await;
             }
             PipelineItem::Eose => shared.eose(subscription, attempt),
             PipelineItem::Closed(message) => shared.closed(subscription, attempt, message),

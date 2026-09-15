@@ -2,17 +2,16 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
+use fava_events::{Change, Delivery, Events};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
     Timestamp,
 };
 use serde_json::json;
-use tokio::sync::Semaphore;
 
 use crate::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use crate::{
@@ -80,7 +79,7 @@ fn harness() -> Harness {
     let (transport, control) = ChannelTransport::new();
     let (store, event_path) = event_store();
     let events = Events::new(store);
-    let context = RelayContext::with_events(transport, events.clone());
+    let context = RelayContext::new(transport, Arc::new(events.clone()));
     Harness {
         control,
         context,
@@ -92,60 +91,143 @@ fn harness() -> Harness {
 struct Accept;
 
 impl EventAcceptor for Accept {
-    fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
-        Box::pin(async { EventAcceptance::Accepted })
+    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance> {
+        vec![EventAcceptance::Accepted; deliveries.len()]
     }
 }
 
 struct CountingAccept(Arc<AtomicU64>);
 
 impl EventAcceptor for CountingAccept {
-    fn accept(&self, _: RelayUrl, _: Event) -> BoxFuture<EventAcceptance> {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async { EventAcceptance::Accepted })
+    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance> {
+        self.0.fetch_add(deliveries.len() as u64, Ordering::Relaxed);
+        vec![EventAcceptance::Accepted; deliveries.len()]
     }
 }
 
 struct GatedAccept {
-    offered: Mutex<Vec<EventId>>,
-    releases: Arc<Semaphore>,
+    state: Mutex<(Vec<Vec<EventId>>, usize)>,
+    released: Condvar,
 }
 
 impl GatedAccept {
     fn new() -> Self {
         Self {
-            offered: Mutex::new(Vec::new()),
-            releases: Arc::new(Semaphore::new(0)),
+            state: Mutex::new((Vec::new(), 0)),
+            released: Condvar::new(),
         }
     }
 
     fn offered(&self) -> Vec<EventId> {
-        self.offered
+        self.state
             .lock()
             .expect("offered events poisoned")
-            .clone()
+            .0
+            .iter()
+            .flatten()
+            .copied()
+            .collect()
     }
 
     fn release(&self) {
-        self.releases.add_permits(1);
+        let mut state = self.state.lock().expect("offered events poisoned");
+        state.1 += 1;
+        self.released.notify_one();
     }
 }
 
-impl EventAcceptor for GatedAccept {
-    fn accept(&self, _: RelayUrl, event: Event) -> BoxFuture<EventAcceptance> {
-        self.offered
+struct RecordingEvents {
+    events: Events<SqliteEventStore>,
+    state: Mutex<RecordingState>,
+    released: Condvar,
+    gated: Vec<usize>,
+}
+
+struct RecordingState {
+    calls: Vec<Vec<EventId>>,
+    released: Vec<usize>,
+}
+
+impl RecordingEvents {
+    fn new(events: Events<SqliteEventStore>, gated: Vec<usize>) -> Self {
+        Self {
+            events,
+            state: Mutex::new(RecordingState {
+                calls: Vec::new(),
+                released: Vec::new(),
+            }),
+            released: Condvar::new(),
+            gated,
+        }
+    }
+
+    fn calls(&self) -> Vec<Vec<EventId>> {
+        self.state
             .lock()
-            .expect("offered events poisoned")
-            .push(event.id);
-        let releases = Arc::clone(&self.releases);
-        Box::pin(async move {
-            releases
-                .acquire()
-                .await
-                .expect("accept gate closed")
-                .forget();
-            EventAcceptance::Accepted
-        })
+            .expect("recording acceptor poisoned")
+            .calls
+            .clone()
+    }
+
+    fn release(&self, call: usize) {
+        let mut state = self.state.lock().expect("recording acceptor poisoned");
+        state.released.push(call);
+        self.released.notify_all();
+    }
+}
+
+impl EventAcceptor for RecordingEvents {
+    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance> {
+        let mut state = self.state.lock().expect("recording acceptor poisoned");
+        let call = state.calls.len();
+        state.calls.push(
+            deliveries
+                .iter()
+                .map(|delivery| delivery.event.id)
+                .collect(),
+        );
+        while self.gated.contains(&call) && !state.released.contains(&call) {
+            state = self
+                .released
+                .wait(state)
+                .expect("recording acceptor gate poisoned");
+        }
+        drop(state);
+        <Events<SqliteEventStore> as EventAcceptor>::accept(&self.events, deliveries)
+    }
+}
+
+fn recording_harness(gated: Vec<usize>) -> (Harness, Arc<RecordingEvents>) {
+    let (transport, control) = ChannelTransport::new();
+    let (store, event_path) = event_store();
+    let events = Events::new(store);
+    let acceptor = Arc::new(RecordingEvents::new(events.clone(), gated));
+    let context = RelayContext::new(transport, acceptor.clone());
+    (
+        Harness {
+            control,
+            context,
+            events,
+            event_path,
+        },
+        acceptor,
+    )
+}
+
+impl EventAcceptor for GatedAccept {
+    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance> {
+        let mut state = self.state.lock().expect("offered events poisoned");
+        state.0.push(
+            deliveries
+                .iter()
+                .map(|delivery| delivery.event.id)
+                .collect(),
+        );
+        while state.1 == 0 {
+            state = self.released.wait(state).expect("accept gate poisoned");
+        }
+        state.1 -= 1;
+        vec![EventAcceptance::Accepted; deliveries.len()]
     }
 }
 
@@ -302,6 +384,194 @@ async fn events_are_in_the_cache_when_eose_is_yielded() {
                 .contains(&fava_events::Source::Relay(url()))
         );
     }
+}
+
+#[tokio::test]
+async fn queued_events_are_accepted_in_one_following_batch() {
+    let (mut h, acceptor) = recording_harness(vec![0]);
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    let keys = Keys::generate();
+    let events: Vec<_> = (1..=10)
+        .map(|number| note(&keys, &number.to_string()))
+        .collect();
+
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub.clone(),
+            event: events[0].clone(),
+        },
+    )
+    .await;
+    wait_for(|| acceptor.calls().len() == 1).await;
+    for event in &events[1..] {
+        send(
+            &connection,
+            InboundFrame::Event {
+                subscription_id: sub.clone(),
+                event: event.clone(),
+            },
+        )
+        .await;
+    }
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    acceptor.release(0);
+
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+    assert_eq!(
+        acceptor.calls(),
+        vec![
+            vec![events[0].id],
+            events[1..].iter().map(|event| event.id).collect()
+        ]
+    );
+    for event in events {
+        assert!(stored(&h.events, event.id).is_some());
+    }
+}
+
+#[tokio::test]
+async fn an_accept_batch_never_straddles_eose() {
+    let (mut h, acceptor) = recording_harness(Vec::new());
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    let keys = Keys::generate();
+    let events: Vec<_> = (1..=10)
+        .map(|number| note(&keys, &number.to_string()))
+        .collect();
+
+    for event in &events[..5] {
+        send(
+            &connection,
+            InboundFrame::Event {
+                subscription_id: sub.clone(),
+                event: event.clone(),
+            },
+        )
+        .await;
+    }
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub.clone(),
+        },
+    )
+    .await;
+    for event in &events[5..] {
+        send(
+            &connection,
+            InboundFrame::Event {
+                subscription_id: sub.clone(),
+                event: event.clone(),
+            },
+        )
+        .await;
+    }
+
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+    wait_for(|| acceptor.calls().iter().map(Vec::len).sum::<usize>() == 10).await;
+    let first: Vec<_> = events[..5].iter().map(|event| event.id).collect();
+    let second: Vec<_> = events[5..].iter().map(|event| event.id).collect();
+    for call in acceptor.calls() {
+        assert!(
+            call.iter().all(|id| first.contains(id)) || call.iter().all(|id| second.contains(id)),
+            "an acceptance call straddled EOSE: {call:?}"
+        );
+    }
+    for event in &events[..5] {
+        assert!(stored(&h.events, event.id).is_some());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_batch_head_is_delivered_before_the_next_batch_finishes() {
+    let (mut h, acceptor) = recording_harness(vec![0, 1]);
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let (sub, _) = req_of(written(&mut connection).await);
+    let keys = Keys::generate();
+    let events: Vec<_> = (0..1_000)
+        .map(|number| note(&keys, &number.to_string()))
+        .collect();
+    let (watch, _) = h
+        .events
+        .watch(vec![Filter::new().id(events[0].id)])
+        .unwrap();
+
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: sub.clone(),
+            event: events[0].clone(),
+        },
+    )
+    .await;
+    wait_for(|| acceptor.calls().len() == 1).await;
+    for event in &events[1..] {
+        send(
+            &connection,
+            InboundFrame::Event {
+                subscription_id: sub.clone(),
+                event: event.clone(),
+            },
+        )
+        .await;
+    }
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+
+    acceptor.release(0);
+    wait_for(|| acceptor.calls().len() >= 2).await;
+    assert_eq!(
+        watch.current().keys().copied().collect::<Vec<_>>(),
+        [events[0].id]
+    );
+    assert!(
+        acceptor
+            .calls()
+            .iter()
+            .all(|call| call.len() <= crate::relay::MAX_BATCH)
+    );
+    assert!(acceptor.calls()[1].contains(&events[30].id));
+    assert_eq!(
+        watch
+            .drain()
+            .changes
+            .into_iter()
+            .map(|change| match change {
+                Change::Added(record) => record.event().id,
+                Change::Removed(id) => id,
+            })
+            .collect::<Vec<_>>(),
+        [events[0].id]
+    );
+
+    acceptor.release(1);
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+    assert_eq!(acceptor.calls().iter().map(Vec::len).sum::<usize>(), 1_000);
+    assert!(
+        acceptor
+            .calls()
+            .iter()
+            .all(|call| call.len() <= crate::relay::MAX_BATCH)
+    );
 }
 
 #[tokio::test]

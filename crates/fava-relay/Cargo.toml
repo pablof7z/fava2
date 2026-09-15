@@ -7,7 +7,6 @@ license.workspace = true
 description = "One Nostr relay: its connection while it is needed, REQs, sends, counts, AUTH and its NIP-11 document"
 
 [dependencies]
-fava-accounts.workspace = true
 fava-event-store.workspace = true
 fava-events.workspace = true
 fava-live.workspace = true

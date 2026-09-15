@@ -10,11 +10,11 @@ use fava_publications::{
     Publication, PublicationId, PublicationInput, PublicationStore, Publications, PublishError,
     WriteRelays,
 };
-use fava_relay::{AuthenticationPolicy, RelayContext, Transport};
+use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, RelayContext, Transport};
 use fava_routing::{Routers, Routing};
 use fava_subscriptions::Subscriptions;
 use fava_transport_websocket::WebSocketTransport;
-use nostr::prelude::{Event, EventBuilder, PublicKey, RelayUrl};
+use nostr::prelude::{Event, EventBuilder, Kind, PublicKey, RelayUrl, Tag};
 
 pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqItem, Sent};
 pub use fava_relay_pools::RelayPool;
@@ -34,13 +34,45 @@ pub struct Fava<P: PublicationStore, S: EventStore> {
     routing: Routing,
 }
 
+struct AccountAuthenticationSigner(Accounts);
+
+impl AuthenticationSigner for AccountAuthenticationSigner {
+    fn sign(
+        &self,
+        account: PublicKey,
+        relay: RelayUrl,
+        challenge: String,
+    ) -> BoxFuture<Result<Event, String>> {
+        let accounts = self.0.clone();
+        Box::pin(async move {
+            let builder = EventBuilder::new(Kind::from(22242), "")
+                .tag(Tag::parse(["relay", relay.as_str()]).map_err(|error| error.to_string())?)
+                .tag(
+                    Tag::parse(["challenge", challenge.as_str()])
+                        .map_err(|error| error.to_string())?,
+                );
+            let signing = accounts.wait_and_sign(builder, account);
+            let mut changes = signing.live();
+            loop {
+                match signing.snapshot().as_ref() {
+                    Some(Ok(event)) => return Ok(event.clone()),
+                    Some(Err(error)) => return Err(error.to_string()),
+                    None => changes.changed().await.map_err(|_| {
+                        "Accounts closed before authentication signing completed".to_string()
+                    })?,
+                }
+            }
+        })
+    }
+}
+
 impl<P: PublicationStore, S: EventStore> Fava<P, S> {
     /// Production assembly with the WebSocket/NIP-11 adapter and declining
     /// authentication policy. No application relay driver is required.
     pub fn new(accounts: Accounts, events: Events<S>, publications: Publications<P, S>) -> Self {
-        let relays = RelayPool::new(RelayContext::with_events(
+        let relays = RelayPool::new(RelayContext::new(
             Arc::new(WebSocketTransport::new()),
-            events.clone(),
+            Arc::new(events.clone()),
         ));
         Self::assemble(accounts, events, publications, relays)
     }
@@ -53,11 +85,11 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
         transport: Arc<dyn Transport>,
         policy: Arc<dyn AuthenticationPolicy>,
     ) -> Self {
-        let relays = RelayPool::new(RelayContext::with_events_and_authentication(
+        let relays = RelayPool::new(RelayContext::with_authentication(
             transport,
-            events.clone(),
+            Arc::new(events.clone()),
             policy,
-            accounts.clone(),
+            Arc::new(AccountAuthenticationSigner(accounts.clone())),
         ));
         Self::assemble(accounts, events, publications, relays)
     }
