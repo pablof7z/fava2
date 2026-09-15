@@ -415,6 +415,7 @@ dependencies = [
  "fava-event-model",
  "fava-event-store-sqlite",
  "nostr",
+ "serde_json",
 ]
 
 [[package]]
@@ -709,6 +710,7 @@ dependencies = [
  "fava-accounts",
  "fava-event-store-sqlite",
  "fava-events",
+ "fava-live",
  "fava-publications",
  "fava-relay",
  "fava-signer-local",
@@ -743,6 +745,7 @@ dependencies = [
  "fava-accounts",
  "fava-event-store-sqlite",
  "fava-events",
+ "fava-live",
  "fava-publications",
  "fava-relay",
  "fava-signer-local",

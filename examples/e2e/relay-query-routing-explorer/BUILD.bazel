@@ -58,7 +58,7 @@ rust_test(
     aliases = aliases(),
     data = [
         ":relay-query-routing-explorer",
-        "@crates//:nostr-rs-relay__nostr-rs-relay",
+        "//:nostr-rs-relay",
         "//examples/crates/e2e-support/live:fixture_files",
     ],
     env_inherit = ["PATH"],

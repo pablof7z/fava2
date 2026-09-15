@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Req, ReqItem, Sent};
+use fava::{Fava, Item, Match, Request, Sent, Subscription};
 use fava_accounts::{AccountError, Accounts};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
+use fava_events::{Events, Source};
+use fava_live::Live;
 use fava_publications::{DeliveryState, MemoryPublicationStore, Publication, Publications};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -205,26 +206,58 @@ async fn wait_publication_delivery(
     Ok(())
 }
 
-/// Reads the REQ until the relay's EOSE, returning the ids it sent before it.
-async fn read_until_eose(read: &mut Req) -> Result<Vec<EventId>, Box<dyn Error>> {
-    let sent = tokio::time::timeout(OPERATION_TIMEOUT, async {
-        let mut sent = Vec::new();
+fn subscribe_from(
+    app: &App,
+    relay: &RelayUrl,
+    filter: Filter,
+) -> Result<Subscription, Box<dyn Error>> {
+    Ok(app.subscribe(Request::new([filter]).only_from(Live::fixed(
+        std::collections::BTreeSet::from([relay.clone()]),
+    )))?)
+}
+
+/// Reads the subscription until this relay's EOSE.
+async fn read_until_eose(read: &mut Subscription, relay: &RelayUrl) -> Result<(), Box<dyn Error>> {
+    tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             match read.next().await {
-                Some(ReqItem::Event(event)) => sent.push(event.id),
-                Some(ReqItem::Eose) => return Ok::<_, io::Error>(sent),
-                Some(ReqItem::Closed(message)) => {
+                Some(Item::Eose(answered)) if answered == *relay => return Ok(()),
+                Some(Item::Closed {
+                    relay: closed,
+                    message,
+                }) if closed == *relay => {
                     return Err(io::Error::other(format!(
                         "the relay closed the REQ: {message}"
                     )));
                 }
-                None => return Err(io::Error::other("the REQ ended before EOSE")),
+                Some(_) => {}
+                None => return Err(io::Error::other("the subscription ended before EOSE")),
             }
         }
     })
     .await
-    .map_err(|_| io::Error::other("the REQ's EOSE timed out"))??;
-    Ok(sent)
+    .map_err(|_| io::Error::other("the REQ's EOSE timed out"))?
+    .map_err(Into::into)
+}
+
+fn cached_ids_from(
+    app: &App,
+    relay: &RelayUrl,
+    filter: Filter,
+) -> Result<Vec<EventId>, Box<dyn Error>> {
+    let source = Source::Relay(relay.clone());
+    let cached = app.subscribe(
+        Request::new([filter])
+            .only_from(Live::fixed(std::collections::BTreeSet::<RelayUrl>::new())),
+    )?;
+    Ok(cached
+        .live()
+        .snapshot()
+        .events
+        .values()
+        .filter(|event| event.sources().contains(&source))
+        .map(Match::id)
+        .collect())
 }
 
 async fn settled(send: impl Future<Output = Option<Sent>>) -> Result<Sent, Box<dyn Error>> {
@@ -241,10 +274,8 @@ async fn isolated_read_and_send(
     alice: PublicKey,
     bob: PublicKey,
 ) -> Result<EventId, Box<dyn Error>> {
-    let mut read = app
-        .relays()
-        .relay(relay.clone())
-        .req([Filter::new().author(bob).kind(Kind::TextNote).limit(1)]);
+    let filter = Filter::new().author(bob).kind(Kind::TextNote).limit(1);
+    let mut read = subscribe_from(app, relay, filter.clone())?;
     let read_prompt = policy.next().await?;
     assert_eq!(read_prompt.challenge.required_account, None);
     println!("scenario=isolation witness=1 read-policy-pending required_account=none");
@@ -267,8 +298,8 @@ async fn isolated_read_and_send(
     println!("scenario=isolation witness=3 bob-delivery-accepted while_read_pending=true");
 
     authenticate(read_prompt, None, alice);
-    // The REQ yields only what this relay sent for it.
-    let sent = read_until_eose(&mut read).await?;
+    read_until_eose(&mut read, relay).await?;
+    let sent = cached_ids_from(app, relay, filter)?;
     assert_eq!(sent, vec![event_id]);
     println!(
         "scenario=isolation witness=4 alice-read-succeeded exact_event=true sent_by_relay=true"
@@ -277,6 +308,15 @@ async fn isolated_read_and_send(
         "scenario=isolation read_account=alice send_account=bob event_id={} delivery=accepted read=event-then-eose sent_by_relay=true",
         event_id
     );
+    drop(read);
+    let connected = app.relays().relay(relay.clone()).connected();
+    tokio::time::timeout(OPERATION_TIMEOUT, async {
+        while *connected.snapshot() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| io::Error::other("read subscription did not release its relay"))?;
     Ok(event_id)
 }
 
@@ -381,10 +421,7 @@ async fn cancelled_policy(
     policy: &mut PolicyController,
     relay: &RelayUrl,
 ) -> Result<(), Box<dyn Error>> {
-    let read = app
-        .relays()
-        .relay(relay.clone())
-        .req([Filter::new().kind(Kind::TextNote)]);
+    let read = subscribe_from(app, relay, Filter::new().kind(Kind::TextNote))?;
     let mut prompt = policy.next().await?;
     assert_eq!(prompt.challenge.required_account, None);
     println!("scenario=cancellation witness=1 policy-pending");
@@ -406,10 +443,7 @@ async fn stale_results(
     relay: &RelayUrl,
     alice: PublicKey,
 ) -> Result<(), Box<dyn Error>> {
-    let mut read = app
-        .relays()
-        .relay(relay.clone())
-        .req([Filter::new().kind(Kind::TextNote).limit(1)]);
+    let mut read = subscribe_from(app, relay, Filter::new().kind(Kind::TextNote).limit(1))?;
 
     let mut obsolete_attempt = policy.next().await?;
     assert_eq!(obsolete_attempt.challenge.attempt, 1);
@@ -446,10 +480,9 @@ async fn stale_results(
     authenticate(final_challenge, None, alice);
     println!("scenario=stale-results witness=4 post-stale-ack-superseding-challenge=true");
 
-    // The relay holds no events: after the final acknowledgement the resent
-    // REQ gets EOSE alone, and nothing closed it before.
-    let sent = read_until_eose(&mut read).await?;
-    assert!(sent.is_empty());
+    // After the final acknowledgement the resent REQ gets EOSE, and nothing
+    // closed it before.
+    read_until_eose(&mut read, relay).await?;
     println!(
         "scenario=stale-results attempts={attempt} late_policy=rejected stale_auth_ok=ignored final_auth_ok=resumed_req replacement=eose"
     );

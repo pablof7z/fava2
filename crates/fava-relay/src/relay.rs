@@ -3,11 +3,11 @@
 //! Every [`Relay`] handle, and every REQ, count, send and notice stream made
 //! from one, keeps the relay connected. A connection actor writes what the
 //! relay should be told and routes what it answers. Each REQ on the wire
-//! (a "wire") has an ordered pipeline that stores each event in the cache
-//! before handing it to readers, and hands on `EOSE` only after the events
-//! before it. Readers are the `Req` streams; several readers can share wires.
+//! (a "wire") has an ordered pipeline that stores each event in the cache and
+//! hands on `EOSE` only after the events before it. Readers are the `Req`
+//! streams; several readers can share wires.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -16,21 +16,17 @@ use std::time::Duration;
 
 use fava_live::{Live, Value};
 use futures_util::Stream;
-use nostr::prelude::{
-    Event, EventId, Filter, MatchEventOptions, PublicKey, RelayUrl, SingleLetterTag,
-};
+use nostr::prelude::{Event, EventId, Filter, PublicKey, RelayUrl, SingleLetterTag};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use crate::context::{ContextInner, DocumentState, EventAcceptance, RelayContext};
+use crate::context::{ContextInner, DocumentState, RelayContext};
 use crate::transport::{BoxFuture, TransportSession};
 use crate::wire::{InboundFrame, OutboundFrame};
 
 /// What a relay sent for a REQ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReqItem {
-    /// An event, already offered to the event cache.
-    Event(Arc<Event>),
     /// The relay has sent everything it had stored.
     Eose,
     /// The relay closed the REQ with this message; nothing follows.
@@ -129,20 +125,13 @@ struct Wire {
     readers: BTreeSet<u64>,
     eosed: bool,
     awaiting_auth: Option<String>,
-    pipeline: mpsc::UnboundedSender<PipelineItem>,
+    pipeline: mpsc::UnboundedSender<(u64, PipelineItem)>,
 }
 
 struct Reader {
-    filters: Vec<Filter>,
     wires: BTreeSet<u64>,
     items: mpsc::UnboundedSender<ReqItem>,
     eose_sent: bool,
-    /// Events yielded on the current connection, so none is yielded twice.
-    seen: HashSet<EventId>,
-    /// Set while the events already received are read back from the cache;
-    /// live events wait in `held` meanwhile.
-    replaying: bool,
-    held: Vec<Arc<Event>>,
 }
 
 struct SendOp {
@@ -258,17 +247,6 @@ fn auth_required(message: &str) -> bool {
         .is_some_and(|(prefix, _)| prefix == "auth-required")
 }
 
-/// Matching without NIP-50: which events answer a search is the relay's call.
-fn matches_any(filters: &[Filter], event: &Event) -> bool {
-    let options = MatchEventOptions {
-        nip50: false,
-        ..MatchEventOptions::new()
-    };
-    filters
-        .iter()
-        .any(|filter| filter.match_event(event, options))
-}
-
 impl Relay {
     /// A relay with its own connection. Apps get relays from a pool, which
     /// shares one per URL.
@@ -315,22 +293,12 @@ impl Relay {
         let filters: Vec<Filter> = filters.into_iter().collect();
         let (items, receiver) = mpsc::unbounded_channel();
         let shared = self.shared();
-        let (reader, replay) = shared.add_reader(filters.clone(), items);
-        if replay {
-            let stored = shared.context.seen_on(&shared.url, &filters);
-            shared.finish_replay(reader, stored);
-        }
+        let reader = shared.add_reader(filters, items);
         Req {
             relay: self.clone(),
             reader,
             items: receiver,
         }
-    }
-
-    /// A REQ carrying NIP-50 search text on every filter. It yields what the
-    /// relay returns, however the relay matched it.
-    pub fn search(&self, text: &str, filters: impl IntoIterator<Item = Filter>) -> Req {
-        self.req(filters.into_iter().map(|filter| filter.search(text)))
     }
 
     /// Asks the relay for a NIP-45 count.
@@ -538,7 +506,7 @@ impl Shared {
         if !self.context.is_shutdown() {
             self.context
                 .tasks
-                .spawn(run_pipeline(Arc::clone(self), id, filters.clone(), items));
+                .spawn(run_pipeline(Arc::clone(self), id, items));
         }
         state.main().queue(OutboundFrame::Req {
             subscription_id: sub_id(id),
@@ -559,12 +527,11 @@ impl Shared {
 
     /// Attaches a reader: to an open wire with the same filters, to an open
     /// wire it only grows plus a wire for what it adds, or to a new wire.
-    /// Returns whether it must first be given what those wires already got.
     fn add_reader(
         self: &Arc<Self>,
         filters: Vec<Filter>,
         items: mpsc::UnboundedSender<ReqItem>,
-    ) -> (u64, bool) {
+    ) -> u64 {
         let mut state = self.lock();
         let id = state.id();
         let open = |wire: &Wire| wire.awaiting_auth.is_none();
@@ -605,40 +572,25 @@ impl Shared {
         state.readers.insert(
             id,
             Reader {
-                filters,
                 wires,
                 items,
                 eose_sent: false,
-                seen: HashSet::new(),
-                replaying: joined,
-                held: Vec::new(),
             },
         );
-        if self.context.is_shutdown() {
-            state.readers.remove(&id);
-        }
-        (id, joined)
-    }
-
-    /// Gives a joining reader the events its wires already received, then
-    /// what arrived meanwhile, then EOSE if its wires have all sent it.
-    fn finish_replay(&self, reader: u64, stored: Vec<Arc<Event>>) {
-        let mut state = self.lock();
-        let State { readers, wires, .. } = &mut *state;
-        let Some(reader) = readers.get_mut(&reader) else {
-            return;
-        };
-        let held = std::mem::take(&mut reader.held);
-        for event in stored.into_iter().chain(held) {
-            if reader.seen.insert(event.id) {
-                let _ = reader.items.send(ReqItem::Event(event));
-            }
-        }
-        reader.replaying = false;
-        if reader.wires.iter().all(|wire| wires[wire].eosed) {
+        if joined
+            && state.readers[&id]
+                .wires
+                .iter()
+                .all(|wire| state.wires[wire].eosed)
+        {
+            let reader = state.readers.get_mut(&id).expect("inserted reader");
             reader.eose_sent = true;
             let _ = reader.items.send(ReqItem::Eose);
         }
+        if self.context.is_shutdown() {
+            state.readers.remove(&id);
+        }
+        id
     }
 
     fn remove_reader(&self, reader: u64) {
@@ -665,23 +617,15 @@ impl Shared {
         }
     }
 
-    /// Hands a stored event to every reader whose filters it matches.
-    fn deliver(&self, event: Arc<Event>) {
+    fn eose(&self, wire: u64, attempt: u64) {
         let mut state = self.lock();
-        for reader in state.readers.values_mut() {
-            if !matches_any(&reader.filters, &event) {
-                continue;
-            }
-            if reader.replaying {
-                reader.held.push(Arc::clone(&event));
-            } else if reader.seen.insert(event.id) {
-                let _ = reader.items.send(ReqItem::Event(Arc::clone(&event)));
-            }
+        if !state
+            .conns
+            .get(&Conn::Main)
+            .is_some_and(|conn| conn.ready && conn.attempt == attempt)
+        {
+            return;
         }
-    }
-
-    fn eose(self: &Arc<Self>, wire: u64) {
-        let mut state = self.lock();
         let State { wires, readers, .. } = &mut *state;
         let Some(open) = wires.get_mut(&wire) else {
             return;
@@ -689,10 +633,7 @@ impl Shared {
         open.eosed = true;
         for id in open.readers.clone() {
             let reader = readers.get_mut(&id).expect("wire reader");
-            if !reader.replaying
-                && !reader.eose_sent
-                && reader.wires.iter().all(|wire| wires[wire].eosed)
-            {
+            if !reader.eose_sent && reader.wires.iter().all(|wire| wires[wire].eosed) {
                 reader.eose_sent = true;
                 let _ = reader.items.send(ReqItem::Eose);
             }
@@ -700,8 +641,7 @@ impl Shared {
     }
 
     /// The relay closed `wire`: its readers get the message and end.
-    fn close_wire(&self, wire: u64, message: String) {
-        let mut state = self.lock();
+    fn close_wire(state: &mut State, wire: u64, message: String) {
         let Some(closed) = state.wires.remove(&wire) else {
             return;
         };
@@ -712,10 +652,22 @@ impl Shared {
             let _ = reader.items.send(ReqItem::Closed(message.clone()));
             for other in reader.wires {
                 if other != wire {
-                    Self::detach(&mut state, other, id);
+                    Self::detach(state, other, id);
                 }
             }
         }
+    }
+
+    fn closed(&self, wire: u64, attempt: u64, message: String) {
+        let mut state = self.lock();
+        if !state
+            .conns
+            .get(&Conn::Main)
+            .is_some_and(|conn| conn.ready && conn.attempt == attempt)
+        {
+            return;
+        }
+        Self::close_wire(&mut state, wire, message);
     }
 
     fn add_count(
@@ -768,31 +720,20 @@ impl Shared {
     }
 }
 
-/// Stores each event before handing it on, and hands on `EOSE` or `CLOSED`
-/// only after the events before it.
+/// Stores each event, and handles `EOSE` or `CLOSED` only after the events
+/// before it.
 async fn run_pipeline(
     shared: Arc<Shared>,
     wire: u64,
-    filters: Vec<Filter>,
-    mut items: mpsc::UnboundedReceiver<PipelineItem>,
+    mut items: mpsc::UnboundedReceiver<(u64, PipelineItem)>,
 ) {
-    while let Some(item) = items.recv().await {
+    while let Some((attempt, item)) = items.recv().await {
         match item {
             PipelineItem::Event(event) => {
-                if !matches_any(&filters, &event) {
-                    continue;
-                }
-                let acceptance = shared
-                    .context
-                    .accept(shared.url.clone(), event.clone())
-                    .await;
-                if matches!(acceptance, EventAcceptance::Invalid(_)) {
-                    continue;
-                }
-                shared.deliver(Arc::new(event));
+                let _ = shared.context.accept(shared.url.clone(), event).await;
             }
-            PipelineItem::Eose => shared.eose(wire),
-            PipelineItem::Closed(message) => shared.close_wire(wire, message),
+            PipelineItem::Eose => shared.eose(wire, attempt),
+            PipelineItem::Closed(message) => shared.closed(wire, attempt, message),
         }
     }
 }
@@ -900,7 +841,6 @@ impl Shared {
                 }
                 for reader in readers.values_mut() {
                     reader.eose_sent = false;
-                    reader.seen.clear();
                 }
                 for count in counts.values_mut() {
                     count.deadline = None;
@@ -1154,7 +1094,8 @@ impl Shared {
         for item in waiting {
             match item {
                 Waiting::Wire(id, message) => {
-                    self.close_wire(id, refusal.clone().unwrap_or(message));
+                    let mut state = self.lock();
+                    Self::close_wire(&mut state, id, refusal.clone().unwrap_or(message));
                 }
                 Waiting::Count(id) => {
                     let count = self.lock().counts.remove(&id);
@@ -1241,10 +1182,12 @@ impl Shared {
         if conn != Conn::Main {
             return;
         }
+        let state = self.lock();
         if let Some(Subscription::Wire(id)) = parse_sub(subscription)
-            && let Some(wire) = self.lock().wires.get(&id)
+            && let Some(wire) = state.wires.get(&id)
+            && let Some(attempt) = state.conns.get(&Conn::Main).map(|conn| conn.attempt)
         {
-            let _ = wire.pipeline.send(item);
+            let _ = wire.pipeline.send((attempt, item));
         }
     }
 
@@ -1254,6 +1197,7 @@ impl Shared {
         }
         let mut state = self.lock();
         let can_authenticate = auth_required(&message) && state.main().can_authenticate();
+        let attempt = state.main().attempt;
         match parse_sub(subscription) {
             Some(Subscription::Wire(id)) => {
                 let Some(wire) = state.wires.get_mut(&id) else {
@@ -1263,7 +1207,7 @@ impl Shared {
                     wire.awaiting_auth = Some(message);
                     state.main().wake.notify_one();
                 } else {
-                    let _ = wire.pipeline.send(PipelineItem::Closed(message));
+                    let _ = wire.pipeline.send((attempt, PipelineItem::Closed(message)));
                 }
             }
             Some(Subscription::Count(id)) => {

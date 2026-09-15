@@ -11,6 +11,7 @@ rust_binary(
         "//crates/fava-accounts:lib",
         "//crates/fava-event-store-sqlite:lib",
         "//crates/fava-events:lib",
+        "//crates/fava-live:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-relay:lib",
         "//crates/fava-signer-local:lib",

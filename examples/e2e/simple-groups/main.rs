@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Match, RelayDocument, RelayStatus, ReqItem, Results, Subscription};
+use fava::{Fava, Item, Match, RelayDocument, RelayStatus, Request, Results, Subscription};
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
+use fava_events::{Events, Source};
 use fava_live::{Live, Value};
 use fava_publications::{
     DeliveryState, MemoryPublicationStore, Publication, PublicationInput, PublicationState,
@@ -243,33 +243,45 @@ async fn wait_states(
     wait_live(states, description, |states| Ok(predicate(states))).await
 }
 
-/// What `relay` sends for `filter`, up to its EOSE.
+/// What reaches a subscription asking only `relay`, up to its EOSE.
 async fn sent_by(
     fava: &App,
     relay: &RelayUrl,
     filter: Filter,
 ) -> Result<BTreeSet<EventId>, Box<dyn Error>> {
-    let mut req = fava.relays().relay(relay.clone()).req([filter]);
-    let mut ids = BTreeSet::new();
+    let mut subscription = fava.subscribe(
+        Request::new([filter.clone()]).only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
+    )?;
+    let source = Source::Relay(relay.clone());
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
-            match req.next().await {
-                Some(ReqItem::Event(event)) => {
-                    ids.insert(event.id);
-                }
-                Some(ReqItem::Eose) => return Ok(()),
-                Some(ReqItem::Closed(message)) => {
+            match subscription.next().await {
+                Some(Item::Eose(answered)) if answered == *relay => return Ok(()),
+                Some(Item::Closed {
+                    relay: closed,
+                    message,
+                }) if closed == *relay => {
                     return Err(io::Error::other(format!(
                         "{relay} closed the REQ: {message}"
                     )));
                 }
-                None => return Err(io::Error::other(format!("{relay} REQ ended"))),
+                Some(_) => {}
+                None => return Err(io::Error::other(format!("{relay} subscription ended"))),
             }
         }
     })
     .await
     .map_err(|_| io::Error::other(format!("{relay} sent no EOSE in fifteen seconds")))??;
-    Ok(ids)
+    let cached =
+        fava.subscribe(Request::new([filter]).only_from(Live::fixed(BTreeSet::<RelayUrl>::new())))?;
+    Ok(cached
+        .live()
+        .snapshot()
+        .events
+        .values()
+        .filter(|event| event.sources().contains(&source))
+        .map(Match::id)
+        .collect())
 }
 
 /// Whether this `Fava` holds an open connection to `relay`. A relay stays

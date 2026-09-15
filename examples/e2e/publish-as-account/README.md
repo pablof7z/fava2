@@ -47,7 +47,7 @@ A successful run prints nine scenario records and `result=passed` with `ordinary
 
 ## Public surface exercised
 
-The app uses `Fava::with_transport_and_authentication`, `Fava::log_in`, `Fava::switch_account`, `Fava::clear_current_account`, `Fava::current_account`, `Fava::account_state`, `Fava::with_account`, `Fava::to`, `ActingAs::sign`, `WriteAt::publish`, `Fava::relays`, `RelayPool::relay`, `Relay::req` and its `ReqItem` stream, `Publication::{current,subscribe_changes}`, `PublicationState` inspection, `fava_relay::AuthenticationPolicy`, `WebSocketTransport`, `LocalSigner`, and ordinary Nostr `EventBuilder`/`Event` verification.
+The app uses `Fava::with_transport_and_authentication`, `Fava::log_in`, `Fava::switch_account`, `Fava::clear_current_account`, `Fava::current_account`, `Fava::account_state`, `Fava::with_account`, `Fava::to`, `Fava::subscribe`, `Request::only_from`, `ActingAs::sign`, `WriteAt::publish`, `Publication::{current,subscribe_changes}`, `PublicationState` inspection, `fava_relay::AuthenticationPolicy`, `WebSocketTransport`, `LocalSigner`, and ordinary Nostr `EventBuilder`/`Event` verification.
 
 ## Deliberate deferral
 

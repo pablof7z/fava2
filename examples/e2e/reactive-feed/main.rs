@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, ReqItem};
+use fava::{Fava, Item, Match, Request};
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
+use fava_events::{Events, Source};
 use fava_follows::{followed_keys, follows};
 use fava_live::Live;
 use fava_publications::{DeliveryState, MemoryPublicationStore, Publications};
@@ -198,9 +198,7 @@ fn saved_rows(event: &Event) -> GroupSet {
         .collect()
 }
 
-/// A stamp for an edit made now that still beats `previous`. The relay asks
-/// for a grown list of authors with `since` set to when it merged its REQs,
-/// so an edit made after that must not carry an older stamp.
+/// A stamp for an edit made now that still beats `previous`.
 fn edited_after(previous: u64) -> u64 {
     Timestamp::now().as_secs().max(previous + 1)
 }
@@ -227,31 +225,48 @@ fn connections(fava: &App, fixture: &Fixture) -> [bool; 3] {
     fixture.relays().map(|relay| connected(fava, relay))
 }
 
-/// What `relay` sends for `filter`, up to its EOSE.
+/// What reaches a subscription asking only `relay`, up to its EOSE.
 async fn sent_by(
     fava: &App,
     relay: &RelayUrl,
     filter: Filter,
 ) -> Result<Vec<Arc<Event>>, Box<dyn Error>> {
-    let mut req = fava.relays().relay(relay.clone()).req([filter]);
-    let mut events = Vec::new();
+    let mut subscription = fava.subscribe(
+        Request::new([filter.clone()]).only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
+    )?;
+    let source = Source::Relay(relay.clone());
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
-            match req.next().await {
-                Some(ReqItem::Event(event)) => events.push(event),
-                Some(ReqItem::Eose) => return Ok(()),
-                Some(ReqItem::Closed(message)) => {
+            match subscription.next().await {
+                Some(Item::Eose(answered)) if answered == *relay => return Ok(()),
+                Some(Item::Closed {
+                    relay: closed,
+                    message,
+                }) if closed == *relay => {
                     return Err(io::Error::other(format!(
                         "{relay} closed the REQ: {message}"
                     )));
                 }
-                None => return Err(io::Error::other(format!("{relay} REQ ended"))),
+                Some(_) => {}
+                None => return Err(io::Error::other(format!("{relay} subscription ended"))),
             }
         }
     })
     .await
     .map_err(|_| io::Error::other(format!("{relay} sent no EOSE in ten seconds")))??;
-    Ok(events)
+    let cached =
+        fava.subscribe(Request::new([filter]).only_from(Live::fixed(BTreeSet::<RelayUrl>::new())))?;
+    Ok(cached
+        .live()
+        .snapshot()
+        .events
+        .values()
+        .filter(|event| event.sources().contains(&source))
+        .filter_map(|event| match event {
+            Match::Signed(event) => Some(event.event_arc()),
+            Match::Unsigned(_, _) => None,
+        })
+        .collect())
 }
 
 /// Checks that the relays sent what the chain shows: the discovery relay
