@@ -1,18 +1,90 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use fava_event_model::{Delivery, ManualClock, Source};
-use fava_event_store_sqlite::SqliteEventStore;
+use fava_event_model::{Delivery, EventRecord, ManualClock, Source};
+use fava_event_store::EventStore;
+use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
 use fava_events::{Change, Events};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp,
 };
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug)]
+enum QueryError {
+    Forced,
+    Sqlite(SqliteEventStoreError),
+}
+
+impl fmt::Display for QueryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Forced => formatter.write_str("forced query failure"),
+            Self::Sqlite(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for QueryError {}
+
+#[derive(Clone)]
+struct QueryStore {
+    inner: SqliteEventStore<ManualClock>,
+    fail_next: Arc<AtomicBool>,
+    queries: Arc<Mutex<Vec<Vec<Filter>>>>,
+}
+
+impl QueryStore {
+    fn new(inner: SqliteEventStore<ManualClock>) -> Self {
+        Self {
+            inner,
+            fail_next: Arc::new(AtomicBool::new(false)),
+            queries: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl EventStore for QueryStore {
+    type Error = QueryError;
+
+    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+        self.inner.has_event_id(id).map_err(QueryError::Sqlite)
+    }
+
+    fn save(&self, deliveries: &[Delivery]) -> Result<(), Self::Error> {
+        self.inner.save(deliveries).map_err(QueryError::Sqlite)
+    }
+
+    fn query(
+        &self,
+        filters: &[Filter],
+        sources: Option<&BTreeSet<Source>>,
+    ) -> Result<Vec<EventRecord>, Self::Error> {
+        self.queries.lock().unwrap().push(filters.to_vec());
+        if self.fail_next.swap(false, Ordering::Relaxed) {
+            return Err(QueryError::Forced);
+        }
+        self.inner
+            .query(filters, sources)
+            .map_err(QueryError::Sqlite)
+    }
+
+    fn count(
+        &self,
+        filters: &[Filter],
+        sources: Option<&BTreeSet<Source>>,
+    ) -> Result<u64, Self::Error> {
+        self.inner
+            .count(filters, sources)
+            .map_err(QueryError::Sqlite)
+    }
+}
 
 struct TestStore {
     store: SqliteEventStore<ManualClock>,
@@ -59,10 +131,13 @@ fn at(keys: &Keys, kind: Kind, time: u64, content: &str, tags: Vec<Tag>) -> Even
 
 fn accept(events: &Events<SqliteEventStore<ManualClock>>, event: &Event) {
     events
-        .accept(Delivery {
+        .accept(&[Delivery {
             event: Arc::new(event.clone()),
             source: Source::Local,
-        })
+        }])
+        .into_iter()
+        .next()
+        .unwrap()
         .unwrap();
 }
 
@@ -230,4 +305,184 @@ async fn live_wakes_for_queued_changes_and_closes_on_shutdown() {
 
     events.shutdown();
     assert!(watch.live().is_closed());
+}
+
+#[test]
+fn growing_authors_with_limit_keeps_old_and_adds_new_authors_limit() {
+    let test = TestStore::new(10_000);
+    let store = QueryStore::new(test.store.clone());
+    let events = Events::new(store.clone());
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    for index in 0..30 {
+        let event = at(&alice, Kind::TextNote, index + 1, "alice", vec![]);
+        events.accept(&[Delivery {
+            event: Arc::new(event),
+            source: Source::Local,
+        }])[0]
+            .as_ref()
+            .unwrap();
+        let event = at(&bob, Kind::TextNote, index + 101, "bob", vec![]);
+        events.accept(&[Delivery {
+            event: Arc::new(event),
+            source: Source::Local,
+        }])[0]
+            .as_ref()
+            .unwrap();
+    }
+    let filter = Filter::new()
+        .kind(Kind::TextNote)
+        .author(alice.public_key())
+        .limit(20);
+    let (watch, opening) = events.watch(vec![filter]).unwrap();
+    assert_eq!(opening.len(), 20);
+    let held: BTreeSet<_> = opening.iter().map(|record| record.event().id).collect();
+    store.queries.lock().unwrap().clear();
+
+    watch
+        .refilter(vec![
+            Filter::new()
+                .kind(Kind::TextNote)
+                .authors([alice.public_key(), bob.public_key()])
+                .limit(20),
+        ])
+        .unwrap();
+
+    let queries = store.queries.lock().unwrap();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].len(), 1);
+    assert_eq!(
+        queries[0][0].authors,
+        Some(BTreeSet::from([bob.public_key()]))
+    );
+    assert_eq!(queries[0][0].limit, Some(20));
+    let current = watch.current();
+    assert_eq!(current.len(), 40);
+    assert!(held.iter().all(|id| current.contains_key(id)));
+}
+
+#[test]
+fn narrowing_and_empty_watch_make_no_query() {
+    let test = TestStore::new(1_000);
+    let store = QueryStore::new(test.store.clone());
+    let events = Events::new(store.clone());
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let alice_note = at(&alice, Kind::TextNote, 1, "alice", vec![]);
+    let bob_note = at(&bob, Kind::TextNote, 2, "bob", vec![]);
+    events
+        .accept(&[
+            Delivery {
+                event: Arc::new(alice_note.clone()),
+                source: Source::Local,
+            },
+            Delivery {
+                event: Arc::new(bob_note),
+                source: Source::Local,
+            },
+        ])
+        .into_iter()
+        .for_each(|result| result.unwrap());
+    let (watch, _) = events
+        .watch(vec![
+            Filter::new().authors([alice.public_key(), bob.public_key()]),
+        ])
+        .unwrap();
+    store.fail_next.store(true, Ordering::Relaxed);
+    watch
+        .refilter(vec![Filter::new().author(alice.public_key())])
+        .unwrap();
+    assert_eq!(
+        watch.current().keys().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([alice_note.id])
+    );
+    assert!(store.fail_next.load(Ordering::Relaxed));
+
+    let failing = QueryStore::new(test.store.clone());
+    failing.fail_next.store(true, Ordering::Relaxed);
+    let empty_events = Events::new(failing.clone());
+    let (empty, opening) = empty_events.watch(vec![]).unwrap();
+    assert!(opening.is_empty());
+    assert!(empty.current().is_empty());
+    assert!(failing.fail_next.load(Ordering::Relaxed));
+}
+
+#[test]
+fn two_hundred_refilters_equal_fresh_watches() {
+    let test = TestStore::new(10_000);
+    let events = Events::new(test.store.clone());
+    let authors: Vec<_> = (0..20).map(|_| Keys::generate()).collect();
+    for (author, keys) in authors.iter().enumerate() {
+        for index in 0..3 {
+            let event = at(
+                keys,
+                Kind::TextNote,
+                (author * 10 + index + 1) as u64,
+                "note",
+                vec![],
+            );
+            events.accept(&[Delivery {
+                event: Arc::new(event),
+                source: Source::Local,
+            }])[0]
+                .as_ref()
+                .unwrap();
+        }
+    }
+    let (watch, _) = events
+        .watch(vec![Filter::new().kind(Kind::TextNote)])
+        .unwrap();
+    for step in 0..200 {
+        let width = step % authors.len() + 1;
+        let filters = vec![
+            Filter::new()
+                .kind(Kind::TextNote)
+                .authors(authors.iter().take(width).map(Keys::public_key)),
+        ];
+        watch.refilter(filters.clone()).unwrap();
+        let (fresh, _) = events.watch(filters).unwrap();
+        assert_eq!(watch.current(), fresh.current());
+    }
+}
+
+#[test]
+fn failed_refilter_keeps_old_filters_and_receives_matching_note() {
+    let test = TestStore::new(1_000);
+    let store = QueryStore::new(test.store.clone());
+    let events = Events::new(store.clone());
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let (watch, _) = events
+        .watch(vec![Filter::new().author(alice.public_key())])
+        .unwrap();
+    store.fail_next.store(true, Ordering::Relaxed);
+    assert!(
+        watch
+            .refilter(vec![Filter::new().author(bob.public_key())])
+            .is_err()
+    );
+    let event = at(&alice, Kind::TextNote, 10, "still alice", vec![]);
+    events.accept(&[Delivery {
+        event: Arc::new(event.clone()),
+        source: Source::Local,
+    }])[0]
+        .as_ref()
+        .unwrap();
+    assert_eq!(change_ids(&watch.drain()), vec![(true, event.id)]);
+}
+
+#[tokio::test]
+async fn dropping_a_watch_after_its_change_wake_does_not_deadlock() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
+    let (watch, _) = events.watch(vec![Filter::new()]).unwrap();
+    let mut changed = watch.live().changes();
+    let event = at(&Keys::generate(), Kind::TextNote, 10, "drop", vec![]);
+    let writer = {
+        let events = events.clone();
+        std::thread::spawn(move || accept(&events, &event))
+    };
+    changed.changed().await.unwrap();
+    drop(watch);
+    writer.join().unwrap();
 }

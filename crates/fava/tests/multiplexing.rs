@@ -466,10 +466,13 @@ impl Bench {
 
     fn accept(&self, event: Event, source: Source) {
         self.events
-            .accept(Delivery {
+            .accept(&[Delivery {
                 event: Arc::new(event),
                 source,
-            })
+            }])
+            .into_iter()
+            .next()
+            .unwrap()
             .expect("fresh valid event is accepted by SQLite");
     }
 }
@@ -1093,10 +1096,13 @@ fn accept_baseline() {
     );
     for event in corpus.iter().take(PREFILL) {
         events
-            .accept(Delivery {
+            .accept(&[Delivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
-            })
+            }])
+            .into_iter()
+            .next()
+            .unwrap()
             .expect("prefill event is accepted");
     }
 
@@ -1104,10 +1110,13 @@ fn accept_baseline() {
     for event in corpus.iter().skip(PREFILL) {
         let started = Instant::now();
         events
-            .accept(Delivery {
+            .accept(&[Delivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
-            })
+            }])
+            .into_iter()
+            .next()
+            .unwrap()
             .expect("measured event is accepted");
         samples_us.push(started.elapsed().as_secs_f64() * 1_000_000.0);
     }

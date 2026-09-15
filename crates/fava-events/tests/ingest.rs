@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fava_event_model::{Delivery, ManualClock, Source};
 use fava_event_store::EventStore;
-use fava_event_store_sqlite::SqliteEventStore;
+use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
 use fava_events::{AcceptError, Change, Events};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Signature, Tag,
@@ -69,6 +69,13 @@ fn delivery(event: &Event, source: Source) -> Delivery {
     }
 }
 
+fn accept_one(
+    owner: &Events<SqliteEventStore<ManualClock>>,
+    delivery: Delivery,
+) -> Result<(), AcceptError<SqliteEventStoreError>> {
+    owner.accept(&[delivery]).into_iter().next().unwrap()
+}
+
 fn invalid_signature(event: &Event) -> Event {
     Event::new(
         event.id,
@@ -112,9 +119,9 @@ fn same_note_from_five_relays_is_verified_and_streamed_once() {
     let (watch, opening) = events.watch(vec![Filter::new().id(note.id)]).unwrap();
     assert!(opening.is_empty());
 
-    events.accept(delivery(&note, relay(1))).unwrap();
+    accept_one(&events, delivery(&note, relay(1))).unwrap();
     for index in 2..=5 {
-        events.accept(delivery(&forged_copy, relay(index))).unwrap();
+        accept_one(&events, delivery(&forged_copy, relay(index))).unwrap();
     }
 
     assert_eq!(change_ids(&watch.drain()), vec![(true, note.id)]);
@@ -135,7 +142,7 @@ fn forged_signature_is_refused_without_storage_or_streaming() {
     let (watch, _) = events.watch(vec![Filter::new()]).unwrap();
 
     assert!(matches!(
-        events.accept(delivery(&forged, Source::Local)),
+        accept_one(&events, delivery(&forged, Source::Local)),
         Err(AcceptError::BadSignature)
     ));
     assert!(test.store.query(&[Filter::new()], None).unwrap().is_empty());
@@ -151,7 +158,7 @@ fn bad_id_is_refused_without_storage_or_streaming() {
     let (watch, _) = events.watch(vec![Filter::new()]).unwrap();
 
     assert!(matches!(
-        events.accept(delivery(&bad, Source::Local)),
+        accept_one(&events, delivery(&bad, Source::Local)),
         Err(AcceptError::BadId)
     ));
     assert!(test.store.query(&[Filter::new()], None).unwrap().is_empty());
@@ -165,7 +172,7 @@ fn newer_profile_streams_added_then_removes_old_profile() {
     let alice = Keys::generate();
     let old = at(&alice, Kind::Metadata, 1, "old", vec![]);
     let new = at(&alice, Kind::Metadata, 5, "new", vec![]);
-    events.accept(delivery(&old, Source::Local)).unwrap();
+    accept_one(&events, delivery(&old, Source::Local)).unwrap();
     let (watch, opening) = events
         .watch(vec![
             Filter::new()
@@ -175,7 +182,7 @@ fn newer_profile_streams_added_then_removes_old_profile() {
         .unwrap();
     assert_eq!(opening[0].event().id, old.id);
 
-    events.accept(delivery(&new, Source::Local)).unwrap();
+    accept_one(&events, delivery(&new, Source::Local)).unwrap();
 
     assert_eq!(
         change_ids(&watch.drain()),
@@ -195,12 +202,12 @@ fn equal_timestamp_coordinate_uses_the_lowest_id_as_newer() {
     } else {
         (&right, &left)
     };
-    events.accept(delivery(loser, Source::Local)).unwrap();
+    accept_one(&events, delivery(loser, Source::Local)).unwrap();
     let (watch, _) = events
         .watch(vec![Filter::new().kind(Kind::Metadata)])
         .unwrap();
 
-    events.accept(delivery(winner, Source::Local)).unwrap();
+    accept_one(&events, delivery(winner, Source::Local)).unwrap();
 
     assert_eq!(
         change_ids(&watch.drain()),
@@ -222,7 +229,7 @@ fn new_list_that_no_longer_matches_removes_only_the_old_list() {
         vec![Tag::public_key(dave.public_key())],
     );
     let new = at(&alice, Kind::ContactList, 5, "new", vec![]);
-    events.accept(delivery(&old, Source::Local)).unwrap();
+    accept_one(&events, delivery(&old, Source::Local)).unwrap();
     let (watch, opening) = events
         .watch(vec![
             Filter::new()
@@ -232,7 +239,7 @@ fn new_list_that_no_longer_matches_removes_only_the_old_list() {
         .unwrap();
     assert_eq!(opening.len(), 1);
 
-    events.accept(delivery(&new, Source::Local)).unwrap();
+    accept_one(&events, delivery(&new, Source::Local)).unwrap();
 
     assert_eq!(change_ids(&watch.drain()), vec![(false, old.id)]);
 }
@@ -244,14 +251,12 @@ fn older_profile_arriving_late_is_not_verified_saved_or_streamed() {
     let alice = Keys::generate();
     let old = at(&alice, Kind::Metadata, 1, "old", vec![]);
     let new = at(&alice, Kind::Metadata, 5, "new", vec![]);
-    events.accept(delivery(&new, Source::Local)).unwrap();
+    accept_one(&events, delivery(&new, Source::Local)).unwrap();
     let (watch, _) = events
         .watch(vec![Filter::new().kind(Kind::Metadata)])
         .unwrap();
 
-    events
-        .accept(delivery(&invalid_signature(&old), Source::Local))
-        .unwrap();
+    accept_one(&events, delivery(&invalid_signature(&old), Source::Local)).unwrap();
 
     assert!(watch.drain().is_empty());
     let stored = test
@@ -274,9 +279,7 @@ fn coordinate_not_in_memory_is_loaded_from_the_store() {
         .watch(vec![Filter::new().kind(Kind::Metadata)])
         .unwrap();
 
-    events
-        .accept(delivery(&invalid_signature(&old), Source::Local))
-        .unwrap();
+    accept_one(&events, delivery(&invalid_signature(&old), Source::Local)).unwrap();
 
     assert!(watch.drain().is_empty());
     assert!(!test.store.has_event_id(&old.id).unwrap());
@@ -298,7 +301,7 @@ fn two_versions_from_two_relays_store_only_tuesday_in_200_races() {
             let monday = monday.clone();
             std::thread::spawn(move || {
                 barrier.wait();
-                events.accept(delivery(&monday, relay(1))).unwrap();
+                accept_one(&events, delivery(&monday, relay(1))).unwrap();
             })
         };
         let tuesday_thread = {
@@ -307,7 +310,7 @@ fn two_versions_from_two_relays_store_only_tuesday_in_200_races() {
             let tuesday = tuesday.clone();
             std::thread::spawn(move || {
                 barrier.wait();
-                events.accept(delivery(&tuesday, relay(2))).unwrap();
+                accept_one(&events, delivery(&tuesday, relay(2))).unwrap();
             })
         };
         barrier.wait();
@@ -329,7 +332,7 @@ fn deleting_a_note_streams_its_removal() {
     let events = Events::new(test.store.clone());
     let alice = Keys::generate();
     let note = at(&alice, Kind::TextNote, 2, "note", vec![]);
-    events.accept(delivery(&note, Source::Local)).unwrap();
+    accept_one(&events, delivery(&note, Source::Local)).unwrap();
     let (watch, _) = events
         .watch(vec![
             Filter::new()
@@ -345,7 +348,7 @@ fn deleting_a_note_streams_its_removal() {
         vec![Tag::event(note.id)],
     );
 
-    events.accept(delivery(&deletion, Source::Local)).unwrap();
+    accept_one(&events, delivery(&deletion, Source::Local)).unwrap();
 
     assert_eq!(change_ids(&watch.drain()), vec![(false, note.id)]);
 }
@@ -357,7 +360,7 @@ fn address_deletion_removes_same_author_versions_at_or_before_it() {
     let alice = Keys::generate();
     let kind = Kind::Custom(30_023);
     let post = at(&alice, kind, 2, "post", vec![Tag::identifier("one")]);
-    events.accept(delivery(&post, Source::Local)).unwrap();
+    accept_one(&events, delivery(&post, Source::Local)).unwrap();
     let (watch, _) = events.watch(vec![Filter::new().kind(kind)]).unwrap();
     let deletion = at(
         &alice,
@@ -367,7 +370,7 @@ fn address_deletion_removes_same_author_versions_at_or_before_it() {
         vec![Tag::coordinate(post.coordinate().unwrap(), None)],
     );
 
-    events.accept(delivery(&deletion, Source::Local)).unwrap();
+    accept_one(&events, delivery(&deletion, Source::Local)).unwrap();
 
     assert_eq!(change_ids(&watch.drain()), vec![(false, post.id)]);
 }
@@ -379,7 +382,7 @@ fn someone_elses_deletion_does_not_remove_alices_note() {
     let alice = Keys::generate();
     let mallory = Keys::generate();
     let note = at(&alice, Kind::TextNote, 2, "note", vec![]);
-    events.accept(delivery(&note, Source::Local)).unwrap();
+    accept_one(&events, delivery(&note, Source::Local)).unwrap();
     let (watch, _) = events.watch(vec![Filter::new().id(note.id)]).unwrap();
     let deletion = at(
         &mallory,
@@ -389,7 +392,7 @@ fn someone_elses_deletion_does_not_remove_alices_note() {
         vec![Tag::event(note.id)],
     );
 
-    events.accept(delivery(&deletion, Source::Local)).unwrap();
+    accept_one(&events, delivery(&deletion, Source::Local)).unwrap();
 
     assert!(watch.drain().is_empty());
     assert!(test.store.has_event_id(&note.id).unwrap());
@@ -412,7 +415,7 @@ fn new_note_is_saved_then_streamed_to_every_matching_observer() {
         .watch(vec![Filter::new().kind(Kind::TextNote)])
         .unwrap();
 
-    events.accept(delivery(&note, Source::Local)).unwrap();
+    accept_one(&events, delivery(&note, Source::Local)).unwrap();
 
     assert!(test.store.has_event_id(&note.id).unwrap());
     assert_eq!(change_ids(&alice_watch.drain()), vec![(true, note.id)]);
@@ -429,7 +432,7 @@ fn typing_indicator_from_three_relays_streams_once_and_is_never_saved() {
         .unwrap();
 
     for index in 1..=3 {
-        events.accept(delivery(&indicator, relay(index))).unwrap();
+        accept_one(&events, delivery(&indicator, relay(index))).unwrap();
     }
 
     assert_eq!(change_ids(&watch.drain()), vec![(true, indicator.id)]);
@@ -454,7 +457,7 @@ fn two_observers_release_profile_changes_after_drain() {
         .watch(vec![Filter::new().kind(Kind::Metadata)])
         .unwrap();
 
-    events.accept(delivery(&profile, Source::Local)).unwrap();
+    accept_one(&events, delivery(&profile, Source::Local)).unwrap();
 
     assert_eq!(change_ids(&left.drain()), vec![(true, profile.id)]);
     assert_eq!(change_ids(&right.drain()), vec![(true, profile.id)]);
@@ -470,7 +473,7 @@ fn shutdown_closes_admission() {
     events.shutdown();
 
     assert!(matches!(
-        events.accept(delivery(&note, Source::Local)),
+        accept_one(&events, delivery(&note, Source::Local)),
         Err(AcceptError::Closed)
     ));
 }
@@ -483,7 +486,7 @@ fn stream_records_only_the_source_of_this_ingest() {
     let expected = relay(1);
     let (watch, _) = events.watch(vec![Filter::new().id(note.id)]).unwrap();
 
-    events.accept(delivery(&note, expected.clone())).unwrap();
+    accept_one(&events, delivery(&note, expected.clone())).unwrap();
 
     let changes = watch.drain();
     let Change::Added(record) = &changes[0] else {

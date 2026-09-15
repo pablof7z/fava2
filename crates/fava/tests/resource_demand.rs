@@ -35,10 +35,13 @@ fn event_owner(name: &str) -> Events<SqliteEventStore> {
 
 fn accept(events: &Events<SqliteEventStore>, event: Event) {
     events
-        .accept(Delivery {
+        .accept(&[Delivery {
             event: std::sync::Arc::new(event),
             source: Source::Local,
-        })
+        }])
+        .into_iter()
+        .next()
+        .unwrap()
         .unwrap();
 }
 

@@ -1971,10 +1971,16 @@ impl<P: PublicationStore, S: EventStore> Publications<P, S> {
                 _ => return,
             }
         };
-        let acceptance = self.inner.events.accept(EventDelivery {
-            event: Arc::new(event.clone()),
-            source: Source::Local,
-        });
+        let acceptance = self
+            .inner
+            .events
+            .accept(&[EventDelivery {
+                event: Arc::new(event.clone()),
+                source: Source::Local,
+            }])
+            .into_iter()
+            .next()
+            .expect("one delivery has one result");
         let _transition = self
             .inner
             .transition
@@ -2628,10 +2634,13 @@ mod tests {
         let events = event_owner();
         let id = event.id;
         events
-            .accept(EventDelivery {
+            .accept(&[EventDelivery {
                 event: Arc::new(event),
                 source: relay.map_or(Source::Local, Source::Relay),
-            })
+            }])
+            .into_iter()
+            .next()
+            .unwrap()
             .unwrap();
         let record = events
             .watch(vec![Filter::new().id(id)])
@@ -4327,10 +4336,13 @@ mod tests {
             .finalize(&keys)
             .unwrap();
         events
-            .accept(EventDelivery {
+            .accept(&[EventDelivery {
                 event: Arc::new(winner.clone()),
                 source: Source::Local,
-            })
+            }])
+            .into_iter()
+            .next()
+            .unwrap()
             .unwrap();
         publications.advance_event_acceptance();
 

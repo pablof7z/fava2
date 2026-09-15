@@ -25,10 +25,10 @@ let event = EventBuilder::new(Kind::TextNote, "gm")
     .finalize(&keys)?;
 let relay = RelayUrl::parse("wss://relay.example")?;
 
-events.accept(Delivery {
+events.accept(&[Delivery {
     event: Arc::new(event),
     source: Source::Relay(relay),
-})?;
+}]).into_iter().next().expect("one result")?;
 let (_watch, notes) = events.watch(vec![Filter::new().kind(Kind::TextNote)])?;
 
 assert_eq!(notes.len(), 1);

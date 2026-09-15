@@ -1,13 +1,17 @@
 //! Verified event ingestion and filtered change streams over an event store.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+mod matcher;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 pub use fava_event_model::{Delivery, EventRecord, Source};
 use fava_event_store::EventStore;
 use fava_live::{Live, Value};
+use imbl::OrdMap;
+use matcher::{Matcher, WatchId};
 use nostr::prelude::{
     Coordinate, Event, EventId, Filter, Kind, MatchEventOptions, SingleLetterTag, Timestamp,
 };
@@ -15,26 +19,24 @@ use nostr::prelude::{
 const VERSIONS_CAPACITY: usize = 4_096;
 const RECENT_CAPACITY: usize = 4_096;
 
-/// Failure while accepting one delivery.
+#[cfg(test)]
+static VERIFICATION_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Debug)]
 pub enum AcceptError<E> {
-    /// The event id does not describe the event body.
     BadId,
-    /// The event signature is invalid.
     BadSignature,
-    /// This Events owner has been shut down.
     Closed,
-    /// The event store rejected an operation.
-    Store(E),
+    Store(Arc<E>),
 }
 
 impl<E: fmt::Display> fmt::Display for AcceptError<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadId => formatter.write_str("event id does not match its body"),
-            Self::BadSignature => formatter.write_str("event signature is invalid"),
-            Self::Closed => formatter.write_str("Events owner is closed"),
-            Self::Store(error) => write!(formatter, "event store: {error}"),
+            Self::BadId => f.write_str("event id does not match its body"),
+            Self::BadSignature => f.write_str("event signature is invalid"),
+            Self::Closed => f.write_str("Events owner is closed"),
+            Self::Store(error) => write!(f, "event store: {error}"),
         }
     }
 }
@@ -42,44 +44,83 @@ impl<E: fmt::Display> fmt::Display for AcceptError<E> {
 impl<E: std::error::Error + 'static> std::error::Error for AcceptError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Store(error) => Some(error),
-            Self::BadId | Self::BadSignature | Self::Closed => None,
+            Self::Store(error) => Some(error.as_ref()),
+            _ => None,
         }
     }
 }
 
-/// A change queued for a [`Watch`].
 #[derive(Clone, Debug)]
 pub enum Change {
-    /// A matching event was ingested.
     Added(EventRecord),
-    /// A previously visible event was replaced or deleted.
     Removed(EventId),
 }
 
-struct WatchShared {
-    filters: Vec<Filter>,
-    changes: Mutex<WatchChanges>,
-    signal: Value<u64>,
+pub struct Drained {
+    pub changes: Vec<Change>,
+    pub current: OrdMap<EventId, EventRecord>,
 }
 
-#[derive(Default)]
-struct WatchChanges {
-    queued: Vec<Change>,
+impl std::ops::Deref for Drained {
+    type Target = [Change];
+
+    fn deref(&self) -> &Self::Target {
+        &self.changes
+    }
+}
+
+impl IntoIterator for Drained {
+    type Item = Change;
+    type IntoIter = std::vec::IntoIter<Change>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.changes.into_iter()
+    }
+}
+
+type Query = dyn Fn(&[Filter]) -> Result<Vec<EventRecord>, String> + Send + Sync;
+
+struct WatchShared {
+    id: WatchId,
+    state: Mutex<WatchState>,
+    signal: Value<u64>,
+    query: Arc<Query>,
+}
+
+struct WatchState {
+    filters: Vec<Filter>,
+    current: OrdMap<EventId, EventRecord>,
+    pending: BTreeMap<EventId, Change>,
+    ephemeral: Vec<EventRecord>,
     total: u64,
 }
 
 impl WatchShared {
-    fn offer(&self, changes: impl IntoIterator<Item = Change>) {
+    fn offer_added(&self, record: EventRecord, ephemeral: bool) {
         let notification = {
-            let mut state = self.changes.lock().expect("watch queue lock poisoned");
-            let before = state.queued.len();
-            state.queued.extend(changes);
-            let added = state.queued.len() - before;
-            if added == 0 {
+            let mut state = self.state.lock().expect("watch state lock poisoned");
+            if !state
+                .filters
+                .iter()
+                .any(|filter| filter.match_event(record.event(), MatchEventOptions::default()))
+            {
                 return;
             }
-            state.total = state.total.saturating_add(added as u64);
+            if ephemeral {
+                state.ephemeral.push(record);
+            } else {
+                let id = record.event().id;
+                if state.current.contains_key(&id) {
+                    return;
+                }
+                state.current.insert(id, record.clone());
+                if matches!(state.pending.get(&id), Some(Change::Removed(_))) {
+                    state.pending.remove(&id);
+                } else {
+                    state.pending.insert(id, Change::Added(record));
+                }
+            }
+            state.total = state.total.saturating_add(1);
             self.signal.replace(state.total).ok()
         };
         if let Some(notification) = notification {
@@ -87,43 +128,216 @@ impl WatchShared {
         }
     }
 
-    fn matches(&self, event: &Event) -> bool {
-        self.filters
-            .iter()
-            .any(|filter| filter.match_event(event, MatchEventOptions::default()))
+    fn offer_removed(&self, id: EventId) {
+        let notification = {
+            let mut state = self.state.lock().expect("watch state lock poisoned");
+            if state.current.remove(&id).is_none() {
+                return;
+            }
+            if matches!(state.pending.get(&id), Some(Change::Added(_))) {
+                state.pending.remove(&id);
+            } else {
+                state.pending.insert(id, Change::Removed(id));
+            }
+            state.total = state.total.saturating_add(1);
+            self.signal.replace(state.total).ok()
+        };
+        if let Some(notification) = notification {
+            notification.notify();
+        }
     }
 
     fn could_match(&self, version: Version, coordinate: &Coordinate) -> bool {
-        self.filters
+        self.state
+            .lock()
+            .expect("watch state lock poisoned")
+            .filters
             .iter()
             .any(|filter| filter_could_match(filter, version, coordinate))
     }
 }
 
-/// A filtered event stream whose opening matches are returned by [`Events::watch`].
-///
-/// The watch retains only its filters and changes that have not yet been
-/// drained. Dropping it unregisters it from its Events owner.
+struct Registry {
+    matcher: Mutex<Matcher>,
+    watches: Mutex<HashMap<WatchId, Weak<WatchShared>>>,
+    next_watch: AtomicU64,
+}
+
+impl Registry {
+    fn new() -> Self {
+        Self {
+            matcher: Mutex::new(Matcher::default()),
+            watches: Mutex::new(HashMap::new()),
+            next_watch: AtomicU64::new(1),
+        }
+    }
+
+    fn register(&self, shared: &Arc<WatchShared>, filters: &[Filter]) {
+        self.watches
+            .lock()
+            .expect("watch registry lock poisoned")
+            .insert(shared.id, Arc::downgrade(shared));
+        self.matcher
+            .lock()
+            .expect("matcher lock poisoned")
+            .register(shared.id, filters);
+    }
+
+    fn matching(&self, event: &Event) -> Vec<Arc<WatchShared>> {
+        let ids = self
+            .matcher
+            .lock()
+            .expect("matcher lock poisoned")
+            .matching(event);
+        let mut watches = self.watches.lock().expect("watch registry lock poisoned");
+        let mut found = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(watch) = watches.get(&id).and_then(Weak::upgrade) {
+                found.push(watch);
+            } else {
+                watches.remove(&id);
+            }
+        }
+        found
+    }
+
+    fn all(&self) -> Vec<Arc<WatchShared>> {
+        let mut watches = self.watches.lock().expect("watch registry lock poisoned");
+        watches.retain(|_, watch| watch.strong_count() != 0);
+        watches.values().filter_map(Weak::upgrade).collect()
+    }
+
+    fn unregister(&self, watch: WatchId) {
+        self.watches
+            .lock()
+            .expect("watch registry lock poisoned")
+            .remove(&watch);
+        self.matcher
+            .lock()
+            .expect("matcher lock poisoned")
+            .unregister_watch(watch);
+    }
+}
+
 pub struct Watch {
     shared: Arc<WatchShared>,
+    registry: Arc<Registry>,
 }
 
 impl Watch {
-    /// Takes every queued change in arrival order.
-    pub fn drain(&self) -> Vec<Change> {
-        std::mem::take(
-            &mut self
-                .shared
-                .changes
-                .lock()
-                .expect("watch queue lock poisoned")
-                .queued,
-        )
+    pub fn current(&self) -> OrdMap<EventId, EventRecord> {
+        self.shared
+            .state
+            .lock()
+            .expect("watch state lock poisoned")
+            .current
+            .clone()
     }
 
-    /// Returns a live monotonic count that changes when new changes are queued.
+    pub fn drain(&self) -> Drained {
+        let (pending, ephemeral, current) = {
+            let mut state = self.shared.state.lock().expect("watch state lock poisoned");
+            (
+                std::mem::take(&mut state.pending),
+                std::mem::take(&mut state.ephemeral),
+                state.current.clone(),
+            )
+        };
+        let (mut added, removed): (Vec<_>, Vec<_>) = pending
+            .into_values()
+            .partition(|change| matches!(change, Change::Added(_)));
+        added.extend(ephemeral.into_iter().map(Change::Added));
+        added.extend(removed);
+        Drained {
+            changes: added,
+            current,
+        }
+    }
+
+    pub fn refilter(&self, filters: Vec<Filter>) -> Result<(), String> {
+        self.registry
+            .matcher
+            .lock()
+            .expect("matcher lock poisoned")
+            .register(self.shared.id, &filters);
+        let mut state = self.shared.state.lock().expect("watch state lock poisoned");
+        let old = state.filters.clone();
+        let queries = refilter_queries(&old, &filters);
+        let records = if queries.is_empty() {
+            Vec::new()
+        } else {
+            match (self.shared.query)(&queries) {
+                Ok(records) => records,
+                Err(error) => {
+                    drop(state);
+                    self.registry
+                        .matcher
+                        .lock()
+                        .expect("matcher lock poisoned")
+                        .unregister(self.shared.id, &filters);
+                    return Err(error);
+                }
+            }
+        };
+        state.filters = filters.clone();
+        let removed: Vec<_> = state
+            .current
+            .iter()
+            .filter(|(_, record)| {
+                !filters
+                    .iter()
+                    .any(|filter| filter.match_event(record.event(), MatchEventOptions::default()))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let mut changed = false;
+        for id in removed {
+            state.current.remove(&id);
+            if matches!(state.pending.get(&id), Some(Change::Added(_))) {
+                state.pending.remove(&id);
+            } else {
+                state.pending.insert(id, Change::Removed(id));
+            }
+            changed = true;
+        }
+        for record in records {
+            let id = record.event().id;
+            if !state.current.contains_key(&id) {
+                state.current.insert(id, record.clone());
+                if matches!(state.pending.get(&id), Some(Change::Removed(_))) {
+                    state.pending.remove(&id);
+                } else {
+                    state.pending.insert(id, Change::Added(record));
+                }
+                changed = true;
+            }
+        }
+        let notification = if changed {
+            state.total = state.total.saturating_add(1);
+            self.shared.signal.replace(state.total).ok()
+        } else {
+            None
+        };
+        drop(state);
+        self.registry
+            .matcher
+            .lock()
+            .expect("matcher lock poisoned")
+            .unregister(self.shared.id, &old);
+        if let Some(notification) = notification {
+            notification.notify();
+        }
+        Ok(())
+    }
+
     pub fn live(&self) -> Live<u64> {
         self.shared.signal.live()
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.registry.unregister(self.shared.id);
     }
 }
 
@@ -188,25 +402,18 @@ struct EventsInner<S> {
     store: S,
     versions: Mutex<LruMap<Coordinate, Version>>,
     recent: Mutex<LruMap<EventId, ()>>,
-    watches: Mutex<Vec<Weak<WatchShared>>>,
+    registry: Arc<Registry>,
     closed: AtomicBool,
 }
 
 impl<S> Drop for EventsInner<S> {
     fn drop(&mut self) {
-        for watch in self
-            .watches
-            .get_mut()
-            .expect("watch registry lock poisoned")
-            .drain(..)
-            .filter_map(|watch| watch.upgrade())
-        {
+        for watch in self.registry.all() {
             watch.signal.close();
         }
     }
 }
 
-/// Verified event ingestion and filtered observation over a mandatory store.
 pub struct Events<S: EventStore> {
     inner: Arc<EventsInner<S>>,
 }
@@ -219,135 +426,268 @@ impl<S: EventStore> Clone for Events<S> {
     }
 }
 
+enum Stream {
+    Added(EventRecord),
+    Replacement(EventRecord, Option<Version>, Coordinate),
+    Deletion(EventRecord, Vec<EventRecord>),
+}
+
+impl Stream {
+    fn id(&self) -> EventId {
+        match self {
+            Self::Added(record) | Self::Replacement(record, ..) | Self::Deletion(record, ..) => {
+                record.event().id
+            }
+        }
+    }
+}
+
 impl<S: EventStore> Events<S> {
-    /// Creates an Events owner over `store`.
     pub fn new(store: S) -> Self {
         Self {
             inner: Arc::new(EventsInner {
                 store,
                 versions: Mutex::new(LruMap::new(VERSIONS_CAPACITY)),
                 recent: Mutex::new(LruMap::new(RECENT_CAPACITY)),
-                watches: Mutex::new(Vec::new()),
+                registry: Arc::new(Registry::new()),
                 closed: AtomicBool::new(false),
             }),
         }
     }
 
-    /// Accepts one delivered event according to the Nostr ingest rules.
-    pub fn accept(&self, delivery: Delivery) -> Result<(), AcceptError<S::Error>> {
+    pub fn accept(&self, deliveries: &[Delivery]) -> Vec<Result<(), AcceptError<S::Error>>> {
         if self.inner.closed.load(Ordering::Acquire) {
-            return Err(AcceptError::Closed);
+            return deliveries
+                .iter()
+                .map(|_| Err(AcceptError::Closed))
+                .collect();
         }
+        let mut results: Vec<Option<Result<(), AcceptError<S::Error>>>> =
+            deliveries.iter().map(|_| None).collect();
+        let mut valid = Vec::new();
+        let mut valid_indices = Vec::new();
+        let mut streams = Vec::new();
+        let mut planned_versions = BTreeMap::<Coordinate, Version>::new();
+        let mut planned_records = Vec::<EventRecord>::new();
 
-        let event = delivery.event.as_ref();
-        if event.kind.is_ephemeral() {
-            if self
-                .inner
-                .recent
-                .lock()
-                .expect("recent event lock poisoned")
-                .get(&event.id)
-                .is_some()
-            {
-                return Ok(());
+        for (index, delivery) in deliveries.iter().enumerate() {
+            let event = delivery.event.as_ref();
+            if event.kind.is_ephemeral() {
+                let seen = self
+                    .inner
+                    .recent
+                    .lock()
+                    .expect("recent event lock poisoned")
+                    .get(&event.id)
+                    .is_some();
+                if seen {
+                    results[index] = Some(Ok(()));
+                } else {
+                    match verify(event) {
+                        Ok(()) => {
+                            self.inner
+                                .recent
+                                .lock()
+                                .expect("recent event lock poisoned")
+                                .insert(event.id, ());
+                            self.stream_added(record(delivery), true);
+                            results[index] = Some(Ok(()));
+                        }
+                        Err(error) => results[index] = Some(Err(error)),
+                    }
+                }
+                continue;
             }
-            verify(event)?;
-            self.inner
-                .recent
-                .lock()
-                .expect("recent event lock poisoned")
-                .insert(event.id, ());
-            self.stream_added(record(&delivery));
-            return Ok(());
-        }
-
-        if self
-            .inner
-            .store
-            .has_event_id(&event.id)
-            .map_err(AcceptError::Store)?
-        {
-            self.inner
-                .store
-                .save(std::slice::from_ref(&delivery))
-                .map_err(AcceptError::Store)?;
-            return Ok(());
-        }
-
-        if let Some(coordinate) = event.coordinate() {
-            let previous = self.best_version(&coordinate)?;
-            let incoming = Version::of(event);
-            if previous.is_some_and(|best| !incoming.is_newer_than(best)) {
-                return Ok(());
+            match self.inner.store.has_event_id(&event.id) {
+                Err(error) => {
+                    results[index] = Some(Err(AcceptError::Store(Arc::new(error))));
+                    continue;
+                }
+                Ok(true) => {
+                    valid.push(delivery.clone());
+                    valid_indices.push(index);
+                    continue;
+                }
+                Ok(false) => {}
             }
 
-            verify(event)?;
-            self.inner
-                .store
-                .save(std::slice::from_ref(&delivery))
-                .map_err(AcceptError::Store)?;
-            self.remember_version(coordinate.clone(), incoming);
-            self.stream_replacement(record(&delivery), previous, &coordinate);
-            return Ok(());
+            let stream = if let Some(coordinate) = event.coordinate() {
+                let previous = if let Some(previous) = planned_versions.get(&coordinate).copied() {
+                    Ok(Some(previous))
+                } else {
+                    self.best_version(&coordinate)
+                };
+                let previous = match previous {
+                    Ok(previous) => previous,
+                    Err(error) => {
+                        results[index] = Some(Err(error));
+                        continue;
+                    }
+                };
+                let incoming = Version::of(event);
+                if previous.is_some_and(|best| !incoming.is_newer_than(best)) {
+                    results[index] = Some(Ok(()));
+                    continue;
+                }
+                if let Err(error) = verify(event) {
+                    results[index] = Some(Err(error));
+                    continue;
+                }
+                planned_versions.insert(coordinate.clone(), incoming);
+                Stream::Replacement(record(delivery), previous, coordinate)
+            } else if event.kind == Kind::EventDeletion {
+                if let Err(error) = verify(event) {
+                    results[index] = Some(Err(error));
+                    continue;
+                }
+                let mut targets = match self.deletion_targets(event) {
+                    Ok(targets) => targets,
+                    Err(error) => {
+                        results[index] = Some(Err(error));
+                        continue;
+                    }
+                };
+                targets.extend(
+                    planned_records
+                        .iter()
+                        .filter(|record| fava_event_model::deletes(event, record.event()))
+                        .cloned(),
+                );
+                targets.sort_by_key(|target| target.event().id);
+                targets.dedup_by_key(|target| target.event().id);
+                Stream::Deletion(record(delivery), targets)
+            } else {
+                if let Err(error) = verify(event) {
+                    results[index] = Some(Err(error));
+                    continue;
+                }
+                Stream::Added(record(delivery))
+            };
+            let planned = match &stream {
+                Stream::Added(record)
+                | Stream::Replacement(record, ..)
+                | Stream::Deletion(record, ..) => record.clone(),
+            };
+            planned_records.push(planned);
+            valid.push(delivery.clone());
+            valid_indices.push(index);
+            streams.push((index, stream));
         }
 
-        if event.kind == Kind::EventDeletion {
-            verify(event)?;
-            let targets = self.deletion_targets(event)?;
-            self.inner
-                .store
-                .save(std::slice::from_ref(&delivery))
-                .map_err(AcceptError::Store)?;
-            self.stream_deletion(record(&delivery), targets);
-            return Ok(());
+        if !valid.is_empty() {
+            if let Err(error) = self.inner.store.save(&valid) {
+                let error = Arc::new(error);
+                for index in valid_indices {
+                    results[index] = Some(Err(AcceptError::Store(Arc::clone(&error))));
+                }
+                return results
+                    .into_iter()
+                    .map(|result| result.unwrap_or(Ok(())))
+                    .collect();
+            }
+            for index in valid_indices {
+                results[index] = Some(Ok(()));
+            }
         }
-
-        verify(event)?;
-        self.inner
-            .store
-            .save(std::slice::from_ref(&delivery))
-            .map_err(AcceptError::Store)?;
-        self.stream_added(record(&delivery));
-        Ok(())
+        for (index, stream) in streams {
+            match self.inner.store.has_event_id(&stream.id()) {
+                Ok(true) => self.emit(stream),
+                Ok(false) => {}
+                Err(error) => results[index] = Some(Err(AcceptError::Store(Arc::new(error)))),
+            }
+        }
+        results
+            .into_iter()
+            .map(|result| result.unwrap_or(Ok(())))
+            .collect()
     }
 
-    /// Opens a filtered watch and returns it with every current stored match.
     pub fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), S::Error> {
-        let shared = Arc::new(WatchShared {
-            filters: filters.clone(),
-            changes: Mutex::new(WatchChanges::default()),
-            signal: Value::new(0),
+        let store = self.inner.store.clone();
+        let query: Arc<Query> = Arc::new(move |filters| {
+            store
+                .query(filters, None)
+                .map_err(|error| error.to_string())
         });
-        let matches = {
-            let mut watches = self
+        let shared = Arc::new(WatchShared {
+            id: self
                 .inner
-                .watches
-                .lock()
-                .expect("watch registry lock poisoned");
-            watches.retain(|watch| watch.strong_count() != 0);
-            watches.push(Arc::downgrade(&shared));
-            self.inner.store.query(&filters, None)?
+                .registry
+                .next_watch
+                .fetch_add(1, Ordering::Relaxed),
+            state: Mutex::new(WatchState {
+                filters: filters.clone(),
+                current: OrdMap::new(),
+                pending: BTreeMap::new(),
+                ephemeral: Vec::new(),
+                total: 0,
+            }),
+            signal: Value::new(0),
+            query,
+        });
+        self.inner.registry.register(&shared, &filters);
+        let matches = if filters.is_empty() {
+            Vec::new()
+        } else {
+            match self.inner.store.query(&filters, None) {
+                Ok(matches) => matches,
+                Err(error) => {
+                    self.inner.registry.unregister(shared.id);
+                    return Err(error);
+                }
+            }
         };
+        {
+            let mut state = shared.state.lock().expect("watch state lock poisoned");
+            for record in &matches {
+                state.current.insert(record.event().id, record.clone());
+            }
+        }
         if self.inner.closed.load(Ordering::Acquire) {
             shared.signal.close();
         }
-        Ok((Watch { shared }, matches))
+        Ok((
+            Watch {
+                shared,
+                registry: Arc::clone(&self.inner.registry),
+            },
+            matches,
+        ))
     }
 
-    /// Stops admission and closes every current watch.
+    pub fn query(
+        &self,
+        filters: &[Filter],
+        sources: Option<&BTreeSet<Source>>,
+    ) -> Result<Vec<EventRecord>, S::Error> {
+        self.inner.store.query(filters, sources)
+    }
+
+    pub fn count(
+        &self,
+        filters: &[Filter],
+        sources: Option<&BTreeSet<Source>>,
+    ) -> Result<u64, S::Error> {
+        self.inner.store.count(filters, sources)
+    }
+
     pub fn shutdown(&self) {
         if self.inner.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        let watches = std::mem::take(
-            &mut *self
-                .inner
-                .watches
-                .lock()
-                .expect("watch registry lock poisoned"),
-        );
-        for watch in watches.into_iter().filter_map(|watch| watch.upgrade()) {
+        for watch in self.inner.registry.all() {
             watch.signal.close();
+        }
+    }
+
+    fn emit(&self, stream: Stream) {
+        match stream {
+            Stream::Added(record) => self.stream_added(record, false),
+            Stream::Replacement(record, previous, coordinate) => {
+                self.remember_version(coordinate.clone(), Version::of(record.event()));
+                self.stream_replacement(record, previous, &coordinate);
+            }
+            Stream::Deletion(record, targets) => self.stream_deletion(record, targets),
         }
     }
 
@@ -364,13 +704,11 @@ impl<S: EventStore> Events<S> {
         {
             return Ok(Some(version));
         }
-
-        let filter = Filter::from(coordinate);
         let best = self
             .inner
             .store
-            .query(&[filter], None)
-            .map_err(AcceptError::Store)?
+            .query(&[Filter::from(coordinate)], None)
+            .map_err(|error| AcceptError::Store(Arc::new(error)))?
             .into_iter()
             .filter(|record| record.event().coordinate().as_ref() == Some(coordinate))
             .map(|record| Version::of(record.event()))
@@ -408,7 +746,7 @@ impl<S: EventStore> Events<S> {
                 .inner
                 .store
                 .query(&[Filter::new().ids(ids).author(deletion.pubkey)], None)
-                .map_err(AcceptError::Store)?
+                .map_err(|error| AcceptError::Store(Arc::new(error)))?
             {
                 if fava_event_model::deletes(deletion, record.event()) {
                     targets.insert(record.event().id, record);
@@ -420,12 +758,14 @@ impl<S: EventStore> Events<S> {
             .coordinates()
             .filter(|coordinate| coordinate.public_key == deletion.pubkey)
         {
-            let filter = Filter::from(&coordinate).until(deletion.created_at);
             for record in self
                 .inner
                 .store
-                .query(&[filter], None)
-                .map_err(AcceptError::Store)?
+                .query(
+                    &[Filter::from(&coordinate).until(deletion.created_at)],
+                    None,
+                )
+                .map_err(|error| AcceptError::Store(Arc::new(error)))?
             {
                 if fava_event_model::deletes(deletion, record.event()) {
                     targets.insert(record.event().id, record);
@@ -435,21 +775,9 @@ impl<S: EventStore> Events<S> {
         Ok(targets.into_values().collect())
     }
 
-    fn watches(&self) -> Vec<Arc<WatchShared>> {
-        let mut watches = self
-            .inner
-            .watches
-            .lock()
-            .expect("watch registry lock poisoned");
-        watches.retain(|watch| watch.strong_count() != 0);
-        watches.iter().filter_map(Weak::upgrade).collect()
-    }
-
-    fn stream_added(&self, record: EventRecord) {
-        for watch in self.watches() {
-            if watch.matches(record.event()) {
-                watch.offer([Change::Added(record.clone())]);
-            }
+    fn stream_added(&self, record: EventRecord, ephemeral: bool) {
+        for watch in self.inner.registry.matching(record.event()) {
+            watch.offer_added(record.clone(), ephemeral);
         }
     }
 
@@ -459,34 +787,42 @@ impl<S: EventStore> Events<S> {
         previous: Option<Version>,
         coordinate: &Coordinate,
     ) {
-        for watch in self.watches() {
-            let mut changes = Vec::with_capacity(2);
-            if watch.matches(record.event()) {
-                changes.push(Change::Added(record.clone()));
+        self.stream_added(record, false);
+        if let Some(previous) = previous {
+            for watch in self.inner.registry.all() {
+                if watch.could_match(previous, coordinate) {
+                    watch.offer_removed(previous.id);
+                }
             }
-            if let Some(previous) = previous
-                && watch.could_match(previous, coordinate)
-            {
-                changes.push(Change::Removed(previous.id));
-            }
-            watch.offer(changes);
         }
     }
 
     fn stream_deletion(&self, deletion: EventRecord, targets: Vec<EventRecord>) {
-        for watch in self.watches() {
-            let mut changes = Vec::with_capacity(targets.len() + 1);
-            if watch.matches(deletion.event()) {
-                changes.push(Change::Added(deletion.clone()));
-            }
-            changes.extend(
-                targets
+        self.stream_added(deletion, false);
+        for target in targets {
+            for watch in self.inner.registry.all() {
+                let matches = watch
+                    .state
+                    .lock()
+                    .expect("watch state lock poisoned")
+                    .filters
                     .iter()
-                    .filter(|target| watch.matches(target.event()))
-                    .map(|target| Change::Removed(target.event().id)),
-            );
-            watch.offer(changes);
+                    .any(|filter| filter.match_event(target.event(), MatchEventOptions::default()));
+                if matches {
+                    watch.offer_removed(target.event().id);
+                }
+            }
         }
+    }
+
+    #[cfg(test)]
+    fn matcher_counts(&self) -> (usize, u64) {
+        self.inner
+            .registry
+            .matcher
+            .lock()
+            .expect("matcher lock poisoned")
+            .counts()
     }
 }
 
@@ -494,6 +830,8 @@ fn verify<E>(event: &Event) -> Result<(), AcceptError<E>> {
     if !event.verify_id() {
         return Err(AcceptError::BadId);
     }
+    #[cfg(test)]
+    VERIFICATION_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
     if !event.verify_signature() {
         return Err(AcceptError::BadSignature);
     }
@@ -522,5 +860,552 @@ fn filter_could_match(filter: &Filter, version: Version, coordinate: &Coordinate
         && filter
             .generic_tags
             .get(&SingleLetterTag::LOWERCASE_D)
-            .is_none_or(|identifiers| identifiers.contains(&coordinate.identifier))
+            .is_none_or(|ids| ids.contains(&coordinate.identifier))
+}
+
+fn refilter_queries(old: &[Filter], new: &[Filter]) -> Vec<Filter> {
+    let mut queries = Vec::new();
+    for filter in new {
+        if old.iter().any(|candidate| candidate == filter) {
+            continue;
+        }
+        if let Some(query) = old
+            .iter()
+            .find_map(|candidate| only_grew_one_set(candidate, filter))
+        {
+            queries.push(query);
+        } else if !old.iter().any(|candidate| narrows(candidate, filter)) {
+            queries.push(filter.clone());
+        }
+    }
+    queries
+}
+
+fn only_grew_one_set(old: &Filter, new: &Filter) -> Option<Filter> {
+    if old.limit != new.limit
+        || old.since != new.since
+        || old.until != new.until
+        || old.search != new.search
+    {
+        return None;
+    }
+    let mut changes = 0;
+    let mut query = new.clone();
+    if old.ids != new.ids {
+        query.ids = Some(added_values(old.ids.as_ref()?, new.ids.as_ref()?)?);
+        changes += 1;
+    }
+    if old.authors != new.authors {
+        query.authors = Some(added_values(old.authors.as_ref()?, new.authors.as_ref()?)?);
+        changes += 1;
+    }
+    if old.kinds != new.kinds {
+        query.kinds = Some(added_values(old.kinds.as_ref()?, new.kinds.as_ref()?)?);
+        changes += 1;
+    }
+    let letters: BTreeSet<_> = old
+        .generic_tags
+        .keys()
+        .chain(new.generic_tags.keys())
+        .copied()
+        .collect();
+    for letter in letters {
+        let before = old.generic_tags.get(&letter);
+        let after = new.generic_tags.get(&letter);
+        if before != after {
+            query
+                .generic_tags
+                .insert(letter, added_values(before?, after?)?);
+            changes += 1;
+        }
+    }
+    (changes == 1).then_some(query)
+}
+
+fn added_values<T: Clone + Ord>(old: &BTreeSet<T>, new: &BTreeSet<T>) -> Option<BTreeSet<T>> {
+    (old.is_subset(new) && old != new).then(|| new.difference(old).cloned().collect())
+}
+
+fn narrows(old: &Filter, new: &Filter) -> bool {
+    old.search == new.search
+        && limit_narrows(old.limit, new.limit)
+        && lower_bound_narrows(old.since, new.since)
+        && upper_bound_narrows(old.until, new.until)
+        && set_narrows(old.ids.as_ref(), new.ids.as_ref())
+        && set_narrows(old.authors.as_ref(), new.authors.as_ref())
+        && set_narrows(old.kinds.as_ref(), new.kinds.as_ref())
+        && tags_narrow(&old.generic_tags, &new.generic_tags)
+}
+
+fn limit_narrows(old: Option<usize>, new: Option<usize>) -> bool {
+    match (old, new) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(old), Some(new)) => new <= old,
+    }
+}
+
+fn set_narrows<T: Ord>(old: Option<&BTreeSet<T>>, new: Option<&BTreeSet<T>>) -> bool {
+    match (
+        old.filter(|set| !set.is_empty()),
+        new.filter(|set| !set.is_empty()),
+    ) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(old), Some(new)) => new.is_subset(old),
+    }
+}
+
+fn tags_narrow(
+    old: &BTreeMap<SingleLetterTag, BTreeSet<String>>,
+    new: &BTreeMap<SingleLetterTag, BTreeSet<String>>,
+) -> bool {
+    old.iter().all(|(letter, old_values)| {
+        new.get(letter)
+            .is_some_and(|new_values| new_values.is_subset(old_values))
+    })
+}
+
+fn lower_bound_narrows(old: Option<Timestamp>, new: Option<Timestamp>) -> bool {
+    match (old, new) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(old), Some(new)) => new >= old,
+    }
+}
+
+fn upper_bound_narrows(old: Option<Timestamp>, new: Option<Timestamp>) -> bool {
+    match (old, new) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(old), Some(new)) => new <= old,
+    }
+}
+
+#[cfg(test)]
+fn tests_lock() -> &'static Mutex<()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    &LOCK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, RelayUrl, Signature};
+
+    #[derive(Debug)]
+    struct TestError;
+
+    impl fmt::Display for TestError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("test store failure")
+        }
+    }
+
+    impl std::error::Error for TestError {}
+
+    #[derive(Clone, Default)]
+    struct TestStore {
+        records: Arc<Mutex<BTreeMap<EventId, EventRecord>>>,
+        fail_save: Arc<AtomicBool>,
+        saves: Arc<Mutex<Vec<Vec<EventId>>>>,
+    }
+
+    impl EventStore for TestStore {
+        type Error = TestError;
+
+        fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+            Ok(self.records.lock().unwrap().contains_key(id))
+        }
+
+        fn save(&self, deliveries: &[Delivery]) -> Result<(), Self::Error> {
+            if self.fail_save.load(Ordering::Relaxed) {
+                return Err(TestError);
+            }
+            self.saves.lock().unwrap().push(
+                deliveries
+                    .iter()
+                    .map(|delivery| delivery.event.id)
+                    .collect(),
+            );
+            let mut records = self.records.lock().unwrap();
+            for delivery in deliveries {
+                records.insert(
+                    delivery.event.id,
+                    EventRecord::new(Arc::clone(&delivery.event), [delivery.source.clone()]),
+                );
+            }
+            Ok(())
+        }
+
+        fn query(
+            &self,
+            filters: &[Filter],
+            sources: Option<&BTreeSet<Source>>,
+        ) -> Result<Vec<EventRecord>, Self::Error> {
+            let mut records: Vec<_> = self.records.lock().unwrap().values().cloned().collect();
+            records.sort_by(|left, right| right.event().cmp(left.event()));
+            let mut result = BTreeMap::new();
+            for filter in filters {
+                let limit = filter.limit.unwrap_or(usize::MAX);
+                for record in records
+                    .iter()
+                    .filter(|record| {
+                        filter.match_event(record.event(), MatchEventOptions::default())
+                    })
+                    .filter(|_| sources.is_none())
+                    .take(limit)
+                {
+                    result.insert(record.event().id, record.clone());
+                }
+            }
+            Ok(result.into_values().collect())
+        }
+
+        fn count(
+            &self,
+            filters: &[Filter],
+            sources: Option<&BTreeSet<Source>>,
+        ) -> Result<u64, Self::Error> {
+            Ok(self.query(filters, sources)?.len() as u64)
+        }
+    }
+
+    fn note(keys: &Keys, index: u64) -> Event {
+        EventBuilder::new(Kind::TextNote, index.to_string())
+            .custom_created_at(Timestamp::from_secs(index + 1))
+            .finalize(keys)
+            .unwrap()
+    }
+
+    fn delivery(event: &Event, source: Source) -> Delivery {
+        Delivery {
+            event: Arc::new(event.clone()),
+            source,
+        }
+    }
+
+    fn relay(index: usize) -> Source {
+        Source::Relay(RelayUrl::parse(&format!("wss://r{index}.example")).unwrap())
+    }
+
+    fn changes(watch: &Watch) -> Vec<EventId> {
+        watch
+            .drain()
+            .changes
+            .into_iter()
+            .filter_map(|change| match change {
+                Change::Added(record) => Some(record.event().id),
+                Change::Removed(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn forged_event_in_a_burst_is_refused_alone_and_saved_once() {
+        let store = TestStore::default();
+        let events = Events::new(store.clone());
+        let keys = Keys::generate();
+        let valid: Vec<_> = (0..6).map(|index| note(&keys, index)).collect();
+        let forged = Event::new(
+            valid[2].id,
+            valid[2].pubkey,
+            valid[2].created_at,
+            valid[2].kind,
+            valid[2].tags.clone(),
+            valid[2].content.clone(),
+            Signature::from_byte_array([0; 64]),
+        );
+        let deliveries: Vec<_> = valid
+            .iter()
+            .enumerate()
+            .map(|(index, event)| delivery(if index == 2 { &forged } else { event }, Source::Local))
+            .collect();
+        let results = events.accept(&deliveries);
+        assert!(matches!(results[2], Err(AcceptError::BadSignature)));
+        assert!(
+            results
+                .iter()
+                .enumerate()
+                .all(|(index, result)| index == 2 || result.is_ok())
+        );
+        assert_eq!(store.saves.lock().unwrap()[0].len(), 5);
+    }
+
+    #[test]
+    fn held_copy_is_not_verified() {
+        let _guard = crate::tests_lock().lock().unwrap();
+        let events = Events::new(TestStore::default());
+        let original = note(&Keys::generate(), 1);
+        events.accept(&[delivery(&original, relay(1))])[0]
+            .as_ref()
+            .unwrap();
+        let forged = Event::new(
+            original.id,
+            original.pubkey,
+            original.created_at,
+            original.kind,
+            original.tags.clone(),
+            original.content.clone(),
+            Signature::from_byte_array([0; 64]),
+        );
+        VERIFICATION_ATTEMPTS.store(0, Ordering::Relaxed);
+        events.accept(&[delivery(&forged, relay(2))])[0]
+            .as_ref()
+            .unwrap();
+        assert_eq!(VERIFICATION_ATTEMPTS.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn failing_save_fails_every_saved_delivery_and_delivers_nothing() {
+        let store = TestStore::default();
+        store.fail_save.store(true, Ordering::Relaxed);
+        let events = Events::new(store);
+        let (watch, _) = events.watch(vec![Filter::new()]).unwrap();
+        let keys = Keys::generate();
+        let deliveries: Vec<_> = (0..6)
+            .map(|index| delivery(&note(&keys, index), Source::Local))
+            .collect();
+        assert!(
+            events
+                .accept(&deliveries)
+                .iter()
+                .all(|result| matches!(result, Err(AcceptError::Store(_))))
+        );
+        assert!(watch.drain().changes.is_empty());
+    }
+
+    #[test]
+    fn shutdown_refuses_every_delivery() {
+        let events = Events::new(TestStore::default());
+        events.shutdown();
+        let keys = Keys::generate();
+        let deliveries: Vec<_> = (0..4)
+            .map(|index| delivery(&note(&keys, index), Source::Local))
+            .collect();
+        assert!(
+            events
+                .accept(&deliveries)
+                .iter()
+                .all(|result| matches!(result, Err(AcceptError::Closed)))
+        );
+    }
+
+    #[test]
+    fn five_relays_at_once_queue_one_change_on_each_of_a_hundred_watches() {
+        let events = Events::new(TestStore::default());
+        let note = note(&Keys::generate(), 1);
+        let watches: Vec<_> = (0..100)
+            .map(|_| events.watch(vec![Filter::new().id(note.id)]).unwrap().0)
+            .collect();
+        let barrier = Arc::new(Barrier::new(6));
+        let threads: Vec<_> = (0..5)
+            .map(|index| {
+                let events = events.clone();
+                let note = note.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    events.accept(&[delivery(&note, relay(index))])[0]
+                        .as_ref()
+                        .unwrap();
+                })
+            })
+            .collect();
+        barrier.wait();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        for watch in watches {
+            assert_eq!(changes(&watch), vec![note.id]);
+        }
+    }
+
+    #[test]
+    fn ephemeral_is_drained_once_and_never_current() {
+        let events = Events::new(TestStore::default());
+        let event = EventBuilder::new(Kind::Custom(20_001), "ephemeral")
+            .finalize(&Keys::generate())
+            .unwrap();
+        let (watch, _) = events.watch(vec![Filter::new().kind(event.kind)]).unwrap();
+        events.accept(&[delivery(&event, Source::Local)])[0]
+            .as_ref()
+            .unwrap();
+        let drained = watch.drain();
+        assert_eq!(drained.changes.len(), 1);
+        assert!(drained.current.is_empty());
+        assert!(watch.drain().changes.is_empty());
+    }
+
+    #[test]
+    fn concurrent_new_copies_leave_one_added() {
+        let events = Events::new(TestStore::default());
+        let note = note(&Keys::generate(), 1);
+        let (watch, _) = events.watch(vec![Filter::new().id(note.id)]).unwrap();
+        let barrier = Arc::new(Barrier::new(3));
+        let threads: Vec<_> = (0..2)
+            .map(|index| {
+                let events = events.clone();
+                let note = note.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    events.accept(&[delivery(&note, relay(index))])[0]
+                        .as_ref()
+                        .unwrap();
+                })
+            })
+            .collect();
+        barrier.wait();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(changes(&watch), vec![note.id]);
+    }
+
+    #[test]
+    fn ten_thousand_drains_return_the_map_reached_by_their_changes() {
+        let events = Events::new(TestStore::default());
+        let keys = Keys::generate();
+        let (watch, _) = events
+            .watch(vec![Filter::new().kind(Kind::TextNote)])
+            .unwrap();
+        let mut previous = OrdMap::new();
+        for index in 0..10_000 {
+            events.accept(&[delivery(&note(&keys, index), Source::Local)])[0]
+                .as_ref()
+                .unwrap();
+            let drained = watch.drain();
+            for change in &drained.changes {
+                match change {
+                    Change::Added(record) => {
+                        previous.insert(record.event().id, record.clone());
+                    }
+                    Change::Removed(id) => {
+                        previous.remove(id);
+                    }
+                }
+            }
+            assert_eq!(drained.current, previous);
+        }
+    }
+
+    #[test]
+    fn k_holders_share_one_match_check_and_copies_queue_nothing() {
+        for k in [1, 100, 10_000] {
+            let events = Events::new(TestStore::default());
+            let author = Keys::generate();
+            let event = note(&author, 1);
+            let holders: Vec<_> = (0..k)
+                .map(|_| {
+                    events
+                        .watch(vec![Filter::new().author(author.public_key())])
+                        .unwrap()
+                        .0
+                })
+                .collect();
+            let outsiders: Vec<_> = (0..10_000)
+                .map(|_| {
+                    events
+                        .watch(vec![
+                            Filter::new()
+                                .author(Keys::generate().public_key())
+                                .kind(Kind::Metadata),
+                        ])
+                        .unwrap()
+                        .0
+                })
+                .collect();
+            let before = events.matcher_counts().1;
+            events.accept(&[delivery(&event, relay(1))])[0]
+                .as_ref()
+                .unwrap();
+            assert_eq!(events.matcher_counts().1 - before, 1);
+            assert_eq!(
+                holders
+                    .iter()
+                    .filter(|watch| watch.drain().changes.len() == 1)
+                    .count(),
+                k
+            );
+            assert!(
+                outsiders
+                    .iter()
+                    .all(|watch| watch.drain().changes.is_empty())
+            );
+            events.accept(&[delivery(&event, relay(2))])[0]
+                .as_ref()
+                .unwrap();
+            assert!(holders.iter().all(|watch| watch.drain().changes.is_empty()));
+        }
+    }
+
+    #[test]
+    fn ten_thousand_distinct_events_with_twenty_five_percent_copies_verify_ten_thousand_times() {
+        let _guard = crate::tests_lock().lock().unwrap();
+        let events = Events::new(TestStore::default());
+        let keys = Keys::generate();
+        VERIFICATION_ATTEMPTS.store(0, Ordering::Relaxed);
+        for index in 0..10_000 {
+            let event = note(&keys, index);
+            events.accept(&[delivery(&event, relay(0))])[0]
+                .as_ref()
+                .unwrap();
+            if index % 4 == 0 {
+                let copies = index as usize % 4 + 2;
+                for relay_index in 1..copies {
+                    events.accept(&[delivery(&event, relay(relay_index))])[0]
+                        .as_ref()
+                        .unwrap();
+                }
+            }
+        }
+        assert_eq!(VERIFICATION_ATTEMPTS.load(Ordering::Relaxed), 10_000);
+    }
+
+    #[test]
+    fn drain_and_current_return_while_an_event_is_delivered_to_ten_thousand_watches() {
+        let events = Events::new(TestStore::default());
+        let keys = Keys::generate();
+        let watches: Vec<_> = (0..10_000)
+            .map(|_| {
+                events
+                    .watch(vec![Filter::new().author(keys.public_key())])
+                    .unwrap()
+                    .0
+            })
+            .collect();
+        let event = note(&keys, 1);
+        let writer = {
+            let events = events.clone();
+            std::thread::spawn(move || {
+                events.accept(&[delivery(&event, Source::Local)])[0]
+                    .as_ref()
+                    .unwrap();
+            })
+        };
+        for _ in 0..100 {
+            let _ = watches[0].current();
+            let _ = watches[0].drain();
+            std::thread::yield_now();
+        }
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn dropping_ten_thousand_watches_empties_the_matcher() {
+        let events = Events::new(TestStore::default());
+        let watches: Vec<_> = (0..10_000)
+            .map(|index| {
+                events
+                    .watch(vec![Filter::new().kind(Kind::Custom(index))])
+                    .unwrap()
+                    .0
+            })
+            .collect();
+        drop(watches);
+        assert!(events.inner.registry.matcher.lock().unwrap().is_empty());
+    }
 }

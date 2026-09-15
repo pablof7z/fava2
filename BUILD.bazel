@@ -42,6 +42,7 @@ test_suite(
     tests = [
         "//crates/fava:tests",
         "//crates/fava:autonomous_relay",
+        "//crates/fava:multiplexing",
         "//crates/fava:shutdown_release",
         "//crates/fava:resource_demand",
         "//crates/fava:routing",
@@ -51,6 +52,7 @@ test_suite(
         "//crates/fava-event-store:bench",
         "//crates/fava-event-store-sqlite:tests",
         "//crates/fava-events:tests",
+        "//crates/fava-events:batch",
         "//crates/fava-events:ingest",
         "//crates/fava-events:watch",
         "//crates/fava-follows:tests",

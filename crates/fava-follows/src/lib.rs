@@ -147,10 +147,13 @@ mod tests {
 
     fn accept(events: &Events<SqliteEventStore>, event: Event) {
         events
-            .accept(Delivery {
+            .accept(&[Delivery {
                 event: Arc::new(event),
                 source: Source::Local,
-            })
+            }])
+            .into_iter()
+            .next()
+            .unwrap()
             .unwrap();
     }
 

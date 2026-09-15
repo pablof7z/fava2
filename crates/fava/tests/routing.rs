@@ -131,7 +131,7 @@ async fn a_routed_publication_reaches_fallback_at_once_and_keeps_it_after_the_au
     );
 
     events
-        .accept(Delivery {
+        .accept(&[Delivery {
             event: Arc::new(
                 EventBuilder::new(Kind::RelayList, "")
                     .tag(Tag::parse(["r", ordinary.as_str(), "write"]).unwrap())
@@ -139,7 +139,10 @@ async fn a_routed_publication_reaches_fallback_at_once_and_keeps_it_after_the_au
                     .unwrap(),
             ),
             source: Source::Relay(indexer),
-        })
+        }])
+        .into_iter()
+        .next()
+        .unwrap()
         .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {

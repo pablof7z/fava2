@@ -119,10 +119,13 @@ fn fixture() -> (App, Events<SqliteEventStore>, Hosts, Keys) {
 
 fn accept(events: &Events<SqliteEventStore>, event: Event, source: Source) {
     events
-        .accept(Delivery {
+        .accept(&[Delivery {
             event: Arc::new(event),
             source,
-        })
+        }])
+        .into_iter()
+        .next()
+        .unwrap()
         .unwrap();
 }
 

@@ -11,6 +11,7 @@ description = "Accepted Nostr event ownership and semantic event persistence"
 fava-event-model.workspace = true
 fava-event-store.workspace = true
 fava-live.workspace = true
+imbl.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]
@@ -25,6 +26,10 @@ path = "tests/ingest.rs"
 [[test]]
 name = "watch"
 path = "tests/watch.rs"
+
+[[test]]
+name = "batch"
+path = "tests/batch.rs"
 
 [[test]]
 name = "workload"

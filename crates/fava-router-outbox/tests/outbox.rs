@@ -38,10 +38,13 @@ fn event_owner() -> event_streams::Events<SqliteEventStore> {
 }
 fn accept(events: &event_streams::Events<SqliteEventStore>, event: Event) {
     events
-        .accept(Delivery {
+        .accept(&[Delivery {
             event: Arc::new(event),
             source: Source::Local,
-        })
+        }])
+        .into_iter()
+        .next()
+        .unwrap()
         .unwrap();
 }
 fn app(events: event_streams::Events<SqliteEventStore>) -> (App, Control) {

@@ -344,10 +344,13 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
                 .unwrap(),
         );
         events
-            .accept(EventDelivery {
+            .accept(&[EventDelivery {
                 event: Arc::new(cached.clone()),
                 source: Source::Relay(relay.clone()),
-            })
+            }])
+            .into_iter()
+            .next()
+            .unwrap()
             .unwrap();
         let events_for_closed_check = events.clone();
         let publications = Publications::new(
@@ -413,10 +416,14 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         let retained_owner = publication.clone();
         let done = fava.shutdown();
         assert!(matches!(
-            events_for_closed_check.accept(EventDelivery {
-                event: Arc::new(cached.clone()),
-                source: Source::Local,
-            }),
+            events_for_closed_check
+                .accept(&[EventDelivery {
+                    event: Arc::new(cached.clone()),
+                    source: Source::Local,
+                }])
+                .into_iter()
+                .next()
+                .unwrap(),
             Err(AcceptError::Closed)
         ));
         assert!(matches!(

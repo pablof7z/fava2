@@ -362,10 +362,13 @@ mod tests {
         let id = publication.id();
 
         events
-            .accept(EventDelivery {
+            .accept(&[EventDelivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
-            })
+            }])
+            .into_iter()
+            .next()
+            .unwrap()
             .unwrap();
         assert!(publication.current().unwrap().pending_projection());
         drop(publication);

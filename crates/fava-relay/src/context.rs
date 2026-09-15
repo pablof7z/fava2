@@ -39,11 +39,15 @@ impl<S: EventStore> Cache for Events<S> {
     fn accept(&self, relay: RelayUrl, event: Event) -> EventAcceptance {
         match Events::accept(
             self,
-            Delivery {
+            &[Delivery {
                 event: Arc::new(event),
                 source: Source::Relay(relay),
-            },
-        ) {
+            }],
+        )
+        .into_iter()
+        .next()
+        .expect("one delivery has one result")
+        {
             Ok(()) => EventAcceptance::Accepted,
             Err(AcceptError::BadId) => EventAcceptance::Invalid("invalid event id".into()),
             Err(AcceptError::BadSignature) => {
