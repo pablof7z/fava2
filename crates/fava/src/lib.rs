@@ -380,11 +380,11 @@ mod tests {
         let mut connection = connect(&mut control).await;
         assert!(matches!(
             written(&mut connection).await,
-            OutboundFrame::Req { .. }
+            OutboundFrame::Event { .. }
         ));
         assert!(matches!(
             written(&mut connection).await,
-            OutboundFrame::Event { .. }
+            OutboundFrame::Req { .. }
         ));
         assert!(
             tokio::time::timeout(Duration::from_millis(100), control.connects.recv())

@@ -578,7 +578,8 @@ async fn another_reqs_eose_keeps_a_relays_closed_message() {
                 .author(alice.public_key()),
             Filter::new()
                 .kind(Kind::Metadata)
-                .author(alice.public_key()),
+                .author(alice.public_key())
+                .limit(20),
         ]))
         .unwrap();
     let (_, mut connection) = connect(&mut net.control).await;

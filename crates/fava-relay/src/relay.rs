@@ -2,10 +2,10 @@
 //!
 //! Every [`Relay`] handle, and every REQ, count, send and notice stream made
 //! from one, keeps the relay connected. A connection actor writes what the
-//! relay should be told and routes what it answers. Each REQ on the wire
-//! (a "wire") has an ordered pipeline that stores each event in the cache and
-//! hands on `EOSE` only after the events before it. Readers are the `Req`
-//! streams; several readers can share wires.
+//! relay should be told and routes what it answers. Each relay subscription
+//! has an ordered pipeline that stores each event in the cache and hands on
+//! `EOSE` only after the events before it. Readers are the `Req` streams;
+//! several readers can hold one relay subscription.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::pin::Pin;
@@ -16,13 +16,15 @@ use std::time::Duration;
 
 use fava_live::{Live, Value};
 use futures_util::Stream;
-use nostr::prelude::{Event, EventId, Filter, PublicKey, RelayUrl, SingleLetterTag};
+use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::context::{ContextInner, DocumentState, RelayContext};
 use crate::transport::{BoxFuture, TransportSession};
 use crate::wire::{InboundFrame, OutboundFrame};
+
+const REQ_DEBOUNCE: Duration = Duration::from_millis(5);
 
 /// What a relay sent for a REQ.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,17 +121,18 @@ enum PipelineItem {
     Closed(String),
 }
 
-struct Wire {
-    /// What is on the wire.
+struct Subscription {
+    /// The filters are mutable only while the subscription is pending.
     filters: Vec<Filter>,
     readers: BTreeSet<u64>,
     eosed: bool,
     awaiting_auth: Option<String>,
-    pipeline: mpsc::UnboundedSender<(u64, PipelineItem)>,
+    /// `None` until the REQ has been written.
+    pipeline: Option<mpsc::UnboundedSender<(u64, PipelineItem)>>,
 }
 
 struct Reader {
-    wires: BTreeSet<u64>,
+    holds: BTreeSet<u64>,
     items: mpsc::UnboundedSender<ReqItem>,
     eose_sent: bool,
 }
@@ -152,7 +155,7 @@ struct CountOp {
 #[derive(Default)]
 struct State {
     next: u64,
-    wires: BTreeMap<u64, Wire>,
+    subscriptions: BTreeMap<u64, Subscription>,
     readers: BTreeMap<u64, Reader>,
     sends: BTreeMap<u64, SendOp>,
     counts: BTreeMap<u64, CountOp>,
@@ -162,6 +165,7 @@ struct State {
     /// the relay's current connection: their sends are refused, not retried
     /// on another connection.
     declined_authors: BTreeSet<PublicKey>,
+    flush_at: Option<Instant>,
 }
 
 impl State {
@@ -224,20 +228,20 @@ fn count_id(id: u64) -> String {
     format!("fava-count-{id}")
 }
 
-enum Subscription {
-    Wire(u64),
+enum Id {
+    Subscription(u64),
     Count(u64),
 }
 
-fn parse_sub(subscription: &str) -> Option<Subscription> {
+fn parse_sub(subscription: &str) -> Option<Id> {
     if let Some(id) = subscription.strip_prefix("fava-count-") {
-        id.parse().ok().map(Subscription::Count)
+        id.parse().ok().map(Id::Count)
     } else {
         subscription
             .strip_prefix("fava-")?
             .parse()
             .ok()
-            .map(Subscription::Wire)
+            .map(Id::Subscription)
     }
 }
 
@@ -424,8 +428,8 @@ impl Stream for Notices {
     }
 }
 
-/// The set fields a REQ can grow in.
-#[derive(Clone, Copy)]
+/// A set field whose values can be shared between compatible filters.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Field {
     Ids,
     Authors,
@@ -448,6 +452,10 @@ fn fields(filter: &Filter) -> Vec<Field> {
     fields
 }
 
+fn all_fields(left: &Filter, right: &Filter) -> BTreeSet<Field> {
+    fields(left).into_iter().chain(fields(right)).collect()
+}
+
 fn without(filter: &Filter, field: Field) -> Filter {
     let mut rest = filter.clone();
     match field {
@@ -461,38 +469,167 @@ fn without(filter: &Filter, field: Field) -> Filter {
     rest
 }
 
-/// `new`'s values minus `old`'s in `field`, if `new` only adds values there.
-fn added(old: &Filter, new: &Filter, field: Field) -> Option<Filter> {
-    fn grown<T: Ord + Clone>(old: &BTreeSet<T>, new: &BTreeSet<T>) -> Option<BTreeSet<T>> {
-        (old.is_subset(new) && old.len() < new.len())
-            .then(|| new.difference(old).cloned().collect())
-    }
-    if without(old, field) != without(new, field) {
-        return None;
-    }
-    let mut difference = new.clone();
-    match field {
-        Field::Ids => difference.ids = Some(grown(old.ids.as_ref()?, new.ids.as_ref()?)?),
-        Field::Authors => {
-            difference.authors = Some(grown(old.authors.as_ref()?, new.authors.as_ref()?)?)
-        }
-        Field::Kinds => difference.kinds = Some(grown(old.kinds.as_ref()?, new.kinds.as_ref()?)?),
-        Field::Tag(tag) => {
-            let values = grown(old.generic_tags.get(&tag)?, new.generic_tags.get(&tag)?)?;
-            difference.generic_tags.insert(tag, values);
-        }
-    }
-    Some(difference)
+#[derive(Debug, PartialEq, Eq)]
+enum Values {
+    Ids(BTreeSet<EventId>),
+    Authors(BTreeSet<PublicKey>),
+    Kinds(BTreeSet<Kind>),
+    Tag(SingleLetterTag, BTreeSet<String>),
 }
 
-/// Only open-ended filters grow: a limit or an end changes what the relay returns.
-fn growable(filters: &[Filter]) -> Option<&Filter> {
-    match filters {
-        [filter] if filter.limit.is_none() && filter.until.is_none() && filter.search.is_none() => {
-            Some(filter)
-        }
-        _ => None,
+#[derive(Debug, PartialEq, Eq)]
+enum Cover {
+    All,
+    Values(Values),
+    Nothing,
+}
+
+fn common_values(open: &Filter, new: &Filter, field: Field) -> Option<Values> {
+    match field {
+        Field::Ids => Some(Values::Ids(
+            open.ids
+                .as_ref()?
+                .intersection(new.ids.as_ref()?)
+                .cloned()
+                .collect(),
+        )),
+        Field::Authors => Some(Values::Authors(
+            open.authors
+                .as_ref()?
+                .intersection(new.authors.as_ref()?)
+                .cloned()
+                .collect(),
+        )),
+        Field::Kinds => Some(Values::Kinds(
+            open.kinds
+                .as_ref()?
+                .intersection(new.kinds.as_ref()?)
+                .cloned()
+                .collect(),
+        )),
+        Field::Tag(tag) => Some(Values::Tag(
+            tag,
+            open.generic_tags
+                .get(&tag)?
+                .intersection(new.generic_tags.get(&tag)?)
+                .cloned()
+                .collect(),
+        )),
     }
+}
+
+/// How much of `new` an open relay subscription's filter covers.
+fn covers(open: &Filter, new: &Filter) -> Cover {
+    if open == new {
+        return Cover::All;
+    }
+    if open.limit.is_some() || new.limit.is_some() || open.search.is_some() || new.search.is_some()
+    {
+        return Cover::Nothing;
+    }
+    for field in all_fields(open, new) {
+        if without(open, field) == without(new, field)
+            && let Some(values) = common_values(open, new, field)
+        {
+            let empty = match &values {
+                Values::Ids(values) => values.is_empty(),
+                Values::Authors(values) => values.is_empty(),
+                Values::Kinds(values) => values.is_empty(),
+                Values::Tag(_, values) => values.is_empty(),
+            };
+            return if empty {
+                Cover::Nothing
+            } else {
+                Cover::Values(values)
+            };
+        }
+    }
+    Cover::Nothing
+}
+
+/// Removes covered values and returns whether the filter is now fully covered.
+fn subtract(filter: &mut Filter, covered: &Values) -> bool {
+    match covered {
+        Values::Ids(covered) => {
+            let values = filter.ids.as_mut().expect("covered ids");
+            values.retain(|value| !covered.contains(value));
+            values.is_empty()
+        }
+        Values::Authors(covered) => {
+            let values = filter.authors.as_mut().expect("covered authors");
+            values.retain(|value| !covered.contains(value));
+            values.is_empty()
+        }
+        Values::Kinds(covered) => {
+            let values = filter.kinds.as_mut().expect("covered kinds");
+            values.retain(|value| !covered.contains(value));
+            values.is_empty()
+        }
+        Values::Tag(tag, covered) => {
+            let values = filter.generic_tags.get_mut(tag).expect("covered tag");
+            values.retain(|value| !covered.contains(value));
+            values.is_empty()
+        }
+    }
+}
+
+/// Absorbs `new` into an equal pending filter, or one differing in one set field.
+fn absorb(pending: &mut Filter, new: &Filter) -> bool {
+    if pending == new {
+        return true;
+    }
+    if pending.limit.is_some()
+        || new.limit.is_some()
+        || pending.search.is_some()
+        || new.search.is_some()
+    {
+        return false;
+    }
+    for field in all_fields(pending, new) {
+        if without(pending, field) != without(new, field) {
+            continue;
+        }
+        let absorbed = match field {
+            Field::Ids => pending
+                .ids
+                .as_mut()
+                .zip(new.ids.as_ref())
+                .is_some_and(|(old, added)| {
+                    old.extend(added.iter().cloned());
+                    true
+                }),
+            Field::Authors => pending
+                .authors
+                .as_mut()
+                .zip(new.authors.as_ref())
+                .is_some_and(|(old, added)| {
+                    old.extend(added.iter().cloned());
+                    true
+                }),
+            Field::Kinds => {
+                pending
+                    .kinds
+                    .as_mut()
+                    .zip(new.kinds.as_ref())
+                    .is_some_and(|(old, added)| {
+                        old.extend(added.iter().cloned());
+                        true
+                    })
+            }
+            Field::Tag(tag) => pending
+                .generic_tags
+                .get_mut(&tag)
+                .zip(new.generic_tags.get(&tag))
+                .is_some_and(|(old, added)| {
+                    old.extend(added.iter().cloned());
+                    true
+                }),
+        };
+        if absorbed {
+            return true;
+        }
+    }
+    false
 }
 
 impl Shared {
@@ -500,33 +637,27 @@ impl Shared {
         self.state.lock().expect("relay state poisoned")
     }
 
-    fn open_wire(self: &Arc<Self>, state: &mut State, filters: Vec<Filter>) -> u64 {
+    fn open_subscription(&self, state: &mut State, filters: Vec<Filter>) -> u64 {
         let id = state.id();
-        let (pipeline, items) = mpsc::unbounded_channel();
-        if !self.context.is_shutdown() {
-            self.context
-                .tasks
-                .spawn(run_pipeline(Arc::clone(self), id, items));
-        }
-        state.main().queue(OutboundFrame::Req {
-            subscription_id: sub_id(id),
-            filters: filters.clone(),
-        });
-        state.wires.insert(
+        state.subscriptions.insert(
             id,
-            Wire {
+            Subscription {
                 filters,
                 readers: BTreeSet::new(),
                 eosed: false,
                 awaiting_auth: None,
-                pipeline,
+                pipeline: None,
             },
         );
+        if state.flush_at.is_none() {
+            state.flush_at = Some(Instant::now() + REQ_DEBOUNCE);
+        }
+        state.main().wake.notify_one();
         id
     }
 
-    /// Attaches a reader: to an open wire with the same filters, to an open
-    /// wire it only grows plus a wire for what it adds, or to a new wire.
+    /// Attaches a reader to every relay subscription covering its filters and
+    /// leaves only the uncovered parts pending.
     fn add_reader(
         self: &Arc<Self>,
         filters: Vec<Filter>,
@@ -534,61 +665,96 @@ impl Shared {
     ) -> u64 {
         let mut state = self.lock();
         let id = state.id();
-        let open = |wire: &Wire| wire.awaiting_auth.is_none();
-        let same = state
-            .wires
-            .iter()
-            .find(|(_, wire)| open(wire) && wire.filters == filters)
-            .map(|(id, _)| *id);
-        let grown = || {
-            let filter = growable(&filters)?;
-            state.wires.iter().find_map(|(id, wire)| {
-                let old = growable(&wire.filters).filter(|_| open(wire))?;
-                fields(filter)
-                    .into_iter()
-                    .find_map(|field| added(old, filter, field))
-                    .map(|difference| (*id, difference))
-            })
-        };
-        let (wires, joined) = if let Some(wire) = same {
-            (BTreeSet::from([wire]), true)
-        } else if let Some((wire, difference)) = grown() {
-            let fresh = self.open_wire(&mut state, vec![difference]);
-            (BTreeSet::from([wire, fresh]), true)
-        } else {
-            (
-                BTreeSet::from([self.open_wire(&mut state, filters.clone())]),
-                false,
-            )
-        };
-        for wire in &wires {
+        if self.context.is_shutdown() {
+            return id;
+        }
+        let empty_req = filters.is_empty();
+        let mut holds = BTreeSet::new();
+        for mut remaining in filters {
+            let subscriptions: Vec<(u64, Vec<Filter>)> = state
+                .subscriptions
+                .iter()
+                .map(|(id, subscription)| (*id, subscription.filters.clone()))
+                .collect();
+            let mut complete = false;
+            'subscriptions: for (subscription, open_filters) in subscriptions {
+                for open_filter in open_filters {
+                    match covers(&open_filter, &remaining) {
+                        Cover::All => {
+                            holds.insert(subscription);
+                            complete = true;
+                            break 'subscriptions;
+                        }
+                        Cover::Values(values) => {
+                            holds.insert(subscription);
+                            if subtract(&mut remaining, &values) {
+                                complete = true;
+                                break 'subscriptions;
+                            }
+                        }
+                        Cover::Nothing => {}
+                    }
+                }
+            }
+            if complete {
+                continue;
+            }
+
+            let pending: Vec<(u64, usize)> = state
+                .subscriptions
+                .iter()
+                .filter(|(_, subscription)| subscription.pipeline.is_none())
+                .flat_map(|(id, subscription)| {
+                    (0..subscription.filters.len()).map(move |filter| (*id, filter))
+                })
+                .collect();
+            let mut absorbed = None;
+            for (subscription, filter) in pending {
+                if absorb(
+                    &mut state
+                        .subscriptions
+                        .get_mut(&subscription)
+                        .expect("pending subscription")
+                        .filters[filter],
+                    &remaining,
+                ) {
+                    absorbed = Some(subscription);
+                    break;
+                }
+            }
+            if let Some(subscription) = absorbed {
+                holds.insert(subscription);
+            } else {
+                holds.insert(self.open_subscription(&mut state, vec![remaining]));
+            }
+        }
+        if empty_req {
+            holds.insert(self.open_subscription(&mut state, Vec::new()));
+        }
+        for subscription in &holds {
             state
-                .wires
-                .get_mut(wire)
-                .expect("attached wire")
+                .subscriptions
+                .get_mut(subscription)
+                .expect("attached subscription")
                 .readers
                 .insert(id);
         }
         state.readers.insert(
             id,
             Reader {
-                wires,
+                holds,
                 items,
                 eose_sent: false,
             },
         );
-        if joined
-            && state.readers[&id]
-                .wires
-                .iter()
-                .all(|wire| state.wires[wire].eosed)
+        if state.readers[&id]
+            .holds
+            .iter()
+            .all(|subscription| state.subscriptions[subscription].eosed)
         {
             let reader = state.readers.get_mut(&id).expect("inserted reader");
             reader.eose_sent = true;
             let _ = reader.items.send(ReqItem::Eose);
-        }
-        if self.context.is_shutdown() {
-            state.readers.remove(&id);
         }
         id
     }
@@ -598,26 +764,40 @@ impl Shared {
         let Some(reader_state) = state.readers.remove(&reader) else {
             return;
         };
-        for wire in reader_state.wires {
-            Self::detach(&mut state, wire, reader);
+        for subscription in reader_state.holds {
+            Self::detach(&mut state, subscription, reader);
         }
     }
 
-    /// Takes `reader` off `wire`, closing the wire once nobody reads it.
-    fn detach(state: &mut State, wire: u64, reader: u64) {
-        let unread = state.wires.get_mut(&wire).is_some_and(|open| {
-            open.readers.remove(&reader);
-            open.readers.is_empty()
-        });
-        if unread {
-            state.wires.remove(&wire);
-            state.main().queue(OutboundFrame::Close {
-                subscription_id: sub_id(wire),
+    /// Releases one reference, closing only a sent subscription's last one.
+    fn detach(state: &mut State, subscription: u64, reader: u64) {
+        let unread = state
+            .subscriptions
+            .get_mut(&subscription)
+            .is_some_and(|open| {
+                open.readers.remove(&reader);
+                open.readers.is_empty()
             });
+        if unread {
+            let sent = state
+                .subscriptions
+                .remove(&subscription)
+                .is_some_and(|subscription| subscription.pipeline.is_some());
+            if sent {
+                state.main().queue(OutboundFrame::Close {
+                    subscription_id: sub_id(subscription),
+                });
+            } else if !state
+                .subscriptions
+                .values()
+                .any(|subscription| subscription.pipeline.is_none())
+            {
+                state.flush_at = None;
+            }
         }
     }
 
-    fn eose(&self, wire: u64, attempt: u64) {
+    fn eose(&self, subscription: u64, attempt: u64) {
         let mut state = self.lock();
         if !state
             .conns
@@ -626,23 +806,32 @@ impl Shared {
         {
             return;
         }
-        let State { wires, readers, .. } = &mut *state;
-        let Some(open) = wires.get_mut(&wire) else {
+        let State {
+            subscriptions,
+            readers,
+            ..
+        } = &mut *state;
+        let Some(open) = subscriptions.get_mut(&subscription) else {
             return;
         };
         open.eosed = true;
         for id in open.readers.clone() {
-            let reader = readers.get_mut(&id).expect("wire reader");
-            if !reader.eose_sent && reader.wires.iter().all(|wire| wires[wire].eosed) {
+            let reader = readers.get_mut(&id).expect("subscription reader");
+            if !reader.eose_sent
+                && reader
+                    .holds
+                    .iter()
+                    .all(|subscription| subscriptions[subscription].eosed)
+            {
                 reader.eose_sent = true;
                 let _ = reader.items.send(ReqItem::Eose);
             }
         }
     }
 
-    /// The relay closed `wire`: its readers get the message and end.
-    fn close_wire(state: &mut State, wire: u64, message: String) {
-        let Some(closed) = state.wires.remove(&wire) else {
+    /// The relay closed a subscription: its readers get the message and end.
+    fn close_subscription(state: &mut State, subscription: u64, message: String) {
+        let Some(closed) = state.subscriptions.remove(&subscription) else {
             return;
         };
         for id in closed.readers {
@@ -650,15 +839,15 @@ impl Shared {
                 continue;
             };
             let _ = reader.items.send(ReqItem::Closed(message.clone()));
-            for other in reader.wires {
-                if other != wire {
+            for other in reader.holds {
+                if other != subscription {
                     Self::detach(state, other, id);
                 }
             }
         }
     }
 
-    fn closed(&self, wire: u64, attempt: u64, message: String) {
+    fn closed(&self, subscription: u64, attempt: u64, message: String) {
         let mut state = self.lock();
         if !state
             .conns
@@ -667,7 +856,7 @@ impl Shared {
         {
             return;
         }
-        Self::close_wire(&mut state, wire, message);
+        Self::close_subscription(&mut state, subscription, message);
     }
 
     fn add_count(
@@ -724,7 +913,7 @@ impl Shared {
 /// before it.
 async fn run_pipeline(
     shared: Arc<Shared>,
-    wire: u64,
+    subscription: u64,
     mut items: mpsc::UnboundedReceiver<(u64, PipelineItem)>,
 ) {
     while let Some((attempt, item)) = items.recv().await {
@@ -732,14 +921,14 @@ async fn run_pipeline(
             PipelineItem::Event(event) => {
                 let _ = shared.context.accept(shared.url.clone(), event).await;
             }
-            PipelineItem::Eose => shared.eose(wire, attempt),
-            PipelineItem::Closed(message) => shared.closed(wire, attempt, message),
+            PipelineItem::Eose => shared.eose(subscription, attempt),
+            PipelineItem::Closed(message) => shared.closed(subscription, attempt, message),
         }
     }
 }
 
 enum Waiting {
-    Wire(u64, String),
+    Subscription(u64, String),
     Count(u64),
     Send(u64),
 }
@@ -763,11 +952,11 @@ impl Shared {
     }
 
     /// A new connection: tell the relay everything that is still wanted.
-    fn ready(&self, conn: Conn, sessions: u64) {
+    fn ready(self: &Arc<Self>, conn: Conn, sessions: u64) {
         {
             let mut state = self.lock();
             let State {
-                wires,
+                subscriptions,
                 sends,
                 counts,
                 conns,
@@ -787,12 +976,14 @@ impl Shared {
             current.outbound.clear();
             if conn == Conn::Main {
                 declined_authors.clear();
-                for (id, wire) in wires.iter_mut() {
-                    wire.awaiting_auth = None;
-                    current.outbound.push_back(OutboundFrame::Req {
-                        subscription_id: sub_id(*id),
-                        filters: wire.filters.clone(),
-                    });
+                for (id, subscription) in subscriptions.iter_mut() {
+                    if subscription.pipeline.is_some() {
+                        subscription.awaiting_auth = None;
+                        current.outbound.push_back(OutboundFrame::Req {
+                            subscription_id: sub_id(*id),
+                            filters: subscription.filters.clone(),
+                        });
+                    }
                 }
                 for (id, count) in counts.iter_mut() {
                     count.awaiting_auth = None;
@@ -812,16 +1003,54 @@ impl Shared {
             }
         }
         if conn == Conn::Main {
+            if self
+                .next_flush(conn)
+                .is_some_and(|deadline| deadline <= Instant::now())
+            {
+                self.flush();
+            }
             let _ = self.connected.set(true);
             self.context.connected(&self.url);
         }
+    }
+
+    /// Writes every pending subscription once the relay's deadline passes.
+    fn flush(self: &Arc<Self>) {
+        let mut state = self.lock();
+        if !state.main().ready {
+            return;
+        }
+        let pending: Vec<(u64, Vec<Filter>)> = state
+            .subscriptions
+            .iter()
+            .filter(|(_, subscription)| subscription.pipeline.is_none())
+            .map(|(id, subscription)| (*id, subscription.filters.clone()))
+            .collect();
+        for (id, filters) in pending {
+            let (pipeline, items) = mpsc::unbounded_channel();
+            if !self.context.is_shutdown() {
+                self.context
+                    .tasks
+                    .spawn(run_pipeline(Arc::clone(self), id, items));
+            }
+            state
+                .subscriptions
+                .get_mut(&id)
+                .expect("pending subscription")
+                .pipeline = Some(pipeline);
+            state.main().queue(OutboundFrame::Req {
+                subscription_id: sub_id(id),
+                filters,
+            });
+        }
+        state.flush_at = None;
     }
 
     fn disconnect(&self, conn: Conn) {
         {
             let mut state = self.lock();
             let State {
-                wires,
+                subscriptions,
                 readers,
                 sends,
                 counts,
@@ -836,8 +1065,8 @@ impl Shared {
                 current.outbound.clear();
             }
             if conn == Conn::Main {
-                for wire in wires.values_mut() {
-                    wire.eosed = false;
+                for subscription in subscriptions.values_mut() {
+                    subscription.eosed = false;
                 }
                 for reader in readers.values_mut() {
                     reader.eose_sent = false;
@@ -869,7 +1098,7 @@ impl Shared {
             state.conns.remove(&conn);
         }
         if stopping {
-            state.wires.clear();
+            state.subscriptions.clear();
             state.readers.clear();
             state
                 .sends
@@ -908,7 +1137,7 @@ impl Shared {
             OutboundFrame::Count {
                 subscription_id, ..
             } => {
-                if let Some(Subscription::Count(id)) = parse_sub(subscription_id)
+                if let Some(Id::Count(id)) = parse_sub(subscription_id)
                     && let Some(count) = state.counts.get_mut(&id)
                 {
                     count.deadline = Some(deadline);
@@ -931,6 +1160,10 @@ impl Shared {
             .filter(|_| conn == Conn::Main)
             .filter_map(|count| count.deadline);
         sends.chain(counts).min()
+    }
+
+    fn next_flush(&self, conn: Conn) -> Option<Instant> {
+        (conn == Conn::Main).then(|| self.lock().flush_at).flatten()
     }
 
     /// No answer in time: write an event again; give up on a count.
@@ -985,7 +1218,7 @@ impl Shared {
             .map(|send| send.event.pubkey);
         // Without a send to authenticate for, the main connection asks only
         // if it has REQs or counts whose answers could depend on it.
-        let reads = !state.wires.is_empty() || !state.counts.is_empty();
+        let reads = !state.subscriptions.is_empty() || !state.counts.is_empty();
         let current = state.conns.get_mut(&conn)?;
         if !matches!(current.auth, Auth::None) {
             return None;
@@ -1069,9 +1302,9 @@ impl Shared {
     fn take_waiting(state: &mut State, conn: Conn) -> Vec<Waiting> {
         let mut waiting = Vec::new();
         if conn == Conn::Main {
-            for (id, wire) in &mut state.wires {
-                if let Some(message) = wire.awaiting_auth.take() {
-                    waiting.push(Waiting::Wire(*id, message));
+            for (id, subscription) in &mut state.subscriptions {
+                if let Some(message) = subscription.awaiting_auth.take() {
+                    waiting.push(Waiting::Subscription(*id, message));
                 }
             }
             for (id, count) in &state.counts {
@@ -1093,9 +1326,9 @@ impl Shared {
     fn fail_waiting(&self, waiting: Vec<Waiting>, refusal: Option<String>) {
         for item in waiting {
             match item {
-                Waiting::Wire(id, message) => {
+                Waiting::Subscription(id, message) => {
                     let mut state = self.lock();
-                    Self::close_wire(&mut state, id, refusal.clone().unwrap_or(message));
+                    Self::close_subscription(&mut state, id, refusal.clone().unwrap_or(message));
                 }
                 Waiting::Count(id) => {
                     let count = self.lock().counts.remove(&id);
@@ -1164,7 +1397,7 @@ impl Shared {
                 if conn != Conn::Main {
                     return;
                 }
-                if let Some(Subscription::Count(id)) = parse_sub(&subscription_id) {
+                if let Some(Id::Count(id)) = parse_sub(&subscription_id) {
                     let answer = self
                         .lock()
                         .counts
@@ -1183,11 +1416,12 @@ impl Shared {
             return;
         }
         let state = self.lock();
-        if let Some(Subscription::Wire(id)) = parse_sub(subscription)
-            && let Some(wire) = state.wires.get(&id)
+        if let Some(Id::Subscription(id)) = parse_sub(subscription)
+            && let Some(subscription) = state.subscriptions.get(&id)
             && let Some(attempt) = state.conns.get(&Conn::Main).map(|conn| conn.attempt)
+            && let Some(pipeline) = &subscription.pipeline
         {
-            let _ = wire.pipeline.send((attempt, item));
+            let _ = pipeline.send((attempt, item));
         }
     }
 
@@ -1199,18 +1433,18 @@ impl Shared {
         let can_authenticate = auth_required(&message) && state.main().can_authenticate();
         let attempt = state.main().attempt;
         match parse_sub(subscription) {
-            Some(Subscription::Wire(id)) => {
-                let Some(wire) = state.wires.get_mut(&id) else {
+            Some(Id::Subscription(id)) => {
+                let Some(subscription) = state.subscriptions.get_mut(&id) else {
                     return;
                 };
                 if can_authenticate {
-                    wire.awaiting_auth = Some(message);
+                    subscription.awaiting_auth = Some(message);
                     state.main().wake.notify_one();
-                } else {
-                    let _ = wire.pipeline.send((attempt, PipelineItem::Closed(message)));
+                } else if let Some(pipeline) = &subscription.pipeline {
+                    let _ = pipeline.send((attempt, PipelineItem::Closed(message)));
                 }
             }
-            Some(Subscription::Count(id)) => {
+            Some(Id::Count(id)) => {
                 if can_authenticate {
                     if let Some(count) = state.counts.get_mut(&id) {
                         count.awaiting_auth = Some(message);
@@ -1322,7 +1556,7 @@ impl Shared {
     /// AUTH succeeded: ask again for everything that waited for it.
     fn resume_waiting(state: &mut State, conn: Conn) {
         let State {
-            wires,
+            subscriptions,
             counts,
             sends,
             conns,
@@ -1332,12 +1566,14 @@ impl Shared {
         if conn == Conn::Main {
             // Every open REQ is asked again: its answer before AUTH may have
             // left out what only an authenticated connection may see.
-            for (id, wire) in wires.iter_mut() {
-                wire.awaiting_auth = None;
-                current.queue(OutboundFrame::Req {
-                    subscription_id: sub_id(*id),
-                    filters: wire.filters.clone(),
-                });
+            for (id, subscription) in subscriptions.iter_mut() {
+                if subscription.pipeline.is_some() {
+                    subscription.awaiting_auth = None;
+                    current.queue(OutboundFrame::Req {
+                        subscription_id: sub_id(*id),
+                        filters: subscription.filters.clone(),
+                    });
+                }
             }
             for (id, count) in counts.iter_mut() {
                 if count.awaiting_auth.take().is_some() {
@@ -1472,6 +1708,7 @@ async fn run_session(
             ));
         }
         let deadline = shared.next_deadline(conn);
+        let flush_at = shared.next_flush(conn);
         tokio::select! {
             biased;
             _ = stop.wait_for(|stopped| *stopped) => break SessionEnd::Exit,
@@ -1483,6 +1720,9 @@ async fn run_session(
             _ = async { tokio::time::sleep_until(deadline.expect("guarded deadline")).await }, if deadline.is_some() => {
                 shared.expire(conn);
             }
+            _ = async { tokio::time::sleep_until(flush_at.expect("guarded flush")).await }, if flush_at.is_some() => {
+                shared.flush();
+            }
             frame = incoming.recv() => match frame {
                 Some(Ok(frame)) => shared.on_frame(conn, frame),
                 Some(Err(_)) | None => break SessionEnd::Lost,
@@ -1491,4 +1731,158 @@ async fn run_session(
     };
     writer.close().await;
     end
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use nostr::prelude::{Keys, Timestamp};
+
+    use super::*;
+
+    fn ids() -> (EventId, EventId, EventId) {
+        (
+            EventId::from_byte_array([1; 32]),
+            EventId::from_byte_array([2; 32]),
+            EventId::from_byte_array([3; 32]),
+        )
+    }
+
+    fn authors() -> (PublicKey, PublicKey, PublicKey) {
+        (
+            Keys::generate().public_key(),
+            Keys::generate().public_key(),
+            Keys::generate().public_key(),
+        )
+    }
+
+    #[test]
+    fn covers_equal_filters_with_limit() {
+        let filter = Filter::new().kind(Kind::TextNote).limit(20);
+        assert_eq!(covers(&filter, &filter), Cover::All);
+    }
+
+    #[test]
+    fn covers_equal_filters_with_search() {
+        let filter = Filter::new().kind(Kind::TextNote).search("needle");
+        assert_eq!(covers(&filter, &filter), Cover::All);
+    }
+
+    #[test]
+    fn covers_nothing_with_unequal_limits() {
+        let open = Filter::new().kind(Kind::TextNote).limit(20);
+        let new = Filter::new().kind(Kind::TextNote).limit(21);
+        assert_eq!(covers(&open, &new), Cover::Nothing);
+    }
+
+    #[test]
+    fn covers_nothing_when_equal_limits_have_differing_values() {
+        let (alice, bob, _) = authors();
+        let open = Filter::new()
+            .kind(Kind::TextNote)
+            .authors([alice, bob])
+            .limit(20);
+        let new = Filter::new().kind(Kind::TextNote).author(bob).limit(20);
+        assert_eq!(covers(&open, &new), Cover::Nothing);
+    }
+
+    #[test]
+    fn covers_ids_for_superset_and_partial_overlap() {
+        let (a, b, c) = ids();
+        let open = Filter::new().ids([a, b]);
+        assert_eq!(
+            covers(&open, &Filter::new().id(b)),
+            Cover::Values(Values::Ids(BTreeSet::from([b])))
+        );
+        assert_eq!(
+            covers(&open, &Filter::new().ids([b, c])),
+            Cover::Values(Values::Ids(BTreeSet::from([b])))
+        );
+    }
+
+    #[test]
+    fn covers_authors_for_superset_and_partial_overlap() {
+        let (alice, bob, carol) = authors();
+        let open = Filter::new().authors([alice, bob]);
+        assert_eq!(
+            covers(&open, &Filter::new().author(bob)),
+            Cover::Values(Values::Authors(BTreeSet::from([bob])))
+        );
+        assert_eq!(
+            covers(&open, &Filter::new().authors([bob, carol])),
+            Cover::Values(Values::Authors(BTreeSet::from([bob])))
+        );
+    }
+
+    #[test]
+    fn covers_kinds_for_superset_and_partial_overlap() {
+        let open = Filter::new().kinds([Kind::Metadata, Kind::TextNote]);
+        assert_eq!(
+            covers(&open, &Filter::new().kind(Kind::TextNote)),
+            Cover::Values(Values::Kinds(BTreeSet::from([Kind::TextNote])))
+        );
+        assert_eq!(
+            covers(
+                &open,
+                &Filter::new().kinds([Kind::TextNote, Kind::Reaction])
+            ),
+            Cover::Values(Values::Kinds(BTreeSet::from([Kind::TextNote])))
+        );
+    }
+
+    #[test]
+    fn covers_tag_values_for_superset_and_partial_overlap() {
+        let tag = SingleLetterTag::LOWERCASE_E;
+        let open = Filter::new().custom_tags(tag, ["a", "b"]);
+        assert_eq!(
+            covers(&open, &Filter::new().custom_tag(tag, "b")),
+            Cover::Values(Values::Tag(tag, BTreeSet::from(["b".into()])))
+        );
+        assert_eq!(
+            covers(&open, &Filter::new().custom_tags(tag, ["b", "c"])),
+            Cover::Values(Values::Tag(tag, BTreeSet::from(["b".into()])))
+        );
+    }
+
+    #[test]
+    fn covers_nothing_when_another_set_constraint_is_missing() {
+        let (alice, bob, _) = authors();
+        let open = Filter::new().kind(Kind::TextNote).authors([alice, bob]);
+        let new = Filter::new().kind(Kind::TextNote);
+        assert_eq!(covers(&open, &new), Cover::Nothing);
+    }
+
+    #[test]
+    fn covers_nothing_with_different_since() {
+        let (alice, _, _) = authors();
+        let open = Filter::new().author(alice);
+        let new = Filter::new().author(alice).since(Timestamp::from_secs(1));
+        assert_eq!(covers(&open, &new), Cover::Nothing);
+    }
+
+    #[test]
+    fn covers_nothing_with_different_until() {
+        let (alice, _, _) = authors();
+        let open = Filter::new().author(alice);
+        let new = Filter::new().author(alice).until(Timestamp::from_secs(1));
+        assert_eq!(covers(&open, &new), Cover::Nothing);
+    }
+
+    #[test]
+    fn covers_nothing_when_two_set_fields_differ() {
+        let (alice, bob, _) = authors();
+        let open = Filter::new().kind(Kind::TextNote).author(alice);
+        let new = Filter::new()
+            .kinds([Kind::TextNote, Kind::Reaction])
+            .authors([alice, bob]);
+        assert_eq!(covers(&open, &new), Cover::Nothing);
+    }
+
+    #[test]
+    fn covers_nothing_for_an_empty_intersection() {
+        let (a, b, _) = ids();
+        assert_eq!(
+            covers(&Filter::new().id(a), &Filter::new().id(b)),
+            Cover::Nothing
+        );
+    }
 }

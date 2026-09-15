@@ -1051,6 +1051,189 @@ async fn a_req_dropped_before_it_is_sent_writes_nothing() {
 }
 
 #[tokio::test]
+async fn a_shared_subscription_closes_when_its_last_req_goes() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let (a, b) = (note(&Keys::generate(), "a"), note(&Keys::generate(), "b"));
+    let first = relay.req([Filter::new().ids([a.id, b.id])]);
+    let (subscription, _) = req_of(written(&mut connection).await);
+    let second = relay.req([Filter::new().id(b.id)]);
+    nothing_written(&mut connection).await;
+
+    drop(first);
+    nothing_written(&mut connection).await;
+    drop(second);
+    assert_eq!(
+        written(&mut connection).await,
+        OutboundFrame::Close {
+            subscription_id: subscription
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_closed_shared_subscription_ends_every_req_holding_it() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let keys = Keys::generate();
+    let (a, b, c) = (note(&keys, "a"), note(&keys, "b"), note(&keys, "c"));
+    let mut first = relay.req([Filter::new().ids([a.id, b.id])]);
+    let (shared, _) = req_of(written(&mut connection).await);
+    let mut second = relay.req([Filter::new().ids([b.id, c.id])]);
+    let (added, filters) = req_of(written(&mut connection).await);
+    assert_eq!(filters, [Filter::new().id(c.id)]);
+
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: shared,
+            message: "rate-limited: slow down".into(),
+        },
+    )
+    .await;
+    let closed = Some(ReqItem::Closed("rate-limited: slow down".into()));
+    assert_eq!(next(&mut first).await, closed);
+    assert_eq!(next(&mut first).await, None);
+    assert_eq!(next(&mut second).await, closed);
+    assert_eq!(next(&mut second).await, None);
+    assert_eq!(
+        written(&mut connection).await,
+        OutboundFrame::Close {
+            subscription_id: added
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_pending_req_takes_the_added_values() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    wait_for(|| *relay.connected().snapshot()).await;
+    let keys = Keys::generate();
+    let (a, b, c) = (note(&keys, "a"), note(&keys, "b"), note(&keys, "c"));
+    let _first = relay.req([Filter::new().ids([a.id, b.id])]);
+    let _second = relay.req([Filter::new().ids([a.id, b.id, c.id])]);
+
+    let (subscription, filters) = req_of(written(&mut connection).await);
+    assert_eq!(filters, [Filter::new().ids([a.id, b.id, c.id])]);
+    nothing_written(&mut connection).await;
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: subscription,
+            event: c.clone(),
+        },
+    )
+    .await;
+    wait_for(|| stored(&h.events, c.id).is_some()).await;
+}
+
+#[tokio::test]
+async fn reqs_made_while_connecting_are_sent_as_one_when_ready() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let _alice = relay.req([Filter::new()
+        .kind(Kind::Metadata)
+        .author(alice.public_key())]);
+    let _bob = relay.req([Filter::new().kind(Kind::Metadata).author(bob.public_key())]);
+
+    let mut connection = connect(&mut h.control).await;
+    let (_, filters) = req_of(written(&mut connection).await);
+    assert_eq!(
+        filters,
+        [Filter::new()
+            .kind(Kind::Metadata)
+            .authors([alice.public_key(), bob.public_key()])]
+    );
+    nothing_written(&mut connection).await;
+}
+
+#[tokio::test]
+async fn reqs_made_after_the_debounce_are_sent_separately() {
+    tokio::time::pause();
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    wait_for(|| *relay.connected().snapshot()).await;
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+
+    let _alice = relay.req([Filter::new()
+        .kind(Kind::Metadata)
+        .author(alice.public_key())]);
+    tokio::time::advance(Duration::from_millis(6)).await;
+    let (_, alice_filters) = req_of(written(&mut connection).await);
+    assert_eq!(
+        alice_filters,
+        [Filter::new()
+            .kind(Kind::Metadata)
+            .author(alice.public_key())]
+    );
+
+    let _bob = relay.req([Filter::new().kind(Kind::Metadata).author(bob.public_key())]);
+    tokio::time::advance(Duration::from_millis(6)).await;
+    let (_, bob_filters) = req_of(written(&mut connection).await);
+    assert_eq!(
+        bob_filters,
+        [Filter::new().kind(Kind::Metadata).author(bob.public_key())]
+    );
+    nothing_written(&mut connection).await;
+}
+
+#[tokio::test]
+async fn a_limit_combines_only_with_an_equal_filter() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    wait_for(|| *relay.connected().snapshot()).await;
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let alice_filter = Filter::new()
+        .kind(Kind::Metadata)
+        .author(alice.public_key())
+        .limit(20);
+    let bob_filter = Filter::new()
+        .kind(Kind::Metadata)
+        .author(bob.public_key())
+        .limit(20);
+    let _first = relay.req([alice_filter.clone()]);
+    let _equal = relay.req([alice_filter.clone()]);
+    let _different = relay.req([bob_filter.clone()]);
+
+    let (_, first) = req_of(written(&mut connection).await);
+    let (_, second) = req_of(written(&mut connection).await);
+    assert_eq!(first, [alice_filter]);
+    assert_eq!(second, [bob_filter]);
+    nothing_written(&mut connection).await;
+}
+
+#[tokio::test]
+async fn a_reconnect_resends_each_subscription_as_it_was_sent() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let keys = Keys::generate();
+    let (a, b, c) = (note(&keys, "a"), note(&keys, "b"), note(&keys, "c"));
+    let _first = relay.req([Filter::new().ids([a.id, b.id])]);
+    let first = req_of(written(&mut connection).await);
+    let _second = relay.req([Filter::new().id(c.id)]);
+    let second = req_of(written(&mut connection).await);
+    let _shared = relay.req([Filter::new().ids([a.id, b.id, c.id])]);
+    nothing_written(&mut connection).await;
+
+    drop(connection);
+    let mut connection = connect(&mut h.control).await;
+    assert_eq!(req_of(written(&mut connection).await), first);
+    assert_eq!(req_of(written(&mut connection).await), second);
+    nothing_written(&mut connection).await;
+}
+
+#[tokio::test]
 async fn connected_follows_drops_and_reconnects() {
     let mut h = harness();
     let relay = Relay::connect(&h.context, url());

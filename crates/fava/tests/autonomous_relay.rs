@@ -115,12 +115,10 @@ async fn reading_a_relay_is_bounded_and_read_only() {
         .relay(relay)
         .req([Filter::new().kind(Kind::TextNote).since(since).limit(20)]);
     tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            match req.next().await {
-                Some(ReqItem::Eose) => break,
-                Some(ReqItem::Closed(message)) => panic!("relay closed the REQ: {message}"),
-                None => panic!("the REQ ended before EOSE"),
-            }
+        match req.next().await {
+            Some(ReqItem::Eose) => {}
+            Some(ReqItem::Closed(message)) => panic!("relay closed the REQ: {message}"),
+            None => panic!("the REQ ended before EOSE"),
         }
     })
     .await
