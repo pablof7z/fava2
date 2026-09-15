@@ -83,6 +83,7 @@ fn ingest_bench() {
                 .map(|event| Delivery {
                     event: Arc::new(event),
                     source: Source::Local,
+                    searches: Default::default(),
                 })
                 .collect();
             let started = Instant::now();

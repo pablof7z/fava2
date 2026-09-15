@@ -2286,12 +2286,12 @@ fn accept_baseline() {
             .accept(&[Delivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
+                searches: Default::default(),
             }])
             .into_iter()
             .next()
             .unwrap()
             .expect("prefill event is accepted");
-                searches: Default::default(),
     }
 
     let mut samples_us = Vec::with_capacity(MEASURED);
@@ -2301,13 +2301,13 @@ fn accept_baseline() {
             .accept(&[Delivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
+                searches: Default::default(),
             }])
             .into_iter()
             .next()
             .unwrap()
             .expect("measured event is accepted");
         samples_us.push(started.elapsed().as_secs_f64() * 1_000_000.0);
-                searches: Default::default(),
     }
     samples_us.sort_by(|a, b| a.total_cmp(b));
     let a50 = percentile(&samples_us, 0.50);
