@@ -488,12 +488,10 @@ pub async fn fetch_events(
         let mut req = pool.relay(url.clone()).req([filter.clone()]);
         let url = url.clone();
         tasks.spawn(async move {
-            let outcome = loop {
-                match req.next().await {
-                    Some(ReqItem::Eose) => break "eose".to_owned(),
-                    Some(ReqItem::Closed(reason)) => break format!("closed: {reason}"),
-                    None => break "connection ended".to_owned(),
-                }
+            let outcome = match req.next().await {
+                Some(ReqItem::Eose) => "eose".to_owned(),
+                Some(ReqItem::Closed(reason)) => format!("closed: {reason}"),
+                None => "connection ended".to_owned(),
             };
             (url, outcome)
         });

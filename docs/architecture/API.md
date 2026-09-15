@@ -206,24 +206,23 @@ impl Relay {
     pub fn url(&self) -> &RelayUrl;
     pub fn connected(&self) -> Live<bool>;
     pub fn req(&self, filters: impl IntoIterator<Item = Filter>) -> Req;
-    pub fn search(&self, text: &str, filters: impl IntoIterator<Item = Filter>) -> Req;
     pub fn count(&self, filters: impl IntoIterator<Item = Filter>)
         -> impl Future<Output = Result<Count, String>>;
     pub fn send(&self, event: Event) -> impl Future<Output = Option<Sent>>; // None: fava shut down
     pub fn nip11(&self) -> Live<Option<Result<RelayDocument, String>>>;
     pub fn notices(&self) -> Notices; // yields String
 }
-pub enum ReqItem { Event(Arc<Event>), Eose, Closed(String) } // Req::next().await
+pub enum ReqItem { Eose, Closed(String) } // Req::next().await; events reach the cache, not the REQ
 pub struct Count { pub count: u64, pub approximate: bool }
 pub enum Sent { Accepted { message: String }, Refused { message: String } }
 pub struct RelayDocument { pub fields: JsonValue, pub self_key: Option<PublicKey> }
 ```
 Holding a `Relay`, or anything made from it, keeps that relay connected. A REQ
-yields each event after it is offered to the cache, then `Eose`, and ends after
-`Closed`. A send settles only on the relay's `OK`. `RelayContext` holds what
-every relay shares: the transport, the event cache, the AUTH policy and signer,
-and NIP-11 documents. `fava-relay` also owns the frames, their codec and the
-`Transport` contract. See [relays](relays.md).
+yields `Eose` and `Closed`; events go directly to the event cache. A send
+settles only on the relay's `OK`. `RelayContext` holds what every relay shares:
+the transport, the event cache, the AUTH policy and signer, and NIP-11
+documents. `fava-relay` also owns the frames, their codec and the `Transport`
+contract. See [relays](relays.md).
 
 
 ## `fava-publications`

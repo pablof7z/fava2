@@ -13,8 +13,8 @@ let relay = fava.relays().relay("wss://relay.damus.io".parse()?);
 - While a `Relay`, or anything made from it, is held, fava keeps that relay
   connected. It connects if needed and reconnects after a drop, waiting a
   little longer after each failed attempt, up to a few seconds.
-- Things made from a relay: a REQ, a search, a notice stream, and a count or
-  send that has not settled.
+- Things made from a relay: a REQ, a notice stream, and a count or send that
+  has not settled.
 - Every handle for one URL shares one relay and one connection.
 - When the last of them is dropped, the connection closes.
 
@@ -31,7 +31,6 @@ use fava::ReqItem;
 let mut req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
 while let Some(item) = req.next().await {
     match item {
-        ReqItem::Event(note) => {}     // already offered to the cache
         ReqItem::Eose => {}            // the relay sent what it had stored
         ReqItem::Closed(message) => {} // the relay closed the REQ; nothing follows
     }
@@ -40,50 +39,55 @@ while let Some(item) = req.next().await {
 
 `Req` is also a `futures_util::Stream`.
 
-- Items come in the order the relay sent them.
-- Each event is offered to the event cache before it is yielded. When the REQ
-  yields note A, a reader of the cache already sees A.
+A REQ fava writes is a *relay subscription* under one id. Events arrive through
+the event cache, not through the REQ. Each event the relay sends on a relay
+subscription is offered to the event cache once, however many REQs hold that
+relay subscription. The REQ itself yields only `Eose` and `Closed`.
+
 - `Eose` comes only after every event sent before it was offered to the cache.
-- Events with a bad id or signature, and events that do not match the filters,
-  are neither stored nor yielded.
-- An event already yielded on the current connection is not yielded again.
+- `Closed` ends the REQ with the relay's message; nothing follows.
 - A REQ does not report connection steps.
 
-When the connection drops and comes back, the REQ is sent again. It yields
-what the relay sends, including events it sends again, and a new `Eose`.
+When the connection drops and comes back, the relay subscription is sent again
+exactly as it was written; it is never replaced or rewritten.
 
-A relay may close a REQ with an `auth-required:` message. If fava can still
-authenticate that connection, it does, sends the REQ again, and the REQ does
-not yield `Closed`. Otherwise the REQ yields `Closed` with the relay's message.
-See [authentication](#authentication) below.
+A relay may close a relay subscription with an `auth-required:` message. If
+fava can still authenticate that connection, it does, sends the relay
+subscription again, and the REQ does not yield `Closed`. Otherwise the REQ
+yields `Closed` with the relay's message. See [authentication](#authentication)
+below.
 
 ## Sharing REQs
 
-REQs on one relay share what is on the wire.
+REQs on one relay share its open relay subscriptions by reference.
 
-- **Same filters.** A new REQ joins the open one. It first yields the matching
-  events that relay already sent, read from the cache. Then `Eose`, if it was
-  already sent. Then whatever comes next.
-- **More values in one set field** (`ids`, `authors`, `kinds` or a tag). The
-  relay is asked only for the added values. Say a REQ for `ids: [A, B]` has
-  sent `EOSE`, and a REQ for `ids: [A, B, C]` is made. The relay is asked only
-  for C. The new REQ yields A and B, then C when it arrives, then `Eose`.
-- **Merge after EOSE.** Some REQs on a connection differ only in one set
-  field, and all have sent `EOSE`. The relay replaces them with one REQ for
-  all their values, with `since` set to the time of the merge. Readers see no
-  repeated events and no second `Eose`. So the number of REQs stays bounded by
-  the number of filter shapes, not by the number of changes.
+When a new REQ is made, fava compares its filters against the relay's open
+relay subscriptions. The comparison uses exactly one set field (`ids`,
+`authors`, `kinds`, or a single-letter tag), with every other field equal:
 
-Only a single filter with no `limit`, `until` or search text grows or merges:
-those fields change what the relay returns.
+- **Same filters.** The new REQ references the open relay subscription. It
+  yields `Eose` as soon as the relay subscription has sent `EOSE`.
+- **Open subscription covers a subset of values in one set field.** Fava
+  references the open relay subscription and sends a new relay subscription
+  only for the values not yet covered. Say open relay subscriptions for
+  `ids: [A, B]` and `ids: [C]` exist, and a REQ for `ids: [B, C, D]` is
+  made. The relay is asked only for D.
+- **No coverage.** A new relay subscription is written for the full filter.
 
-A REQ closes on the wire when its last reader is dropped.
+A relay subscription with `limit` or search text covers only an equal filter.
 
-## Search
+**Debounce (5 ms per relay).** New relay subscriptions are held pending for
+up to 5 ms before being written. While pending, a new filter that equals a
+pending one except for one set field's values is folded in, so one UI change
+typically produces one REQ frame instead of many.
 
-`relay.search("nostr clients", filters)` is a REQ with NIP-50 search text on
-each filter. It yields what the relay returns, even an event whose content
-lacks the text. Which events answer a search is the relay's call.
+**A sent relay subscription is never replaced.** After a reconnect or a
+successful AUTH, each relay subscription is sent again exactly as it was
+written.
+
+**CLOSE.** A relay subscription is CLOSEd on the wire when its last
+referencing REQ is dropped. A relay subscription never sent is removed without
+being written.
 
 ## Count
 

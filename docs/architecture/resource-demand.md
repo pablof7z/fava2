@@ -114,11 +114,11 @@ Alice's liked set goes from `{A, B}` to `{A, B, C}`. A subscription with
 `ids` from that set opens a REQ for `ids: [A, B, C]` on relay R, then drops its
 REQ for `ids: [A, B]`.
 
-On R, the new REQ only adds C to an open REQ. So R is asked only for C. The new
-REQ gets A and B from the cache. Once both REQs on the wire have sent `EOSE`,
-R merges them into one REQ for `[A, B, C]` with `since` set to the merge time.
-Fifty such changes leave one REQ on the wire, not fifty. See
-[relays](relays.md#sharing-reqs).
+On R, the open relay subscription for `ids: [A, B]` covers A and B. The new
+REQ references it and asks only for C with a new relay subscription. R sends C
+and `EOSE`; the new REQ yields `Eose` only after the `ids: [A, B]` relay
+subscription has also sent `EOSE`. The relay subscription for `ids: [A, B]`
+stays open until the first REQ is dropped. See [relays](relays.md#sharing-reqs).
 
 ## Example: a publication to relay A
 

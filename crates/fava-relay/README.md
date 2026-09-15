@@ -12,13 +12,11 @@ let relay = fava.relays().relay("wss://relay.example".parse()?);
 let mut req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
 while let Some(item) = req.next().await {
     match item {
-        ReqItem::Event(note) => {}     // already offered to the cache
-        ReqItem::Eose => {}
+        ReqItem::Eose => {}            // the relay sent what it had stored
         ReqItem::Closed(message) => {} // nothing follows
     }
 }
 
-let results = relay.search("nostr clients", [Filter::new().kind(Kind::TextNote)]);
 let count = relay.count([Filter::new().kind(Kind::Reaction).event(x)]).await; // Ok(Count { .. })
 let sent = relay.send(signed_note).await; // Some(Sent::Accepted { message }) or Refused
 let document = relay.nip11();             // Live<Option<Result<RelayDocument, String>>>
@@ -29,13 +27,17 @@ let connected = relay.connected();        // Live<bool>
 - Holding a `Relay`, a `Req`, a `Notices` stream, or a `count` or `send` that
   has not settled keeps the relay connected. The connection closes when the
   last one is dropped. The NIP-11 document holds no connection.
-- A REQ yields each event after offering it to the cache, and `Eose` only
-  after the events before it. Events with a bad signature, or that do not
-  match, are dropped. After a reconnect the REQ is sent again.
-- REQs share the wire. A REQ with the same filters joins the open one and first
-  gets what the relay already sent, from the cache. A REQ that only adds values
-  to one set field asks the relay for the added values alone. REQs of one shape
-  that have all sent `EOSE` merge into one.
+- A REQ fava writes is a relay subscription under one id. Events reach the
+  event cache from the relay subscription, not through the REQ. Each event is
+  offered to the cache once per relay subscription, however many REQs hold it.
+  The REQ yields only `Eose` and `Closed`. A relay subscription is never
+  replaced or rewritten; after a reconnect it is sent exactly as written.
+- REQs share relay subscriptions by reference. A new REQ compares its filters
+  against open relay subscriptions, referencing those that cover part of its
+  filters (same filters, or a superset in one set field) and writing a new
+  relay subscription only for what is not covered. New relay subscriptions are
+  batched for up to 5 ms before being sent, so filters made at the same instant
+  combine into one.
 - A send settles only on `OK`. It writes the event again after a dropped
   connection or when no answer comes in time.
 - AUTH goes through the app's `AuthenticationPolicy`. A challenge is answered

@@ -1975,6 +1975,55 @@ async fn holding_only_the_document_keeps_no_connection() {
     drop(document);
 }
 
+/// Measures the coverage pass cost in `add_reader` at three open-subscription
+/// counts (design decision 2). Run with `--release --ignored --nocapture`.
+#[ignore]
+#[tokio::test]
+async fn add_reader_cost() {
+    use std::time::Instant;
+
+    const MEASURE: usize = 1_000;
+
+    for n_open in [10_usize, 100, 1_000] {
+        let (transport, mut control) = ChannelTransport::new();
+        let context = RelayContext::new(transport, Arc::new(Accept));
+        let relay = Relay::connect(&context, url());
+        let mut connection = connect(&mut control).await;
+
+        // Open N relay subscriptions of one shape. Different `since` values
+        // prevent absorption, so each becomes its own relay subscription.
+        let _open_reqs: Vec<crate::Req> = (1..=n_open as u64)
+            .map(|i| relay.req([Filter::new().kind(Kind::TextNote).since(Timestamp::from(i))]))
+            .collect();
+
+        // Drain all REQ frames written after the debounce flushes them.
+        // Completing each write unblocks the relay actor for the next frame.
+        while let Ok(Some(write)) =
+            tokio::time::timeout(Duration::from_millis(50), connection.writes.recv()).await
+        {
+            write.complete();
+        }
+
+        // Measure 1,000 new single-filter REQs. Each has a unique `since`
+        // that no open subscription covers, triggering the full O(N) pass.
+        // Dropping immediately keeps the open count stable at N.
+        let mut durations = Vec::with_capacity(MEASURE);
+        for i in 0..MEASURE {
+            let since = Timestamp::from((n_open as u64 + 1 + i as u64) * 1_000_000_000);
+            let filter = Filter::new().kind(Kind::TextNote).since(since);
+            let t0 = Instant::now();
+            let req = relay.req([filter]);
+            durations.push(t0.elapsed());
+            drop(req);
+        }
+
+        durations.sort();
+        let p50 = durations[MEASURE / 2];
+        let p99 = durations[MEASURE * 99 / 100];
+        println!("add_reader_cost: {n_open:>5} open  p50={p50:?}  p99={p99:?}");
+    }
+}
+
 #[tokio::test]
 async fn shutdown_ends_reqs_and_sends() {
     let mut h = harness();

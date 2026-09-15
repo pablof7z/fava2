@@ -154,8 +154,8 @@ The task opens a REQ on D. Then it closes the REQs on relays the new route no
 longer uses. A relay whose REQs changed reads as not having sent EOSE until it
 sends EOSE for the new REQs.
 
-The task ignores the events its REQs yield. Those events are already in the
-cache and reach the subscription through its cache watch.
+The REQs yield no events. Events reach the subscription through its cache
+watch, as each relay subscription offers them to the event cache.
 
 A growing request does not fetch again what a relay already sent. The relay
 handles that: see [relays](relays.md#sharing-reqs).
@@ -163,8 +163,7 @@ handles that: see [relays](relays.md#sharing-reqs).
 ## Search
 
 A filter with NIP-50 search text is refused with `SubscribeError::Search`.
-Which events answer a search is the relay's call, so search goes through
-`relay.search`.
+A REQ with search text on its filters does the same as any other REQ.
 
 ## Mapping events to values
 
