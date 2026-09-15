@@ -36,6 +36,7 @@ async fn sync_bench() {
                         .unwrap(),
                 ),
                 source: Source::Local,
+                searches: Default::default(),
             })
             .collect();
         assert!(
@@ -62,6 +63,7 @@ async fn sync_bench() {
                 .accept(&[Delivery {
                     event: Arc::new(event),
                     source: Source::Local,
+                    searches: Default::default(),
                 }])
                 .into_iter()
                 .next()
