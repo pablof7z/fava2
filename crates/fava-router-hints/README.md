@@ -9,10 +9,11 @@
 - the relays where the local cache saw the events named by a read's `ids` or a
   publication's `e` tags.
 
-For the last, it watches the cache for those ids. A watch asks no relay, so it
-fetches nothing missing. When a referenced event reaches the cache, the router
-wakes a new pass and adds the relays that event came from. Its destinations
-cover no one.
+For the last, it keeps one cache watch over the ids referenced by all of its
+open routes and refilters that watch as routes open and close. A watch asks no
+relay, so it fetches nothing missing. When a referenced event reaches the
+cache, the router wakes a new pass and adds the relays that event came from.
+Its destinations cover no one.
 
 ```rust,ignore
 let fava = Fava::new(accounts, events, publications).routers(|fava| {

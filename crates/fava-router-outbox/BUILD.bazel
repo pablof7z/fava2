@@ -11,7 +11,6 @@ rust_library(
         "//crates/fava:lib",
         "//crates/fava-event-store:lib",
         "//crates/fava-publications:lib",
-        "//crates/fava-events:lib",
         "//crates/fava-live:lib",
         "//crates/fava-relay:lib",
         "//crates/fava-relay-pools:lib",

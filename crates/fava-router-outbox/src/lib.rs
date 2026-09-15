@@ -1,7 +1,7 @@
 //! Outbox routing: each pubkey's relays from its NIP-65 kind-10002 relay list.
-use fava::{Fava, Match, Request, Results};
+use fava::{EventRecord, Fava, Watch};
 use fava_event_store::EventStore;
-use fava_live::{Changes, Live};
+use fava_live::Changes;
 use fava_publications::PublicationStore;
 use fava_relay::Req;
 use fava_relay_pools::RelayPool;
@@ -27,8 +27,8 @@ pub struct Outbox<S: EventStore> {
 struct Shared {
     relays: RelayPool,
     indexers: BTreeSet<RelayUrl>,
-    /// Every kind-10002 in the local cache. This subscription asks no relay.
-    cached: Live<Results>,
+    /// Every kind-10002 in the local cache. This watch asks no relay.
+    cached: Watch,
     lists: Mutex<Lists>,
 }
 impl<S: EventStore> Outbox<S> {
@@ -37,12 +37,8 @@ impl<S: EventStore> Outbox<S> {
         indexers: impl IntoIterator<Item = RelayUrl>,
     ) -> Self {
         let cached = fava
-            .subscribe(
-                Request::new([Filter::new().kind(Kind::RelayList)])
-                    .only_from(Live::fixed(BTreeSet::new())),
-            )
-            .expect("the local relay-list subscription is valid")
-            .live();
+            .watch(vec![Filter::new().kind(Kind::RelayList)])
+            .expect("the local relay-list watch is valid");
         Self {
             shared: Arc::new(Shared {
                 relays: fava.relays().clone(),
@@ -60,9 +56,9 @@ impl<S: EventStore> Outbox<S> {
 impl Shared {
     /// Current author-to-list mapping, parsed once per current event id.
     fn lists(&self) -> BTreeMap<PublicKey, Arc<RelayList>> {
-        let snapshot = self.cached.snapshot();
+        let current = self.cached.current();
         let mut lists = self.lists.lock().expect("outbox lists poisoned");
-        lists.current(snapshot.events.iter())
+        lists.current(current.iter())
     }
 }
 impl<S: EventStore> Router for Outbox<S> {
@@ -157,7 +153,7 @@ impl RouterWork for OutboxWork {
         destinations
     }
     fn changes(&self) -> Option<Changes> {
-        Some(self.shared.cached.changes())
+        Some(self.shared.cached.live().changes())
     }
 }
 
@@ -226,12 +222,12 @@ struct RelayList {
     write: Vec<RelayUrl>,
 }
 impl RelayList {
-    fn parse(event: &Match) -> Arc<Self> {
+    fn parse(record: &EventRecord) -> Arc<Self> {
         let mut list = Self {
             read: Vec::new(),
             write: Vec::new(),
         };
-        for (relay, metadata) in event.tags().iter().filter_map(|tag| {
+        for (relay, metadata) in record.event().tags.iter().filter_map(|tag| {
             let Nip65Tag::RelayMetadata {
                 relay_url,
                 metadata,
@@ -259,7 +255,7 @@ struct Lists {
 impl Lists {
     fn current<'a>(
         &mut self,
-        events: impl IntoIterator<Item = (&'a EventId, &'a Match)>,
+        events: impl IntoIterator<Item = (&'a EventId, &'a EventRecord)>,
     ) -> BTreeMap<PublicKey, Arc<RelayList>> {
         let events: Vec<_> = events.into_iter().collect();
         let current_ids: BTreeSet<_> = events.iter().map(|(id, _)| **id).collect();
@@ -273,7 +269,7 @@ impl Lists {
         let mut current = BTreeMap::new();
         for (id, event) in events
             .into_iter()
-            .filter(|(_, event)| event.kind() == Kind::RelayList)
+            .filter(|(_, record)| record.event().kind == Kind::RelayList)
         {
             let list = self
                 .entries
@@ -281,7 +277,7 @@ impl Lists {
                 .map(|(list, _)| Arc::clone(list))
                 .unwrap_or_else(|| RelayList::parse(event));
             self.put(*id, Arc::clone(&list));
-            current.insert(event.pubkey(), list);
+            current.insert(event.event().pubkey, list);
         }
         current
     }

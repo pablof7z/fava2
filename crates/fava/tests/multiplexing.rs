@@ -477,6 +477,167 @@ impl Bench {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_event_from_five_relays() {
+    const RELAYS: usize = 5;
+    const SUBSCRIPTIONS: usize = 100;
+    const BOUND: Duration = Duration::from_secs(5);
+
+    let accounts = Accounts::new();
+    let path = std::env::temp_dir().join(format!(
+        "fava-five-relays-{}-{}.db",
+        std::process::id(),
+        NEXT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let events: Events<SqliteEventStore> = Events::new(
+        SqliteEventStore::create(path, Default::default()).expect("SQLite store opens"),
+    );
+    let publications = Publications::new(
+        MemoryPublicationStore::new(),
+        accounts.clone(),
+        events.clone(),
+    )
+    .expect("infallible publication store");
+    let (transport, mut control) = ChannelTransport::new();
+    let fava = Fava::with_transport_and_authentication(
+        accounts,
+        events,
+        publications,
+        transport,
+        Arc::new(Decline),
+    );
+    let relays: BTreeSet<_> = (0..RELAYS).map(relay_url).collect();
+    let author = Keys::generate();
+    let filter = Filter::new()
+        .kind(Kind::TextNote)
+        .author(author.public_key());
+    let mut subscriptions: Vec<_> = (0..SUBSCRIPTIONS)
+        .map(|_| {
+            fava.subscribe(Request::new([filter.clone()]).only_from(Live::fixed(relays.clone())))
+                .expect("the subscription opens")
+        })
+        .collect();
+
+    let mut connections = Vec::with_capacity(RELAYS);
+    for _ in 0..RELAYS {
+        let request = tokio::time::timeout(BOUND, control.connects.recv())
+            .await
+            .expect("relay connection was requested")
+            .expect("transport remains open");
+        let relay = request.relay.clone();
+        let mut connection = request.succeed();
+        let write = tokio::time::timeout(BOUND, connection.writes.recv())
+            .await
+            .expect("REQ was written")
+            .expect("connection remains open");
+        let OutboundFrame::Req {
+            subscription_id, ..
+        } = write.frame.clone()
+        else {
+            panic!("expected REQ, got {:?}", write.frame);
+        };
+        write.complete();
+        connections.push((relay, connection, subscription_id));
+    }
+
+    for subscription in &mut subscriptions {
+        let mut added = BTreeSet::new();
+        for _ in 0..RELAYS {
+            let item = tokio::time::timeout(BOUND, subscription.next())
+                .await
+                .expect("relay addition was yielded")
+                .expect("subscription remains open");
+            let Item::RelayAdded { relay, .. } = item else {
+                panic!("expected relay addition, got {item:?}");
+            };
+            assert!(added.insert(relay), "each relay is added once");
+        }
+        assert_eq!(added, relays);
+    }
+
+    let note_n = EventBuilder::new(Kind::TextNote, "N")
+        .finalize(&author)
+        .unwrap();
+    for (_, connection, subscription_id) in &connections {
+        connection
+            .incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id: subscription_id.clone(),
+                event: note_n.clone(),
+            }))
+            .await
+            .unwrap();
+    }
+    for (_, connection, subscription_id) in &connections {
+        connection
+            .incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: subscription_id.clone(),
+            }))
+            .await
+            .unwrap();
+    }
+
+    let live = subscriptions[0].live();
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let results = live.snapshot();
+            if results.events.contains_key(&note_n.id)
+                && relays
+                    .iter()
+                    .all(|relay| results.relays.get(relay).is_some_and(|reply| reply.eose))
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("N and every relay's EOSE reached the shared results");
+
+    for subscription in &mut subscriptions {
+        let item = tokio::time::timeout(BOUND, subscription.next())
+            .await
+            .expect("N was yielded")
+            .expect("subscription remains open");
+        assert!(matches!(item, Item::Event(event) if event.id() == note_n.id));
+        let mut answered = BTreeSet::new();
+        for _ in 0..RELAYS {
+            let item = tokio::time::timeout(BOUND, subscription.next())
+                .await
+                .expect("EOSE was yielded")
+                .expect("subscription remains open");
+            let Item::Eose(relay) = item else {
+                panic!("expected EOSE, got {item:?}");
+            };
+            assert!(answered.insert(relay), "each relay yields EOSE once");
+        }
+        assert_eq!(answered, relays);
+    }
+
+    let note_m = EventBuilder::new(Kind::TextNote, "M")
+        .finalize(&author)
+        .unwrap();
+    let (_, connection, subscription_id) = &connections[0];
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Event {
+            subscription_id: subscription_id.clone(),
+            event: note_m.clone(),
+        }))
+        .await
+        .unwrap();
+    for subscription in &mut subscriptions {
+        let item = tokio::time::timeout(BOUND, subscription.next())
+            .await
+            .expect("M was yielded")
+            .expect("subscription remains open");
+        assert!(matches!(item, Item::Event(event) if event.id() == note_m.id));
+    }
+
+    fava.shutdown().await;
+}
+
 /// Waits until every one of `r` relays has a live connection in `fixture`,
 /// or `timeout` elapses. At larger `R`, a fixed sleep after opening
 /// subscriptions is not long enough for every relay's connection to land

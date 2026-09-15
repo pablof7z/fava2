@@ -1,11 +1,12 @@
 //! Thin production assembly for autonomous Fava domain owners.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 
 use fava_accounts::{AccountError, Accounts, AccountsSnapshot, SignError, Signer};
 use fava_event_store::EventStore;
-use fava_events::Events;
+use fava_events::{Delivery, Events};
 use fava_publications::{
     Publication, PublicationId, PublicationInput, PublicationStore, Publications, PublishError,
     WriteRelays,
@@ -14,8 +15,9 @@ use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, RelayCon
 use fava_routing::{Routers, Routing};
 use fava_subscriptions::Subscriptions;
 use fava_transport_websocket::WebSocketTransport;
-use nostr::prelude::{Event, EventBuilder, Kind, PublicKey, RelayUrl, Tag};
+use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag};
 
+pub use fava_events::{AcceptError, EventRecord, Source, Watch};
 pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqItem, Sent};
 pub use fava_relay_pools::RelayPool;
 pub use fava_subscriptions::{
@@ -206,6 +208,37 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
             .publication(id)
             .map(|_| self.publications.publication(id))
     }
+    /// Accepts an event as originating from this application.
+    pub fn accept(&self, event: Event) -> Result<(), AcceptError<S::Error>> {
+        self.events
+            .accept(&[Delivery {
+                event: Arc::new(event),
+                source: Source::Local,
+            }])
+            .into_iter()
+            .next()
+            .expect("one delivery has one result")
+    }
+    /// Opens a local event-cache watch over `filters`.
+    pub fn watch(&self, filters: Vec<Filter>) -> Result<Watch, S::Error> {
+        self.events.watch(filters).map(|(watch, _)| watch)
+    }
+    /// Returns cached events matching any filter and optional source set.
+    pub fn query(
+        &self,
+        filters: &[Filter],
+        sources: Option<&BTreeSet<Source>>,
+    ) -> Result<Vec<EventRecord>, S::Error> {
+        self.events.query(filters, sources)
+    }
+    /// Counts cached events matching any filter and optional source set.
+    pub fn count(
+        &self,
+        filters: &[Filter],
+        sources: Option<&BTreeSet<Source>>,
+    ) -> Result<u64, S::Error> {
+        self.events.count(filters, sources)
+    }
     /// Subscribes to events: the matching events the cache holds and the
     /// app's unsigned publications, then everything that starts or stops
     /// matching. The request is routed, and relays are asked for it.
@@ -303,7 +336,7 @@ mod tests {
         channel_transport::{ChannelConnection, ChannelTransport, Control},
     };
     use fava_routing::{Destination, RouteRequest, Router, RouterWork};
-    use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind};
+    use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Signature};
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -361,6 +394,53 @@ mod tests {
         let frame = write.frame.clone();
         write.complete();
         frame
+    }
+
+    #[test]
+    fn event_facade_accepts_queries_counts_and_watches() {
+        let (fava, _control) = app();
+        let note = EventBuilder::new(Kind::TextNote, "facade")
+            .finalize(&Keys::generate())
+            .unwrap();
+
+        fava.accept(note.clone()).unwrap();
+
+        let filter = Filter::new().id(note.id);
+        let records = fava.query(std::slice::from_ref(&filter), None).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].sources(), &BTreeSet::from([Source::Local]));
+        assert_eq!(
+            fava.count(std::slice::from_ref(&filter), None).unwrap(),
+            records.len() as u64
+        );
+
+        let watch = fava.watch(vec![filter]).unwrap();
+        assert!(watch.current().contains_key(&note.id));
+    }
+
+    #[tokio::test]
+    async fn event_facade_reports_invalid_signature_and_shutdown() {
+        let (fava, _control) = app();
+        let valid = EventBuilder::new(Kind::TextNote, "invalid facade event")
+            .finalize(&Keys::generate())
+            .unwrap();
+        let invalid = Event::new(
+            valid.id,
+            valid.pubkey,
+            valid.created_at,
+            valid.kind,
+            valid.tags.clone(),
+            valid.content.clone(),
+            Signature::from_byte_array([0; 64]),
+        );
+        assert!(matches!(
+            fava.accept(invalid),
+            Err(AcceptError::BadSignature)
+        ));
+
+        let shutdown = fava.shutdown();
+        assert!(matches!(fava.accept(valid), Err(AcceptError::Closed)));
+        shutdown.await;
     }
 
     /// Whether the publication owner stopped after a store failure: a call
