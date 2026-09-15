@@ -36,10 +36,10 @@ let fava = Fava::new(accounts, events, publications).routers(|fava| {
 
 `Fava::routers` calls the closure once with the otherwise complete `Fava` and
 installs the list. Routers are ordinary fava code: `Outbox` and `RelayHints` take
-`&Fava` and keep the owner handles they use, such as `fava.events()` or
-`fava.relays()`. The app passes no owner to a router, and fava has no API that
-exists only for routers. `fava-router-outbox` and `fava-router-hints` depend
-on `fava`; `fava` imports no router crate.
+`&Fava` and keep the owner handles they use, such as a `fava.subscribe`
+snapshot or `fava.relays()`. The app passes no owner to a router, and fava has
+no API that exists only for routers. `fava-router-outbox` and
+`fava-router-hints` depend on `fava`; `fava` imports no router crate.
 
 A `Fava` built without `.routers(..)` routes nothing. Explicit relays
 (`Request::from`, `Request::only_from`) and explicit publication destinations
@@ -180,9 +180,8 @@ everyone. `AppRelays` and `RelayHints` cover no one, so listing them before
 
 ### Outbox
 
-`Outbox::new` watches every kind 10002 in the local cache
-(`fava.events().watch([Filter::new().kind(Kind::RelayList)])`). A watch asks no
-relay. Any relay list stored later, whatever REQ brought it in, reaches the
+`Outbox::new` opens a `fava.subscribe` snapshot of every kind 10002 in the
+local cache. It asks no relay. Any relay list stored later, whatever REQ brought it in, reaches the
 watch. Outbox keeps up to 1000 parsed lists (`read`, `write`) in a
 least-recently-used map. A newer list replaces the held one; a deleted or
 expired list is dropped. So a warm start routes cached pubkeys in the first
@@ -231,8 +230,9 @@ opened (Outbox's indexer REQs, RelayHints' cache watch). A REQ that another
 route or app still holds stays open.
 
 `Routing::shutdown` closes every route, drops its routers and awaits their
-`shutdown`. `Fava` runs `shutdown` on drop, so dropping `Fava` releases every
-owner.
+`shutdown`. `Fava` does not shut down on drop; the app calls `fava.shutdown()`
+to release every owner. A `Fava` that is never shut down keeps its store and
+connections alive.
 
 ## Explicit selection
 

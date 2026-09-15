@@ -5,8 +5,12 @@ of already verified deliveries atomically, queries visible events in Nostr
 event order, optionally restricts reads by source, and counts distinct matches
 without applying filter limits.
 
-`tests/conformance.rs` defines the shared suite for store implementations. A
-fixture creates a fresh store with the supplied `ManualClock` and unique path,
-can reopen file-backed stores, and owns any store-specific teardown. Invoke
-`conformance!(name, FixtureType)` in that test binary to generate every case as
-`name::case`.
+## Adding a new engine
+
+Implement the `EventStore` trait in a new crate and invoke
+`conformance!(name, FixtureType)` in that crate's `tests/conformance.rs` binary
+to generate every conformance case. Nothing else in Fava needs to change.
+
+A fixture creates a fresh store with the supplied `ManualClock` and a unique
+path, can reopen file-backed stores, and owns any store-specific teardown.
+`conformance!(name, FixtureType)` generates each case as `name::case`.

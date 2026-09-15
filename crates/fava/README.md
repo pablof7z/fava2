@@ -60,7 +60,7 @@ policy; AUTH events are signed through Accounts. `fava.to([]).publish(..)` is
 refused with `PublishError::EmptyDestinations`. Dropping a `Publication`
 handle does not cancel the publication.
 
-Dropping `Fava` does not shut it down. Awaiting `fava.shutdown()` proves every
-owner's tasks have finished; an app that never calls it keeps the store and
+`Fava` is cloneable. Awaiting `fava.shutdown()` stops all owners and proves
+their tasks have finished; a `Fava` that is never shut down keeps its store and
 connections alive. See [the architecture](../../docs/architecture/README.md)
 and [the API](../../docs/architecture/API.md).
