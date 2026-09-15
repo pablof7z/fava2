@@ -38,6 +38,7 @@ fn accept(events: &Events<SqliteEventStore>, event: Event) {
         .accept(&[Delivery {
             event: std::sync::Arc::new(event),
             source: Source::Local,
+            searches: Default::default(),
         }])
         .into_iter()
         .next()

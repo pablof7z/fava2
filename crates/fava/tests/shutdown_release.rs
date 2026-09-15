@@ -347,6 +347,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
             .accept(&[EventDelivery {
                 event: Arc::new(cached.clone()),
                 source: Source::Relay(relay.clone()),
+                searches: Default::default(),
             }])
             .into_iter()
             .next()
@@ -420,6 +421,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
                 .accept(&[EventDelivery {
                     event: Arc::new(cached.clone()),
                     source: Source::Local,
+                    searches: Default::default(),
                 }])
                 .into_iter()
                 .next()

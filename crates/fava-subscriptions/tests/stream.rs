@@ -46,6 +46,7 @@ fn accept(events: &Events<SqliteEventStore>, event: Event, source: Source) {
         .accept(&[Delivery {
             event: Arc::new(event),
             source,
+            searches: Default::default(),
         }])
         .into_iter()
         .next()
@@ -436,7 +437,7 @@ struct Net {
 fn network(relays: BTreeMap<PublicKey, RelayUrl>) -> Net {
     let events = events();
     let (transport, control) = ChannelTransport::new();
-    let pool = RelayPool::new(RelayContext::new(transport, Arc::new(events.clone())));
+    let pool = RelayPool::new(RelayContext::new(transport, events.clone()));
     let router = ByAuthor {
         relays: Arc::new(relays),
         opened: Arc::new(AtomicUsize::new(0)),

@@ -54,6 +54,7 @@ test_suite(
         "//crates/fava-events:tests",
         "//crates/fava-events:batch",
         "//crates/fava-events:ingest",
+        "//crates/fava-events:search",
         "//crates/fava-events:watch",
         "//crates/fava-follows:tests",
         "//crates/fava-live:tests",

@@ -134,6 +134,7 @@ fn accept(events: &Events<SqliteEventStore<ManualClock>>, event: &Event) {
         .accept(&[Delivery {
             event: Arc::new(event.clone()),
             source: Source::Local,
+            searches: Default::default(),
         }])
         .into_iter()
         .next()
@@ -319,6 +320,7 @@ fn growing_authors_with_limit_keeps_old_and_adds_new_authors_limit() {
         events.accept(&[Delivery {
             event: Arc::new(event),
             source: Source::Local,
+            searches: Default::default(),
         }])[0]
             .as_ref()
             .unwrap();
@@ -326,6 +328,7 @@ fn growing_authors_with_limit_keeps_old_and_adds_new_authors_limit() {
         events.accept(&[Delivery {
             event: Arc::new(event),
             source: Source::Local,
+            searches: Default::default(),
         }])[0]
             .as_ref()
             .unwrap();
@@ -375,10 +378,12 @@ fn narrowing_and_empty_watch_make_no_query() {
             Delivery {
                 event: Arc::new(alice_note.clone()),
                 source: Source::Local,
+                searches: Default::default(),
             },
             Delivery {
                 event: Arc::new(bob_note),
                 source: Source::Local,
+                searches: Default::default(),
             },
         ])
         .into_iter()
@@ -424,6 +429,7 @@ fn two_hundred_refilters_equal_fresh_watches() {
             events.accept(&[Delivery {
                 event: Arc::new(event),
                 source: Source::Local,
+                searches: Default::default(),
             }])[0]
                 .as_ref()
                 .unwrap();
@@ -465,6 +471,7 @@ fn failed_refilter_keeps_old_filters_and_receives_matching_note() {
     events.accept(&[Delivery {
         event: Arc::new(event.clone()),
         source: Source::Local,
+        searches: Default::default(),
     }])[0]
         .as_ref()
         .unwrap();

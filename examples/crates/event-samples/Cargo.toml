@@ -20,6 +20,7 @@ test = false
 [dependencies]
 fava-accounts.workspace = true
 fava-events.workspace = true
+fava-event-store-sqlite.workspace = true
 fava-relay.workspace = true
 fava-relay-pools.workspace = true
 fava-signer-local.workspace = true

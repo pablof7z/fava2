@@ -32,5 +32,9 @@ name = "batch"
 path = "tests/batch.rs"
 
 [[test]]
+name = "search"
+path = "tests/search.rs"
+
+[[test]]
 name = "workload"
 path = "tests/support/workload.rs"

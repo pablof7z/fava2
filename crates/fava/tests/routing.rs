@@ -139,6 +139,7 @@ async fn a_routed_publication_reaches_fallback_at_once_and_keeps_it_after_the_au
                     .unwrap(),
             ),
             source: Source::Relay(indexer),
+            searches: Default::default(),
         }])
         .into_iter()
         .next()

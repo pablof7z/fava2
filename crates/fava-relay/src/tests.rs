@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -5,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use fava_event_store::EventStore;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Change, Delivery, Events};
 use nostr::prelude::{
@@ -16,8 +18,8 @@ use serde_json::json;
 use crate::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use crate::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
-    AuthenticationPolicy, AuthenticationSigner, BoxFuture, Count, DocumentResult, EventAcceptance,
-    EventAcceptor, InboundFrame, OutboundFrame, Relay, RelayContext, ReqItem, Sent,
+    AuthenticationPolicy, AuthenticationSigner, BoxFuture, Count, DocumentResult, InboundFrame,
+    OutboundFrame, Relay, RelayContext, ReqItem, Sent,
 };
 
 const BOUND: Duration = Duration::from_secs(2);
@@ -43,7 +45,7 @@ fn cleanup(path: &Path) {
     }
 }
 
-fn stored(events: &Events<SqliteEventStore>, id: EventId) -> Option<fava_events::EventRecord> {
+fn stored<S: EventStore>(events: &Events<S>, id: EventId) -> Option<fava_events::EventRecord> {
     events
         .watch(vec![Filter::new().id(id)])
         .unwrap()
@@ -62,14 +64,14 @@ fn note(keys: &Keys, content: &str) -> Event {
         .unwrap()
 }
 
-struct Harness {
+struct Harness<S: EventStore = SqliteEventStore> {
     control: Control,
     context: RelayContext,
-    events: Events<SqliteEventStore>,
+    events: Events<S>,
     event_path: PathBuf,
 }
 
-impl Drop for Harness {
+impl<S: EventStore> Drop for Harness<S> {
     fn drop(&mut self) {
         cleanup(&self.event_path);
     }
@@ -79,7 +81,7 @@ fn harness() -> Harness {
     let (transport, control) = ChannelTransport::new();
     let (store, event_path) = event_store();
     let events = Events::new(store);
-    let context = RelayContext::new(transport, Arc::new(events.clone()));
+    let context = RelayContext::new(transport, events.clone());
     Harness {
         control,
         context,
@@ -88,58 +90,11 @@ fn harness() -> Harness {
     }
 }
 
-struct Accept;
-
-impl EventAcceptor for Accept {
-    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance> {
-        vec![EventAcceptance::Accepted; deliveries.len()]
-    }
-}
-
-struct CountingAccept(Arc<AtomicU64>);
-
-impl EventAcceptor for CountingAccept {
-    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance> {
-        self.0.fetch_add(deliveries.len() as u64, Ordering::Relaxed);
-        vec![EventAcceptance::Accepted; deliveries.len()]
-    }
-}
-
-struct GatedAccept {
-    state: Mutex<(Vec<Vec<EventId>>, usize)>,
-    released: Condvar,
-}
-
-impl GatedAccept {
-    fn new() -> Self {
-        Self {
-            state: Mutex::new((Vec::new(), 0)),
-            released: Condvar::new(),
-        }
-    }
-
-    fn offered(&self) -> Vec<EventId> {
-        self.state
-            .lock()
-            .expect("offered events poisoned")
-            .0
-            .iter()
-            .flatten()
-            .copied()
-            .collect()
-    }
-
-    fn release(&self) {
-        let mut state = self.state.lock().expect("offered events poisoned");
-        state.1 += 1;
-        self.released.notify_one();
-    }
-}
-
-struct RecordingEvents {
-    events: Events<SqliteEventStore>,
-    state: Mutex<RecordingState>,
-    released: Condvar,
+#[derive(Clone)]
+struct RecordingStore {
+    store: SqliteEventStore,
+    state: Arc<Mutex<RecordingState>>,
+    released: Arc<Condvar>,
     gated: Vec<usize>,
 }
 
@@ -148,15 +103,15 @@ struct RecordingState {
     released: Vec<usize>,
 }
 
-impl RecordingEvents {
-    fn new(events: Events<SqliteEventStore>, gated: Vec<usize>) -> Self {
+impl RecordingStore {
+    fn new(store: SqliteEventStore, gated: Vec<usize>) -> Self {
         Self {
-            events,
-            state: Mutex::new(RecordingState {
+            store,
+            state: Arc::new(Mutex::new(RecordingState {
                 calls: Vec::new(),
                 released: Vec::new(),
-            }),
-            released: Condvar::new(),
+            })),
+            released: Arc::new(Condvar::new()),
             gated,
         }
     }
@@ -176,8 +131,14 @@ impl RecordingEvents {
     }
 }
 
-impl EventAcceptor for RecordingEvents {
-    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance> {
+impl EventStore for RecordingStore {
+    type Error = <SqliteEventStore as EventStore>::Error;
+
+    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+        self.store.has_event_id(id)
+    }
+
+    fn save(&self, deliveries: &[Delivery]) -> Result<(), Self::Error> {
         let mut state = self.state.lock().expect("recording acceptor poisoned");
         let call = state.calls.len();
         state.calls.push(
@@ -193,16 +154,32 @@ impl EventAcceptor for RecordingEvents {
                 .expect("recording acceptor gate poisoned");
         }
         drop(state);
-        <Events<SqliteEventStore> as EventAcceptor>::accept(&self.events, deliveries)
+        self.store.save(deliveries)
+    }
+
+    fn query(
+        &self,
+        filters: &[Filter],
+        sources: Option<&BTreeSet<fava_events::Source>>,
+    ) -> Result<Vec<fava_events::EventRecord>, Self::Error> {
+        self.store.query(filters, sources)
+    }
+
+    fn count(
+        &self,
+        filters: &[Filter],
+        sources: Option<&BTreeSet<fava_events::Source>>,
+    ) -> Result<u64, Self::Error> {
+        self.store.count(filters, sources)
     }
 }
 
-fn recording_harness(gated: Vec<usize>) -> (Harness, Arc<RecordingEvents>) {
+fn recording_harness(gated: Vec<usize>) -> (Harness<RecordingStore>, RecordingStore) {
     let (transport, control) = ChannelTransport::new();
     let (store, event_path) = event_store();
-    let events = Events::new(store);
-    let acceptor = Arc::new(RecordingEvents::new(events.clone(), gated));
-    let context = RelayContext::new(transport, acceptor.clone());
+    let recorder = RecordingStore::new(store, gated);
+    let events = Events::new(recorder.clone());
+    let context = RelayContext::new(transport, events.clone());
     (
         Harness {
             control,
@@ -210,25 +187,12 @@ fn recording_harness(gated: Vec<usize>) -> (Harness, Arc<RecordingEvents>) {
             events,
             event_path,
         },
-        acceptor,
+        recorder,
     )
 }
 
-impl EventAcceptor for GatedAccept {
-    fn accept(&self, deliveries: &[Delivery]) -> Vec<EventAcceptance> {
-        let mut state = self.state.lock().expect("offered events poisoned");
-        state.0.push(
-            deliveries
-                .iter()
-                .map(|delivery| delivery.event.id)
-                .collect(),
-        );
-        while state.1 == 0 {
-            state = self.released.wait(state).expect("accept gate poisoned");
-        }
-        state.1 -= 1;
-        vec![EventAcceptance::Accepted; deliveries.len()]
-    }
+fn accepting_events() -> Events<SqliteEventStore> {
+    Events::new(SqliteEventStore::create(":memory:", Default::default()).unwrap())
 }
 
 struct Policy(Option<PublicKey>);
@@ -274,7 +238,7 @@ fn authenticating(policy: Option<PublicKey>, keys: Vec<Keys>) -> (Control, Relay
     let (transport, control) = ChannelTransport::new();
     let context = RelayContext::with_authentication(
         transport,
-        Arc::new(Accept),
+        accepting_events(),
         Arc::new(Policy(policy)),
         Arc::new(Signer(keys)),
     );
@@ -384,6 +348,78 @@ async fn events_are_in_the_cache_when_eose_is_yielded() {
                 .contains(&fava_events::Source::Relay(url()))
         );
     }
+}
+
+#[tokio::test]
+async fn relay_search_records_distinct_ranked_results_without_local_text_matching() {
+    let mut h = harness();
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
+    let filter = Filter::new().kind(Kind::TextNote);
+    let mut clients = relay.search("nostr clients", [filter.clone()]).unwrap();
+    let mut libraries = relay.search("nostr libraries", [filter]).unwrap();
+    let (clients_sub, clients_filters) = req_of(written(&mut connection).await);
+    let (libraries_sub, libraries_filters) = req_of(written(&mut connection).await);
+    assert_eq!(clients_filters[0].search.as_deref(), Some("nostr clients"));
+    assert_eq!(
+        libraries_filters[0].search.as_deref(),
+        Some("nostr libraries")
+    );
+
+    let keys = Keys::generate();
+    let ranked_without_text = note(&keys, "amber hummingbird");
+    let other = note(&keys, "violet starling");
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: clients_sub.clone(),
+            event: ranked_without_text.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: libraries_sub.clone(),
+            event: other.clone(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: clients_sub,
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: libraries_sub,
+        },
+    )
+    .await;
+
+    assert_eq!(clients.next().await, Some(ReqItem::Eose));
+    assert_eq!(libraries.next().await, Some(ReqItem::Eose));
+    assert_eq!(
+        clients
+            .results()
+            .current()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [ranked_without_text.id]
+    );
+    assert_eq!(
+        libraries
+            .results()
+            .current()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [other.id]
+    );
 }
 
 #[tokio::test]
@@ -564,7 +600,12 @@ async fn the_batch_head_is_delivered_before_the_next_batch_finishes() {
     );
 
     acceptor.release(1);
-    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), req.next())
+            .await
+            .expect("REQ yielded nothing after the store-backed batch completed"),
+        Some(ReqItem::Eose)
+    );
     assert_eq!(acceptor.calls().iter().map(Vec::len).sum::<usize>(), 1_000);
     assert!(
         acceptor
@@ -982,11 +1023,9 @@ async fn holding_a_handle_or_a_req_is_the_demand() {
 
 #[tokio::test]
 async fn an_event_is_offered_once_however_many_reqs_hold_its_subscription() {
-    let (transport, mut control) = ChannelTransport::new();
-    let accepts = Arc::new(AtomicU64::new(0));
-    let context = RelayContext::new(transport, Arc::new(CountingAccept(Arc::clone(&accepts))));
-    let relay = Relay::connect(&context, url());
-    let mut connection = connect(&mut control).await;
+    let (mut h, recorder) = recording_harness(Vec::new());
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
     let filter = Filter::new().kind(Kind::TextNote);
     let reqs: Vec<_> = (0..1_000).map(|_| relay.req([filter.clone()])).collect();
     let (sub, _) = req_of(written(&mut connection).await);
@@ -1000,19 +1039,17 @@ async fn an_event_is_offered_once_however_many_reqs_hold_its_subscription() {
         },
     )
     .await;
-    wait_for(|| accepts.load(Ordering::Relaxed) == 1).await;
+    wait_for(|| recorder.calls().iter().map(Vec::len).sum::<usize>() == 1).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(accepts.load(Ordering::Relaxed), 1);
+    assert_eq!(recorder.calls().iter().map(Vec::len).sum::<usize>(), 1);
     assert_eq!(reqs.len(), 1_000);
 }
 
 #[tokio::test]
 async fn an_eose_from_a_dropped_connection_is_not_yielded() {
-    let (transport, mut control) = ChannelTransport::new();
-    let acceptor = Arc::new(GatedAccept::new());
-    let context = RelayContext::new(transport, acceptor.clone());
-    let relay = Relay::connect(&context, url());
-    let mut connection = connect(&mut control).await;
+    let (mut h, recorder) = recording_harness(vec![0]);
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, filters) = req_of(written(&mut connection).await);
     let event = note(&Keys::generate(), "before the drop");
@@ -1031,17 +1068,34 @@ async fn an_eose_from_a_dropped_connection_is_not_yielded() {
         },
     )
     .await;
-    wait_for(|| acceptor.offered() == [event.id]).await;
+    wait_for(|| {
+        recorder
+            .calls()
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>()
+            == [event.id]
+    })
+    .await;
 
     drop(connection);
-    let mut connection = connect(&mut control).await;
+    let mut connection = connect(&mut h.control).await;
     assert_eq!(
         req_of(written(&mut connection).await),
         (sub.clone(), filters)
     );
-    acceptor.release();
+    recorder.release(0);
     nothing_yielded(&mut req).await;
-    assert_eq!(acceptor.offered(), [event.id]);
+    assert_eq!(
+        recorder
+            .calls()
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>(),
+        [event.id]
+    );
 
     send(
         &connection,
@@ -1055,11 +1109,9 @@ async fn an_eose_from_a_dropped_connection_is_not_yielded() {
 
 #[tokio::test]
 async fn an_eose_handled_while_reconnecting_is_not_yielded() {
-    let (transport, mut control) = ChannelTransport::new();
-    let acceptor = Arc::new(GatedAccept::new());
-    let context = RelayContext::new(transport, acceptor.clone());
-    let relay = Relay::connect(&context, url());
-    let mut connection = connect(&mut control).await;
+    let (mut h, recorder) = recording_harness(vec![0]);
+    let relay = Relay::connect(&h.context, url());
+    let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, filters) = req_of(written(&mut connection).await);
     let event = note(&Keys::generate(), "during backoff");
@@ -1078,14 +1130,31 @@ async fn an_eose_handled_while_reconnecting_is_not_yielded() {
         },
     )
     .await;
-    wait_for(|| acceptor.offered() == [event.id]).await;
+    wait_for(|| {
+        recorder
+            .calls()
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>()
+            == [event.id]
+    })
+    .await;
 
     drop(connection);
-    acceptor.release();
+    recorder.release(0);
     nothing_yielded(&mut req).await;
-    assert_eq!(acceptor.offered(), [event.id]);
+    assert_eq!(
+        recorder
+            .calls()
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>(),
+        [event.id]
+    );
 
-    let mut connection = connect(&mut control).await;
+    let mut connection = connect(&mut h.control).await;
     assert_eq!(
         req_of(written(&mut connection).await),
         (sub.clone(), filters)
@@ -1519,7 +1588,7 @@ async fn connected_follows_drops_and_reconnects() {
 #[tokio::test]
 async fn counts_answer_close_resend_and_time_out() {
     let (transport, mut control) = ChannelTransport::new();
-    let context = RelayContext::new(transport, Arc::new(Accept))
+    let context = RelayContext::new(transport, accepting_events())
         .with_reply_timeout(Duration::from_millis(300));
     let relay = Relay::connect(&context, url());
     let mut connection = connect(&mut control).await;
@@ -1601,7 +1670,7 @@ fn event_frame(frame: OutboundFrame) -> Event {
 #[tokio::test]
 async fn a_send_is_written_again_after_a_drop_and_after_no_answer() {
     let (transport, mut control) = ChannelTransport::new();
-    let context = RelayContext::new(transport, Arc::new(Accept))
+    let context = RelayContext::new(transport, accepting_events())
         .with_reply_timeout(Duration::from_millis(300));
     let relay = Relay::connect(&context, url());
     let mut connection = connect(&mut control).await;
@@ -1659,7 +1728,7 @@ async fn send_needing_auth(
     let (transport, mut control) = ChannelTransport::new();
     let context = RelayContext::with_authentication(
         transport,
-        Arc::new(Accept),
+        accepting_events(),
         policy,
         Arc::new(Signer(signer_keys)),
     );
@@ -1753,7 +1822,7 @@ async fn an_unauthenticated_connection_authenticates_as_the_first_sends_author()
     let (transport, mut control) = ChannelTransport::new();
     let context = RelayContext::with_authentication(
         transport,
-        Arc::new(Accept),
+        accepting_events(),
         Arc::new(Policy(None)),
         Arc::new(Signer(vec![alice.clone(), bob.clone()])),
     );
@@ -1896,7 +1965,7 @@ async fn declining_an_author_leaves_waiting_reqs_to_authenticate() {
     let (transport, mut control) = ChannelTransport::new();
     let context = RelayContext::with_authentication(
         transport,
-        Arc::new(Accept),
+        accepting_events(),
         Arc::new(ReadsOnly(reader.clone())),
         Arc::new(Signer(vec![reader.clone()])),
     );
@@ -2063,7 +2132,7 @@ async fn a_declined_auth_refuses_with_the_relays_message() {
     let alice = Keys::generate();
     let context = RelayContext::with_authentication(
         transport,
-        Arc::new(Accept),
+        accepting_events(),
         Arc::new(Declining),
         Arc::new(Signer(vec![alice.clone()])),
     );
@@ -2256,7 +2325,7 @@ async fn add_reader_cost() {
 
     for n_open in [10_usize, 100, 1_000] {
         let (transport, mut control) = ChannelTransport::new();
-        let context = RelayContext::new(transport, Arc::new(Accept));
+        let context = RelayContext::new(transport, accepting_events());
         let relay = Relay::connect(&context, url());
         let mut connection = connect(&mut control).await;
 

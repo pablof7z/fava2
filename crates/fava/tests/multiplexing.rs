@@ -469,6 +469,7 @@ impl Bench {
             .accept(&[Delivery {
                 event: Arc::new(event),
                 source,
+                searches: Default::default(),
             }])
             .into_iter()
             .next()
@@ -1260,6 +1261,7 @@ fn accept_baseline() {
             .accept(&[Delivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
+                searches: Default::default(),
             }])
             .into_iter()
             .next()
@@ -1274,6 +1276,7 @@ fn accept_baseline() {
             .accept(&[Delivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
+                searches: Default::default(),
             }])
             .into_iter()
             .next()

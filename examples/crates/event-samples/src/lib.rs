@@ -1,6 +1,6 @@
 //! Generation and collection of verified JSONL event samples for cache benchmarks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava_accounts::Signer;
-use fava_relay::{BoxFuture, EventAcceptance, EventAcceptor, RelayContext, ReqItem, Transport};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::{Change, EventRecord, Events, Source};
+use fava_relay::{RelayContext, ReqItem, Transport};
 use fava_relay_pools::RelayPool;
 use fava_signer_local::LocalSigner;
 use nostr::prelude::RelayUrl;
@@ -366,6 +368,7 @@ pub fn sign_events(options: &SignOptions) -> Result<SignReport, DynError> {
 struct AppendState {
     writer: BufWriter<File>,
     total: usize,
+    ids: BTreeSet<EventId>,
     counts: BTreeMap<RelayUrl, usize>,
     error: Option<String>,
 }
@@ -384,6 +387,7 @@ impl VerifiedAppender {
             state: Mutex::new(AppendState {
                 writer: BufWriter::new(File::create(path)?),
                 total: 0,
+                ids: BTreeSet::new(),
                 counts: relays.iter().cloned().map(|relay| (relay, 0)).collect(),
                 error: None,
             }),
@@ -395,6 +399,30 @@ impl VerifiedAppender {
         self.state.lock().expect("event output poisoned").total
     }
 
+    fn append(&self, record: &EventRecord) {
+        let mut state = self.state.lock().expect("event output poisoned");
+        if state.total >= self.limit || !state.ids.insert(record.event().id) {
+            return;
+        }
+        let write = serde_json::to_writer(&mut state.writer, record.event())
+            .map_err(io::Error::other)
+            .and_then(|()| state.writer.write_all(b"\n"));
+        match write {
+            Ok(()) => {
+                state.total += 1;
+                for source in record.sources() {
+                    if let Source::Relay(relay) = source {
+                        *state.counts.entry(relay.clone()).or_default() += 1;
+                    }
+                }
+                if state.total == self.limit {
+                    self.reached_limit.notify_waiters();
+                }
+            }
+            Err(error) => state.error = Some(error.to_string()),
+        }
+    }
+
     fn finish(&self) -> Result<(usize, BTreeMap<RelayUrl, usize>), DynError> {
         let mut state = self.state.lock().expect("event output poisoned");
         state.writer.flush()?;
@@ -402,39 +430,6 @@ impl VerifiedAppender {
             return Err(io::Error::other(error).into());
         }
         Ok((state.total, state.counts.clone()))
-    }
-}
-
-impl EventAcceptor for VerifiedAppender {
-    fn accept(&self, relay: RelayUrl, event: Event) -> BoxFuture<EventAcceptance> {
-        let acceptance = if let Err(error) = event.verify() {
-            EventAcceptance::Invalid(error.to_string())
-        } else {
-            let mut state = self.state.lock().expect("event output poisoned");
-            if state.total >= self.limit {
-                EventAcceptance::Accepted
-            } else {
-                let write = serde_json::to_writer(&mut state.writer, &event)
-                    .map_err(io::Error::other)
-                    .and_then(|()| state.writer.write_all(b"\n"));
-                match write {
-                    Ok(()) => {
-                        state.total += 1;
-                        *state.counts.entry(relay).or_default() += 1;
-                        if state.total == self.limit {
-                            self.reached_limit.notify_waiters();
-                        }
-                        EventAcceptance::Accepted
-                    }
-                    Err(error) => {
-                        let message = error.to_string();
-                        state.error = Some(message.clone());
-                        EventAcceptance::Failed(message)
-                    }
-                }
-            }
-        };
-        Box::pin(async move { acceptance })
     }
 }
 
@@ -478,11 +473,20 @@ pub async fn fetch_events(
         });
     }
 
-    let context = RelayContext::new(transport, appender.clone());
-    let pool = RelayPool::new(context);
     let filter = Filter::new()
         .kinds(FETCH_KINDS.map(Kind::from_u16))
         .limit(limit);
+    let store_path = std::env::temp_dir().join(format!(
+        "fava-event-samples-{}-{}.db",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let store: SqliteEventStore = SqliteEventStore::create(&store_path, Default::default())?;
+    let events = Events::new(store);
+    let (watch, _) = events.watch(vec![filter.clone()])?;
+    let mut event_changes = watch.live();
+    let context = RelayContext::new(transport, events.clone());
+    let pool = RelayPool::new(context);
     let mut tasks = JoinSet::new();
     for url in &relays {
         let mut req = pool.relay(url.clone()).req([filter.clone()]);
@@ -507,6 +511,16 @@ pub async fn fetch_events(
         }
         tokio::select! {
             () = appender.reached_limit.notified() => {}
+            changed = event_changes.changed() => {
+                if changed.is_err() {
+                    break false;
+                }
+                for change in watch.drain() {
+                    if let Change::Added(record) = change {
+                        appender.append(&record);
+                    }
+                }
+            }
             joined = tasks.join_next() => {
                 match joined {
                     Some(Ok((url, outcome))) => {
@@ -524,6 +538,10 @@ pub async fn fetch_events(
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
     let _ = tokio::time::timeout(Duration::from_secs(10), pool.shutdown()).await;
+    drop((watch, events));
+    let _ = fs::remove_file(&store_path);
+    let _ = fs::remove_file(store_path.with_extension("db-wal"));
+    let _ = fs::remove_file(store_path.with_extension("db-shm"));
     let (total, counts) = appender.finish()?;
     let default_outcome = if timed_out {
         "timed out"

@@ -1977,6 +1977,7 @@ impl<P: PublicationStore, S: EventStore> Publications<P, S> {
             .accept(&[EventDelivery {
                 event: Arc::new(event.clone()),
                 source: Source::Local,
+                searches: Default::default(),
             }])
             .into_iter()
             .next()
@@ -2637,6 +2638,7 @@ mod tests {
             .accept(&[EventDelivery {
                 event: Arc::new(event),
                 source: relay.map_or(Source::Local, Source::Relay),
+                searches: Default::default(),
             }])
             .into_iter()
             .next()
@@ -3629,10 +3631,7 @@ mod tests {
             )
             .unwrap();
         let (transport, mut control) = fava_relay::channel_transport::ChannelTransport::new();
-        let pool = RelayPool::new(fava_relay::RelayContext::new(
-            transport,
-            Arc::new(event_owner()),
-        ));
+        let pool = RelayPool::new(fava_relay::RelayContext::new(transport, event_owner()));
 
         // A caller that read the delivery as Waiting before the answer was
         // recorded, and reaches the send after its task has finished.
@@ -4339,6 +4338,7 @@ mod tests {
             .accept(&[EventDelivery {
                 event: Arc::new(winner.clone()),
                 source: Source::Local,
+                searches: Default::default(),
             }])
             .into_iter()
             .next()

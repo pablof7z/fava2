@@ -18,6 +18,10 @@ rust_test(
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     aliases = aliases(normal_dev = True),
-    deps = all_crate_deps(normal = True, normal_dev = True) + ["//crates/fava-events:lib", "//crates/fava-relay:lib"],
+    deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//crates/fava-event-store-sqlite:lib",
+        "//crates/fava-events:lib",
+        "//crates/fava-relay:lib",
+    ],
     compile_data = ["Cargo.toml"],
 )

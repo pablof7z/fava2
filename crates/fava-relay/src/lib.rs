@@ -16,10 +16,9 @@ mod tests;
 
 pub use context::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
-    AuthenticationPolicy, AuthenticationSigner, Decline, EventAcceptance, EventAcceptor,
-    RelayContext, RelayDocument,
+    AuthenticationPolicy, AuthenticationSigner, Decline, RelayContext, RelayDocument,
 };
-pub use relay::{Count, Notices, Relay, Req, ReqItem, Sent, WeakRelay};
+pub use relay::{Count, Notices, Relay, Req, ReqItem, Search, Sent, WeakRelay};
 pub use transport::{
     BoxFuture, DocumentResult, Transport, TransportError, TransportSession, TransportWriter,
     channel_transport,

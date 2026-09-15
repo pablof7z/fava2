@@ -337,6 +337,7 @@ name = "event-samples"
 version = "0.1.0"
 dependencies = [
  "fava-accounts",
+ "fava-event-store-sqlite",
  "fava-events",
  "fava-relay",
  "fava-relay-pools",
@@ -686,6 +687,7 @@ dependencies = [
 name = "fava-transport-websocket"
 version = "0.1.0"
 dependencies = [
+ "fava-event-store-sqlite",
  "fava-events",
  "fava-relay",
  "futures-util",
