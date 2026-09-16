@@ -1,282 +1,159 @@
+> Reconciled with `separate-relay-event-ownership`: every type shape below uses
+> the non-generic event owner and facade. Scoped operation attributes do not
+> expose storage or relay assembly.
+
 ## Context
 
-Fava currently expresses operation context through unrelated APIs:
+See `proposal.md` for motivation. Today `Fava` exposes several wrappers for account and relay selection, public watch bypasses subscriptions, `Publications::unsigned()` exposes an internal collection, and `fava-subscriptions` owns event observation together with routing, connections, physical REQs, retries, replies, and EOSE state.
 
-- `Fava::with_account` / `ActingAs` chooses a signer;
-- `Fava::to` / `WriteAt` chooses publication destinations;
-- `Request::from` and `Request::only_from` choose subscription relays and, in one case, source visibility;
-- relay authentication infers identity from the work waiting on a connection; and
-- cache participation is implicit in the path that acquired an event.
+The existing lower owners already establish the useful boundaries:
 
-These choices do not compose into one value, are easy for helpers to bypass, and make equivalent read and write operations look unrelated. The earlier draft replaced them with `fava.scoped(Scope::new()...)`, but kept five independent optional fields and called the operational value `View`. That draft left invalid or surprising combinations, allowed direct relay access to escape the network policy, passed the whole scope into low-level stores, and made `fava.clone()` compile through `Deref`.
-
-This change lands after `event-cache-stores` and `event-ingest-matching`. Those changes provide source-aware queries and coherent watch openings. This change composes those narrow mechanisms; it does not replace them with a scope-aware storage abstraction.
+- `fava-events` accepts only verified Events, persists them, and wakes accepted-event watches;
+- Publications durably owns local publication progress and calls `Events::accept` after signing;
+- routing owns changing routes; and
+- each relay owns its connection, physical REQs, sharing, replies, EOSE, CLOSED, and release.
 
 ## Goals / Non-Goals
 
-**Goals**
+**Goals:**
 
-- One public context model for signing, relay acquisition, source visibility, and cache participation.
-- Short, readable syntax for common operations and `scoped` for reusable or live policy.
-- One cloneable operational handle whose policy cannot be bypassed by its own public operations.
-- Explicit lifecycle ownership: `Fava` owns shutdown, `FavaHandle` does not.
-- Defined behavior for every policy combination, live revision, cache-off replay, direct relay path, and cross-scope delivery.
-- Narrow policy projection at owner boundaries.
+- one attribute-carrying value for every Fava operation;
+- one decision-making implementation per operation;
+- one public Event observation path for watch and subscribe;
+- pre-signature observation using `Event`, without weakening accepted-event ingest;
+- subscriptions that retain owner demands without duplicating their protocol state;
+- explicit shutdown ownership.
 
-**Non-goals**
+**Non-goals:**
 
-- Treating source visibility as an authorization or privacy boundary.
-- Separate read and write relay sets.
-- Adding explicit relays to routed relays; explicit selection replaces routing.
-- Redesigning event-store query or source-index APIs.
-- Making one relay connection authenticate as several accounts simultaneously.
-- Task-local or global ambient scope.
+- cache-off operation semantics;
+- making every attribute live;
+- scoped policing of direct relay handles;
+- changing accepted-event verification, persistence, or deletion rules;
+- changing physical REQ sharing rules already owned by relays;
+- compatibility aliases for the APIs removed here.
 
 ## Decisions
 
-### 1. Scope is partial; resolved policy uses explicit states
+### 1. Scope is an attribute bundle, not a policy model
 
-`fava-scope` is a leaf crate that depends only on `nostr`. Its public `Scope` is an immutable partial value suitable for nesting:
+`Scope` contains the attributes an operation may use: account, whether relays are used, an explicit relay set when present, and admitted sources when restricted. An unset explicit relay set means routing chooses; `use_relays = false` means no route or relay demand is placed. These are ordinary values, not `NetworkPolicy`, `VisibilityPolicy`, or `CachePolicy` states.
+
+The concise methods construct the same values:
+
+| Method | Attributes |
+| --- | --- |
+| `account(a)` | account A |
+| `via(rs)` | explicit relays RS |
+| `only(rs)` | explicit relays RS; admitted sources RS plus local |
+| `no_relays()` | relay use false |
+| `local_only()` | admitted source local |
+
+Composition is inner-over-outer. `only(hosts).no_relays()` therefore retains the source restriction while placing no relay demand. A modifier accepting a live relay set keeps that set live for a long-lived subscription; this does not make unrelated attributes live. An explicit empty relay set also produces no relay demand for a read, but remains distinct from `use_relays = false`: publishing to an explicit empty set retains the empty-destinations error, while `no_relays().publish` is deliberately local.
+
+`Scope` remains the type defined by the `fava-scope` leaf crate, and `fava` depends on that crate. Defining another attribute type in `fava` would give one idea two names.
+
+`no_cache` is removed from this change. Its previous meaning crossed observation, relay replay, accepted-event persistence, and physical sharing. No app requirement here earns that machinery.
+
+### 2. Both receivers forward into one operation
+
+Stable Rust cannot make one inherent method declaration belong to both `Fava` and `FavaHandle`, cannot overload `Fava::subscribe`, and loses wrapper attributes after dereferencing to `Fava`. Therefore both public types declare the operation methods, but neither declaration contains decisions.
+
+Illustratively:
 
 ```rust
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Scope {
-    account: Option<PublicKey>,
-    cache: Option<CachePolicy>,
-    network: Option<NetworkPolicy>,
-    visibility: Option<VisibilityPolicy>,
-}
-
-pub enum CachePolicy {
-    Use,
-    Skip,
-}
-
-pub enum NetworkPolicy {
-    Routed,
-    Off,
-    Explicit(Arc<BTreeSet<RelayUrl>>),
-}
-
-pub enum VisibilityPolicy {
-    Any,
-    Only(Arc<BTreeSet<RelayUrl>>),
-    LocalOnly,
+impl FavaHandle {
+    pub fn subscribe(&self, filters: Filters) -> Result<Subscription, Error> {
+        subscribe(&self.owners, &self.scope, filters)
+    }
 }
 ```
 
-The exact public constructors may use `impl IntoIterator`, but they produce these states. An inner scope replaces each axis it sets and inherits each axis it leaves unset. Resolving over the root defaults produces:
+`Fava::subscribe` calls the same private operation with default attributes. The function name and fields above are illustrative; the invariant is one implementation receiving owners, attributes, and arguments. Async results own what they need so a future created from a temporary scoped handle does not borrow that temporary.
 
-- cache `Use`;
-- network `Routed`;
-- visibility `Any`; and
-- no required account.
+`Fava` is not cloneable and owns shutdown. `FavaHandle` is cloneable, has no shutdown operation, and observes the shared closed state. Shutdown stops the owners even while handles remain; later handle operations fail as closed.
 
-There is no `exclusive(bool)` and no independent `relays(bool)` plus relay-set combination. The old model allowed `exclusive(true)` without relays to silently alter network behavior and made field independence false. Complete enums make invalid combinations unrepresentable while keeping network and visibility independent.
+Lower crates never receive `FavaHandle`. The Fava operation reads its attributes and gives each owner only the arguments that owner understands.
 
-An unset account has two deliberately different fallbacks:
+### 3. Publications answers filtered Event observations
 
-- signing resolves to the current account at operation start;
-- relay AUTH keeps `required_account = None`, allowing the authentication policy to choose as it does today.
+Before signing, Publications builds the final Event id and retains an `Event` whose signature is all zeroes. Nostr event ids and filter matching exclude the signature, so this value has the signed Event's identity and matches ordinary filters. It is not cryptographically valid.
 
-### 2. FavaHandle is the operational value; Fava is the lifecycle owner
+Publications exposes two observation primitives:
 
-The cloneable scoped value is named `FavaHandle`, not `View`. `View` is too generic in public signatures and does not say what it controls. `FavaHandle` communicates that it is a handle to the Fava application while leaving `Fava` as the unique owning value returned by construction.
+- read the current pre-signature Events matching filters; and
+- await a change, then reread.
 
-```rust
-pub struct Fava<P, S, C> {
-    handle: FavaHandle<P, S, C>,
-    // unique shutdown ownership
-}
+It does not expose its collection. `Publications::unsigned()`, the `Unsigned` alias, and the public unsigned result variant are deleted.
 
-#[derive(Clone)]
-pub struct FavaHandle<P, S, C> {
-    owners: SharedOwners<P, S, C>,
-    scope: Live<Scope>,
-}
+An all-zero signature Event never enters `Events::accept`, accepted-event storage, relay sending, or deletion application. `Events::accept` keeps verifying signatures before persistence.
+
+### 4. Subscriptions combine two owner levels
+
+`fava-subscriptions` owns the public event observation. It reads accepted matches from `fava-events` and pre-signature matches from Publications, follows both change signals, and derives one current map of public `Event` values.
+
+Opening registers both change sources before reading either current level. It then drains changes that occurred during the reads before exposing the initial result. Notifications are edges only; every wake causes a current-level reread. Nothing polls.
+
+The merge rules are:
+
+1. for the same id, an accepted signed Event wins over the Publications Event;
+2. for different ids sharing a replaceable or addressable coordinate, normal Nostr `created_at` then id ordering chooses the visible Event;
+3. removing a Publications Event reveals any accepted Event it had hidden; and
+4. a pre-signature deletion is only an observable Event and causes no removal.
+
+The two input maps remain derived from their owners. There is no pending row in `fava-events` and no second public event type.
+
+Signing success already has the required order:
+
+```text
+Events verifies, persists, and wakes with signed E
+Publications records acceptance, removes pre-signature E, and wakes
 ```
 
-`Fava`:
+The temporary overlap is deliberate: the accepted same-id Event wins. Signing failure removes the Publications Event and wakes, revealing an older accepted coordinate winner when one exists.
 
-- is not `Clone`;
-- owns explicit and drop-triggered shutdown;
-- forwards ordinary operations explicitly to its default handle; and
-- creates handles through `scoped` and the concise modifiers.
+### 5. Subscribe retains demands; owners perform the work
 
-`FavaHandle`:
+Every subscribe call opens the event observation. When `use_relays` is false, it stops there: no route demand, relay acquisition, network task, or empty relay state exists.
 
-- is cheap to clone;
-- has no `Drop` lifecycle behavior and no `shutdown`;
-- retains its live scope when cloned; and
-- exposes every scope-sensitive operation only through an enforcing path.
+When relay use is enabled:
 
-`Fava` does not implement `Deref<Target = FavaHandle>`. Explicit forwarding avoids the surprising result in the earlier design where `fava.clone()` compiled and returned a non-owning value. Compile-fail tests protect both lifecycle boundaries: `Fava: !Clone` and no shutdown on `FavaHandle`.
+- an explicit relay set becomes relay demands carrying the subscription filters; or
+- otherwise the operation places one route demand, and each `(relay, filters)` in its current route becomes a demand on that relay.
 
-Routers and protocol helpers accept or retain `FavaHandle`. During shutdown, `Fava` stops routing and drops routers before completing owner teardown, so cycles through retained handles do not keep the application alive.
+The existing `Route` is the route demand. The existing relay `Req` is the filter demand, but its reply-only stream is insufficient: something attaching now cannot read whether it is waiting, asked, Eosed, or Closed. `Req` therefore gains a current state and a change wake. Relay code alone moves that state as connections, physical requests, EOSE, and CLOSED change.
 
-### 3. Common modifiers are syntax over the same scope merge
+The subscription retains `Route` and `Req` values and derives its public relay results from their current levels. It does not own connections, physical REQ ids, sharing tables, retry loops, forwarding tasks, EOSE maps, or CLOSED maps. A route change adds required relay demands before obsolete ones are released when avoiding a gap requires it. Dropping the subscription releases its observation and demands; routing and relays perform cleanup.
 
-Both `Fava` and `FavaHandle` expose:
+This extends the existing relay primitive instead of adding a subscription-specific protocol path. Reply notifications may wake a reader, but only the REQ's current state says what is true.
 
-```rust
-fava.account(bob)
-fava.via([r1, r2])
-fava.only(hosts)
-fava.no_relays()
-fava.no_cache()
-fava.local_only()
-fava.scoped(scope)
-```
+### 6. Public watch is no-relay subscribe
 
-Every method returns `FavaHandle`. The first six create one partial `Scope` and delegate to `scoped`; they do not create specialized wrapper types or parallel implementations.
+`Fava::watch(filters)` and `FavaHandle::watch(filters)` call the same subscription operation with relay use disabled. The direct facade delegation to `Events::watch` is removed. Internal accepted-event watches remain an input to the combined observation; they are not a second public behavior.
 
-Their exact mappings are:
+The public return shape is therefore `Subscription`, including pre-signature Events and same-id promotion. The raw accepted-event `Watch` is no longer re-exported as the app's watch result.
 
-| Modifier | Scope change |
-| --- | --- |
-| `account(a)` | account = A |
-| `via(rs)` | network = Explicit(RS) |
-| `only(rs)` | network = Explicit(RS), visibility = Only(RS) |
-| `no_relays()` | network = Off |
-| `no_cache()` | cache = Skip |
-| `local_only()` | visibility = LocalOnly |
+Public `query` and `count` read the same merged current level without retaining an observation. This keeps query, count, watch opening, and subscription opening predictable. The internal `fava-events` query remains accepted-only.
 
-Consequences are compositional:
+### 7. Migration is a replacement
 
-- `only(hosts).no_relays()` preserves host visibility but performs no acquisition;
-- `local_only()` alone may still contact routed relays, even though their events are not visible unless also locally accepted;
-- `via([])` is an explicit no-destination acquisition state but is not source-restricted;
-- `only([])` is explicit empty acquisition plus local-only visibility.
-
-A macro or closure DSL was rejected. Both would hide ordinary method composition and make live scopes, typing, documentation, and tooling worse without reducing the common case below the fluent API.
-
-### 4. Resolve once, then project narrow owner inputs
-
-The facade resolves a coherent scope snapshot for one-shot work. Long-lived subscription orchestration combines the live partial scopes and resolves every revision. It then projects only the data each owner needs:
-
-| Owner | Narrow input |
-| --- | --- |
-| Publications | signing account, `NetworkPolicy`, cache admission |
-| Subscriptions | live acquisition, visibility, account, and cache policy |
-| Routing | route context including optional required account |
-| Relay pool | allowed network targets, optional required account, cache/replay compatibility |
-| Event watches | live source selection and opening mode |
-| Event ingest | cache-admission boolean or equivalent batch intent |
-| Event store | existing filters plus `Option<BTreeSet<Source>>` |
-
-The event model maps visibility to store/watch source selection:
-
-- `Any` -> `None`;
-- `Only(relays)` -> those `Source::Relay` values plus `Source::Local`;
-- `LocalOnly` -> only `Source::Local`.
-
-The store keeps the source-selection contract added by `event-cache-stores`. It does not take `Scope` and does not depend on account, network, or cache policy. This preserves owner cohesion while giving callers one public vocabulary.
-
-Raw unscoped owner accessors are not exposed where they could bypass a handle's policy. In particular, `FavaHandle::relays()` returns scoped relay access, not the plain pool. App-wide administrative state such as account management may remain on `Fava` when it is not an operation performed under scope.
-
-### 5. Network policy governs acquisition; visibility governs admission
-
-`NetworkPolicy::Routed` consults routing. `Explicit(relays)` contacts exactly that set and bypasses routers. `Off` creates no REQ, count, discovery request, relay acquisition, or send on behalf of the operation.
-
-The same restriction is enforced through:
-
-- subscriptions;
-- publications;
-- routing and discovery;
-- counts; and
-- direct relay handles obtained from `FavaHandle`.
-
-A direct target outside `Explicit` or any direct target under `Off` fails before connection acquisition with a typed error. This closes the earlier escape hatch where `view.relays().relay(url)` ignored relay-off and relay-set restrictions.
-
-Network acquisition does not create a private event universe. `EventsSnapshot` remains the coherent accepted-event truth for the process. Once one scope accepts a relay delivery, every matching watch whose visibility admits the delivery can observe it. Therefore a `no_relays` subscription can passively receive events acquired by another scope. Likewise, `no_cache` means “this operation does not read or populate storage,” not “hide matching accepted events from me.”
-
-`VisibilityPolicy` filters by provenance, not authorship or trust. `Source::Local` means the event entered through local publication or acceptance; it may be authored by any key. `only` is useful for protocol semantics such as a group host, but it is not a security boundary.
-
-### 6. Cache-off requires an independent complete relay opening
-
-Cache-off has two guarantees:
-
-1. the operation does not read stored events or cache-writer pending batches; and
-2. events acquired solely for it are not sent to the cache sink.
-
-The first guarantee requires more than skipping the store query. If a cache-off subscription joins a matching physical REQ that has already emitted events or reached EOSE, it would see only later events. Its result would then depend on subscription timing and on unrelated cache-using work.
-
-Physical wire sharing therefore includes replay/cache compatibility. A cache-off logical request may reuse a wire only if that wire can replay every matching delivery from the beginning for the new consumer. Otherwise it opens a fresh REQ. A practical implementation may include an opening generation or replay capability in the sharing key; the invariant, not the internal key shape, is normative.
-
-Cache admission is decided for each accepted batch from the compatible logical work it answers:
-
-- if the batch answers cache-using work, it may be cached;
-- if it answers only cache-off work, it is delivered to watches but not the cache sink;
-- once the last cache-using consumer leaves, later cache-off-only batches are not cached.
-
-This is stricter than the earlier “cache if any request joined the wire uses cache” rule because incompatible late joins are no longer allowed to cause an incomplete cache-off opening.
-
-### 7. Long-lived subscriptions and watches follow live scope
-
-`FavaHandle` stores `Live<Scope>`. Nesting handles combines live values and resolves inner-over-outer on each revision. A subscription retains the live resolved policy as an input alongside its live filters.
-
-On a revision it reconciles:
-
-1. source visibility and watch contents;
-2. cache opening/provenance;
-3. route selection and account context; and
-4. relay work, opening required new work before closing obsolete work when possible.
-
-Raw watches created through a handle also retain the live visibility and cache-opening input; they do not snapshot policy permanently. This avoids two long-lived APIs with different scope semantics.
-
-Cache transitions need provenance-aware reopening:
-
-- Use -> Skip removes rows held only because of the prior cache opening and performs a complete cache-off relay replay.
-- Skip -> Use queries the store and pending cache batches, adds newly matched rows, and permits future accepted batches to populate the cache.
-
-Publications, counts, signing, and explicit acceptance use one resolved snapshot at start. They do not change meaning mid-operation.
-
-### 8. Account context follows the work
-
-For an unsigned publication, the resolved signing account signs the builder. A signed event is never rewritten. Publication routing receives the same account context.
-
-REQs and counts created with an explicit account carry it as `required_account`. When challenged, the authentication policy must approve that account. Work under another explicit account may move to its account-specific connection, matching the existing second-author send mechanism. Fava does not authenticate one connection as multiple accounts.
-
-When no account is explicit, REQ/count authentication remains policy-selected. This preserves existing behavior and avoids conflating “current account used to sign a new event” with “identity appropriate for a relay challenge.”
-
-### 9. Publication edge cases remain deliberate
-
-- `no_relays().publish(event)` accepts the event locally and has no destinations.
-- `via([]).publish(event)` and `only([]).publish(event)` use an explicit empty destination set and return the existing empty-destinations error.
-- An input that already carries destinations conflicts with `via` or `only` and retains the existing explicit-destination error.
-- `local_only()` affects visibility, not publication destinations.
-- Cache-off publication is visible to admitted live watches but is not persisted through event ingest.
-
-The distinction between `no_relays` and an explicit empty relay set preserves an intentional offline-publication operation while continuing to catch likely destination mistakes.
-
-## API Migration
-
-| Before | After |
-| --- | --- |
-| `fava.with_account(bob).publish(e)` | `fava.account(bob).publish(e)` |
-| `fava.to(rs).publish(e)` | `fava.via(rs).publish(e)` |
-| `Request::new(filters).from(relays)` | `fava.via(relays).subscribe(filters)` |
-| `Request::new(filters).only_from(relays)` | `fava.only(relays).subscribe(filters)` |
-| `Publications::publish_as` | scoped publication through `FavaHandle` |
-| `Where` / `ActingAs` / `WriteAt` | removed |
-| helper accepts `&Fava` for operations | helper accepts `&FavaHandle` |
-| `Fava` dereferences to operation view | `Fava` forwards operations explicitly |
-
-There is no compatibility layer: old account, destination, and request relay selectors are removed in the same change so there remains one vocabulary.
+Remove `ActingAs`, `WriteAt`, the private `Where`, `Request::from`, `Request::only_from`, `Publications::publish_as`, `Publications::unsigned`, `Match::Unsigned`, reply-only REQ observation, and the policy enums with no aliases. Remove `Fava`'s current `Clone` implementation and migrate every retained app reference to an explicit `FavaHandle`. Migrate callers directly to scoped attributes and raw `Event` subscription payloads.
 
 ## Risks / Trade-offs
 
-- **More relay work for cache-off openings.** A fresh REQ may duplicate a matching cache-using REQ. This cost is necessary for complete, timing-independent results.
-- **Passive cross-scope delivery may surprise callers.** Acquisition flags do not partition `EventsSnapshot`. The documentation and tests state this directly; callers wanting source restriction use `only` or `local_only`.
-- **`local_only()` without `no_relays()` can perform network work whose events are invisible.** Keeping acquisition and visibility independent makes composition predictable. The common offline form is `local_only().no_relays()`.
-- **Explicit forwarding adds facade methods.** It keeps lifecycle ownership legible and prevents `fava.clone()` from changing type through deref.
-- **Live cache changes require provenance tracking or reopening.** Without it, stale cache-only rows survive cache-off and violate the visible contract.
+- **More facade declarations.** Stable Rust requires them. → mechanically test that ordinary and scoped calls reach one instrumented implementation.
+- **Two-source opening races.** Separate owners cannot provide one atomic snapshot. → register both wakes first, reread complete levels, and drain intervening changes before exposure.
+- **Temporary signed/pre-signature overlap.** Both owners briefly report one id. → accepted signed wins for that id.
+- **Subscriptions still know demand handles.** This is intentional composition, not protocol ownership. → forbid connection, physical REQ, retry, EOSE, and CLOSED state in `fava-subscriptions`; read those facts from `Route` and `Req`.
+- **REQ observation changes.** Existing callers consume EOSE and CLOSED as stream items. → migrate them to current state plus change wakes in the same replacement; leave no reply-only alias.
+- **Removing cache scope narrows the proposal.** → design cache participation separately only when an app requirement can justify its cross-owner cost.
 
-## Implementation Order
+## Migration Plan
 
-1. Add `fava-scope` and resolved policy tests.
-2. Add narrow relay, watch, cache-admission, and source-selection inputs.
-3. Make subscription scope live and enforce replay-compatible wire sharing.
-4. Add `FavaHandle` and explicit `Fava` forwarding.
-5. Migrate routers, protocol crates, examples, and documentation.
-6. Remove old wrappers/selectors and run compile-fail, workspace, parity, and OpenSpec gates.
+1. Compile-spike the complete `Fava`/`FavaHandle` method matrix and temporary async ownership.
+2. Replace the scope policy enums with ordinary attributes and wire `fava-scope` into `fava`.
+3. Add Publications filtered reads and change wakes using empty-signature Events.
+4. Give relay `Req` a current state and change wake.
+5. Rebuild subscriptions as two-source observation plus retained `Route` and `Req` demands.
+6. Add `FavaHandle`, redirect public watch, and remove old wrappers and raw unsigned APIs.
+7. Migrate callers, update documentation, and run all Cargo, Bazel, parity, and strict OpenSpec gates.

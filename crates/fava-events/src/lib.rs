@@ -7,8 +7,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-pub use fava_event_model::{Delivery, EventRecord, Source};
-use fava_event_store::EventStore;
+pub use fava_event_model::{EventRecord, Source};
+use fava_event_model::{Retention, VerifiedEvent, VerifyEventError};
+use fava_event_store::{EventStore, EventStoreError};
 use fava_live::{Live, Value};
 use imbl::OrdMap;
 use matcher::{Matcher, WatchId};
@@ -22,15 +23,15 @@ const RECENT_CAPACITY: usize = 4_096;
 #[cfg(test)]
 static VERIFICATION_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug)]
-pub enum AcceptError<E> {
+#[derive(Clone, Debug)]
+pub enum AcceptError {
     BadId,
     BadSignature,
     Closed,
-    Store(Arc<E>),
+    Store(EventStoreError),
 }
 
-impl<E: fmt::Display> fmt::Display for AcceptError<E> {
+impl fmt::Display for AcceptError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BadId => f.write_str("event id does not match its body"),
@@ -41,10 +42,10 @@ impl<E: fmt::Display> fmt::Display for AcceptError<E> {
     }
 }
 
-impl<E: std::error::Error + 'static> std::error::Error for AcceptError<E> {
+impl std::error::Error for AcceptError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Store(error) => Some(error.as_ref()),
+            Self::Store(error) => Some(error),
             _ => None,
         }
     }
@@ -96,16 +97,9 @@ struct WatchState {
 }
 
 impl WatchShared {
-    fn offer_added(&self, record: EventRecord, ephemeral: bool) {
+    fn offer_matched_added(&self, record: EventRecord, ephemeral: bool) {
         let notification = {
             let mut state = self.state.lock().expect("watch state lock poisoned");
-            if !state
-                .filters
-                .iter()
-                .any(|filter| filter.match_event(record.event(), MatchEventOptions::default()))
-            {
-                return;
-            }
             if ephemeral {
                 state.ephemeral.push(record);
             } else {
@@ -405,15 +399,15 @@ impl<K: Clone + Ord, V: Clone> LruMap<K, V> {
     }
 }
 
-struct EventsInner<S> {
-    store: S,
+struct EventsInner {
+    store: Arc<dyn EventStore>,
     versions: Mutex<LruMap<Coordinate, Version>>,
     recent: Mutex<LruMap<EventId, ()>>,
     registry: Arc<Registry>,
     closed: AtomicBool,
 }
 
-impl<S> Drop for EventsInner<S> {
+impl Drop for EventsInner {
     fn drop(&mut self) {
         for watch in self.registry.all() {
             watch.signal.close();
@@ -421,11 +415,11 @@ impl<S> Drop for EventsInner<S> {
     }
 }
 
-pub struct Events<S: EventStore> {
-    inner: Arc<EventsInner<S>>,
+pub struct Events {
+    inner: Arc<EventsInner>,
 }
 
-impl<S: EventStore> Clone for Events<S> {
+impl Clone for Events {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -439,21 +433,11 @@ enum Stream {
     Deletion(EventRecord, Vec<EventRecord>),
 }
 
-impl Stream {
-    fn id(&self) -> EventId {
-        match self {
-            Self::Added(record) | Self::Replacement(record, ..) | Self::Deletion(record, ..) => {
-                record.event().id
-            }
-        }
-    }
-}
-
-impl<S: EventStore> Events<S> {
-    pub fn new(store: S) -> Self {
+impl Events {
+    pub fn new(store: impl EventStore) -> Self {
         Self {
             inner: Arc::new(EventsInner {
-                store,
+                store: Arc::new(store),
                 versions: Mutex::new(LruMap::new(VERSIONS_CAPACITY)),
                 recent: Mutex::new(LruMap::new(RECENT_CAPACITY)),
                 registry: Arc::new(Registry::new()),
@@ -462,23 +446,23 @@ impl<S: EventStore> Events<S> {
         }
     }
 
-    pub fn accept(&self, deliveries: &[Delivery]) -> Vec<Result<(), AcceptError<S::Error>>> {
+    pub fn accept(
+        &self,
+        events: impl IntoIterator<Item = Event>,
+        source: Source,
+    ) -> Vec<Result<(), AcceptError>> {
+        let events: Vec<Event> = events.into_iter().collect();
         if self.inner.closed.load(Ordering::Acquire) {
-            return deliveries
-                .iter()
-                .map(|_| Err(AcceptError::Closed))
-                .collect();
+            return events.iter().map(|_| Err(AcceptError::Closed)).collect();
         }
-        let mut results: Vec<Option<Result<(), AcceptError<S::Error>>>> =
-            deliveries.iter().map(|_| None).collect();
+        let mut results: Vec<Option<Result<(), AcceptError>>> =
+            events.iter().map(|_| None).collect();
         let mut valid = Vec::new();
-        let mut valid_indices = Vec::new();
-        let mut streams = Vec::new();
+        let mut valid_work = Vec::new();
         let mut planned_versions = BTreeMap::<Coordinate, Version>::new();
         let mut planned_records = Vec::<EventRecord>::new();
 
-        for (index, delivery) in deliveries.iter().enumerate() {
-            let event = delivery.event.as_ref();
+        for (index, event) in events.into_iter().enumerate() {
             if event.kind.is_ephemeral() {
                 let seen = self
                     .inner
@@ -490,14 +474,15 @@ impl<S: EventStore> Events<S> {
                 if seen {
                     results[index] = Some(Ok(()));
                 } else {
+                    let event_id = event.id;
                     match verify(event) {
-                        Ok(()) => {
+                        Ok(verified) => {
                             self.inner
                                 .recent
                                 .lock()
                                 .expect("recent event lock poisoned")
-                                .insert(event.id, ());
-                            self.stream_added(record(delivery), true);
+                                .insert(event_id, ());
+                            self.stream_added(record(&verified, &source), true);
                             results[index] = Some(Ok(()));
                         }
                         Err(error) => results[index] = Some(Err(error)),
@@ -507,12 +492,17 @@ impl<S: EventStore> Events<S> {
             }
             match self.inner.store.has_event_id(&event.id) {
                 Err(error) => {
-                    results[index] = Some(Err(AcceptError::Store(Arc::new(error))));
+                    results[index] = Some(Err(AcceptError::Store(error)));
                     continue;
                 }
                 Ok(true) => {
-                    valid.push(delivery.clone());
-                    valid_indices.push(index);
+                    match verify(event) {
+                        Ok(verified) => {
+                            valid.push(verified);
+                            valid_work.push((index, None));
+                        }
+                        Err(error) => results[index] = Some(Err(error)),
+                    }
                     continue;
                 }
                 Ok(false) => {}
@@ -531,22 +521,31 @@ impl<S: EventStore> Events<S> {
                         continue;
                     }
                 };
-                let incoming = Version::of(event);
+                let incoming = Version::of(&event);
                 if previous.is_some_and(|best| !incoming.is_newer_than(best)) {
                     results[index] = Some(Ok(()));
                     continue;
                 }
-                if let Err(error) = verify(event) {
-                    results[index] = Some(Err(error));
-                    continue;
-                }
+                let verified = match verify(event) {
+                    Ok(verified) => verified,
+                    Err(error) => {
+                        results[index] = Some(Err(error));
+                        continue;
+                    }
+                };
                 planned_versions.insert(coordinate.clone(), incoming);
-                Stream::Replacement(record(delivery), previous, coordinate)
+                let stream = Stream::Replacement(record(&verified, &source), previous, coordinate);
+                valid.push(verified);
+                stream
             } else if event.kind == Kind::EventDeletion {
-                if let Err(error) = verify(event) {
-                    results[index] = Some(Err(error));
-                    continue;
-                }
+                let verified = match verify(event) {
+                    Ok(verified) => verified,
+                    Err(error) => {
+                        results[index] = Some(Err(error));
+                        continue;
+                    }
+                };
+                let event = verified.event();
                 let mut targets = match self.deletion_targets(event) {
                     Ok(targets) => targets,
                     Err(error) => {
@@ -562,13 +561,20 @@ impl<S: EventStore> Events<S> {
                 );
                 targets.sort_by_key(|target| target.event().id);
                 targets.dedup_by_key(|target| target.event().id);
-                Stream::Deletion(record(delivery), targets)
+                let stream = Stream::Deletion(record(&verified, &source), targets);
+                valid.push(verified);
+                stream
             } else {
-                if let Err(error) = verify(event) {
-                    results[index] = Some(Err(error));
-                    continue;
-                }
-                Stream::Added(record(delivery))
+                let verified = match verify(event) {
+                    Ok(verified) => verified,
+                    Err(error) => {
+                        results[index] = Some(Err(error));
+                        continue;
+                    }
+                };
+                let stream = Stream::Added(record(&verified, &source));
+                valid.push(verified);
+                stream
             };
             let planned = match &stream {
                 Stream::Added(record)
@@ -576,31 +582,42 @@ impl<S: EventStore> Events<S> {
                 | Stream::Deletion(record, ..) => record.clone(),
             };
             planned_records.push(planned);
-            valid.push(delivery.clone());
-            valid_indices.push(index);
-            streams.push((index, stream));
+            valid_work.push((index, Some(stream)));
         }
 
         if !valid.is_empty() {
-            if let Err(error) = self.inner.store.save(&valid) {
-                let error = Arc::new(error);
-                for index in valid_indices {
-                    results[index] = Some(Err(AcceptError::Store(Arc::clone(&error))));
+            let retentions = match self.inner.store.save(&valid, &source) {
+                Ok(retentions) if retentions.len() == valid.len() => retentions,
+                Ok(retentions) => {
+                    let error = EventStoreError::new(RetentionCountMismatch {
+                        expected: valid.len(),
+                        actual: retentions.len(),
+                    });
+                    for (index, _) in valid_work {
+                        results[index] = Some(Err(AcceptError::Store(error.clone())));
+                    }
+                    return results
+                        .into_iter()
+                        .map(|result| result.unwrap_or(Ok(())))
+                        .collect();
                 }
-                return results
-                    .into_iter()
-                    .map(|result| result.unwrap_or(Ok(())))
-                    .collect();
-            }
-            for index in valid_indices {
+                Err(error) => {
+                    for (index, _) in valid_work {
+                        results[index] = Some(Err(AcceptError::Store(error.clone())));
+                    }
+                    return results
+                        .into_iter()
+                        .map(|result| result.unwrap_or(Ok(())))
+                        .collect();
+                }
+            };
+            for ((index, stream), retention) in valid_work.into_iter().zip(retentions) {
                 results[index] = Some(Ok(()));
-            }
-        }
-        for (index, stream) in streams {
-            match self.inner.store.has_event_id(&stream.id()) {
-                Ok(true) => self.emit(stream),
-                Ok(false) => {}
-                Err(error) => results[index] = Some(Err(AcceptError::Store(Arc::new(error)))),
+                if retention == Retention::Held
+                    && let Some(stream) = stream
+                {
+                    self.emit(stream);
+                }
             }
         }
         results
@@ -609,7 +626,10 @@ impl<S: EventStore> Events<S> {
             .collect()
     }
 
-    pub fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), S::Error> {
+    pub fn watch(
+        &self,
+        filters: Vec<Filter>,
+    ) -> Result<(Watch, Vec<EventRecord>), EventStoreError> {
         let filters: Vec<_> = filters
             .into_iter()
             .map(|mut f| {
@@ -673,7 +693,7 @@ impl<S: EventStore> Events<S> {
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<Vec<EventRecord>, S::Error> {
+    ) -> Result<Vec<EventRecord>, EventStoreError> {
         let stripped: Vec<_> = filters
             .iter()
             .map(|f| {
@@ -689,7 +709,7 @@ impl<S: EventStore> Events<S> {
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<u64, S::Error> {
+    ) -> Result<u64, EventStoreError> {
         let stripped: Vec<_> = filters
             .iter()
             .map(|f| {
@@ -721,10 +741,7 @@ impl<S: EventStore> Events<S> {
         }
     }
 
-    fn best_version(
-        &self,
-        coordinate: &Coordinate,
-    ) -> Result<Option<Version>, AcceptError<S::Error>> {
+    fn best_version(&self, coordinate: &Coordinate) -> Result<Option<Version>, AcceptError> {
         if let Some(version) = self
             .inner
             .versions
@@ -738,7 +755,7 @@ impl<S: EventStore> Events<S> {
             .inner
             .store
             .query(&[Filter::from(coordinate)], None)
-            .map_err(|error| AcceptError::Store(Arc::new(error)))?
+            .map_err(AcceptError::Store)?
             .into_iter()
             .filter(|record| record.event().coordinate().as_ref() == Some(coordinate))
             .map(|record| Version::of(record.event()))
@@ -765,10 +782,7 @@ impl<S: EventStore> Events<S> {
         }
     }
 
-    fn deletion_targets(
-        &self,
-        deletion: &Event,
-    ) -> Result<Vec<EventRecord>, AcceptError<S::Error>> {
+    fn deletion_targets(&self, deletion: &Event) -> Result<Vec<EventRecord>, AcceptError> {
         let mut targets = BTreeMap::new();
         let ids: BTreeSet<_> = deletion.tags.event_ids().collect();
         if !ids.is_empty() {
@@ -776,7 +790,7 @@ impl<S: EventStore> Events<S> {
                 .inner
                 .store
                 .query(&[Filter::new().ids(ids).author(deletion.pubkey)], None)
-                .map_err(|error| AcceptError::Store(Arc::new(error)))?
+                .map_err(AcceptError::Store)?
             {
                 if fava_event_model::deletes(deletion, record.event()) {
                     targets.insert(record.event().id, record);
@@ -795,7 +809,7 @@ impl<S: EventStore> Events<S> {
                     &[Filter::from(&coordinate).until(deletion.created_at)],
                     None,
                 )
-                .map_err(|error| AcceptError::Store(Arc::new(error)))?
+                .map_err(AcceptError::Store)?
             {
                 if fava_event_model::deletes(deletion, record.event()) {
                     targets.insert(record.event().id, record);
@@ -807,7 +821,7 @@ impl<S: EventStore> Events<S> {
 
     fn stream_added(&self, record: EventRecord, ephemeral: bool) {
         for watch in self.inner.registry.matching(record.event()) {
-            watch.offer_added(record.clone(), ephemeral);
+            watch.offer_matched_added(record.clone(), ephemeral);
         }
     }
 
@@ -856,21 +870,37 @@ impl<S: EventStore> Events<S> {
     }
 }
 
-fn verify<E>(event: &Event) -> Result<(), AcceptError<E>> {
-    if !event.verify_id() {
-        return Err(AcceptError::BadId);
-    }
+fn verify(event: Event) -> Result<VerifiedEvent, AcceptError> {
     #[cfg(test)]
     VERIFICATION_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
-    if !event.verify_signature() {
-        return Err(AcceptError::BadSignature);
+    match VerifiedEvent::new(event) {
+        Ok(verified) => Ok(verified),
+        Err(VerifyEventError::BadId) => Err(AcceptError::BadId),
+        Err(VerifyEventError::BadSignature) => Err(AcceptError::BadSignature),
     }
-    Ok(())
 }
 
-fn record(delivery: &Delivery) -> EventRecord {
-    EventRecord::new(Arc::clone(&delivery.event), [delivery.source.clone()])
+fn record(event: &VerifiedEvent, source: &Source) -> EventRecord {
+    EventRecord::new(event.event_arc(), [source.clone()])
 }
+
+#[derive(Debug)]
+struct RetentionCountMismatch {
+    expected: usize,
+    actual: usize,
+}
+
+impl fmt::Display for RetentionCountMismatch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "event store returned {} retention results for {} inputs",
+            self.actual, self.expected
+        )
+    }
+}
+
+impl std::error::Error for RetentionCountMismatch {}
 
 fn filter_could_match(filter: &Filter, version: Version, coordinate: &Coordinate) -> bool {
     filter
@@ -1039,37 +1069,44 @@ mod tests {
     }
 
     impl EventStore for TestStore {
-        type Error = TestError;
-
-        fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+        fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
             Ok(self.records.lock().unwrap().contains_key(id))
         }
 
-        fn save(&self, deliveries: &[Delivery]) -> Result<(), Self::Error> {
+        fn save(
+            &self,
+            events: &[VerifiedEvent],
+            source: &Source,
+        ) -> Result<Vec<Retention>, EventStoreError> {
             if self.fail_save.load(Ordering::Relaxed) {
-                return Err(TestError);
+                return Err(EventStoreError::new(TestError));
             }
-            self.saves.lock().unwrap().push(
-                deliveries
-                    .iter()
-                    .map(|delivery| delivery.event.id)
-                    .collect(),
-            );
+            self.saves
+                .lock()
+                .unwrap()
+                .push(events.iter().map(|event| event.event().id).collect());
             let mut records = self.records.lock().unwrap();
-            for delivery in deliveries {
+            for event in events {
+                let sources: Vec<_> = records
+                    .get(&event.event().id)
+                    .map(|record| record.sources().iter().cloned())
+                    .into_iter()
+                    .flatten()
+                    .chain([source.clone()])
+                    .collect();
                 records.insert(
-                    delivery.event.id,
-                    EventRecord::new(Arc::clone(&delivery.event), [delivery.source.clone()]),
+                    event.event().id,
+                    EventRecord::new(event.event_arc(), sources),
                 );
             }
-            Ok(())
+            Ok(vec![Retention::Held; events.len()])
         }
 
         fn query(
             &self,
             filters: &[Filter],
             sources: Option<&BTreeSet<Source>>,
-        ) -> Result<Vec<EventRecord>, Self::Error> {
+        ) -> Result<Vec<EventRecord>, EventStoreError> {
             let mut records: Vec<_> = self.records.lock().unwrap().values().cloned().collect();
             records.sort_by(|left, right| right.event().cmp(left.event()));
             let mut result = BTreeMap::new();
@@ -1093,7 +1130,7 @@ mod tests {
             &self,
             filters: &[Filter],
             sources: Option<&BTreeSet<Source>>,
-        ) -> Result<u64, Self::Error> {
+        ) -> Result<u64, EventStoreError> {
             Ok(self.query(filters, sources)?.len() as u64)
         }
     }
@@ -1105,8 +1142,12 @@ mod tests {
             .unwrap()
     }
 
-    fn delivery(event: &Event, source: Source) -> Delivery {
-        Delivery::new(Arc::new(event.clone()), source)
+    fn accept_one(events: &Events, event: &Event, source: Source) -> Result<(), AcceptError> {
+        events
+            .accept([event.clone()], source)
+            .into_iter()
+            .next()
+            .unwrap()
     }
 
     fn relay(index: usize) -> Source {
@@ -1134,7 +1175,7 @@ mod tests {
             .custom_created_at(Timestamp::from_secs(1))
             .finalize(&keys)
             .unwrap();
-        events.accept(&[delivery(&event, Source::Local)]);
+        accept_one(&events, &event, Source::Local).unwrap();
         let with_search = events
             .query(&[Filter::new().search("needle")], None)
             .unwrap();
@@ -1163,12 +1204,18 @@ mod tests {
             valid[2].content.clone(),
             Signature::from_byte_array([0; 64]),
         );
-        let deliveries: Vec<_> = valid
+        let batch: Vec<_> = valid
             .iter()
             .enumerate()
-            .map(|(index, event)| delivery(if index == 2 { &forged } else { event }, Source::Local))
+            .map(|(index, event)| {
+                if index == 2 {
+                    forged.clone()
+                } else {
+                    event.clone()
+                }
+            })
             .collect();
-        let results = events.accept(&deliveries);
+        let results = events.accept(batch, Source::Local);
         assert!(matches!(results[2], Err(AcceptError::BadSignature)));
         assert!(
             results
@@ -1180,13 +1227,12 @@ mod tests {
     }
 
     #[test]
-    fn held_copy_is_not_verified() {
+    fn forged_held_copy_is_verified_and_adds_no_source() {
         let _guard = crate::tests_lock().lock().unwrap();
-        let events = Events::new(TestStore::default());
+        let store = TestStore::default();
+        let events = Events::new(store.clone());
         let original = note(&Keys::generate(), 1);
-        events.accept(&[delivery(&original, relay(1))])[0]
-            .as_ref()
-            .unwrap();
+        accept_one(&events, &original, relay(1)).unwrap();
         let forged = Event::new(
             original.id,
             original.pubkey,
@@ -1197,10 +1243,15 @@ mod tests {
             Signature::from_byte_array([0; 64]),
         );
         VERIFICATION_ATTEMPTS.store(0, Ordering::Relaxed);
-        events.accept(&[delivery(&forged, relay(2))])[0]
-            .as_ref()
-            .unwrap();
-        assert_eq!(VERIFICATION_ATTEMPTS.load(Ordering::Relaxed), 0);
+        assert!(matches!(
+            accept_one(&events, &forged, relay(2)),
+            Err(AcceptError::BadSignature)
+        ));
+        assert_eq!(VERIFICATION_ATTEMPTS.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            store.records.lock().unwrap()[&original.id].sources(),
+            &BTreeSet::from([relay(1)])
+        );
     }
 
     #[test]
@@ -1210,12 +1261,10 @@ mod tests {
         let events = Events::new(store);
         let (watch, _) = events.watch(vec![Filter::new()]).unwrap();
         let keys = Keys::generate();
-        let deliveries: Vec<_> = (0..6)
-            .map(|index| delivery(&note(&keys, index), Source::Local))
-            .collect();
+        let batch: Vec<_> = (0..6).map(|index| note(&keys, index)).collect();
         assert!(
             events
-                .accept(&deliveries)
+                .accept(batch, Source::Local)
                 .iter()
                 .all(|result| matches!(result, Err(AcceptError::Store(_))))
         );
@@ -1227,12 +1276,10 @@ mod tests {
         let events = Events::new(TestStore::default());
         events.shutdown();
         let keys = Keys::generate();
-        let deliveries: Vec<_> = (0..4)
-            .map(|index| delivery(&note(&keys, index), Source::Local))
-            .collect();
+        let batch: Vec<_> = (0..4).map(|index| note(&keys, index)).collect();
         assert!(
             events
-                .accept(&deliveries)
+                .accept(batch, Source::Local)
                 .iter()
                 .all(|result| matches!(result, Err(AcceptError::Closed)))
         );
@@ -1253,9 +1300,7 @@ mod tests {
                 let barrier = Arc::clone(&barrier);
                 std::thread::spawn(move || {
                     barrier.wait();
-                    events.accept(&[delivery(&note, relay(index))])[0]
-                        .as_ref()
-                        .unwrap();
+                    accept_one(&events, &note, relay(index)).unwrap();
                 })
             })
             .collect();
@@ -1275,9 +1320,7 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap();
         let (watch, _) = events.watch(vec![Filter::new().kind(event.kind)]).unwrap();
-        events.accept(&[delivery(&event, Source::Local)])[0]
-            .as_ref()
-            .unwrap();
+        accept_one(&events, &event, Source::Local).unwrap();
         let drained = watch.drain();
         assert_eq!(drained.changes.len(), 1);
         assert!(drained.current.is_empty());
@@ -1297,9 +1340,7 @@ mod tests {
                 let barrier = Arc::clone(&barrier);
                 std::thread::spawn(move || {
                     barrier.wait();
-                    events.accept(&[delivery(&note, relay(index))])[0]
-                        .as_ref()
-                        .unwrap();
+                    accept_one(&events, &note, relay(index)).unwrap();
                 })
             })
             .collect();
@@ -1319,9 +1360,7 @@ mod tests {
             .unwrap();
         let mut previous = OrdMap::new();
         for index in 0..10_000 {
-            events.accept(&[delivery(&note(&keys, index), Source::Local)])[0]
-                .as_ref()
-                .unwrap();
+            accept_one(&events, &note(&keys, index), Source::Local).unwrap();
             let drained = watch.drain();
             for change in &drained.changes {
                 match change {
@@ -1364,9 +1403,7 @@ mod tests {
                 })
                 .collect();
             let before = events.matcher_counts().1;
-            events.accept(&[delivery(&event, relay(1))])[0]
-                .as_ref()
-                .unwrap();
+            accept_one(&events, &event, relay(1)).unwrap();
             assert_eq!(events.matcher_counts().1 - before, 1);
             assert_eq!(
                 holders
@@ -1380,34 +1417,28 @@ mod tests {
                     .iter()
                     .all(|watch| watch.drain().changes.is_empty())
             );
-            events.accept(&[delivery(&event, relay(2))])[0]
-                .as_ref()
-                .unwrap();
+            accept_one(&events, &event, relay(2)).unwrap();
             assert!(holders.iter().all(|watch| watch.drain().changes.is_empty()));
         }
     }
 
     #[test]
-    fn ten_thousand_distinct_events_with_twenty_five_percent_copies_verify_ten_thousand_times() {
+    fn ten_thousand_distinct_events_and_copies_verify_every_occurrence() {
         let _guard = crate::tests_lock().lock().unwrap();
         let events = Events::new(TestStore::default());
         let keys = Keys::generate();
         VERIFICATION_ATTEMPTS.store(0, Ordering::Relaxed);
         for index in 0..10_000 {
             let event = note(&keys, index);
-            events.accept(&[delivery(&event, relay(0))])[0]
-                .as_ref()
-                .unwrap();
+            accept_one(&events, &event, relay(0)).unwrap();
             if index % 4 == 0 {
                 let copies = index as usize % 4 + 2;
                 for relay_index in 1..copies {
-                    events.accept(&[delivery(&event, relay(relay_index))])[0]
-                        .as_ref()
-                        .unwrap();
+                    accept_one(&events, &event, relay(relay_index)).unwrap();
                 }
             }
         }
-        assert_eq!(VERIFICATION_ATTEMPTS.load(Ordering::Relaxed), 10_000);
+        assert_eq!(VERIFICATION_ATTEMPTS.load(Ordering::Relaxed), 12_500);
     }
 
     #[test]
@@ -1426,9 +1457,7 @@ mod tests {
         let writer = {
             let events = events.clone();
             std::thread::spawn(move || {
-                events.accept(&[delivery(&event, Source::Local)])[0]
-                    .as_ref()
-                    .unwrap();
+                accept_one(&events, &event, Source::Local).unwrap();
             })
         };
         for _ in 0..100 {

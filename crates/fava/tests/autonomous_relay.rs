@@ -3,16 +3,17 @@ use std::time::Duration;
 
 use fava::{Fava, ReqItem, Request};
 use fava_accounts::Accounts;
+use fava_event_model::SystemClock;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_live::Live;
-use fava_publications::{DeliveryState, MemoryPublicationStore, Publications};
+use fava_publications::{MemoryPublicationStore, Publications};
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
-fn event_owner(name: &str) -> Events<SqliteEventStore> {
+fn event_owner(name: &str) -> Events {
     let path =
         std::env::temp_dir().join(format!("fava-autonomous-{name}-{}.db", std::process::id()));
-    Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+    Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap())
 }
 
 /// Opt-in real-relay proof. The caller owns and bounds the disposable relay.
@@ -59,8 +60,8 @@ async fn public_fava_api_round_trips_through_an_autonomous_relay() {
             if publication
                 .current()
                 .unwrap()
-                .deliveries()
-                .any(|delivery| matches!(delivery.state(), DeliveryState::Accepted { .. }))
+                .answers()
+                .any(|(_, answer)| matches!(answer, fava::Sent::Accepted { .. }))
             {
                 break;
             }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use fava::Fava;
 use fava_accounts::Accounts;
-use fava_event_model::{Delivery, Source};
+use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_live::Live;
@@ -24,7 +24,7 @@ use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, 
 use serde_json::json;
 use tokio::sync::mpsc;
 
-type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+type App = Fava<MemoryPublicationStore>;
 type Incoming = mpsc::Sender<Result<InboundFrame, TransportError>>;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
@@ -89,13 +89,14 @@ fn group(id: &str, host: RelayUrl) -> SimpleGroup {
 fn signed(keys: &Keys, builder: EventBuilder) -> Event {
     builder.finalize(keys).unwrap()
 }
-fn fixture() -> (App, Events<SqliteEventStore>, Hosts, Keys) {
+fn fixture() -> (App, Events, Hosts, Keys) {
     let path = std::env::temp_dir().join(format!(
         "fava-simple-groups-{}-{}.db",
         std::process::id(),
         NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    let events = Events::new(SqliteEventStore::create(path, Default::default()).unwrap());
+    let events =
+        Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap());
     let accounts = Accounts::new();
     let me = Keys::generate();
     accounts.add_account(me.public_key()).unwrap();
@@ -117,19 +118,16 @@ fn fixture() -> (App, Events<SqliteEventStore>, Hosts, Keys) {
     (fava, events, hosts, me)
 }
 
-fn accept(events: &Events<SqliteEventStore>, event: Event, source: Source) {
+fn accept(events: &Events, event: Event, source: Source) {
     events
-        .accept(&[Delivery {
-            event: Arc::new(event),
-            source,
-        }])
+        .accept([event], source)
         .into_iter()
         .next()
         .unwrap()
         .unwrap();
 }
 
-fn save(events: &Events<SqliteEventStore>, me: &Keys, groups: &[SimpleGroup]) {
+fn save(events: &Events, me: &Keys, groups: &[SimpleGroup]) {
     let builder = groups.iter().fold(
         EventBuilder::new(Kind::Custom(10009), ""),
         |builder, group| {

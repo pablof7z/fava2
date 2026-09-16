@@ -5,13 +5,13 @@ use std::future::Future;
 use std::sync::Arc;
 
 use fava_accounts::{AccountError, Accounts, AccountsSnapshot, SignError, Signer};
-use fava_event_store::EventStore;
-use fava_events::{Delivery, Events};
+use fava_event_store::EventStoreError;
+use fava_events::Events;
 use fava_publications::{
     Publication, PublicationId, PublicationInput, PublicationStore, Publications, PublishError,
     WriteRelays,
 };
-use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, RelayContext, Transport};
+use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, Transport};
 use fava_routing::{Routers, Routing};
 use fava_subscriptions::Subscriptions;
 use fava_transport_websocket::WebSocketTransport;
@@ -27,11 +27,11 @@ pub use fava_subscriptions::{
 
 /// Assembly and delegation only; each domain owner retains its own truth.
 #[derive(Clone)]
-pub struct Fava<P: PublicationStore, S: EventStore> {
+pub struct Fava<P: PublicationStore> {
     accounts: Accounts,
-    events: Events<S>,
+    events: Events,
     subscriptions: Subscriptions,
-    publications: Publications<P, S>,
+    publications: Publications<P>,
     relays: RelayPool,
     routing: Routing,
 }
@@ -68,38 +68,44 @@ impl AuthenticationSigner for AccountAuthenticationSigner {
     }
 }
 
-impl<P: PublicationStore, S: EventStore> Fava<P, S> {
+impl<P: PublicationStore> Fava<P> {
     /// Production assembly with the WebSocket/NIP-11 adapter and declining
     /// authentication policy. No application relay driver is required.
-    pub fn new(accounts: Accounts, events: Events<S>, publications: Publications<P, S>) -> Self {
-        let relays = RelayPool::new(RelayContext::new(
-            Arc::new(WebSocketTransport::new()),
-            events.clone(),
-        ));
+    pub fn new(accounts: Accounts, events: Events, publications: Publications<P>) -> Self {
+        let transport: Arc<dyn Transport> = Arc::new(WebSocketTransport::new());
+        let relay_events = events.clone();
+        let relays =
+            RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
         Self::assemble(accounts, events, publications, relays)
     }
 
     /// Assembly seam used by platform transports and deterministic fixtures.
     pub fn with_transport_and_authentication(
         accounts: Accounts,
-        events: Events<S>,
-        publications: Publications<P, S>,
+        events: Events,
+        publications: Publications<P>,
         transport: Arc<dyn Transport>,
         policy: Arc<dyn AuthenticationPolicy>,
     ) -> Self {
-        let relays = RelayPool::new(RelayContext::with_authentication(
-            transport,
-            events.clone(),
-            policy,
-            Arc::new(AccountAuthenticationSigner(accounts.clone())),
-        ));
+        let relay_events = events.clone();
+        let signer: Arc<dyn AuthenticationSigner> =
+            Arc::new(AccountAuthenticationSigner(accounts.clone()));
+        let relays = RelayPool::new(move |url| {
+            Relay::with_authentication(
+                url,
+                transport.clone(),
+                relay_events.clone(),
+                policy.clone(),
+                signer.clone(),
+            )
+        });
         Self::assemble(accounts, events, publications, relays)
     }
 
     fn assemble(
         accounts: Accounts,
-        events: Events<S>,
-        publications: Publications<P, S>,
+        events: Events,
+        publications: Publications<P>,
         relays: RelayPool,
     ) -> Self {
         let routing = Routing::new();
@@ -181,43 +187,43 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
     pub fn publish(
         &self,
         publication: impl Into<PublicationInput>,
-    ) -> Result<Publication<P, S>, PublishError> {
+    ) -> Result<Publication<P>, PublishError> {
         let publication = publication.into();
         validate_app_publication(&publication)?;
         self.publications.publish(publication)
     }
-    pub fn to(&self, relays: impl IntoIterator<Item = RelayUrl>) -> WriteAt<'_, P, S> {
+    pub fn to(&self, relays: impl IntoIterator<Item = RelayUrl>) -> WriteAt<'_, P> {
         WriteAt {
             fava: self,
             relays: WriteRelays::to(relays),
             account: None,
         }
     }
-    pub fn with_account(&self, account: PublicKey) -> ActingAs<'_, P, S> {
+    pub fn with_account(&self, account: PublicKey) -> ActingAs<'_, P> {
         ActingAs {
             fava: self,
             account,
         }
     }
-    pub fn publications(&self) -> Publications<P, S> {
+    pub fn publications(&self) -> Publications<P> {
         self.publications.clone()
     }
-    pub fn publication(&self, id: PublicationId) -> Option<Publication<P, S>> {
+    pub fn publication(&self, id: PublicationId) -> Option<Publication<P>> {
         self.publications
             .current()
             .publication(id)
             .map(|_| self.publications.publication(id))
     }
     /// Accepts an event as originating from this application.
-    pub fn accept(&self, event: Event) -> Result<(), AcceptError<S::Error>> {
+    pub fn accept(&self, event: Event) -> Result<(), AcceptError> {
         self.events
-            .accept(&[Delivery::new(Arc::new(event), Source::Local)])
+            .accept([event], Source::Local)
             .into_iter()
             .next()
             .expect("one delivery has one result")
     }
     /// Opens a local event-cache watch over `filters`.
-    pub fn watch(&self, filters: Vec<Filter>) -> Result<Watch, S::Error> {
+    pub fn watch(&self, filters: Vec<Filter>) -> Result<Watch, EventStoreError> {
         self.events.watch(filters).map(|(watch, _)| watch)
     }
     /// Returns cached events matching any filter and optional source set.
@@ -225,7 +231,7 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<Vec<EventRecord>, S::Error> {
+    ) -> Result<Vec<EventRecord>, EventStoreError> {
         self.events.query(filters, sources)
     }
     /// Counts cached events matching any filter and optional source set.
@@ -233,7 +239,7 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<u64, S::Error> {
+    ) -> Result<u64, EventStoreError> {
         self.events.count(filters, sources)
     }
     /// Subscribes to events: the matching events the cache holds and the
@@ -247,7 +253,7 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
     /// A Fava that is never shut down keeps its store and connections alive.
     /// Drop independently retained owner/store/Publication handles before
     /// reopening storage; immutable snapshots may remain readable throughout.
-    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<P, S> {
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<P> {
         let subscriptions = self.subscriptions.shutdown();
         let publications = self.publications.shutdown();
         let relays = self.relays.shutdown();
@@ -260,25 +266,25 @@ impl<P: PublicationStore, S: EventStore> Fava<P, S> {
     }
 }
 
-pub struct ActingAs<'a, P: PublicationStore, S: EventStore> {
-    fava: &'a Fava<P, S>,
+pub struct ActingAs<'a, P: PublicationStore> {
+    fava: &'a Fava<P>,
     account: PublicKey,
 }
-impl<P: PublicationStore, S: EventStore> ActingAs<'_, P, S> {
+impl<P: PublicationStore> ActingAs<'_, P> {
     pub fn sign(&self, event: EventBuilder) -> Result<Event, SignError> {
         self.fava.accounts.sign(event, Some(self.account))
     }
     pub fn publish(
         &self,
         publication: impl Into<PublicationInput>,
-    ) -> Result<Publication<P, S>, PublishError> {
+    ) -> Result<Publication<P>, PublishError> {
         let publication = publication.into();
         validate_app_publication(&publication)?;
         self.fava
             .publications
             .publish_as(publication, Some(self.account))
     }
-    pub fn to(&self, relays: impl IntoIterator<Item = RelayUrl>) -> WriteAt<'_, P, S> {
+    pub fn to(&self, relays: impl IntoIterator<Item = RelayUrl>) -> WriteAt<'_, P> {
         WriteAt {
             fava: self.fava,
             relays: WriteRelays::to(relays),
@@ -287,16 +293,16 @@ impl<P: PublicationStore, S: EventStore> ActingAs<'_, P, S> {
     }
 }
 
-pub struct WriteAt<'a, P: PublicationStore, S: EventStore> {
-    fava: &'a Fava<P, S>,
+pub struct WriteAt<'a, P: PublicationStore> {
+    fava: &'a Fava<P>,
     relays: WriteRelays,
     account: Option<PublicKey>,
 }
-impl<P: PublicationStore, S: EventStore> WriteAt<'_, P, S> {
+impl<P: PublicationStore> WriteAt<'_, P> {
     pub fn publish(
         &self,
         publication: impl Into<PublicationInput>,
-    ) -> Result<Publication<P, S>, PublishError> {
+    ) -> Result<Publication<P>, PublishError> {
         let publication = publication.into();
         let publication = match publication.event().clone() {
             fava_publications::EventInput::Builder(event) => {
@@ -325,11 +331,11 @@ mod tests {
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_live::Live;
     use fava_publications::{
-        DeliveryState, MemoryPublicationStore, PublicationInput, PublicationStore,
-        PublicationStoreState, StoreCommit, StoreFailure, WriteRelays,
+        MemoryPublicationStore, PublicationInput, PublicationStore, PublicationStoreState,
+        StoreCommit, StoreFailure, WriteRelays,
     };
     use fava_relay::{
-        Decline, InboundFrame, OutboundFrame,
+        Decline, InboundFrame, OutboundFrame, Sent,
         channel_transport::{ChannelConnection, ChannelTransport, Control},
     };
     use fava_routing::{Destination, RouteRequest, Router, RouterWork};
@@ -341,15 +347,18 @@ mod tests {
     const BOUND: Duration = Duration::from_secs(1);
     static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
-    type App<P = MemoryPublicationStore> = Fava<P, SqliteEventStore>;
+    type App<P = MemoryPublicationStore> = Fava<P>;
 
-    fn event_owner() -> Events<SqliteEventStore> {
+    fn event_owner() -> Events {
         let path = std::env::temp_dir().join(format!(
             "fava-unit-{}-{}.db",
             std::process::id(),
             NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
-        Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+        Events::new(
+            SqliteEventStore::<fava_event_model::SystemClock>::create(path, Default::default())
+                .unwrap(),
+        )
     }
 
     fn app_with<P: PublicationStore>(store: P) -> (App<P>, Control) {
@@ -442,7 +451,7 @@ mod tests {
 
     /// Whether the publication owner stopped after a store failure: a call
     /// that needs a write returns the error.
-    fn owner_failed<P: PublicationStore>(publications: &Publications<P, SqliteEventStore>) -> bool {
+    fn owner_failed<P: PublicationStore>(publications: &Publications<P>) -> bool {
         let probe = EventBuilder::new(Kind::TextNote, "probe")
             .finalize(&Keys::generate())
             .unwrap();
@@ -452,17 +461,14 @@ mod tests {
         )
     }
 
-    async fn delivery_is(
-        publication: &Publication<impl PublicationStore, SqliteEventStore>,
-        state: DeliveryState,
-    ) {
+    async fn answer_is(publication: &Publication<impl PublicationStore>, answer: Sent) {
         tokio::time::timeout(BOUND, async {
             loop {
                 if publication
                     .current()
                     .unwrap()
-                    .deliveries()
-                    .any(|delivery| delivery.state() == &state)
+                    .answers()
+                    .any(|(_, actual)| actual == &answer)
                 {
                     break;
                 }
@@ -563,9 +569,9 @@ mod tests {
             }))
             .await
             .unwrap();
-        delivery_is(
+        answer_is(
             &publication,
-            DeliveryState::Accepted {
+            Sent::Accepted {
                 message: String::new(),
             },
         )
@@ -620,8 +626,7 @@ mod tests {
                 .unwrap()
                 .destinations()
                 .next()
-                .unwrap()
-                .relay(),
+                .unwrap(),
             &explicit
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -704,9 +709,10 @@ mod tests {
             "publication withdrawal stopped an unrelated REQ"
         );
         let state = publications.current();
-        let delivery = state.publication(id).unwrap().deliveries().next().unwrap();
-        assert_eq!(delivery.event_id(), event.id);
-        assert_eq!(delivery.state(), &DeliveryState::Waiting);
+        let publication = state.publication(id).unwrap();
+        assert_eq!(publication.event().unwrap().id, event.id);
+        assert_eq!(publication.destinations().next(), Some(relay.url()));
+        assert_eq!(publication.answer(relay.url()), None);
         assert!(control.connects.try_recv().is_err());
     }
 
@@ -734,11 +740,11 @@ mod tests {
                 .unwrap();
             let message = "ordinary response".to_string();
             let expected = if accepted {
-                DeliveryState::Accepted { message }
+                Sent::Accepted { message }
             } else {
-                DeliveryState::Refused { message }
+                Sent::Refused { message }
             };
-            delivery_is(&publication, expected).await;
+            answer_is(&publication, expected).await;
             tokio::time::timeout(BOUND, &mut connection.closed)
                 .await
                 .expect("a finished send kept its connection")
@@ -800,29 +806,18 @@ mod tests {
         let attempted = Publications::new(attempted, fava.accounts(), event_owner())
             .unwrap()
             .current();
-        let attempted_delivery = attempted
-            .publication(id)
-            .unwrap()
-            .deliveries()
-            .next()
-            .unwrap();
-        assert_eq!(attempted_delivery.event_id(), event.id);
+        let attempted_publication = attempted.publication(id).unwrap();
+        assert_eq!(attempted_publication.event().unwrap().id, event.id);
         assert_eq!(
-            attempted_delivery.state(),
-            &DeliveryState::Accepted {
+            attempted_publication.answer(&relay()),
+            Some(&Sent::Accepted {
                 message: String::new()
-            }
+            })
         );
-        let delivery = publications
-            .current()
-            .publication(id)
-            .unwrap()
-            .deliveries()
-            .next()
-            .unwrap()
-            .clone();
-        assert_eq!(delivery.state(), &DeliveryState::Waiting);
-        assert_eq!(delivery.event_id(), event.id);
+        let current = publications.current();
+        let durable_publication = current.publication(id).unwrap();
+        assert_eq!(durable_publication.answer(&relay()), None);
+        assert_eq!(durable_publication.event().unwrap().id, event.id);
         assert!(
             control.connects.try_recv().is_err(),
             "failed recording started a new send"
@@ -833,11 +828,8 @@ mod tests {
                 .current()
                 .publication(id)
                 .unwrap()
-                .deliveries()
-                .next()
-                .unwrap()
-                .state(),
-            &DeliveryState::Waiting,
+                .answer(&relay()),
+            None,
             "shutdown leaves the failed owner's unrecorded delivery Waiting"
         );
     }

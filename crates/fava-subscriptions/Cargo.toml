@@ -7,7 +7,6 @@ license.workspace = true
 description = "Subscriptions: the matching events the cache holds, then everything that starts or stops matching"
 
 [dependencies]
-fava-event-store.workspace = true
 fava-events.workspace = true
 fava-live.workspace = true
 fava-relay.workspace = true
@@ -19,6 +18,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+fava-event-store.workspace = true
 fava-accounts.workspace = true
 fava-event-model.workspace = true
 fava-event-store-sqlite.workspace = true

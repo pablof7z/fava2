@@ -11,15 +11,15 @@ use std::{
 };
 
 use fava_accounts::Accounts;
-use fava_event_model::{Delivery as EventDelivery, EventRecord, Source};
-use fava_event_store::EventStore;
-use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
+use fava_event_model::{EventRecord, Retention, Source, VerifiedEvent};
+use fava_event_store::{EventStore, EventStoreError};
+use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_publications::{
-    DeliveryState, MemoryPublicationStore, PublicationInput, PublicationStore,
-    PublicationStoreState, Publications, PublishError, StoreCommit, StoreFailure, WriteRelays,
+    MemoryPublicationStore, PublicationInput, PublicationStore, PublicationStoreState,
+    Publications, PublishError, StoreCommit, StoreFailure, WriteRelays,
 };
-use fava_relay::{InboundFrame, OutboundFrame, RelayContext, channel_transport::ChannelTransport};
+use fava_relay::{InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport};
 use fava_relay_pools::RelayPool;
 use nostr::prelude::{Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl};
 
@@ -35,7 +35,7 @@ fn event_store() -> SqliteEventStore {
     SqliteEventStore::create(path, Default::default()).unwrap()
 }
 
-fn event_owner() -> Events<SqliteEventStore> {
+fn event_owner() -> Events {
     Events::new(event_store())
 }
 
@@ -132,23 +132,25 @@ struct DelayGate {
 }
 
 impl EventStore for DelayedEventStore {
-    type Error = SqliteEventStoreError;
-
-    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+    fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
         self.inner.has_event_id(id)
     }
 
-    fn save(&self, deliveries: &[EventDelivery]) -> Result<(), Self::Error> {
+    fn save(
+        &self,
+        events: &[VerifiedEvent],
+        source: &Source,
+    ) -> Result<Vec<Retention>, EventStoreError> {
         self.gate.entered.send(()).unwrap();
         self.gate.release.lock().unwrap().recv().unwrap();
-        self.inner.save(deliveries)
+        self.inner.save(events, source)
     }
 
     fn query(
         &self,
         filters: &[Filter],
         sources: Option<&std::collections::BTreeSet<Source>>,
-    ) -> Result<Vec<EventRecord>, Self::Error> {
+    ) -> Result<Vec<EventRecord>, EventStoreError> {
         self.inner.query(filters, sources)
     }
 
@@ -156,7 +158,7 @@ impl EventStore for DelayedEventStore {
         &self,
         filters: &[Filter],
         sources: Option<&std::collections::BTreeSet<Source>>,
-    ) -> Result<u64, Self::Error> {
+    ) -> Result<u64, EventStoreError> {
         self.inner.count(filters, sources)
     }
 }
@@ -215,7 +217,8 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
     let store = MemoryPublicationStore::new();
     let publications = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
     let (transport, mut transport_control) = ChannelTransport::new();
-    let relays = RelayPool::new(RelayContext::new(transport, event_owner()));
+    let events = event_owner();
+    let relays = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
     publications.install_relays(relays.clone());
 
     let event = signed("failure notification reentry");
@@ -299,20 +302,17 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
     relays.shutdown().await;
 }
 
-fn delivery(
-    publications: &Publications<MemoryPublicationStore, SqliteEventStore>,
-) -> DeliveryState {
+fn answer(publications: &Publications<MemoryPublicationStore>) -> Option<Sent> {
     publications
         .current()
         .publications()
         .next()
         .and_then(|publication| {
             publication
-                .deliveries()
+                .answers()
                 .next()
-                .map(|delivery| delivery.state().clone())
+                .map(|(_, answer)| answer.clone())
         })
-        .expect("one delivery")
 }
 
 #[tokio::test]
@@ -324,7 +324,8 @@ async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_a
     )
     .unwrap();
     let (transport, mut control) = ChannelTransport::new();
-    let relays = RelayPool::new(RelayContext::new(transport, event_owner()));
+    let events = event_owner();
+    let relays = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
     publications.install_relays(relays.clone());
     let event = signed("delivered after a drop");
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -354,7 +355,7 @@ async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_a
     write.complete();
     drop(connection);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(delivery(&publications), DeliveryState::Waiting);
+    assert_eq!(answer(&publications), None);
 
     let mut connection = tokio::time::timeout(BOUND, control.connects.recv())
         .await
@@ -373,7 +374,7 @@ async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_a
         "the event is written again on the new connection"
     );
     write.complete();
-    assert_eq!(delivery(&publications), DeliveryState::Waiting);
+    assert_eq!(answer(&publications), None);
     connection
         .incoming
         .send(Ok(InboundFrame::Ok {
@@ -383,11 +384,11 @@ async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_a
         }))
         .await
         .unwrap();
-    let accepted = DeliveryState::Accepted {
+    let accepted = Sent::Accepted {
         message: "duplicate: already have this event".into(),
     };
     tokio::time::timeout(BOUND, async {
-        while delivery(&publications) != accepted {
+        while answer(&publications) != Some(accepted.clone()) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -418,12 +419,11 @@ enum AdmissionOutcome {
     OtherError,
 }
 
-fn admission_outcome<P, S>(
-    result: Result<fava_publications::Publication<P, S>, PublishError>,
+fn admission_outcome<P>(
+    result: Result<fava_publications::Publication<P>, PublishError>,
 ) -> AdmissionOutcome
 where
     P: PublicationStore,
-    S: EventStore,
 {
     match result {
         Ok(_) => AdmissionOutcome::Admitted,

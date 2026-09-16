@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use fava::Fava;
 use fava_accounts::Accounts;
-use fava_event_model::{Delivery, Source};
+use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events as event_streams;
 use fava_publications::{MemoryPublicationStore, Publications};
@@ -22,32 +22,31 @@ use nostr::prelude::{
     Timestamp,
 };
 
-type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+type App = Fava<MemoryPublicationStore>;
 static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
-fn event_owner() -> event_streams::Events<SqliteEventStore> {
+fn event_owner() -> event_streams::Events {
     let path = std::env::temp_dir().join(format!(
         "fava-router-outbox-{}-{}.db",
         std::process::id(),
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    event_streams::Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+    event_streams::Events::new(
+        SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap(),
+    )
 }
-fn accept(events: &event_streams::Events<SqliteEventStore>, event: Event) {
+fn accept(events: &event_streams::Events, event: Event) {
     events
-        .accept(&[Delivery {
-            event: Arc::new(event),
-            source: Source::Local,
-        }])
+        .accept([event], Source::Local)
         .into_iter()
         .next()
         .unwrap()
         .unwrap();
 }
-fn app(events: event_streams::Events<SqliteEventStore>) -> (App, Control) {
+fn app(events: event_streams::Events) -> (App, Control) {
     let accounts = Accounts::new();
     let publications = Publications::new(
         MemoryPublicationStore::new(),

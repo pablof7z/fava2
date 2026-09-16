@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava_event_model::{Delivery, Source};
+use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_live::{Live, Value};
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
-use fava_relay::{InboundFrame, OutboundFrame, RelayContext, TransportError};
+use fava_relay::{InboundFrame, OutboundFrame, Relay, TransportError};
 use fava_relay_pools::RelayPool;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
 use fava_subscriptions::{
@@ -32,25 +32,25 @@ fn at(keys: &Keys, kind: Kind, time: u64, content: &str, tags: Vec<Tag>) -> Even
         .unwrap()
 }
 
-fn events() -> Events<SqliteEventStore> {
+fn events() -> Events {
     let path = std::env::temp_dir().join(format!(
         "fava-subscriptions-{}-{}.db",
         std::process::id(),
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+    Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap())
 }
 
-fn accept(events: &Events<SqliteEventStore>, event: Event, source: Source) {
+fn accept(events: &Events, event: Event, source: Source) {
     events
-        .accept(&[Delivery::new(Arc::new(event), source)])
+        .accept([event], source)
         .into_iter()
         .next()
         .unwrap()
         .unwrap();
 }
 
-fn is_stored(events: &Events<SqliteEventStore>, id: EventId) -> bool {
+fn is_stored(events: &Events, id: EventId) -> bool {
     events
         .watch(vec![Filter::new().id(id)])
         .unwrap()
@@ -424,7 +424,7 @@ impl RouterWork for ByAuthorWork {
 }
 
 struct Net {
-    events: Events<SqliteEventStore>,
+    events: Events,
     subscriptions: Subscriptions,
     control: Control,
     router: ByAuthor,
@@ -434,7 +434,8 @@ struct Net {
 fn network(relays: BTreeMap<PublicKey, RelayUrl>) -> Net {
     let events = events();
     let (transport, control) = ChannelTransport::new();
-    let pool = RelayPool::new(RelayContext::new(transport, events.clone()));
+    let relay_events = events.clone();
+    let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
     let router = ByAuthor {
         relays: Arc::new(relays),
         opened: Arc::new(AtomicUsize::new(0)),
@@ -1192,9 +1193,9 @@ impl Signer for Refusing {
 }
 
 struct Local {
-    events: Events<SqliteEventStore>,
+    events: Events,
     accounts: Accounts,
-    publications: Publications<MemoryPublicationStore, SqliteEventStore>,
+    publications: Publications<MemoryPublicationStore>,
     subscriptions: Subscriptions,
 }
 

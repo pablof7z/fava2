@@ -12,12 +12,11 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_live::{Live, Value};
 use fava_publications::{
-    DeliveryState, MemoryPublicationStore, Publication, PublicationInput, PublicationState,
-    Publications,
+    MemoryPublicationStore, Publication, PublicationInput, PublicationState, Publications,
 };
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
-    AuthenticationPolicy,
+    AuthenticationPolicy, Sent,
 };
 use fava_signer_local::LocalSigner;
 use fava_simple_groups::{
@@ -31,8 +30,8 @@ use nostr::prelude::{
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(15);
 
-type App = Fava<MemoryPublicationStore, SqliteEventStore>;
-type AppPublication = Publication<MemoryPublicationStore, SqliteEventStore>;
+type App = Fava<MemoryPublicationStore>;
+type AppPublication = Publication<MemoryPublicationStore>;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 struct Fixture {
@@ -308,8 +307,8 @@ async fn wait_connected(
 
 fn delivery_summary(state: &PublicationState) -> String {
     state
-        .deliveries()
-        .map(|delivery| format!("{}={:?}", delivery.relay(), delivery.state()))
+        .destinations()
+        .map(|relay| format!("{relay}={:?}", state.answer(relay)))
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -325,10 +324,7 @@ async fn wait_publication(
             let state = publication.current().ok_or_else(|| {
                 io::Error::other(format!("{description}: publication disappeared"))
             })?;
-            let actual = state
-                .deliveries()
-                .map(|delivery| delivery.relay().clone())
-                .collect::<BTreeSet<_>>();
+            let actual = state.destinations().cloned().collect::<BTreeSet<_>>();
             if &actual == expected_relays && state.all_destinations_accepted() {
                 return state.event().map(|event| event.id).ok_or_else(|| {
                     io::Error::other(format!(
@@ -338,8 +334,8 @@ async fn wait_publication(
             }
             if state.is_terminal()
                 || state
-                    .deliveries()
-                    .any(|delivery| matches!(delivery.state(), DeliveryState::Refused { .. }))
+                    .answers()
+                    .any(|(_, answer)| matches!(answer, Sent::Refused { .. }))
             {
                 return Err(io::Error::other(format!(
                     "{description}: real relay delivery failed: {}",

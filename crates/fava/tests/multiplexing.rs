@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use fava::Fava;
 use fava_accounts::Accounts;
-use fava_event_model::{Delivery, Source};
+use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_live::{Live, Value};
@@ -486,13 +486,13 @@ async fn dispatch_connections(mut control: Control, fixture: Arc<Fixture>) {
 // adaptation of decision 9's pre-deletion memory-store wording.
 // ---------------------------------------------------------------------
 
-type Assembly = Fava<MemoryPublicationStore, SqliteEventStore>;
+type Assembly = Fava<MemoryPublicationStore>;
 
 static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 struct Bench {
     fava: Assembly,
-    events: Events<SqliteEventStore>,
+    events: Events,
     relay_urls: Vec<RelayUrl>,
     fixture: Arc<Fixture>,
 }
@@ -523,7 +523,8 @@ impl Bench {
             NEXT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
         let events = Events::new(
-            SqliteEventStore::create(path, Default::default()).expect("SQLite store opens"),
+            SqliteEventStore::<SystemClock>::create(path, Default::default())
+                .expect("SQLite store opens"),
         );
         let publications = Publications::new(
             MemoryPublicationStore::new(),
@@ -681,8 +682,9 @@ async fn one_event_from_five_relays() {
         std::process::id(),
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    let events: Events<SqliteEventStore> = Events::new(
-        SqliteEventStore::create(path, Default::default()).expect("SQLite store opens"),
+    let events: Events = Events::new(
+        SqliteEventStore::<SystemClock>::create(path, Default::default())
+            .expect("SQLite store opens"),
     );
     let publications = Publications::new(
         MemoryPublicationStore::new(),
@@ -2260,7 +2262,7 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
 /// Task 1.5's fixed ingest inputs for later thresholds. The pre-change text
 /// names `Fava::accept`; save-before-delivery removed that facade method, so
 /// the current-world equivalent measures the same one-event path directly at
-/// `Events::accept(Delivery)` with no watch open.
+/// `Events::accept` with no watch open.
 #[test]
 #[ignore]
 fn accept_baseline() {
@@ -2278,15 +2280,13 @@ fn accept_baseline() {
         std::process::id(),
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    let events: Events<SqliteEventStore> = Events::new(
-        SqliteEventStore::create(path, Default::default()).expect("SQLite store opens"),
+    let events: Events = Events::new(
+        SqliteEventStore::<SystemClock>::create(path, Default::default())
+            .expect("SQLite store opens"),
     );
     for event in corpus.iter().take(PREFILL) {
         events
-            .accept(&[Delivery {
-                event: Arc::new(event.clone()),
-                source: Source::Local,
-            }])
+            .accept([event.clone()], Source::Local)
             .into_iter()
             .next()
             .unwrap()
@@ -2297,10 +2297,7 @@ fn accept_baseline() {
     for event in corpus.iter().skip(PREFILL) {
         let started = Instant::now();
         events
-            .accept(&[Delivery {
-                event: Arc::new(event.clone()),
-                source: Source::Local,
-            }])
+            .accept([event.clone()], Source::Local)
             .into_iter()
             .next()
             .unwrap()

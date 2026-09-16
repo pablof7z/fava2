@@ -1,3 +1,8 @@
+> Reconciled with `separate-relay-event-ownership`: its `Delivery`, generic-error,
+> relay `Cache`, and `EventAcceptor` shapes are superseded. Completed implementation
+> history below remains evidence; unfinished benchmarks and cleanup run against the
+> non-generic `Events::accept(events, source)` API and verify every attributable copy.
+
 ## Why
 
 The performance that matters most is multiplexing. The user: "The main performance measure im interested in is the multiplexing of incoming events from different su subscriptions to different observers", "meaning, how events coming from subscription1 are multiplexed to all relevant observers" (Sep 14). Events arrive on many relay REQs, often the same event from several relays. Each should be verified once, matched, and delivered to many subscriptions and their observers. Fan-in, fan-out, per-observer latency and isolation under load are the headline numbers; store speed and single-filter matching are secondary.

@@ -348,16 +348,16 @@ mod tests {
             let store: SqliteEventStore =
                 SqliteEventStore::create(&path, Default::default()).unwrap();
             let events = Events::new(store);
-            let context =
-                fava_relay::RelayContext::new(Arc::new(WebSocketTransport::new()), events);
-            let relay =
-                fava_relay::Relay::connect(&context, format!("ws://{address}").parse().unwrap());
+            let relay = fava_relay::Relay::new(
+                format!("ws://{address}").parse().unwrap(),
+                Arc::new(WebSocketTransport::new()),
+                events,
+            );
             let mut read = relay.req([nostr::prelude::Filter::new()]);
-            drop(relay);
             request_seen.await.unwrap();
-            // The opaque completion must outlive the context's lexical scope,
+            // The opaque completion must outlive the relay handle's lexical scope,
             // including when shutdown is called from another thread.
-            tokio::task::spawn_blocking(move || context.shutdown())
+            tokio::task::spawn_blocking(move || relay.shutdown())
                 .await
                 .unwrap()
                 .await;

@@ -1,7 +1,8 @@
 //! One relay: its connections while something needs them, and what it said.
 //!
-//! Every [`Relay`] handle, and every REQ, count, send and notice stream made
-//! from one, keeps the relay connected. A connection actor writes what the
+//! A [`Relay`] handle is a stable, non-demanding identity. An explicit
+//! [`RelayConnection`], or every REQ, count, send and notice stream made from
+//! the relay, keeps it connected. A connection actor writes what the
 //! relay should be told and routes what it answers. Each relay subscription
 //! has an ordered pipeline that stores each event in the cache and hands on
 //! `EOSE` only after the events before it. Readers are the `Req` streams;
@@ -9,20 +10,24 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
-use fava_events::{Delivery, Source};
+use fava_events::{Events, Source};
 use fava_live::{Live, Value};
 use futures_util::Stream;
 use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::time::Instant;
+use tokio_util::task::TaskTracker;
 
-use crate::context::{ContextInner, DocumentState, RelayContext};
-use crate::transport::{BoxFuture, TransportSession};
+use crate::context::{
+    Authentication, AuthenticationChallenge, AuthenticationDecision, AuthenticationPolicy,
+    AuthenticationSigner, Decline, DocumentSlot, DocumentState, NoSigner, RelayDocument,
+};
+use crate::transport::{BoxFuture, DocumentResult, Transport, TransportSession};
 use crate::wire::{InboundFrame, OutboundFrame};
 
 const REQ_DEBOUNCE: Duration = Duration::from_millis(5);
@@ -185,41 +190,54 @@ impl State {
 
 struct Shared {
     url: RelayUrl,
-    context: Arc<ContextInner>,
+    transport: Arc<dyn Transport>,
+    events: Mutex<Option<Events>>,
+    authentication: Mutex<Option<Arc<Authentication>>>,
+    reply_timeout: Duration,
+    tasks: TaskTracker,
+    stopped: AtomicBool,
+    stop: watch::Sender<bool>,
+    document: Arc<DocumentSlot>,
     state: Mutex<State>,
     connected: Value<bool>,
-    demanded: AtomicBool,
+    demands: AtomicUsize,
+    main_running: AtomicBool,
 }
 
-struct RelayInner {
+/// One stable relay identity. Holding or observing it creates no connection
+/// demand; use [`Relay::connect`] or start an operation to demand a connection.
+#[derive(Clone)]
+pub struct Relay {
+    inner: Arc<Shared>,
+}
+
+struct Demand {
     shared: Arc<Shared>,
 }
 
-impl Drop for RelayInner {
+impl Demand {
+    fn new(shared: Arc<Shared>) -> Self {
+        if shared.demands.fetch_add(1, Ordering::AcqRel) == 0 {
+            shared.ensure_main();
+        }
+        Self { shared }
+    }
+}
+
+impl Drop for Demand {
     fn drop(&mut self) {
-        self.shared.demanded.store(false, Ordering::Release);
-        let state = self.shared.lock();
-        for conn in state.conns.values() {
-            conn.wake.notify_one();
+        if self.shared.demands.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let state = self.shared.lock();
+            for conn in state.conns.values() {
+                conn.wake.notify_one();
+            }
         }
     }
 }
 
-/// One relay. Holding it, or anything made from it, keeps the relay
-/// connected: connecting if needed and reconnecting after a drop.
-#[derive(Clone)]
-pub struct Relay {
-    inner: Arc<RelayInner>,
-}
-
-/// A relay handle that does not keep the relay connected.
-#[derive(Clone)]
-pub struct WeakRelay(Weak<RelayInner>);
-
-impl WeakRelay {
-    pub fn upgrade(&self) -> Option<Relay> {
-        self.0.upgrade().map(|inner| Relay { inner })
-    }
+/// Explicit demand for this relay's WebSocket connection.
+pub struct RelayConnection {
+    _demand: Demand,
 }
 
 fn sub_id(id: u64) -> String {
@@ -254,39 +272,88 @@ fn auth_required(message: &str) -> bool {
 }
 
 impl Relay {
-    /// A relay with its own connection. Apps get relays from a pool, which
-    /// shares one per URL.
-    pub fn connect(context: &RelayContext, url: RelayUrl) -> Relay {
+    /// Creates a stable relay identity with no initial WebSocket demand.
+    pub fn new(url: RelayUrl, transport: Arc<dyn Transport>, events: Events) -> Relay {
+        Self::build(
+            url,
+            transport,
+            events,
+            Arc::new(Decline),
+            Arc::new(NoSigner),
+        )
+    }
+
+    /// Creates a stable relay identity with NIP-42 authentication support and
+    /// no initial WebSocket demand.
+    pub fn with_authentication(
+        url: RelayUrl,
+        transport: Arc<dyn Transport>,
+        events: Events,
+        policy: Arc<dyn AuthenticationPolicy>,
+        signer: Arc<dyn AuthenticationSigner>,
+    ) -> Relay {
+        Self::build(url, transport, events, policy, signer)
+    }
+
+    fn build(
+        url: RelayUrl,
+        transport: Arc<dyn Transport>,
+        events: Events,
+        policy: Arc<dyn AuthenticationPolicy>,
+        signer: Arc<dyn AuthenticationSigner>,
+    ) -> Relay {
         let mut state = State::default();
         state.conns.insert(Conn::Main, ConnState::new());
         let shared = Arc::new(Shared {
             url,
-            context: Arc::clone(&context.inner),
+            transport,
+            events: Mutex::new(Some(events)),
+            authentication: Mutex::new(Some(Arc::new(Authentication { policy, signer }))),
+            reply_timeout: Duration::from_secs(30),
+            tasks: TaskTracker::new(),
+            stopped: AtomicBool::new(false),
+            stop: watch::channel(false).0,
+            document: Arc::new(DocumentSlot {
+                value: Value::new(None),
+                requested: AtomicBool::new(false),
+                connections: std::sync::atomic::AtomicU64::new(0),
+            }),
             state: Mutex::new(state),
             connected: Value::new(false),
-            demanded: AtomicBool::new(true),
+            demands: AtomicUsize::new(0),
+            main_running: AtomicBool::new(false),
         });
-        if !context.inner.is_shutdown() {
-            context
-                .inner
-                .tasks
-                .spawn(run_conn(Arc::clone(&shared), Conn::Main));
-        }
-        Relay {
-            inner: Arc::new(RelayInner { shared }),
-        }
+        Relay { inner: shared }
+    }
+
+    /// Replaces how long send and count operations wait for relay answers.
+    /// This must be set before cloning or using the relay.
+    pub fn with_reply_timeout(mut self, timeout: Duration) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .unwrap_or_else(|| panic!("reply timeout must be set before the relay is shared"))
+            .reply_timeout = timeout;
+        self
     }
 
     fn shared(&self) -> &Arc<Shared> {
-        &self.inner.shared
+        &self.inner
     }
 
     pub fn url(&self) -> &RelayUrl {
         &self.shared().url
     }
 
-    pub fn downgrade(&self) -> WeakRelay {
-        WeakRelay(Arc::downgrade(&self.inner))
+    /// Whether two handles refer to the same stable relay identity.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Demands this relay's WebSocket connection until the returned handle is
+    /// dropped. The stable [`Relay`] itself remains non-demanding.
+    pub fn connect(&self) -> RelayConnection {
+        RelayConnection {
+            _demand: Demand::new(Arc::clone(self.shared())),
+        }
     }
 
     /// True while the relay's connection is open.
@@ -296,12 +363,14 @@ impl Relay {
 
     /// Streams what the relay sends for these filters.
     pub fn req(&self, filters: impl IntoIterator<Item = Filter>) -> Req {
+        let demand = Demand::new(Arc::clone(self.shared()));
         let filters: Vec<Filter> = filters.into_iter().collect();
         let (items, receiver) = mpsc::unbounded_channel();
         let shared = self.shared();
         let reader = shared.add_reader(filters, items);
         Req {
-            relay: self.clone(),
+            shared: Arc::clone(self.shared()),
+            demand: Some(demand),
             reader,
             items: receiver,
         }
@@ -312,12 +381,14 @@ impl Relay {
         &self,
         filters: impl IntoIterator<Item = Filter>,
     ) -> impl Future<Output = Result<Count, String>> + Send + 'static {
+        let demand = Demand::new(Arc::clone(self.shared()));
         let (answer, receiver) = oneshot::channel();
         let id = self
             .shared()
             .add_count(filters.into_iter().collect(), answer);
         let guard = Operation {
-            relay: self.clone(),
+            shared: Arc::clone(self.shared()),
+            _demand: demand,
             id,
             count: true,
         };
@@ -333,10 +404,12 @@ impl Relay {
     /// Sends an event; settles only when the relay answers `OK`. Gives `None`
     /// only if fava shuts down first.
     pub fn send(&self, event: Event) -> impl Future<Output = Option<Sent>> + Send + 'static {
+        let demand = Demand::new(Arc::clone(self.shared()));
         let (answer, receiver) = oneshot::channel();
         let id = self.shared().add_send(event, answer);
         let guard = Operation {
-            relay: self.clone(),
+            shared: Arc::clone(self.shared()),
+            _demand: demand,
             id,
             count: false,
         };
@@ -351,30 +424,42 @@ impl Relay {
     /// document or why it could not be fetched. Fetched again when the relay
     /// connects anew. Holding it does not keep the relay connected.
     pub fn nip11(&self) -> Live<DocumentState> {
-        self.shared().context.document(&self.shared().url)
+        self.shared().document()
     }
 
     /// Streams the text of each `NOTICE` the relay sends from now on.
     pub fn notices(&self) -> Notices {
+        let demand = Demand::new(Arc::clone(self.shared()));
         let (sender, items) = mpsc::unbounded_channel();
         self.shared().lock().notices.push(sender);
         Notices {
-            _relay: self.clone(),
+            _demand: demand,
             items,
         }
+    }
+
+    /// Stops this relay and waits for its connection, document, and pipeline
+    /// tasks to finish.
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        self.shared().shutdown()
+    }
+
+    pub fn is_shutdown(&self) -> bool {
+        self.shared().is_shutdown()
     }
 }
 
 /// Removes an unfinished send or count when its future is dropped.
 struct Operation {
-    relay: Relay,
+    shared: Arc<Shared>,
+    _demand: Demand,
     id: u64,
     count: bool,
 }
 
 impl Drop for Operation {
     fn drop(&mut self) {
-        let mut state = self.relay.shared().lock();
+        let mut state = self.shared.lock();
         if self.count {
             state.counts.remove(&self.id);
         } else {
@@ -385,7 +470,8 @@ impl Drop for Operation {
 
 /// What a relay sends for one REQ. Ends after [`ReqItem::Closed`].
 pub struct Req {
-    relay: Relay,
+    shared: Arc<Shared>,
+    demand: Option<Demand>,
     reader: u64,
     items: mpsc::UnboundedReceiver<ReqItem>,
 }
@@ -406,13 +492,16 @@ impl Stream for Req {
 
 impl Drop for Req {
     fn drop(&mut self) {
-        self.relay.shared().remove_reader(self.reader);
+        // Release connection demand before queuing a best-effort CLOSE. If
+        // this was the final demand, teardown must not wait for that write.
+        drop(self.demand.take());
+        self.shared.remove_reader(self.reader);
     }
 }
 
 /// The relay's `NOTICE` messages.
 pub struct Notices {
-    _relay: Relay,
+    _demand: Demand,
     items: mpsc::UnboundedReceiver<String>,
 }
 
@@ -630,6 +719,135 @@ fn absorb(pending: &mut Filter, new: &Filter) -> bool {
 }
 
 impl Shared {
+    fn is_shutdown(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    fn ensure_main(self: &Arc<Self>) {
+        if self.is_shutdown() || self.main_running.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.tasks.spawn(run_conn(Arc::clone(self), Conn::Main));
+    }
+
+    fn shutdown(self: &Arc<Self>) -> impl Future<Output = ()> + Send + 'static + use<> {
+        self.stopped.store(true, Ordering::Release);
+        self.stop.send_replace(true);
+        self.events.lock().expect("relay events poisoned").take();
+        self.authentication
+            .lock()
+            .expect("relay authentication poisoned")
+            .take();
+        self.connected.close();
+        self.document.value.close();
+        self.tasks.close();
+        let tasks = self.tasks.clone();
+        async move { tasks.wait().await }
+    }
+
+    fn accept(self: &Arc<Self>, events: Vec<Event>) -> BoxFuture<()> {
+        let owner = self.events.lock().expect("relay events poisoned").clone();
+        if self.is_shutdown() || owner.is_none() {
+            return Box::pin(async {});
+        }
+        let owner = owner.expect("checked event owner");
+        let source = Source::Relay(self.url.clone());
+        let accepted = self.tasks.spawn_blocking(move || {
+            let _ = owner.accept(events, source);
+        });
+        Box::pin(async move {
+            let _ = accepted.await;
+        })
+    }
+
+    async fn authenticate(
+        &self,
+        attempt: u64,
+        challenge: String,
+        required: Option<PublicKey>,
+    ) -> Result<Event, String> {
+        let request = AuthenticationChallenge {
+            relay: self.url.clone(),
+            text: challenge.clone(),
+            attempt,
+            required_account: required,
+        };
+        let Some(authentication) = self
+            .authentication
+            .lock()
+            .expect("relay authentication poisoned")
+            .clone()
+        else {
+            return Err("fava shut down".into());
+        };
+        let AuthenticationDecision::Authenticate { account } =
+            authentication.policy.decide(request).await
+        else {
+            return Err("authentication declined".into());
+        };
+        if required.is_some_and(|required| required != account) {
+            return Err("chosen account is not the event's author".into());
+        }
+        let event = authentication
+            .signer
+            .sign(account, self.url.clone(), challenge.clone())
+            .await?;
+        let tagged =
+            |name: &str, value: &str| event.tags.iter().any(|tag| tag.as_slice() == [name, value]);
+        if event.pubkey != account
+            || event.kind != Kind::from(22242)
+            || !event.verify_id()
+            || !event.verify_signature()
+            || !tagged("relay", self.url.as_str())
+            || !tagged("challenge", challenge.as_str())
+        {
+            return Err("authentication signer returned an invalid NIP-42 event".into());
+        }
+        Ok(event)
+    }
+
+    fn document(self: &Arc<Self>) -> Live<DocumentState> {
+        if !self.document.requested.swap(true, Ordering::AcqRel) {
+            self.fetch_document();
+        }
+        self.document.value.live()
+    }
+
+    fn document_connected(self: &Arc<Self>) {
+        let earlier = self.document.connections.fetch_add(1, Ordering::AcqRel);
+        if earlier > 0 && self.document.requested.load(Ordering::Acquire) {
+            self.fetch_document();
+        }
+    }
+
+    fn fetch_document(self: &Arc<Self>) {
+        if self.is_shutdown() {
+            return;
+        }
+        let fetch = self.transport.document(self.url.clone());
+        let slot = Arc::clone(&self.document);
+        let mut stop = self.stop.subscribe();
+        self.tasks.spawn(async move {
+            let result = tokio::select! {
+                _ = stop.wait_for(|stopped| *stopped) => return,
+                result = fetch => result,
+            };
+            let state = match result {
+                Ok(DocumentResult::Present(fields)) => {
+                    let self_key = fields
+                        .get("self")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|key| PublicKey::parse(key).ok());
+                    Ok(RelayDocument { fields, self_key })
+                }
+                Ok(DocumentResult::Missing) => Err("relay serves no NIP-11 document".to_owned()),
+                Err(_) if matches!(slot.value.snapshot().as_ref(), Some(Ok(_))) => return,
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = slot.value.set(Some(state));
+        });
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().expect("relay state poisoned")
     }
@@ -662,7 +880,7 @@ impl Shared {
     ) -> u64 {
         let mut state = self.lock();
         let id = state.id();
-        if self.context.is_shutdown() {
+        if self.is_shutdown() {
             return id;
         }
         let empty_req = filters.is_empty();
@@ -863,7 +1081,7 @@ impl Shared {
     ) -> u64 {
         let mut state = self.lock();
         let id = state.id();
-        if self.context.is_shutdown() {
+        if self.is_shutdown() {
             let _ = answer.send(Err("fava shut down".into()));
             return id;
         }
@@ -886,7 +1104,7 @@ impl Shared {
     fn add_send(&self, event: Event, answer: oneshot::Sender<Sent>) -> u64 {
         let mut state = self.lock();
         let id = state.id();
-        if self.context.is_shutdown() {
+        if self.is_shutdown() {
             return id;
         }
         state.main().queue(OutboundFrame::Event {
@@ -924,17 +1142,11 @@ async fn run_pipeline(
         };
         match item {
             PipelineItem::Event(event) => {
-                let mut deliveries = vec![Delivery::new(
-                    Arc::new(event),
-                    Source::Relay(shared.url.clone()),
-                )];
-                while deliveries.len() < MAX_BATCH {
+                let mut events = vec![event];
+                while events.len() < MAX_BATCH {
                     match items.try_recv() {
                         Ok((_, PipelineItem::Event(event))) => {
-                            deliveries.push(Delivery::new(
-                                Arc::new(event),
-                                Source::Relay(shared.url.clone()),
-                            ));
+                            events.push(event);
                         }
                         Ok(reply) => {
                             pending = Some(reply);
@@ -944,7 +1156,7 @@ async fn run_pipeline(
                         Err(mpsc::error::TryRecvError::Disconnected) => break,
                     }
                 }
-                let _ = shared.context.accept(deliveries).await;
+                shared.accept(events).await;
             }
             PipelineItem::Eose => shared.eose(subscription, attempt),
             PipelineItem::Closed(message) => shared.closed(subscription, attempt, message),
@@ -960,7 +1172,7 @@ enum Waiting {
 
 impl Shared {
     fn needed(&self, conn: Conn) -> bool {
-        if !self.demanded.load(Ordering::Acquire) || self.context.is_shutdown() {
+        if self.demands.load(Ordering::Acquire) == 0 || self.is_shutdown() {
             return false;
         }
         match conn {
@@ -1035,7 +1247,7 @@ impl Shared {
                 self.flush();
             }
             let _ = self.connected.set(true);
-            self.context.connected(&self.url);
+            self.document_connected();
         }
     }
 
@@ -1053,10 +1265,8 @@ impl Shared {
             .collect();
         for (id, filters) in pending {
             let (pipeline, items) = mpsc::unbounded_channel();
-            if !self.context.is_shutdown() {
-                self.context
-                    .tasks
-                    .spawn(run_pipeline(Arc::clone(self), id, items));
+            if !self.is_shutdown() {
+                self.tasks.spawn(run_pipeline(Arc::clone(self), id, items));
             }
             state
                 .subscriptions
@@ -1113,11 +1323,11 @@ impl Shared {
     /// down, or an author connection with no sends left.
     fn retire(self: &Arc<Self>, conn: Conn) {
         let mut state = self.lock();
-        let stopping = self.context.is_shutdown() || !self.demanded.load(Ordering::Acquire);
+        let stopping = self.is_shutdown() || self.demands.load(Ordering::Acquire) == 0;
         if let Conn::Author(_) = conn {
             let sends_left = state.sends.values().any(|send| send.conn == conn);
             if sends_left && !stopping {
-                self.context.tasks.spawn(run_conn(Arc::clone(self), conn));
+                self.tasks.spawn(run_conn(Arc::clone(self), conn));
                 return;
             }
             state.conns.remove(&conn);
@@ -1149,7 +1359,7 @@ impl Shared {
 
     /// Starts the reply clock of what was just written.
     fn written(&self, conn: Conn, frame: &OutboundFrame) {
-        let deadline = Instant::now() + self.context.reply_timeout;
+        let deadline = Instant::now() + self.reply_timeout;
         let mut state = self.lock();
         match frame {
             OutboundFrame::Event { event } => {
@@ -1625,8 +1835,8 @@ impl Shared {
             return;
         }
         state.conns.insert(conn, ConnState::new());
-        if !self.context.is_shutdown() {
-            self.context.tasks.spawn(run_conn(Arc::clone(self), conn));
+        if !self.is_shutdown() {
+            self.tasks.spawn(run_conn(Arc::clone(self), conn));
         }
     }
 }
@@ -1640,14 +1850,14 @@ async fn run_conn(shared: Arc<Shared>, conn: Conn) {
     let Some(wake) = shared.wake_of(conn) else {
         return;
     };
-    let mut stop = shared.context.stop.subscribe();
+    let mut stop = shared.stop.subscribe();
     let mut failures = 0_u32;
     let mut sessions = 0_u64;
     'connections: loop {
         if !shared.needed(conn) {
             break;
         }
-        let connect = shared.context.transport.connect(shared.url.clone());
+        let connect = shared.transport.connect(shared.url.clone());
         tokio::pin!(connect);
         let connected = loop {
             tokio::select! {
@@ -1684,6 +1894,12 @@ async fn run_conn(shared: Arc<Shared>, conn: Conn) {
         }
     }
     shared.retire(conn);
+    if conn == Conn::Main {
+        shared.main_running.store(false, Ordering::Release);
+        if shared.demands.load(Ordering::Acquire) > 0 {
+            shared.ensure_main();
+        }
+    }
 }
 
 async fn run_session(
@@ -1701,10 +1917,19 @@ async fn run_session(
     let mut authenticating: Option<(u64, BoxFuture<Result<Event, String>>)> = None;
     let end = 'session: loop {
         while let Some(frame) = shared.next_outbound(conn) {
-            let written = tokio::select! {
-                biased;
-                _ = stop.wait_for(|stopped| *stopped) => break 'session SessionEnd::Exit,
-                written = writer.write(frame.clone()) => written,
+            let written = writer.write(frame.clone());
+            tokio::pin!(written);
+            let written = loop {
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|stopped| *stopped) => break 'session SessionEnd::Exit,
+                    _ = wake.notified() => {
+                        if !shared.needed(conn) {
+                            break 'session SessionEnd::Exit;
+                        }
+                    }
+                    written = &mut written => break written,
+                }
             };
             if written.is_err() {
                 break 'session SessionEnd::Lost;
@@ -1721,15 +1946,10 @@ async fn run_session(
         if authenticating.is_none()
             && let Some((generation, challenge, required)) = shared.auth_wanted(conn)
         {
-            let context = Arc::clone(&shared.context);
-            let relay = shared.url.clone();
+            let relay = Arc::clone(shared);
             authenticating = Some((
                 generation,
-                Box::pin(async move {
-                    context
-                        .authenticate(relay, attempt, challenge, required)
-                        .await
-                }),
+                Box::pin(async move { relay.authenticate(attempt, challenge, required).await }),
             ));
         }
         let deadline = shared.next_deadline(conn);

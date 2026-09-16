@@ -12,7 +12,7 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_follows::{follow, follow_lists, unfollow};
 use fava_live::Live;
-use fava_publications::{DeliveryState, MemoryPublicationStore, Publication, Publications};
+use fava_publications::{MemoryPublicationStore, Publication, Publications};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
 use fava_signer_local::LocalSigner;
@@ -21,8 +21,8 @@ use nostr::prelude::{
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
-type App = Fava<MemoryPublicationStore, SqliteEventStore>;
-type AppPublication = Publication<MemoryPublicationStore, SqliteEventStore>;
+type App = Fava<MemoryPublicationStore>;
+type AppPublication = Publication<MemoryPublicationStore>;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn loopback_relay() -> Result<RelayUrl, Box<dyn Error>> {
@@ -101,13 +101,7 @@ async fn wait_for_acceptance(
                     .event()
                     .map(|event| event.id)
                     .ok_or_else(|| io::Error::other("accepted delivery has no event"))?;
-                let delivery = state
-                    .deliveries()
-                    .find(|delivery| delivery.relay() == relay)
-                    .ok_or_else(|| io::Error::other("fixture delivery is absent"))?;
-                if delivery.event_id() != event_id
-                    || !matches!(delivery.state(), DeliveryState::Accepted { .. })
-                {
+                if !matches!(state.answer(relay), Some(fava::Sent::Accepted { .. })) {
                     return Err(io::Error::other(
                         "delivery does not name the materialized event",
                     ));
@@ -316,11 +310,7 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
     if winners != [competitor_event.id] || !current.events[&competitor_event.id].is_signed() {
         return Err(io::Error::other("controlled race reported the wrong actual winner").into());
     }
-    let published_ids = publication_state
-        .deliveries()
-        .map(|delivery| delivery.event_id())
-        .collect::<BTreeSet<_>>();
-    if published_ids != BTreeSet::from([update_id]) {
+    if publication_state.event().map(|event| event.id) != Some(update_id) {
         return Err(io::Error::other("publication changed identity after losing the race").into());
     }
 

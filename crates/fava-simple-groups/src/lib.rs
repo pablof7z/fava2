@@ -10,7 +10,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use fava::{Fava, LiveFilter, Match, Request, SubscribeError, Subscription};
-use fava_event_store::EventStore;
 use fava_live::{Input, Live};
 use fava_publications::{
     ConstructionError, EventBuilderExt, EventInput, PublicationInput, PublicationStore, TagValue,
@@ -227,8 +226,8 @@ fn percent_decode(value: &str) -> Result<String, ReferenceError> {
 
 /// The groups `authors` saved in their kind-10009 lists. Malformed `group`
 /// rows are ignored.
-pub fn saved_by<P: PublicationStore, S: EventStore>(
-    fava: &Fava<P, S>,
+pub fn saved_by<P: PublicationStore>(
+    fava: &Fava<P>,
     authors: Live<BTreeSet<PublicKey>>,
 ) -> Result<Live<BTreeSet<SimpleGroup>>, SubscribeError> {
     let lists =
@@ -264,8 +263,8 @@ fn hosts(groups: &Live<BTreeSet<SimpleGroup>>) -> Live<BTreeSet<RelayUrl>> {
 
 /// Events in `groups` matching `filter`: asked of each group's host, and
 /// including matching events already cached wherever they were seen.
-pub fn events_in<P: PublicationStore, S: EventStore>(
-    fava: &Fava<P, S>,
+pub fn events_in<P: PublicationStore>(
+    fava: &Fava<P>,
     groups: Live<BTreeSet<SimpleGroup>>,
     filter: Filter,
 ) -> Result<Subscription, SubscribeError> {
@@ -277,8 +276,8 @@ pub fn events_in<P: PublicationStore, S: EventStore>(
 /// The relay-authored state of each of `groups`: its kinds 39000–39005 from
 /// the host, authored by the key in the host's current NIP-11 document. A
 /// group whose host has no usable key, or that has no state yet, is left out.
-pub fn state_of<P: PublicationStore, S: EventStore>(
-    fava: &Fava<P, S>,
+pub fn state_of<P: PublicationStore>(
+    fava: &Fava<P>,
     groups: Live<BTreeSet<SimpleGroup>>,
 ) -> Result<Live<Vec<SimpleGroupState>>, SubscribeError> {
     let relays = fava.relays().clone();

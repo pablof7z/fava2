@@ -3,15 +3,14 @@
 use std::collections::BTreeSet;
 
 use fava::{Fava, LiveFilter, Match, SubscribeError, Subscription};
-use fava_event_store::EventStore;
 use fava_live::Live;
 use fava_publications::PublicationStore;
 use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, Tag, Tags};
 
 /// The current NIP-02 follow list of each of `authors`, including one the
 /// app published but has not signed yet.
-pub fn follow_lists<P: PublicationStore, S: EventStore>(
-    fava: &Fava<P, S>,
+pub fn follow_lists<P: PublicationStore>(
+    fava: &Fava<P>,
     authors: Live<BTreeSet<PublicKey>>,
 ) -> Result<Subscription, SubscribeError> {
     fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::ContactList)).authors(authors))
@@ -19,8 +18,8 @@ pub fn follow_lists<P: PublicationStore, S: EventStore>(
 
 /// The keys `authors` follow, following every change of their lists and of
 /// `authors`. Malformed `p` rows and unrelated tags are ignored.
-pub fn follows<P: PublicationStore, S: EventStore>(
-    fava: &Fava<P, S>,
+pub fn follows<P: PublicationStore>(
+    fava: &Fava<P>,
     authors: Live<BTreeSet<PublicKey>>,
 ) -> Result<Live<BTreeSet<PublicKey>>, SubscribeError> {
     Ok(follow_lists(fava, authors)?.flat_map(|list| keys(list.kind(), list.tags())))
@@ -101,7 +100,7 @@ mod tests {
     use std::time::Duration;
 
     use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
-    use fava_event_model::{Delivery, EventRecord, Source};
+    use fava_event_model::{EventRecord, Source, SystemClock};
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_events::Events;
     use fava_live::Value;
@@ -110,7 +109,7 @@ mod tests {
 
     use super::*;
 
-    type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+    type App = Fava<MemoryPublicationStore>;
     static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
     struct Offline(Keys);
@@ -127,14 +126,15 @@ mod tests {
         }
     }
 
-    fn app() -> (App, Accounts, Events<SqliteEventStore>) {
+    fn app() -> (App, Accounts, Events) {
         let accounts = Accounts::new();
         let path = std::env::temp_dir().join(format!(
             "fava-follows-{}-{}.db",
             std::process::id(),
             NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
-        let events = Events::new(SqliteEventStore::create(path, Default::default()).unwrap());
+        let events =
+            Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap());
         let publications = Publications::new(
             MemoryPublicationStore::new(),
             accounts.clone(),
@@ -145,12 +145,9 @@ mod tests {
         (fava, accounts, events)
     }
 
-    fn accept(events: &Events<SqliteEventStore>, event: Event) {
+    fn accept(events: &Events, event: Event) {
         events
-            .accept(&[Delivery {
-                event: Arc::new(event),
-                source: Source::Local,
-            }])
+            .accept([event], Source::Local)
             .into_iter()
             .next()
             .unwrap()

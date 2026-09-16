@@ -14,9 +14,8 @@ queued change set after a wake.
 
 ```rust,ignore
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::{Delivery, Events, Source};
+use fava_events::{Events, Source};
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl};
-use std::sync::Arc;
 
 let store: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
 let events = Events::new(store);
@@ -25,10 +24,8 @@ let event = EventBuilder::new(Kind::TextNote, "gm")
     .finalize(&keys)?;
 let relay = RelayUrl::parse("wss://relay.example")?;
 
-events.accept(&[Delivery {
-    event: Arc::new(event),
-    source: Source::Relay(relay),
-}]).into_iter().next().expect("one result")?;
+events.accept([event], Source::Relay(relay))
+    .into_iter().next().expect("one result")?;
 let (_watch, notes) = events.watch(vec![Filter::new().kind(Kind::TextNote)])?;
 
 assert_eq!(notes.len(), 1);

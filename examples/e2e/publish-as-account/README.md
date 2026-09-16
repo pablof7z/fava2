@@ -14,7 +14,7 @@ It proves that:
 - publishing that signed `Event` preserves its author and id;
 - a real signed event whose author is absent from Accounts is accepted, delivered without NIP-42, and read back from the relay with a REQ on that relay;
 - explicit destinations create no Route;
-- NIP-42 challenges for Alice-, Bob-, and foreign-authored sends name the event author as `required_account`; an always-decline policy refuses each delivery (`DeliveryState::Refused`, the relay's `auth-required:` answer) without sending `AUTH`.
+- NIP-42 challenges for Alice-, Bob-, and foreign-authored sends name the event author as `required_account`; an always-decline policy records each relay's exact refused `Sent` answer without sending `AUTH`.
 
 The proof waits on retained change observations and on each relay REQ's `EOSE`. It has no polling, mock transport, direct store mutation, raw relay send, or app-side relay driver.
 
@@ -22,7 +22,7 @@ The proof waits on retained change observations and on each relay REQ's `EOSE`. 
 
 Use the retained shared launcher at `examples/crates/e2e-support/live/run-supervised.py` with profile `ordinary-auth-decline`. It injects `FAVA_E2E_RELAY_URL` and `FAVA_E2E_AUTH_RELAY_URL`; the app rejects non-loopback values and rejects one URL reused for both roles.
 
-The ordinary relay must accept four signed `EVENT` frames, return four successful `OK` frames, then serve those exact ids and signatures through `REQ`/`EVENT`/`EOSE`. Each send to the NIP-42 relay gets its own connection. The relay's challenge on that connection goes to the policy for the send's author; the policy declines, so the relay's `auth-required:` answer refuses the send and no second connection is opened for that author. The NIP-42 relay therefore sees three challenged connections and the policy three challenges. Proving that no `AUTH` frame reaches the wire, and that exactly three challenged connections opened and closed, is the shared fixture's obligation; the app proves the three policy declines and refused deliveries.
+The ordinary relay must accept four signed `EVENT` frames, return four successful `OK` frames, then serve those exact ids and signatures through `REQ`/`EVENT`/`EOSE`. Each send to the NIP-42 relay gets its own connection. The relay's challenge on that connection goes to the policy for the send's author; the policy declines, so the relay's `auth-required:` answer refuses the send and no second connection is opened for that author. The NIP-42 relay therefore sees three challenged connections and the policy three challenges. Proving that no `AUTH` frame reaches the wire, and that exactly three challenged connections opened and closed, is the shared fixture's obligation; the app proves the three policy declines and refused answers.
 
 The retained Cargo package and integration test are `fava2-publish-as-account` and `tests/e2e.rs`. The retained Bazel targets are `//examples/e2e/publish-as-account:publish-as-account` and `//examples/e2e/publish-as-account:e2e`. The Bazel wrapper is `tests/bazel_e2e.rs`; its declared runfile data includes `//:nostr-rs-relay`, `//examples/crates/e2e-support:nip01-wire`, and the shared fixture files.
 

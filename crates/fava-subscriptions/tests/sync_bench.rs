@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use fava_event_model::{Delivery, Source};
+use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_subscriptions::Subscriptions;
@@ -23,24 +23,21 @@ async fn sync_bench() {
         std::process::id(),
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    let events: Events<SqliteEventStore> =
-        Events::new(SqliteEventStore::create(path, Default::default()).unwrap());
+    let events =
+        Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap());
     let keys = Keys::generate();
     for base in (0..10_000).step_by(100) {
         let deliveries: Vec<_> = (base..base + 100)
-            .map(|index| Delivery {
-                event: Arc::new(
-                    EventBuilder::new(Kind::TextNote, format!("seed {index}"))
-                        .custom_created_at(Timestamp::from_secs(index as u64 + 1))
-                        .finalize(&keys)
-                        .unwrap(),
-                ),
-                source: Source::Local,
+            .map(|index| {
+                EventBuilder::new(Kind::TextNote, format!("seed {index}"))
+                    .custom_created_at(Timestamp::from_secs(index as u64 + 1))
+                    .finalize(&keys)
+                    .unwrap()
             })
             .collect();
         assert!(
             events
-                .accept(&deliveries)
+                .accept(deliveries, Source::Local)
                 .into_iter()
                 .all(|result| result.is_ok())
         );
@@ -59,10 +56,7 @@ async fn sync_bench() {
             .unwrap();
         assert!(
             events
-                .accept(&[Delivery {
-                    event: Arc::new(event),
-                    source: Source::Local,
-                }])
+                .accept([event], Source::Local)
                 .into_iter()
                 .next()
                 .unwrap()

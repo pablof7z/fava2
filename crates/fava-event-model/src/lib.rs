@@ -17,17 +17,58 @@ pub enum Source {
     Relay(RelayUrl),
 }
 
-/// One event delivered to the cache from one source.
-#[derive(Clone, Debug)]
-pub struct Delivery {
-    pub event: Arc<Event>,
-    pub source: Source,
+/// Why an event could not enter the verified store boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifyEventError {
+    /// The event id does not match its canonical body.
+    BadId,
+    /// The event signature does not verify for its author and id.
+    BadSignature,
 }
 
-impl Delivery {
-    pub fn new(event: Arc<Event>, source: Source) -> Self {
-        Self { event, source }
+impl std::fmt::Display for VerifyEventError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadId => formatter.write_str("event id does not match its body"),
+            Self::BadSignature => formatter.write_str("event signature is invalid"),
+        }
     }
+}
+
+impl std::error::Error for VerifyEventError {}
+
+/// An immutable event whose canonical id and signature have been verified.
+#[derive(Clone, Debug)]
+pub struct VerifiedEvent(Arc<Event>);
+
+impl VerifiedEvent {
+    /// Consumes and verifies an event before it can cross the store boundary.
+    pub fn new(event: Event) -> Result<Self, VerifyEventError> {
+        if !event.verify_id() {
+            return Err(VerifyEventError::BadId);
+        }
+        if !event.verify_signature() {
+            return Err(VerifyEventError::BadSignature);
+        }
+        Ok(Self(Arc::new(event)))
+    }
+
+    /// Returns the verified event.
+    pub fn event(&self) -> &Event {
+        &self.0
+    }
+
+    /// Clones the immutable verified event handle.
+    pub fn event_arc(&self) -> Arc<Event> {
+        Arc::clone(&self.0)
+    }
+}
+
+/// Whether an input event remains held after its complete save transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retention {
+    Held,
+    Dropped,
 }
 
 /// One stored event and every source it was received from.
@@ -173,7 +214,7 @@ impl Clock for ManualClock {
 
 #[cfg(test)]
 mod tests {
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Signature, Tag};
 
     use super::*;
 
@@ -231,5 +272,49 @@ mod tests {
         assert!(!deletes(&before, &target));
         assert!(deletes(&at, &target));
         assert!(deletes(&after, &target));
+    }
+
+    #[test]
+    fn verified_event_accepts_a_valid_event() {
+        let event = event(&Keys::generate(), Kind::TextNote, 1, []);
+        let id = event.id;
+        let verified = VerifiedEvent::new(event).unwrap();
+        assert_eq!(verified.event().id, id);
+    }
+
+    #[test]
+    fn verified_event_rejects_a_changed_body_before_signature() {
+        let event = event(&Keys::generate(), Kind::TextNote, 1, []);
+        let changed = Event::new(
+            event.id,
+            event.pubkey,
+            event.created_at,
+            event.kind,
+            event.tags,
+            "changed",
+            event.sig,
+        );
+        assert!(matches!(
+            VerifiedEvent::new(changed),
+            Err(VerifyEventError::BadId)
+        ));
+    }
+
+    #[test]
+    fn verified_event_rejects_an_invalid_signature() {
+        let event = event(&Keys::generate(), Kind::TextNote, 1, []);
+        let forged = Event::new(
+            event.id,
+            event.pubkey,
+            event.created_at,
+            event.kind,
+            event.tags,
+            event.content,
+            Signature::from_byte_array([0; 64]),
+        );
+        assert!(matches!(
+            VerifiedEvent::new(forged),
+            Err(VerifyEventError::BadSignature)
+        ));
     }
 }

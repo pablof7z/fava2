@@ -14,15 +14,16 @@ complete EventBuilder | exact signed Event
 the signed event, once it exists
 the error, if signing or the event failed
 monotonic set of destination relay URLs
-one delivery per (PublicationId, relay, EventId), with the relay's message
+map of relay URLs that answered to their exact `Sent` answer
 whether it still shows as unsigned
 ```
 
 A caller reads three things from `PublicationState`: `event()`, the signed
 event once it exists; `error()`, a `PublicationError` if signing failed or
-Events refused or could not store the event; and `deliveries()`. Each delivery
-is `Waiting`, `Accepted { message }` or `Refused { message }`, where the
-message is the relay's, possibly empty.
+Events refused or could not store the event; `destinations()`; and `answers()`.
+A destination absent from the answer map is unanswered. A present answer is
+`Accepted { message }` or `Refused { message }`, preserving the relay's exact
+message.
 
 The publication ID is not the event ID. Router identity and destination reasons
 are not publication state.
@@ -50,7 +51,7 @@ signed event                       event() = Some
        +---- bad id/signature ------------> error() = Event(message)
        +---- storage failure -------------> error() = Event(message)
        v
-accepted: one Waiting delivery per destination
+accepted: destinations retained; answers initially absent
 ```
 
 An already signed Event starts with `event()` set, waiting for Events. Where
@@ -61,8 +62,8 @@ cancellation, and shutdown accounting. A recovered unsigned Publication starts
 another request for its stored author without an app nudge.
 
 Events remains the sole accepted-event owner. After Events commits, Publications
-removes the publication from `unsigned()` and creates one `Waiting` delivery per
-destination, in one transaction.
+removes the publication from `unsigned()`. Its durable destinations already
+exist; no per-destination event id or waiting record is created.
 
 ## Unsigned publications
 
@@ -107,7 +108,7 @@ A send starts only when both are true:
 ```text
 Events has accepted the exact event
              x
-a durably acquired destination whose delivery is Waiting
+a durably acquired destination absent from the answer map
              |
              v
   fava.relays().relay(url).send(event)   (Publications holds the future)
@@ -116,17 +117,17 @@ a durably acquired destination whose delivery is Waiting
   the relay's OK -> Publications records Accepted or Refused, with its message
 ```
 
-Publications holds one send per `Waiting` delivery. The first answer settles
-the delivery; a later answer for it changes nothing, and a settled delivery is
-never sent again. Holding it keeps that
+Publications holds one send per unanswered destination. The first answer wins;
+a later answer for that URL changes nothing, and an answered destination is
+never sent again. Holding the send keeps that
 relay connected; dropping it after the answer lets the connection close if
 nothing else holds the relay.
 
 The send settles only on the relay's `OK`. After a dropped connection, or when
 no answer comes within the reply timeout, the relay writes the same event
-again. The delivery stays `Waiting` until the relay answers. A relay that asks
+again. The destination stays unanswered until the relay answers. A relay that asks
 for AUTH is answered through the app's policy; if AUTH cannot be done, the send
-is refused with the relay's message and the delivery becomes `Refused`. See
+is refused with the relay's message and that answer is recorded. See
 [relays](relays.md#send).
 
 If recording the relay's answer fails in the store, the owner stops: every
@@ -134,16 +135,16 @@ later call that needs a write returns the store's failure, as
 `PublishError::Failed`. It does not retry the write or pretend the relay
 refused. A failed or shut-down owner drops its sends.
 
-Restart resumes only `Waiting` deliveries. Answered deliveries are not sent
-again. A delivery whose answer was not recorded before a crash sends the same
+Restart resumes only unanswered destinations. Answered destinations are not sent
+again. A destination whose answer was not recorded before a crash sends the same
 event again.
 
 ## Terminality
 
 For fixed explicit destinations, `is_terminal()` is true when `error()` is set
-or every exact delivery is Accepted or Refused.
+or every exact destination has an answer.
 `all_destinations_accepted()` is stricter and requires a non-empty set whose every
-delivery is Accepted. Routed Publications are not terminal because their retained
+answer is Accepted. Routed Publications are not terminal because their retained
 Route can still add a destination.
 
 Dropping an app-facing Publication handle is observation release, not
@@ -152,11 +153,10 @@ ending or Publications shutdown.
 
 ## Persistence migration
 
-The stored format keeps each delivery's relay message and each publication's
-private step and error. Records written before this format do not decode, and
-there is no migration: nothing stored needed to be kept. The decoder still
-accepts and discards the optional legacy destination `reasons` field; new writes
-leave it empty. Old-binary compatibility is not promised.
+The stored format keeps only destination URLs, relay answers, and each
+publication's private step and error. The former per-destination delivery
+record format does not decode, is never modified on failed open, and has no
+legacy decoder. Old-binary compatibility is not promised.
 
 ## Ownership summary
 
@@ -166,5 +166,5 @@ leave it empty. Old-binary compatibility is not promised.
 | Events | validate and store accepted events |
 | Routing | stream selected relay/filter assignments |
 | Publications | durable intent, acquired relays, the sends it holds, each relay's recorded answer |
-| Relays | connection while held, EVENT writes and resends, AUTH, the relay's `OK` |
+| Relays | stable per-URL execution, demand, EVENT writes and resends, AUTH, the relay's `OK` |
 | Fava | construction, API delegation, composed shutdown only |

@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Item, Match, Request};
+use fava::{Fava, Item, Match, Request, Sent};
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_follows::{followed_keys, follows};
 use fava_live::Live;
-use fava_publications::{DeliveryState, MemoryPublicationStore, Publications};
+use fava_publications::{MemoryPublicationStore, Publications};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
 use fava_simple_groups::{METADATA, SimpleGroupState, saved_by, state_of};
@@ -21,7 +21,7 @@ use nostr::prelude::{
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 const SAVED_GROUPS: Kind = Kind::Custom(10009);
-type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+type App = Fava<MemoryPublicationStore>;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 type GroupSet = BTreeSet<(String, String)>;
 
@@ -116,18 +116,14 @@ async fn publish(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<d
             let state = publication
                 .current()
                 .ok_or_else(|| io::Error::other("publication disappeared"))?;
-            if let Some(delivery) = state
-                .deliveries()
-                .find(|delivery| delivery.relay() == relay)
-            {
-                match delivery.state() {
-                    DeliveryState::Accepted { .. } => return Ok(()),
-                    DeliveryState::Refused { message } => {
+            if let Some(answer) = state.answer(relay) {
+                match answer {
+                    Sent::Accepted { .. } => return Ok(()),
+                    Sent::Refused { message } => {
                         return Err(io::Error::other(format!(
                             "fixture delivery was refused: {message}"
                         )));
                     }
-                    DeliveryState::Waiting => {}
                 }
             }
             changes

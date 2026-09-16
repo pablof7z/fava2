@@ -1,12 +1,10 @@
 //! Relay hints: relays named in the request, and relays where referenced events were seen.
 use fava::{Fava, Source, Watch};
-use fava_event_store::EventStore;
 use fava_live::Changes;
 use fava_publications::PublicationStore;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
 use nostr::prelude::{EventId, Filter, RelayUrl};
 use std::collections::{BTreeMap, BTreeSet};
-use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
@@ -15,9 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Offers its configured relays, the relays a request names, and the relays
 /// where the local cache has seen the events it references. It only reads the
 /// local cache and covers no one specific.
-pub struct RelayHints<P: PublicationStore, S: EventStore> {
+pub struct RelayHints {
     shared: Arc<Shared>,
-    _owners: PhantomData<fn() -> (P, S)>,
 }
 struct Shared {
     relays: BTreeSet<RelayUrl>,
@@ -31,8 +28,11 @@ struct References {
     counts: BTreeMap<EventId, usize>,
     dirty: bool,
 }
-impl<P: PublicationStore, S: EventStore> RelayHints<P, S> {
-    pub fn new(fava: &Fava<P, S>, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
+impl RelayHints {
+    pub fn new<P: PublicationStore>(
+        fava: &Fava<P>,
+        relays: impl IntoIterator<Item = RelayUrl>,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 relays: relays.into_iter().collect(),
@@ -43,11 +43,10 @@ impl<P: PublicationStore, S: EventStore> RelayHints<P, S> {
                 #[cfg(test)]
                 refilters: AtomicUsize::new(0),
             }),
-            _owners: PhantomData,
         }
     }
 }
-impl<P: PublicationStore, S: EventStore> Router for RelayHints<P, S> {
+impl Router for RelayHints {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         let mut hints = self.shared.relays.clone();
         let (ids, filters): (BTreeSet<EventId>, Vec<Filter>) = match request {
@@ -187,7 +186,8 @@ impl Drop for HintsWork {
 mod tests {
     use super::*;
     use fava_accounts::Accounts;
-    use fava_event_model::Delivery;
+    use fava_event_model::{Retention, VerifiedEvent};
+    use fava_event_store::{EventStore, EventStoreError};
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_events as event_streams;
     use fava_publications::{MemoryPublicationStore, Publications};
@@ -207,7 +207,7 @@ mod tests {
         SqliteEventStore::create(path, Default::default()).unwrap()
     }
 
-    fn app<S: EventStore>(store: S) -> (Fava<MemoryPublicationStore, S>, event_streams::Events<S>) {
+    fn app<S: EventStore>(store: S) -> (Fava<MemoryPublicationStore>, event_streams::Events) {
         let accounts = Accounts::new();
         let events = event_streams::Events::new(store);
         let publications = Publications::new(
@@ -266,10 +266,10 @@ mod tests {
         let event = note("stored source");
         let relay = RelayUrl::parse("wss://stored.example").unwrap();
         store
-            .save(&[Delivery {
-                event: Arc::new(event.clone()),
-                source: Source::Relay(relay.clone()),
-            }])
+            .save(
+                &[VerifiedEvent::new(event.clone()).unwrap()],
+                &Source::Relay(relay.clone()),
+            )
             .unwrap();
         let (fava, _events) = app(store);
         let router = RelayHints::new(&fava, []);
@@ -287,25 +287,29 @@ mod tests {
     }
 
     impl EventStore for FailQueryStore {
-        type Error = io::Error;
-
-        fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
-            self.inner.has_event_id(id).map_err(io::Error::other)
+        fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
+            self.inner.has_event_id(id)
         }
 
-        fn save(&self, deliveries: &[Delivery]) -> Result<(), Self::Error> {
-            self.inner.save(deliveries).map_err(io::Error::other)
+        fn save(
+            &self,
+            events: &[VerifiedEvent],
+            source: &Source,
+        ) -> Result<Vec<Retention>, EventStoreError> {
+            self.inner.save(events, source)
         }
 
         fn query(
             &self,
             filters: &[Filter],
             sources: Option<&BTreeSet<Source>>,
-        ) -> Result<Vec<fava::EventRecord>, Self::Error> {
+        ) -> Result<Vec<fava::EventRecord>, EventStoreError> {
             if self.fail_next.swap(false, Ordering::AcqRel) {
-                Err(io::Error::other("injected query failure"))
+                Err(EventStoreError::new(io::Error::other(
+                    "injected query failure",
+                )))
             } else {
-                self.inner.query(filters, sources).map_err(io::Error::other)
+                self.inner.query(filters, sources)
             }
         }
 
@@ -313,8 +317,8 @@ mod tests {
             &self,
             filters: &[Filter],
             sources: Option<&BTreeSet<Source>>,
-        ) -> Result<u64, Self::Error> {
-            self.inner.count(filters, sources).map_err(io::Error::other)
+        ) -> Result<u64, EventStoreError> {
+            self.inner.count(filters, sources)
         }
     }
 
@@ -329,16 +333,16 @@ mod tests {
             fail_next: Arc::new(AtomicBool::new(false)),
         };
         store
-            .save(&[
-                Delivery {
-                    event: Arc::new(first.clone()),
-                    source: Source::Relay(first_relay.clone()),
-                },
-                Delivery {
-                    event: Arc::new(second.clone()),
-                    source: Source::Relay(second_relay.clone()),
-                },
-            ])
+            .save(
+                &[VerifiedEvent::new(first.clone()).unwrap()],
+                &Source::Relay(first_relay.clone()),
+            )
+            .unwrap();
+        store
+            .save(
+                &[VerifiedEvent::new(second.clone()).unwrap()],
+                &Source::Relay(second_relay.clone()),
+            )
             .unwrap();
         let (fava, _events) = app(store.clone());
         let router = RelayHints::new(&fava, []);

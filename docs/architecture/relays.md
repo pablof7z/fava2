@@ -4,22 +4,25 @@
 NIP-01 verbs on it. `fava-relay-pools` keeps one `Relay` per URL. Apps get it
 from `fava.relays()`.
 
-## Holding a relay is the demand
+## Stable relay identity and explicit demand
 
 ```rust
 let relay = fava.relays().relay("wss://relay.damus.io".parse()?);
+let connection = relay.connect();
 ```
 
-- While a `Relay`, or anything made from it, is held, fava keeps that relay
-  connected. It connects if needed and reconnects after a drop, waiting a
+- Merely holding, cloning, or observing a `Relay` creates no WebSocket demand.
+- A `RelayConnection`, or a live REQ, notice stream, count, or send, keeps that
+  relay connected. It connects if needed and reconnects after a drop, waiting a
   little longer after each failed attempt, up to a few seconds.
 - Things made from a relay: a REQ, a notice stream, and a count or send that
   has not settled.
 - Every handle for one URL shares one relay and one connection.
-- When the last of them is dropped, the connection closes.
+- When the final demand is dropped, only that relay's connection closes. Its
+  stable identity, connected observation, and NIP-11 observation remain.
 
-Say an app makes a REQ from a handle and then drops the handle. The relay
-stays connected while the REQ is held.
+Say an app makes a REQ from a handle and then drops the handle. The relay stays
+connected while the REQ is held. Keeping only the handle does not reconnect it.
 
 `relay.connected()` is a live `bool`: true while the connection is open.
 
@@ -44,8 +47,8 @@ the event cache, not through the REQ. Each event the relay sends on a relay
 subscription is offered to the event cache once, however many REQs hold that
 relay subscription. The REQ itself yields only `Eose` and `Closed`.
 
-Inbound events are offered through the synchronous batch
-`EventAcceptor::accept(&[Delivery])`. One relay pipeline preserves frame order,
+Inbound events are offered directly through
+`Events::accept(events, Source::Relay(url))`. One relay pipeline preserves frame order,
 collects up to `MAX_BATCH` currently queued events, and waits for that batch's
 acceptance before advancing to EOSE/CLOSED. `MAX_BATCH` is 30, derived from the
 recorded single-accept baseline; batching policy has no other relay-facing API.
@@ -140,13 +143,14 @@ Dropping the send's future stops it.
 - `Some(Err(reason))`: why there is no document, including a relay that
   serves none.
 
-The document is fetched the first time anyone asks for it. After that, every
+The document is fetched without creating WebSocket demand the first time anyone
+asks for it. After that, every
 new connection to that URL fetches it again: a reconnect after a drop, and a
-new `Relay` made after the old one was dropped. There is no timer. If a later
+new connection made by retained demand. There is no timer. If a later
 fetch cannot reach the relay, the document already fetched stays. If the relay
 now serves no document, the document is replaced with that reason. Holding the
-document does not keep the relay connected. The pool keeps one document per
-URL.
+document does not keep the relay connected. The stable `Relay` keeps one
+document observation for its URL.
 
 Say a relay's document names key A. The relay changes its `self` key to B, and
 the connection drops and comes back. The document now shows B.

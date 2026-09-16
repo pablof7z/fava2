@@ -35,33 +35,34 @@ let notes = fava.subscribe(Filter::new().kind(Kind::TextNote).author(alice))?;
 let publication = fava.publish(EventBuilder::text_note("gm"))?;
 ```
 ```rust
-impl<P: PublicationStore, S: EventStore> Fava<P, S> {
-    fn new(accounts: Accounts, events: Events<S>, publications: Publications<P, S>) -> Self;
+impl<P: PublicationStore> Fava<P> {
+    fn new(accounts: Accounts, events: Events, publications: Publications<P>) -> Self;
     fn with_transport_and_authentication(
         accounts: Accounts,
-        events: Events<S>,
-        publications: Publications<P, S>,
+        events: Events,
+        publications: Publications<P>,
         transport: Arc<dyn Transport>,
         policy: Arc<dyn AuthenticationPolicy>,
     ) -> Self;
     fn routers(self, build: impl FnOnce(&Self) -> Routers) -> Self;
 
     fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError>;
-    fn accept(&self, event: Event) -> Result<(), AcceptError<S::Error>>;
-    fn watch(&self, filters: Vec<Filter>) -> Result<Watch, S::Error>;
+    fn accept(&self, event: Event) -> Result<(), AcceptError>;
+    fn watch(&self, filters: Vec<Filter>) -> Result<Watch, EventStoreError>;
     fn query(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
-        -> Result<Vec<EventRecord>, S::Error>;
+        -> Result<Vec<EventRecord>, EventStoreError>;
     fn count(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
-        -> Result<u64, S::Error>;
-    fn publish(&self, publication: impl Into<PublicationInput>) -> Result<Publication, PublishError>;
+        -> Result<u64, EventStoreError>;
+    fn publish(&self, publication: impl Into<PublicationInput>)
+        -> Result<Publication<P>, PublishError>;
     fn to(&self, relays: impl IntoIterator<Item = RelayUrl>) -> WriteAt<'_>;
     fn with_account(&self, account: PublicKey) -> ActingAs<'_>;
     fn sign(&self, event: EventBuilder) -> Result<Event, SignError>;
 
     fn relays(&self) -> &RelayPool;
     fn accounts(&self) -> Accounts;
-    fn publications(&self) -> Publications<P, S>;
-    fn publication(&self, id: PublicationId) -> Option<Publication<P, S>>;
+    fn publications(&self) -> Publications<P>;
+    fn publication(&self, id: PublicationId) -> Option<Publication<P>>;
 
     fn log_in(&self, signer: Arc<dyn Signer>) -> Result<PublicKey, AccountError>;
     fn switch_account(&self, account: PublicKey) -> Result<(), AccountError>;
@@ -153,7 +154,7 @@ pub struct RelayReply {
 }
 pub enum RelayStatus { WaitingRelay, Asked, Eosed, Closed(String) }
 
-pub enum SubscribeError { Search, Store(String) }
+pub enum SubscribeError { Store(String) }
 ```
 `Subscriptions` opens subscriptions; `Fava` builds it over Events, the relay
 pool, Routing and `Publications::unsigned()`. See
@@ -164,16 +165,16 @@ pool, Routing and `Publications::unsigned()`. See
 This crate decides what to ingest, saves it before delivery, and owns cache
 watches. It holds no event bodies, clock, or cache snapshot.
 ```rust
-pub struct Events<S: EventStore>;
-impl<S: EventStore> Events<S> {
-    fn new(store: S) -> Self;
-    fn accept(&self, deliveries: &[Delivery])
-        -> Vec<Result<(), AcceptError<S::Error>>>;
-    fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), S::Error>;
+pub struct Events;
+impl Events {
+    fn new(store: impl EventStore) -> Self;
+    fn accept(&self, events: impl IntoIterator<Item = Event>, source: Source)
+        -> Vec<Result<(), AcceptError>>;
+    fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), EventStoreError>;
     fn query(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
-        -> Result<Vec<EventRecord>, S::Error>;
+        -> Result<Vec<EventRecord>, EventStoreError>;
     fn count(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
-        -> Result<u64, S::Error>;
+        -> Result<u64, EventStoreError>;
     fn shutdown(&self);
 }
 impl Watch {
@@ -192,10 +193,9 @@ impl EventRecord {
     fn sources(&self) -> &BTreeSet<Source>;
 }
 ```
-`accept` takes a batch of events and their `Source`s and returns one result per
-delivery. A copy the store already holds is
-saved without another verification so the source is recorded, and is not
-streamed. A new event is verified before it is saved and streamed. Coordinate
+`accept` takes an event batch and one `Source`, and returns one result per
+event. A copy the store already holds is verified before it can record a new
+source, and is not streamed. A new event is verified before it is saved and streamed. Coordinate
 versions are compared before verification; a newer version also streams the
 old id's removal. A deletion finds its same-author targets before saving and
 then streams their removals. Ephemeral events are verified and streamed but
@@ -207,33 +207,22 @@ and queries only newly admitted filter regions. See
 [events](events.md#watching-the-cache).
 
 The SQLite event store is the current engine. Its `save` applies the Nostr
-storage rules and records every delivery source; `has_event_id`, `query`, and
+storage rules and records every source; `has_event_id`, `query`, and
 `count` are the other store operations used by this layer.
-
-### Event-ingest API transition
-
-| After save-before-delivery | Current API |
-| --- | --- |
-| `Events::accept(event, source) -> Result<…>` | `Events::accept(&[Delivery]) -> Vec<Result<…>>` |
-| opening-only `Watch::current()` slice | persistent `OrdMap<EventId, EventRecord>` |
-| `Watch::drain() -> Vec<Change>` | `Drained { changes, current }` |
-| refilter queries every new filter | refilter queries only newly admitted regions |
-| async per-event acceptor | `EventAcceptor::accept(&[Delivery]) -> Vec<EventAcceptance>` |
-| `Results::events: BTreeMap` | `Results::events: imbl::OrdMap` |
-| no live-view identity | `Live::ptr_eq` compares view identity |
-| `Fava::events()` and source-bearing accept | `Fava::{accept, watch, query, count}`; no public source forging |
-
 
 ## `fava-relay` and `fava-relay-pools`
 ```rust
 impl RelayPool {
-    pub fn new(context: RelayContext) -> Self;
+    pub fn new(create: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static) -> Self;
     pub fn relay(&self, url: RelayUrl) -> Relay;
+    pub fn try_relay(&self, url: RelayUrl) -> Option<Relay>;
     pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
 }
 
 impl Relay {
+    pub fn new(url: RelayUrl, transport: Arc<dyn Transport>, events: Events) -> Self;
     pub fn url(&self) -> &RelayUrl;
+    pub fn connect(&self) -> RelayConnection;
     pub fn connected(&self) -> Live<bool>;
     pub fn req(&self, filters: impl IntoIterator<Item = Filter>) -> Req;
     pub fn count(&self, filters: impl IntoIterator<Item = Filter>)
@@ -247,26 +236,25 @@ pub struct Count { pub count: u64, pub approximate: bool }
 pub enum Sent { Accepted { message: String }, Refused { message: String } }
 pub struct RelayDocument { pub fields: JsonValue, pub self_key: Option<PublicKey> }
 ```
-Holding a `Relay`, or anything made from it, keeps that relay connected. A REQ
-yields `Eose` and `Closed`; events go directly to the event cache. A send
-settles only on the relay's `OK`. `RelayContext` holds what every relay shares:
-the transport, the event cache, the AUTH policy and signer, and NIP-11
-documents. `fava-relay` also owns the frames, their codec and the `Transport`
-contract. See [relays](relays.md).
+Holding or observing a `Relay` is non-demanding. `RelayConnection`, REQ, count,
+send, and notice operations retain their own demand. A REQ yields `Eose` and
+`Closed`; events go directly to `Events`. Each stable Relay owns its URL's
+execution and observations. RelayPool owns only the strong URL map, shutdown,
+and URL closure. See [relays](relays.md).
 
 
 ## `fava-publications`
 This crate owns durable app intentions, their event ids, destinations, and each
 relay's answer.
 ```rust
-impl Publications {
+impl<P: PublicationStore> Publications<P> {
     fn new(store: P, accounts: Accounts, events: Events) -> Result<Self, StoreFailure>;
-    fn publish(&self, input: PublicationInput) -> Result<Publication, PublishError>;
+    fn publish(&self, input: PublicationInput) -> Result<Publication<P>, PublishError>;
     fn publish_as(&self, input: PublicationInput, account: Option<PublicKey>)
-        -> Result<Publication, PublishError>;
+        -> Result<Publication<P>, PublishError>;
     fn unsigned(&self) -> Live<BTreeMap<EventId, Arc<UnsignedEvent>>>;
     fn current(&self) -> PublicationsSnapshot;
-    fn publication(&self, id: PublicationId) -> Publication;
+    fn publication(&self, id: PublicationId) -> Publication<P>;
     fn install_relays(&self, relays: RelayPool);
     fn install_routing(&self, routing: Routing);
     fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
@@ -279,15 +267,12 @@ pub enum WriteRelays { Routed, To(BTreeSet<RelayUrl>) }
 impl PublicationState {
     fn event(&self) -> Option<&Event>;             // the signed event, once it exists
     fn error(&self) -> Option<&PublicationError>;  // signing or the event failed
-    fn deliveries(&self) -> impl Iterator<Item = &Delivery>;
+    fn destinations(&self) -> impl Iterator<Item = &RelayUrl>;
+    fn answers(&self) -> impl Iterator<Item = (&RelayUrl, &Sent)>;
+    fn answer(&self, relay: &RelayUrl) -> Option<&Sent>;
 }
 pub enum PublicationError { Signing(String), Event(String) }
-pub enum DeliveryState {
-    Waiting,
-    Accepted { message: String }, // the relay's message, possibly empty
-    Refused { message: String },
-}
-impl Publication {
+impl<P: PublicationStore> Publication<P> {
     fn id(&self) -> PublicationId;
     fn current(&self) -> Option<PublicationState>;
     fn route(&self) -> Option<Route>; // None for explicit destinations
@@ -302,9 +287,9 @@ impl Publication {
   signed event, or once signing or acceptance fails. Subscriptions lay these
   over the cache.
 - After Events accepts the signed event, Publications calls
-  `pool.relay(url).send(event)` for each destination still `Waiting` and
-  records `Accepted` or `Refused` with the relay's message. A send that gets no
-  answer stays `Waiting`, through dropped connections, until the relay answers.
+  `pool.relay(url).send(event)` for each destination absent from the answer map
+  and records the first `Accepted` or `Refused` answer with the relay's exact
+  message. No waiting record or per-destination event id is persisted.
 - A store failure stops the owner: every later call that needs a write
   returns it as `PublishError::Failed`.
 - `Routed` opens a route from the unsigned event, so destinations exist before

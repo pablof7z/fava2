@@ -1,14 +1,16 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use fava_event_store::EventStore;
+use fava_event_model::{Retention, VerifiedEvent};
+use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::{Change, Delivery, Events};
+use fava_events::{Change, Events, Source};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
     Timestamp,
@@ -19,7 +21,7 @@ use crate::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use crate::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, AuthenticationSigner, BoxFuture, Count, DocumentResult, InboundFrame,
-    OutboundFrame, Relay, RelayContext, ReqItem, Sent,
+    OutboundFrame, Relay, RelayConnection, ReqItem, Sent,
 };
 
 const BOUND: Duration = Duration::from_secs(2);
@@ -45,7 +47,7 @@ fn cleanup(path: &Path) {
     }
 }
 
-fn stored<S: EventStore>(events: &Events<S>, id: EventId) -> Option<fava_events::EventRecord> {
+fn stored(events: &Events, id: EventId) -> Option<fava_events::EventRecord> {
     events
         .watch(vec![Filter::new().id(id)])
         .unwrap()
@@ -64,14 +66,14 @@ fn note(keys: &Keys, content: &str) -> Event {
         .unwrap()
 }
 
-struct Harness<S: EventStore = SqliteEventStore> {
+struct Harness {
     control: Control,
-    context: RelayContext,
-    events: Events<S>,
+    relay: Relay,
+    events: Events,
     event_path: PathBuf,
 }
 
-impl<S: EventStore> Drop for Harness<S> {
+impl Drop for Harness {
     fn drop(&mut self) {
         cleanup(&self.event_path);
     }
@@ -81,10 +83,10 @@ fn harness() -> Harness {
     let (transport, control) = ChannelTransport::new();
     let (store, event_path) = event_store();
     let events = Events::new(store);
-    let context = RelayContext::new(transport, events.clone());
+    let relay = Relay::new(url(), transport, events.clone());
     Harness {
         control,
-        context,
+        relay,
         events,
         event_path,
     }
@@ -132,21 +134,20 @@ impl RecordingStore {
 }
 
 impl EventStore for RecordingStore {
-    type Error = <SqliteEventStore as EventStore>::Error;
-
-    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+    fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
         self.store.has_event_id(id)
     }
 
-    fn save(&self, deliveries: &[Delivery]) -> Result<(), Self::Error> {
+    fn save(
+        &self,
+        events: &[VerifiedEvent],
+        source: &Source,
+    ) -> Result<Vec<Retention>, EventStoreError> {
         let mut state = self.state.lock().expect("recording acceptor poisoned");
         let call = state.calls.len();
-        state.calls.push(
-            deliveries
-                .iter()
-                .map(|delivery| delivery.event.id)
-                .collect(),
-        );
+        state
+            .calls
+            .push(events.iter().map(|event| event.event().id).collect());
         while self.gated.contains(&call) && !state.released.contains(&call) {
             state = self
                 .released
@@ -154,14 +155,14 @@ impl EventStore for RecordingStore {
                 .expect("recording acceptor gate poisoned");
         }
         drop(state);
-        self.store.save(deliveries)
+        self.store.save(events, source)
     }
 
     fn query(
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<fava_events::Source>>,
-    ) -> Result<Vec<fava_events::EventRecord>, Self::Error> {
+    ) -> Result<Vec<fava_events::EventRecord>, EventStoreError> {
         self.store.query(filters, sources)
     }
 
@@ -169,21 +170,21 @@ impl EventStore for RecordingStore {
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<fava_events::Source>>,
-    ) -> Result<u64, Self::Error> {
+    ) -> Result<u64, EventStoreError> {
         self.store.count(filters, sources)
     }
 }
 
-fn recording_harness(gated: Vec<usize>) -> (Harness<RecordingStore>, RecordingStore) {
+fn recording_harness(gated: Vec<usize>) -> (Harness, RecordingStore) {
     let (transport, control) = ChannelTransport::new();
     let (store, event_path) = event_store();
     let recorder = RecordingStore::new(store, gated);
     let events = Events::new(recorder.clone());
-    let context = RelayContext::new(transport, events.clone());
+    let relay = Relay::new(url(), transport, events.clone());
     (
         Harness {
             control,
-            context,
+            relay,
             events,
             event_path,
         },
@@ -191,8 +192,11 @@ fn recording_harness(gated: Vec<usize>) -> (Harness<RecordingStore>, RecordingSt
     )
 }
 
-fn accepting_events() -> Events<SqliteEventStore> {
-    Events::new(SqliteEventStore::create(":memory:", Default::default()).unwrap())
+fn accepting_events() -> Events {
+    Events::new(
+        SqliteEventStore::<fava_event_model::SystemClock>::create(":memory:", Default::default())
+            .unwrap(),
+    )
 }
 
 struct Policy(Option<PublicKey>);
@@ -234,15 +238,37 @@ impl AuthenticationSigner for Signer {
     }
 }
 
-fn authenticating(policy: Option<PublicKey>, keys: Vec<Keys>) -> (Control, RelayContext) {
+fn authenticating(policy: Option<PublicKey>, keys: Vec<Keys>) -> (Control, Relay) {
     let (transport, control) = ChannelTransport::new();
-    let context = RelayContext::with_authentication(
+    let relay = Relay::with_authentication(
+        url(),
         transport,
         accepting_events(),
         Arc::new(Policy(policy)),
         Arc::new(Signer(keys)),
     );
-    (control, context)
+    (control, relay)
+}
+
+struct DemandingRelay {
+    relay: Relay,
+    _connection: RelayConnection,
+}
+
+impl Deref for DemandingRelay {
+    type Target = Relay;
+
+    fn deref(&self) -> &Self::Target {
+        &self.relay
+    }
+}
+
+fn demanding(relay: Relay) -> DemandingRelay {
+    let connection = relay.connect();
+    DemandingRelay {
+        relay,
+        _connection: connection,
+    }
 }
 
 async fn connect(control: &mut Control) -> ChannelConnection {
@@ -315,7 +341,7 @@ async fn wait_for(mut check: impl FnMut() -> bool) {
 #[tokio::test]
 async fn events_are_in_the_cache_when_eose_is_yielded() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, _) = req_of(written(&mut connection).await);
@@ -353,7 +379,7 @@ async fn events_are_in_the_cache_when_eose_is_yielded() {
 #[tokio::test]
 async fn queued_events_are_accepted_in_one_following_batch() {
     let (mut h, acceptor) = recording_harness(vec![0]);
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, _) = req_of(written(&mut connection).await);
@@ -406,7 +432,7 @@ async fn queued_events_are_accepted_in_one_following_batch() {
 #[tokio::test]
 async fn an_accept_batch_never_straddles_eose() {
     let (mut h, acceptor) = recording_harness(Vec::new());
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, _) = req_of(written(&mut connection).await);
@@ -461,7 +487,7 @@ async fn an_accept_batch_never_straddles_eose() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_batch_head_is_delivered_before_the_next_batch_finishes() {
     let (mut h, acceptor) = recording_harness(vec![0, 1]);
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, _) = req_of(written(&mut connection).await);
@@ -546,7 +572,7 @@ async fn the_batch_head_is_delivered_before_the_next_batch_finishes() {
 #[tokio::test]
 async fn every_event_the_relay_sends_reaches_the_cache_and_the_req_yields_nothing() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::Metadata)]);
     let (sub, _) = req_of(written(&mut connection).await);
@@ -573,7 +599,7 @@ async fn every_event_the_relay_sends_reaches_the_cache_and_the_req_yields_nothin
 #[tokio::test]
 async fn a_restricted_close_ends_the_req_with_the_message() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, _) = req_of(written(&mut connection).await);
@@ -596,7 +622,7 @@ async fn a_restricted_close_ends_the_req_with_the_message() {
 async fn auth_required_is_answered_inside_and_the_req_is_sent_again() {
     let reader = Keys::generate();
     let (mut control, context) = authenticating(Some(reader.public_key()), vec![reader.clone()]);
-    let relay = Relay::connect(&context, url());
+    let relay = demanding(context.clone());
     let mut connection = connect(&mut control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, filters) = req_of(written(&mut connection).await);
@@ -646,7 +672,7 @@ async fn auth_required_is_answered_inside_and_the_req_is_sent_again() {
 async fn a_challenge_is_answered_when_the_policy_agrees_and_open_reqs_are_asked_again() {
     let reader = Keys::generate();
     let (mut control, context) = authenticating(Some(reader.public_key()), vec![reader.clone()]);
-    let relay = Relay::connect(&context, url());
+    let relay = demanding(context.clone());
     let mut connection = connect(&mut control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, filters) = req_of(written(&mut connection).await);
@@ -690,7 +716,7 @@ async fn a_challenge_is_answered_when_the_policy_agrees_and_open_reqs_are_asked_
 #[tokio::test]
 async fn a_reconnect_sends_the_req_again_and_yields_a_new_eose() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, filters) = req_of(written(&mut connection).await);
@@ -739,7 +765,7 @@ async fn a_reconnect_sends_the_req_again_and_yields_a_new_eose() {
 #[tokio::test]
 async fn joining_an_answered_subscription_yields_eose_at_once() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let filter = Filter::new().kind(Kind::TextNote);
     let mut first = relay.req([filter.clone()]);
@@ -771,7 +797,7 @@ async fn joining_an_answered_subscription_yields_eose_at_once() {
 #[tokio::test]
 async fn a_growing_req_asks_only_for_what_it_adds() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let keys = Keys::generate();
     let (a, b, c) = (note(&keys, "a"), note(&keys, "b"), note(&keys, "c"));
@@ -824,7 +850,7 @@ async fn a_growing_req_asks_only_for_what_it_adds() {
 #[tokio::test]
 async fn fifty_additions_ask_only_for_each_added_author() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let authors: Vec<Keys> = (0..51).map(|_| Keys::generate()).collect();
     let mut reqs = Vec::new();
@@ -886,7 +912,7 @@ async fn fifty_additions_ask_only_for_each_added_author() {
 #[tokio::test]
 async fn a_notice_or_unknown_message_leaves_the_connection_and_reqs_open() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut notices = relay.notices();
     let _req = relay.req([Filter::new().kind(Kind::TextNote)]);
@@ -917,9 +943,9 @@ async fn a_notice_or_unknown_message_leaves_the_connection_and_reqs_open() {
 }
 
 #[tokio::test]
-async fn holding_a_handle_or_a_req_is_the_demand() {
+async fn explicit_connection_or_req_is_the_demand() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let connected = relay.connected();
     wait_for(|| *connected.snapshot()).await;
@@ -952,7 +978,7 @@ async fn holding_a_handle_or_a_req_is_the_demand() {
 #[tokio::test]
 async fn an_event_is_offered_once_however_many_reqs_hold_its_subscription() {
     let (mut h, recorder) = recording_harness(Vec::new());
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let filter = Filter::new().kind(Kind::TextNote);
     let reqs: Vec<_> = (0..1_000).map(|_| relay.req([filter.clone()])).collect();
@@ -976,7 +1002,7 @@ async fn an_event_is_offered_once_however_many_reqs_hold_its_subscription() {
 #[tokio::test]
 async fn an_eose_from_a_dropped_connection_is_not_yielded() {
     let (mut h, recorder) = recording_harness(vec![0]);
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, filters) = req_of(written(&mut connection).await);
@@ -1038,7 +1064,7 @@ async fn an_eose_from_a_dropped_connection_is_not_yielded() {
 #[tokio::test]
 async fn an_eose_handled_while_reconnecting_is_not_yielded() {
     let (mut h, recorder) = recording_harness(vec![0]);
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, filters) = req_of(written(&mut connection).await);
@@ -1101,7 +1127,7 @@ async fn an_eose_handled_while_reconnecting_is_not_yielded() {
 #[tokio::test]
 async fn a_sent_subscription_is_not_merged_after_eose() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     wait_for(|| *relay.connected().snapshot()).await;
     let alice = Keys::generate();
@@ -1136,7 +1162,7 @@ async fn a_sent_subscription_is_not_merged_after_eose() {
 #[tokio::test]
 async fn a_req_asks_only_for_what_open_subscriptions_do_not_cover() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let keys = Keys::generate();
     let (a, b, c, d) = (
@@ -1212,7 +1238,7 @@ async fn a_req_asks_only_for_what_open_subscriptions_do_not_cover() {
 async fn a_covered_req_asks_nothing() {
     {
         let mut h = harness();
-        let relay = Relay::connect(&h.context, url());
+        let relay = demanding(h.relay.clone());
         let mut connection = connect(&mut h.control).await;
         let alice = Keys::generate();
         let bob = Keys::generate();
@@ -1246,7 +1272,7 @@ async fn a_covered_req_asks_nothing() {
 
     {
         let mut h = harness();
-        let relay = Relay::connect(&h.context, url());
+        let relay = demanding(h.relay.clone());
         let mut connection = connect(&mut h.control).await;
         let bob = Keys::generate();
         let _broad = relay.req([Filter::new().kind(Kind::TextNote)]);
@@ -1261,7 +1287,7 @@ async fn a_covered_req_asks_nothing() {
 
     {
         let mut h = harness();
-        let relay = Relay::connect(&h.context, url());
+        let relay = demanding(h.relay.clone());
         let mut connection = connect(&mut h.control).await;
         let alice = Keys::generate();
         let _all_time = relay.req([Filter::new()
@@ -1287,7 +1313,7 @@ async fn a_covered_req_asks_nothing() {
 #[tokio::test]
 async fn reqs_made_together_are_sent_as_one() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     wait_for(|| *relay.connected().snapshot()).await;
     let alice = Keys::generate();
@@ -1310,7 +1336,7 @@ async fn reqs_made_together_are_sent_as_one() {
 #[tokio::test]
 async fn a_req_dropped_before_it_is_sent_writes_nothing() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     wait_for(|| *relay.connected().snapshot()).await;
     drop(relay.req([Filter::new().kind(Kind::Metadata)]));
@@ -1320,7 +1346,7 @@ async fn a_req_dropped_before_it_is_sent_writes_nothing() {
 #[tokio::test]
 async fn a_shared_subscription_closes_when_its_last_req_goes() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let (a, b) = (note(&Keys::generate(), "a"), note(&Keys::generate(), "b"));
     let first = relay.req([Filter::new().ids([a.id, b.id])]);
@@ -1342,7 +1368,7 @@ async fn a_shared_subscription_closes_when_its_last_req_goes() {
 #[tokio::test]
 async fn a_closed_shared_subscription_ends_every_req_holding_it() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let keys = Keys::generate();
     let (a, b, c) = (note(&keys, "a"), note(&keys, "b"), note(&keys, "c"));
@@ -1376,7 +1402,7 @@ async fn a_closed_shared_subscription_ends_every_req_holding_it() {
 #[tokio::test]
 async fn a_pending_req_takes_the_added_values() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     wait_for(|| *relay.connected().snapshot()).await;
     let keys = Keys::generate();
@@ -1401,7 +1427,7 @@ async fn a_pending_req_takes_the_added_values() {
 #[tokio::test]
 async fn reqs_made_while_connecting_are_sent_as_one_when_ready() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let alice = Keys::generate();
     let bob = Keys::generate();
     let _alice = relay.req([Filter::new()
@@ -1424,7 +1450,7 @@ async fn reqs_made_while_connecting_are_sent_as_one_when_ready() {
 async fn reqs_made_after_the_debounce_are_sent_separately() {
     tokio::time::pause();
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     wait_for(|| *relay.connected().snapshot()).await;
     let alice = Keys::generate();
@@ -1455,7 +1481,7 @@ async fn reqs_made_after_the_debounce_are_sent_separately() {
 #[tokio::test]
 async fn a_limit_combines_only_with_an_equal_filter() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     wait_for(|| *relay.connected().snapshot()).await;
     let alice = Keys::generate();
@@ -1482,7 +1508,7 @@ async fn a_limit_combines_only_with_an_equal_filter() {
 #[tokio::test]
 async fn a_reconnect_resends_each_subscription_as_it_was_sent() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let keys = Keys::generate();
     let (a, b, c) = (note(&keys, "a"), note(&keys, "b"), note(&keys, "c"));
@@ -1503,7 +1529,7 @@ async fn a_reconnect_resends_each_subscription_as_it_was_sent() {
 #[tokio::test]
 async fn connected_follows_drops_and_reconnects() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let connection = connect(&mut h.control).await;
     let connected = relay.connected();
     wait_for(|| *connected.snapshot()).await;
@@ -1516,9 +1542,9 @@ async fn connected_follows_drops_and_reconnects() {
 #[tokio::test]
 async fn counts_answer_close_resend_and_time_out() {
     let (transport, mut control) = ChannelTransport::new();
-    let context = RelayContext::new(transport, accepting_events())
+    let context = Relay::new(url(), transport, accepting_events())
         .with_reply_timeout(Duration::from_millis(300));
-    let relay = Relay::connect(&context, url());
+    let relay = demanding(context.clone());
     let mut connection = connect(&mut control).await;
     let count_of = |frame: OutboundFrame| match frame {
         OutboundFrame::Count {
@@ -1598,9 +1624,9 @@ fn event_frame(frame: OutboundFrame) -> Event {
 #[tokio::test]
 async fn a_send_is_written_again_after_a_drop_and_after_no_answer() {
     let (transport, mut control) = ChannelTransport::new();
-    let context = RelayContext::new(transport, accepting_events())
+    let context = Relay::new(url(), transport, accepting_events())
         .with_reply_timeout(Duration::from_millis(300));
-    let relay = Relay::connect(&context, url());
+    let relay = demanding(context.clone());
     let mut connection = connect(&mut control).await;
     let event = note(&Keys::generate(), "deliver me");
     let sending = tokio::spawn(relay.send(event.clone()));
@@ -1654,13 +1680,14 @@ async fn send_needing_auth(
     reject_auth: bool,
 ) -> Option<Sent> {
     let (transport, mut control) = ChannelTransport::new();
-    let context = RelayContext::with_authentication(
+    let context = Relay::with_authentication(
+        url(),
         transport,
         accepting_events(),
         policy,
         Arc::new(Signer(signer_keys)),
     );
-    let relay = Relay::connect(&context, url());
+    let relay = demanding(context.clone());
     let mut main = connect(&mut control).await;
     let event = note(author, "members only");
     let sending = tokio::spawn(relay.send(event.clone()));
@@ -1748,13 +1775,14 @@ async fn a_send_the_relay_wants_authenticated_goes_through_its_authors_connectio
 async fn an_unauthenticated_connection_authenticates_as_the_first_sends_author() {
     let (alice, bob) = (Keys::generate(), Keys::generate());
     let (transport, mut control) = ChannelTransport::new();
-    let context = RelayContext::with_authentication(
+    let context = Relay::with_authentication(
+        url(),
         transport,
         accepting_events(),
         Arc::new(Policy(None)),
         Arc::new(Signer(vec![alice.clone(), bob.clone()])),
     );
-    let relay = Relay::connect(&context, url());
+    let relay = demanding(context.clone());
     let mut main = connect(&mut control).await;
     send(
         &main,
@@ -1833,7 +1861,7 @@ async fn a_declined_author_is_refused_without_a_second_connection() {
     let foreign = Keys::generate();
     // The policy agrees but nothing can sign for this author.
     let (mut control, context) = authenticating(None, vec![]);
-    let relay = Relay::connect(&context, url());
+    let relay = demanding(context.clone());
     let mut main = connect(&mut control).await;
     let event = note(&foreign, "foreign");
     let sending = tokio::spawn(relay.send(event.clone()));
@@ -1891,13 +1919,14 @@ impl AuthenticationPolicy for ReadsOnly {
 async fn declining_an_author_leaves_waiting_reqs_to_authenticate() {
     let (reader, carol) = (Keys::generate(), Keys::generate());
     let (transport, mut control) = ChannelTransport::new();
-    let context = RelayContext::with_authentication(
+    let context = Relay::with_authentication(
+        url(),
         transport,
         accepting_events(),
         Arc::new(ReadsOnly(reader.clone())),
         Arc::new(Signer(vec![reader.clone()])),
     );
-    let relay = Relay::connect(&context, url());
+    let relay = demanding(context.clone());
     let mut connection = connect(&mut control).await;
     let from_carol = note(&carol, "carol's");
     let sending = tokio::spawn(relay.send(from_carol.clone()));
@@ -1972,7 +2001,7 @@ async fn declining_an_author_leaves_waiting_reqs_to_authenticate() {
 async fn a_replacement_challenge_is_answered() {
     let reader = Keys::generate();
     let (mut control, context) = authenticating(Some(reader.public_key()), vec![reader.clone()]);
-    let relay = Relay::connect(&context, url());
+    let relay = demanding(context.clone());
     let mut connection = connect(&mut control).await;
     let _req = relay.req([Filter::new().kind(Kind::TextNote)]);
     req_of(written(&mut connection).await);
@@ -2058,13 +2087,14 @@ async fn a_declined_auth_refuses_with_the_relays_message() {
     }
     let (transport, mut control) = ChannelTransport::new();
     let alice = Keys::generate();
-    let context = RelayContext::with_authentication(
+    let context = Relay::with_authentication(
+        url(),
         transport,
         accepting_events(),
         Arc::new(Declining),
         Arc::new(Signer(vec![alice.clone()])),
     );
-    let relay = Relay::connect(&context, url());
+    let relay = demanding(context.clone());
     let mut connection = connect(&mut control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, _) = req_of(written(&mut connection).await);
@@ -2092,7 +2122,7 @@ async fn a_declined_auth_refuses_with_the_relays_message() {
 #[tokio::test]
 async fn nip11_gives_the_document_or_why_not_and_follows_reconnects() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let key = Keys::generate().public_key();
     let document = relay.nip11();
     assert_eq!(*document.snapshot(), None);
@@ -2137,7 +2167,7 @@ async fn nip11_gives_the_document_or_why_not_and_follows_reconnects() {
 #[tokio::test]
 async fn a_relay_asked_for_again_fetches_its_document_again() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let document = relay.nip11();
     tokio::time::timeout(BOUND, h.control.documents.recv())
         .await
@@ -2150,7 +2180,7 @@ async fn a_relay_asked_for_again_fetches_its_document_again() {
     drop(first);
 
     let key = Keys::generate().public_key();
-    let again = Relay::connect(&h.context, url());
+    let again = demanding(h.relay.clone());
     let _connection = connect(&mut h.control).await;
     tokio::time::timeout(BOUND, h.control.documents.recv())
         .await
@@ -2171,7 +2201,7 @@ async fn a_relay_asked_for_again_fetches_its_document_again() {
 #[tokio::test]
 async fn a_failed_later_fetch_keeps_the_document() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let key = Keys::generate().public_key();
     let document = relay.nip11();
     tokio::time::timeout(BOUND, h.control.documents.recv())
@@ -2205,7 +2235,7 @@ async fn nip11_missing_and_failed_give_the_reason() {
         (None, "unreachable"),
     ] {
         let mut h = harness();
-        let relay = Relay::connect(&h.context, url());
+        let relay = demanding(h.relay.clone());
         let document = relay.nip11();
         let request = tokio::time::timeout(BOUND, h.control.documents.recv())
             .await
@@ -2223,7 +2253,7 @@ async fn nip11_missing_and_failed_give_the_reason() {
 #[tokio::test]
 async fn holding_only_the_document_keeps_no_connection() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connect_request = tokio::time::timeout(BOUND, h.control.connects.recv())
         .await
         .unwrap()
@@ -2253,8 +2283,8 @@ async fn add_reader_cost() {
 
     for n_open in [10_usize, 100, 1_000] {
         let (transport, mut control) = ChannelTransport::new();
-        let context = RelayContext::new(transport, accepting_events());
-        let relay = Relay::connect(&context, url());
+        let context = Relay::new(url(), transport, accepting_events());
+        let relay = demanding(context.clone());
         let mut connection = connect(&mut control).await;
 
         // Open N relay subscriptions of one shape. Different `since` values
@@ -2294,13 +2324,13 @@ async fn add_reader_cost() {
 #[tokio::test]
 async fn shutdown_ends_reqs_and_sends() {
     let mut h = harness();
-    let relay = Relay::connect(&h.context, url());
+    let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
     let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
     written(&mut connection).await;
     let sending = tokio::spawn(relay.send(note(&Keys::generate(), "late")));
     written(&mut connection).await;
-    tokio::time::timeout(BOUND, h.context.shutdown())
+    tokio::time::timeout(BOUND, h.relay.shutdown())
         .await
         .unwrap();
     assert_eq!(next(&mut req).await, None);

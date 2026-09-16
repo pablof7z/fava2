@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fava_event_model::{Delivery, EventRecord, ManualClock, Source};
-use fava_event_store::EventStore;
-use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
+use fava_event_model::{EventRecord, ManualClock, Retention, Source, VerifiedEvent};
+use fava_event_store::{EventStore, EventStoreError};
+use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Change, Events};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp,
@@ -19,14 +19,12 @@ static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug)]
 enum QueryError {
     Forced,
-    Sqlite(SqliteEventStoreError),
 }
 
 impl fmt::Display for QueryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Forced => formatter.write_str("forced query failure"),
-            Self::Sqlite(error) => error.fmt(formatter),
         }
     }
 }
@@ -51,38 +49,36 @@ impl QueryStore {
 }
 
 impl EventStore for QueryStore {
-    type Error = QueryError;
-
-    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
-        self.inner.has_event_id(id).map_err(QueryError::Sqlite)
+    fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
+        self.inner.has_event_id(id)
     }
 
-    fn save(&self, deliveries: &[Delivery]) -> Result<(), Self::Error> {
-        self.inner.save(deliveries).map_err(QueryError::Sqlite)
+    fn save(
+        &self,
+        events: &[VerifiedEvent],
+        source: &Source,
+    ) -> Result<Vec<Retention>, EventStoreError> {
+        self.inner.save(events, source)
     }
 
     fn query(
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<Vec<EventRecord>, Self::Error> {
+    ) -> Result<Vec<EventRecord>, EventStoreError> {
         self.queries.lock().unwrap().push(filters.to_vec());
         if self.fail_next.swap(false, Ordering::Relaxed) {
-            return Err(QueryError::Forced);
+            return Err(EventStoreError::new(QueryError::Forced));
         }
-        self.inner
-            .query(filters, sources)
-            .map_err(QueryError::Sqlite)
+        self.inner.query(filters, sources)
     }
 
     fn count(
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<u64, Self::Error> {
-        self.inner
-            .count(filters, sources)
-            .map_err(QueryError::Sqlite)
+    ) -> Result<u64, EventStoreError> {
+        self.inner.count(filters, sources)
     }
 }
 
@@ -129,12 +125,9 @@ fn at(keys: &Keys, kind: Kind, time: u64, content: &str, tags: Vec<Tag>) -> Even
         .unwrap()
 }
 
-fn accept(events: &Events<SqliteEventStore<ManualClock>>, event: &Event) {
+fn accept(events: &Events, event: &Event) {
     events
-        .accept(&[Delivery {
-            event: Arc::new(event.clone()),
-            source: Source::Local,
-        }])
+        .accept([event.clone()], Source::Local)
         .into_iter()
         .next()
         .unwrap()
@@ -316,19 +309,9 @@ fn growing_authors_with_limit_keeps_old_and_adds_new_authors_limit() {
     let bob = Keys::generate();
     for index in 0..30 {
         let event = at(&alice, Kind::TextNote, index + 1, "alice", vec![]);
-        events.accept(&[Delivery {
-            event: Arc::new(event),
-            source: Source::Local,
-        }])[0]
-            .as_ref()
-            .unwrap();
+        events.accept([event], Source::Local)[0].as_ref().unwrap();
         let event = at(&bob, Kind::TextNote, index + 101, "bob", vec![]);
-        events.accept(&[Delivery {
-            event: Arc::new(event),
-            source: Source::Local,
-        }])[0]
-            .as_ref()
-            .unwrap();
+        events.accept([event], Source::Local)[0].as_ref().unwrap();
     }
     let filter = Filter::new()
         .kind(Kind::TextNote)
@@ -371,16 +354,7 @@ fn narrowing_and_empty_watch_make_no_query() {
     let alice_note = at(&alice, Kind::TextNote, 1, "alice", vec![]);
     let bob_note = at(&bob, Kind::TextNote, 2, "bob", vec![]);
     events
-        .accept(&[
-            Delivery {
-                event: Arc::new(alice_note.clone()),
-                source: Source::Local,
-            },
-            Delivery {
-                event: Arc::new(bob_note),
-                source: Source::Local,
-            },
-        ])
+        .accept([alice_note.clone(), bob_note], Source::Local)
         .into_iter()
         .for_each(|result| result.unwrap());
     let (watch, _) = events
@@ -421,12 +395,7 @@ fn two_hundred_refilters_equal_fresh_watches() {
                 "note",
                 vec![],
             );
-            events.accept(&[Delivery {
-                event: Arc::new(event),
-                source: Source::Local,
-            }])[0]
-                .as_ref()
-                .unwrap();
+            events.accept([event], Source::Local)[0].as_ref().unwrap();
         }
     }
     let (watch, _) = events
@@ -462,7 +431,7 @@ fn failed_refilter_keeps_old_filters_and_receives_matching_note() {
             .is_err()
     );
     let event = at(&alice, Kind::TextNote, 10, "still alice", vec![]);
-    events.accept(&[Delivery::new(Arc::new(event.clone()), Source::Local)])[0]
+    events.accept([event.clone()], Source::Local)[0]
         .as_ref()
         .unwrap();
     assert_eq!(change_ids(&watch.drain()), vec![(true, event.id)]);

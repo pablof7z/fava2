@@ -8,7 +8,6 @@ description = "NIP-29 simple group protocol helpers for Fava"
 
 [dependencies]
 fava.workspace = true
-fava-event-store.workspace = true
 fava-events.workspace = true
 fava-live.workspace = true
 fava-publications.workspace = true

@@ -12,7 +12,7 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_follows::follows;
 use fava_live::{Live, Value};
-use fava_publications::{DeliveryState, MemoryPublicationStore, Publications};
+use fava_publications::{MemoryPublicationStore, Publications};
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_routing::Routers;
@@ -26,7 +26,7 @@ const MAX_RELAYS: usize = 3;
 const RELAY_LIMIT: usize = 20;
 const RELAY_WINDOW_SECONDS: u64 = 3_600;
 
-type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+type App = Fava<MemoryPublicationStore>;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
@@ -174,13 +174,9 @@ async fn publish_owned(fava: &App, relay: &RelayUrl, event: Event) -> Result<(),
             let state = publication
                 .current()
                 .ok_or_else(|| io::Error::other("publication disappeared"))?;
-            if let Some(delivery) = state
-                .deliveries()
-                .find(|delivery| delivery.relay() == relay)
-            {
-                match delivery.state() {
-                    DeliveryState::Accepted { .. } => return Ok(()),
-                    DeliveryState::Waiting => {}
+            if let Some(answer) = state.answer(relay) {
+                match answer {
+                    fava::Sent::Accepted { .. } => return Ok(()),
                     ended => {
                         return Err(io::Error::other(format!(
                             "fixture delivery ended as {ended:?}"

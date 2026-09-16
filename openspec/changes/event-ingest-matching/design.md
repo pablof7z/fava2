@@ -1,3 +1,8 @@
+> Reconciled with `separate-relay-event-ownership`: batch acceptance now carries one
+> source separately, `Events` is non-generic, held copies are verified before source
+> attribution, and relays call `Events` directly. Earlier type names below document
+> the already-landed implementation sequence rather than an API to preserve.
+
 ## Context
 
 See proposal.md for why. This change starts from master once `save-before-delivery` and `relay-subscription-sharing` are archived. Line numbers are at `ef6e1f5`. Code those changes rewrite is named by function.

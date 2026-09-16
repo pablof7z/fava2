@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 
-use fava_event_model::{Delivery, Source};
+use fava_event_model::Source;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl};
@@ -37,7 +37,7 @@ fn five_relays_at_once_are_all_recorded_as_sources() {
             std::thread::spawn(move || {
                 barrier.wait();
                 events
-                    .accept(&[Delivery::new(note, Source::Relay(relay))])
+                    .accept([note.as_ref().clone()], Source::Relay(relay))
                     .into_iter()
                     .next()
                     .unwrap()

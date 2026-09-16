@@ -9,7 +9,7 @@ use fava_accounts::{AccountError, Accounts};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_live::Live;
-use fava_publications::{DeliveryState, MemoryPublicationStore, Publication, Publications};
+use fava_publications::{MemoryPublicationStore, Publication, Publications};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy,
@@ -27,8 +27,8 @@ const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// settle it within milliseconds.
 const SIGNER_WAIT_OBSERVATION: Duration = Duration::from_millis(500);
 
-type App = Fava<MemoryPublicationStore, SqliteEventStore>;
-type AppPublication = Publication<MemoryPublicationStore, SqliteEventStore>;
+type App = Fava<MemoryPublicationStore>;
+type AppPublication = Publication<MemoryPublicationStore>;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
@@ -181,7 +181,7 @@ async fn accepted_event_id(publication: &AppPublication) -> Result<EventId, Box<
 
 async fn wait_publication_delivery(
     publication: &AppPublication,
-    expected: fn(&DeliveryState) -> bool,
+    expected: fn(&Sent) -> bool,
 ) -> Result<(), Box<dyn Error>> {
     let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
@@ -189,10 +189,7 @@ async fn wait_publication_delivery(
             let state = publication
                 .current()
                 .ok_or_else(|| io::Error::other("publication disappeared"))?;
-            if state
-                .deliveries()
-                .any(|delivery| expected(delivery.state()))
-            {
+            if state.answers().any(|(_, answer)| expected(answer)) {
                 return Ok::<_, io::Error>(());
             }
             changes
@@ -291,10 +288,7 @@ async fn isolated_read_and_send(
     let send_prompt = policy.next().await?;
     authenticate(send_prompt, Some(bob), bob);
     println!("scenario=isolation witness=2 bob-send-policy-decided while_read_pending=true");
-    wait_publication_delivery(&publication, |state| {
-        matches!(state, DeliveryState::Accepted { .. })
-    })
-    .await?;
+    wait_publication_delivery(&publication, |state| matches!(state, Sent::Accepted { .. })).await?;
     println!("scenario=isolation witness=3 bob-delivery-accepted while_read_pending=true");
 
     authenticate(read_prompt, None, alice);
@@ -373,10 +367,7 @@ async fn foreign_author_decline(
         "scenario=foreign-author witness=1 required_account=event-author account_present=false decision=decline"
     );
     // A declined AUTH refuses the send with the relay's `auth-required:` answer.
-    wait_publication_delivery(&publication, |state| {
-        matches!(state, DeliveryState::Refused { .. })
-    })
-    .await?;
+    wait_publication_delivery(&publication, |state| matches!(state, Sent::Refused { .. })).await?;
     assert!(policy.idle());
     println!("scenario=foreign-author account_present=false decision=decline delivery=refused");
     Ok(())

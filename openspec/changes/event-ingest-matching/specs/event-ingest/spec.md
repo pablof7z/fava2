@@ -1,11 +1,11 @@
 ## MODIFIED Requirements
 
-### Requirement: Only a new event is verified
-Accepting an event the store holds SHALL NOT verify it: it SHALL be given to the store, which records its source. Accepting an event the store does not hold SHALL verify its id and signature first, and SHALL refuse it, saving and delivering nothing, when either is invalid. An invalid event accepted together with others SHALL be refused alone.
+### Requirement: Only an event that can change nothing skips verification
+Accepting a recently seen ephemeral event or an older or equal replaceable event SHALL skip cryptographic verification because it can change no retained fact or app-visible result. Every other event, including a copy of an event the store already holds that may add a source, SHALL verify its canonical id and signature first. An invalid event SHALL be refused without saving, source attribution, or delivery. An invalid event accepted together with others SHALL be refused alone.
 
 #### Scenario: The same note from five relays
 - **WHEN** note N is accepted from relays R1 through R5 in turn
-- **THEN** N is verified once, and the stored N lists R1 through R5
+- **THEN** every occurrence is verified before attribution, and the stored N lists R1 through R5
 
 #### Scenario: A forged signature
 - **WHEN** a new event with an invalid signature is accepted
@@ -28,8 +28,8 @@ Accepting an event the store holds SHALL NOT verify it: it SHALL be given to the
 - **WHEN** 10,000 watches share a filter, 10,000 other watches follow other authors' profiles, and one note matching the shared filter is accepted
 - **THEN** exactly 10,000 changes are queued, one to each watch sharing the filter and none to the others
 
-### Requirement: Events accepted together are saved in order and delivered early
-Events accepted together SHALL be saved in the order given. A watch SHALL receive the first events of a large burst without waiting for the whole burst to be verified and saved.
+### Requirement: Events accepted together are saved in order and delivered by bounded batch
+Events accepted together SHALL be saved in the order given. Relay ingress SHALL bound each acceptance batch so a watch receives the first events of a large burst without waiting for the whole burst to be verified and saved.
 
 #### Scenario: The first event of a large burst
 - **WHEN** a relay's burst of 1,000 notes is accepted and only the first matches a watch

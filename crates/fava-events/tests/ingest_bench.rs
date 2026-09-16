@@ -6,11 +6,10 @@ mod workload;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use fava_event_model::{Delivery, Source};
+use fava_event_model::Source;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use nostr::prelude::*;
@@ -68,8 +67,10 @@ fn ingest_bench() {
             std::process::id(),
             NEXT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
-        let owner: Events<SqliteEventStore> =
-            Events::new(SqliteEventStore::create(path, Default::default()).unwrap());
+        let owner: Events = Events::new(
+            SqliteEventStore::<fava_event_model::SystemClock>::create(path, Default::default())
+                .unwrap(),
+        );
         let _watches: Vec<_> = watches
             .iter()
             .map(|watch| owner.watch(vec![watch.filter.clone()]).unwrap().0)
@@ -77,13 +78,9 @@ fn ingest_bench() {
         let mut samples = Vec::new();
         let total = Instant::now();
         for chunk in events[..burst].chunks(MAX_BATCH) {
-            let deliveries: Vec<_> = chunk
-                .iter()
-                .cloned()
-                .map(|event| Delivery::new(Arc::new(event), Source::Local))
-                .collect();
+            let deliveries: Vec<_> = chunk.to_vec();
             let started = Instant::now();
-            let results = owner.accept(&deliveries);
+            let results = owner.accept(deliveries, Source::Local);
             samples.push(started.elapsed().as_secs_f64() * 1_000.0);
             assert!(results.into_iter().all(|result| result.is_ok()));
         }

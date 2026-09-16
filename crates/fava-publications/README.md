@@ -9,8 +9,8 @@ belong to that one intention.
 
 The owner retains stable `PublicationId` values, the exact input event,
 selected author, the signed event once it exists, an error if signing or the
-event failed, pending local projection, acquired destinations, deliveries with
-each relay's message, and a revisioned complete level. `PublicationStore`
+event failed, pending local projection, acquired destination URLs, relay
+answers with their exact messages, and a revisioned complete level. `PublicationStore`
 backends persist that level atomically. Explicit destinations are closed;
 routed destinations come from the shared `fava_routing::Routing` engine. Router
 identity and policy reasons are not publication state.
@@ -24,7 +24,7 @@ use fava_events::Events;
 use fava_publications::{
     MemoryPublicationStore, PublicationInput, Publications, WriteRelays,
 };
-use fava_relay::RelayContext;
+use fava_relay::Relay;
 use fava_relay_pools::RelayPool;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 
@@ -32,7 +32,7 @@ let store: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default:
 let events = Events::new(store);
 let publications =
     Publications::new(MemoryPublicationStore::new(), Accounts::new(), events.clone())?;
-let relays = RelayPool::new(RelayContext::with_events(transport, events));
+let relays = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
 publications.install_relays(relays);
 let relay = RelayUrl::parse("wss://relay.example")?;
 let event = EventBuilder::new(Kind::TextNote, "durable intent")
@@ -45,8 +45,8 @@ publications.advance_event_acceptance();
 
 let state = publication.current().unwrap();
 assert!(state.event().is_some() && state.error().is_none());
-// Each delivery is Waiting until the relay answers, then
-// Accepted { message } or Refused { message } with the relay's message.
+// A destination has no answer until the relay returns
+// Accepted { message } or Refused { message } with its exact message.
 ```
 
 For an `EventBuilder`, attach and select an Accounts signer. Publications retains
@@ -73,7 +73,6 @@ relay or publish by itself.
 ## Boundary
 
 Publications does not own signer keys, accepted event truth, route policy, or
-connection state. For each `Waiting` delivery it holds one `relay.send` future,
-which keeps that relay connected; it records the relay's answer with its message
-and then drops the future, releasing the relay. The first answer settles the
-delivery.
+connection state. For each destination absent from the answer map it holds one
+`relay.send` future, which keeps that relay connected; it records the first
+answer with its message and then drops the future, releasing the relay.

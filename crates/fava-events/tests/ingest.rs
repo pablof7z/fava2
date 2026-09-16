@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fava_event_model::{Delivery, ManualClock, Source};
+use fava_event_model::{ManualClock, Source, VerifiedEvent};
 use fava_event_store::EventStore;
-use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
+use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{AcceptError, Change, Events};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Signature, Tag,
@@ -62,15 +62,16 @@ fn relay(index: usize) -> Source {
     Source::Relay(RelayUrl::parse(&format!("wss://r{index}.example")).unwrap())
 }
 
-fn delivery(event: &Event, source: Source) -> Delivery {
-    Delivery::new(Arc::new(event.clone()), source)
+fn delivery(event: &Event, source: Source) -> (Event, Source) {
+    (event.clone(), source)
 }
 
-fn accept_one(
-    owner: &Events<SqliteEventStore<ManualClock>>,
-    delivery: Delivery,
-) -> Result<(), AcceptError<SqliteEventStoreError>> {
-    owner.accept(&[delivery]).into_iter().next().unwrap()
+fn accept_one(owner: &Events, delivery: (Event, Source)) -> Result<(), AcceptError> {
+    owner
+        .accept([delivery.0], delivery.1)
+        .into_iter()
+        .next()
+        .unwrap()
 }
 
 fn invalid_signature(event: &Event) -> Event {
@@ -112,13 +113,12 @@ fn same_note_from_five_relays_is_verified_and_streamed_once() {
     let test = TestStore::new(1_000);
     let events = Events::new(test.store.clone());
     let note = at(&Keys::generate(), Kind::TextNote, 10, "hello", vec![]);
-    let forged_copy = invalid_signature(&note);
     let (watch, opening) = events.watch(vec![Filter::new().id(note.id)]).unwrap();
     assert!(opening.is_empty());
 
     accept_one(&events, delivery(&note, relay(1))).unwrap();
     for index in 2..=5 {
-        accept_one(&events, delivery(&forged_copy, relay(index))).unwrap();
+        accept_one(&events, delivery(&note, relay(index))).unwrap();
     }
 
     assert_eq!(change_ids(&watch.drain()), vec![(true, note.id)]);
@@ -270,7 +270,9 @@ fn coordinate_not_in_memory_is_loaded_from_the_store() {
     let alice = Keys::generate();
     let old = at(&alice, Kind::Metadata, 1, "old", vec![]);
     let new = at(&alice, Kind::Metadata, 5, "new", vec![]);
-    test.store.save(&[delivery(&new, Source::Local)]).unwrap();
+    test.store
+        .save(&[VerifiedEvent::new(new.clone()).unwrap()], &Source::Local)
+        .unwrap();
     let events = Events::new(test.store.clone());
     let (watch, _) = events
         .watch(vec![Filter::new().kind(Kind::Metadata)])

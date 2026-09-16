@@ -119,11 +119,12 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use fava_accounts::Accounts;
+    use fava_event_model::SystemClock;
     use fava_event_store_sqlite::SqliteEventStore;
-    use fava_events::{Delivery as EventDelivery, Events, Source};
-    use fava_publications::{DeliveryState, PublicationInput, Publications, WriteRelays};
+    use fava_events::{Events, Source};
+    use fava_publications::{PublicationInput, Publications, WriteRelays};
     use fava_relay::{
-        InboundFrame, OutboundFrame, RelayContext, channel_transport::ChannelTransport,
+        InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport,
     };
     use fava_relay_pools::RelayPool;
     use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
@@ -136,13 +137,13 @@ mod tests {
 
     static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
-    fn event_owner() -> Events<SqliteEventStore> {
+    fn event_owner() -> Events {
         let path = std::env::temp_dir().join(format!(
             "fava-publications-redb-events-{}-{}.db",
             std::process::id(),
             NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
-        Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+        Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap())
     }
 
     #[derive(Clone)]
@@ -361,10 +362,7 @@ mod tests {
         let id = publication.id();
 
         events
-            .accept(&[EventDelivery {
-                event: Arc::new(event.clone()),
-                source: Source::Local,
-            }])
+            .accept([event.clone()], Source::Local)
             .into_iter()
             .next()
             .unwrap()
@@ -435,106 +433,44 @@ mod tests {
             .destinations()
             .next()
             .unwrap();
-        assert_eq!(destination.relay(), &relay);
-        assert_eq!(snapshot.publication(id).unwrap().deliveries().count(), 1);
-        assert_eq!(
-            snapshot
-                .publication(id)
-                .unwrap()
-                .deliveries()
-                .next()
-                .unwrap()
-                .state(),
-            &DeliveryState::Waiting
-        );
+        assert_eq!(destination, &relay);
+        assert!(snapshot.publication(id).unwrap().answers().next().is_none());
         assert!(!snapshot.publication(id).unwrap().is_terminal());
         drop(recovered);
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn legacy_destination_reason_values_zero_through_four_decode_and_reopen() {
-        for reason in 0..=4 {
-            let path = std::env::temp_dir().join(format!(
-                "fava-publications-legacy-reason-{reason}-{}.redb",
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            let store = RedbPublicationStore::create(&path).unwrap();
-            let relay = RelayUrl::parse(&format!("wss://legacy-{reason}.example")).unwrap();
-            let event = EventBuilder::new(Kind::TextNote, format!("legacy reason {reason}"))
-                .custom_created_at(Timestamp::from_secs(1))
-                .finalize(&Keys::generate())
-                .unwrap();
-            let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
-            owner.install_routing(routing([relay.clone()]));
-            let publication = owner
-                .publish(PublicationInput::signed(event.clone(), WriteRelays::Routed))
-                .unwrap();
-            let id = publication.id();
-            owner.advance_event_acceptance();
-            drop(publication);
-            drop(owner);
+    fn previous_delivery_layout_is_refused_without_modification() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-previous-layout-{}.redb",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = RedbPublicationStore::create(&path).unwrap();
+        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
+        owner
+            .publish(PublicationInput::signed(
+                EventBuilder::new(Kind::TextNote, "previous layout")
+                    .finalize(&Keys::generate())
+                    .unwrap(),
+                WriteRelays::to([]),
+            ))
+            .unwrap();
+        drop(owner);
+        let current = String::from_utf8(raw_state(&store)).unwrap();
+        let previous = current.replacen("\"answers\":[]", "\"deliveries\":[]", 1);
+        replace_raw_state(&store, previous.as_bytes());
+        let before = raw_state(&store);
+        drop(store);
 
-            let wire = String::from_utf8(raw_state(&store)).unwrap();
-            let legacy = if wire.contains("\"reasons\":[]") {
-                wire.replacen("\"reasons\":[]", &format!("\"reasons\":[{reason}]"), 1)
-            } else {
-                let relay_field = format!("\"relay\":\"{relay}\"");
-                wire.replacen(
-                    &relay_field,
-                    &format!("{relay_field},\"reasons\":[{reason}]"),
-                    1,
-                )
-            };
-            replace_raw_state(&store, legacy.as_bytes());
-            drop(store);
-
-            let reopened_store = RedbPublicationStore::open(&path).unwrap();
-            let recovered =
-                Publications::new(reopened_store.clone(), Accounts::new(), event_owner()).unwrap();
-            let state = recovered.current();
-            let publication = state.publication(id).unwrap();
-            assert_eq!(publication.event().map(|event| event.id), Some(event.id));
-            assert_eq!(
-                publication
-                    .destinations()
-                    .map(|destination| destination.relay().clone())
-                    .collect::<Vec<_>>(),
-                vec![relay.clone()]
-            );
-            assert_eq!(publication.deliveries().count(), 1);
-            assert_eq!(
-                publication.deliveries().next().unwrap().state(),
-                &DeliveryState::Waiting
-            );
-
-            recovered
-                .publish(PublicationInput::signed(
-                    EventBuilder::new(Kind::TextNote, "ordinary rewrite")
-                        .custom_created_at(Timestamp::from_secs(2))
-                        .finalize(&Keys::generate())
-                        .unwrap(),
-                    WriteRelays::to([]),
-                ))
-                .unwrap();
-            let rewritten = String::from_utf8(raw_state(&reopened_store)).unwrap();
-            assert!(
-                !rewritten.contains("\"reasons\""),
-                "an ordinary commit must lazily remove legacy reason fields"
-            );
-            drop(recovered);
-            drop(reopened_store);
-
-            let final_store = RedbPublicationStore::open(&path).unwrap();
-            let final_owner =
-                Publications::new(final_store, Accounts::new(), event_owner()).unwrap();
-            assert!(final_owner.current().publication(id).is_some());
-            drop(final_owner);
-            std::fs::remove_file(path).unwrap();
-        }
+        let reopened = RedbPublicationStore::open(&path).unwrap();
+        assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
+        assert_eq!(raw_state(&reopened), before);
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]
@@ -557,7 +493,8 @@ mod tests {
         )
         .unwrap();
         let (transport, mut control) = ChannelTransport::new();
-        let relays = RelayPool::new(RelayContext::new(transport, event_owner()));
+        let events = event_owner();
+        let relays = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
         owner.install_relays(relays.clone());
         let publication = owner
             .publish(PublicationInput::signed(
@@ -594,15 +531,15 @@ mod tests {
             }))
             .await
             .unwrap();
-        let refused = DeliveryState::Refused {
+        let refused = Sent::Refused {
             message: "blocked: spam".into(),
         };
-        let delivery = |owner: &Publications<RedbPublicationStore, SqliteEventStore>| {
+        let delivery = |owner: &Publications<RedbPublicationStore>| {
             owner
                 .current()
                 .publication(id)
-                .and_then(|publication| publication.deliveries().next().cloned())
-                .map(|delivery| delivery.state().clone())
+                .and_then(|publication| publication.answers().next())
+                .map(|(_, answer)| answer.clone())
         };
         tokio::time::timeout(bound, async {
             while delivery(&owner).as_ref() != Some(&refused) {

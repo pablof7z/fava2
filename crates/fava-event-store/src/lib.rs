@@ -1,21 +1,55 @@
 //! Storage contract for the Fava event cache.
 
 use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
 
-use fava_event_model::{Delivery, EventRecord, Source};
+use fava_event_model::{EventRecord, Retention, Source, VerifiedEvent};
 use nostr::prelude::{EventId, Filter};
 
+/// Cloneable event-store operation failure preserving its backend cause.
+#[derive(Clone)]
+pub struct EventStoreError(Arc<dyn std::error::Error + Send + Sync>);
+
+impl EventStoreError {
+    pub fn new(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self(Arc::new(error))
+    }
+}
+
+impl fmt::Debug for EventStoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("EventStoreError")
+            .field(&self.0)
+            .finish()
+    }
+}
+
+impl fmt::Display for EventStoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for EventStoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
 /// Stores visible Nostr events and applies event-cache rules atomically.
-pub trait EventStore: Clone + Send + Sync + 'static {
-    /// Backend-specific failure type.
-    type Error: std::error::Error + Send + Sync + 'static;
-
+pub trait EventStore: Send + Sync + 'static {
     /// Returns whether the store currently holds a visible event with `id`.
-    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error>;
+    fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError>;
 
-    /// Stores already verified deliveries in order, applying every Nostr rule,
-    /// all or nothing.
-    fn save(&self, deliveries: &[Delivery]) -> Result<(), Self::Error>;
+    /// Stores verified events in order with one shared source, applying every
+    /// Nostr rule all or nothing, and reports each input's final retention.
+    fn save(
+        &self,
+        events: &[VerifiedEvent],
+        source: &Source,
+    ) -> Result<Vec<Retention>, EventStoreError>;
 
     /// Returns stored events matching any filter in Nostr event order.
     ///
@@ -25,12 +59,27 @@ pub trait EventStore: Clone + Send + Sync + 'static {
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<Vec<EventRecord>, Self::Error>;
+    ) -> Result<Vec<EventRecord>, EventStoreError>;
 
     /// Counts distinct stored events matching any filter, ignoring `limit`.
     fn count(
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<u64, Self::Error>;
+    ) -> Result<u64, EventStoreError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::EventStoreError;
+
+    #[test]
+    fn clone_preserves_backend_error_as_source() {
+        let error = EventStoreError::new(std::io::Error::other("backend failed"));
+        let cloned = error.clone();
+        assert_eq!(cloned.to_string(), "backend failed");
+        assert_eq!(cloned.source().unwrap().to_string(), "backend failed");
+    }
 }

@@ -415,9 +415,8 @@ Source/test hashes:
 ### Separate publication outcome-policy decision
 
 Review found an inherited boundary mismatch, not an M4 regression:
-Publications maps retained `RelaySendPhase::Ended(_)` to durable
-`DeliveryState::Stopped`, including Unconfirmed. The pre-composition Fava
-attachment did the same.
+The former Publications model mapped retained uncertain send endings to a
+durable terminal outcome. The pre-composition Fava attachment did the same.
 The earlier architecture text saying only AUTH could become Stopped was not
 implemented. Local Released is now filtered before recording, but the broader
 mapping still makes assembly choose a durable ending from transport uncertainty.

@@ -1,6 +1,5 @@
 //! Outbox routing: each pubkey's relays from its NIP-65 kind-10002 relay list.
 use fava::{EventRecord, Fava, Watch};
-use fava_event_store::EventStore;
 use fava_live::Changes;
 use fava_publications::PublicationStore;
 use fava_relay::Req;
@@ -9,7 +8,6 @@ use fava_routing::{Destination, RouteRequest, Router, RouterWork};
 use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
 use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl};
 use std::collections::{BTreeMap, BTreeSet};
-use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 /// Parsed relay lists kept in memory.
@@ -20,9 +18,8 @@ const RELAYS_PER_AUTHOR: usize = 2;
 /// Routes to each pubkey's own relays: reads to authors' write relays,
 /// publications to the author's write relays and each recipient's read relays.
 /// Asks the indexers only about pubkeys with no cached relay list.
-pub struct Outbox<S: EventStore> {
+pub struct Outbox {
     shared: Arc<Shared>,
-    _events: PhantomData<fn() -> S>,
 }
 struct Shared {
     relays: RelayPool,
@@ -31,9 +28,9 @@ struct Shared {
     cached: Watch,
     lists: Mutex<Lists>,
 }
-impl<S: EventStore> Outbox<S> {
+impl Outbox {
     pub fn new<P: PublicationStore>(
-        fava: &Fava<P, S>,
+        fava: &Fava<P>,
         indexers: impl IntoIterator<Item = RelayUrl>,
     ) -> Self {
         let cached = fava
@@ -46,7 +43,6 @@ impl<S: EventStore> Outbox<S> {
                 cached,
                 lists: Mutex::new(Lists::default()),
             }),
-            _events: PhantomData,
         }
     }
     pub fn indexers(&self) -> &BTreeSet<RelayUrl> {
@@ -61,7 +57,7 @@ impl Shared {
         lists.current(current.iter())
     }
 }
-impl<S: EventStore> Router for Outbox<S> {
+impl Router for Outbox {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         let unknown: BTreeSet<PublicKey> = {
             let lists = self.shared.lists();

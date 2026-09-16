@@ -1,3 +1,8 @@
+> Reconciled with `separate-relay-event-ownership`: completed tasks retain historical
+> proof of the landed steps. Every remaining measurement, cleanup, and verification
+> task runs against non-generic `Events::accept(events, source)` with no `Delivery`,
+> relay `Cache`, or `EventAcceptor` compatibility path.
+
 Commands run from the repository root, using `tools/cargow … --locked --offline`. Each new `[[test]]` also gets a Bazel target in `//:all`.
 
 **Store engines (Sep 14 directive).** SQLite is the only engine. This change deletes the old store crates `crates/fava-event-store-memory` and `crates/fava-event-store-redb` **entirely** (group 9) — not just their old-contract root types. Engines return later by implementing `fava_event_store::EventStore` and passing the conformance suite; nothing here may keep a second engine alive for tests.

@@ -7,7 +7,6 @@ license.workspace = true
 description = "One Nostr relay: its connection while it is needed, REQs, sends, counts, AUTH and its NIP-11 document"
 
 [dependencies]
-fava-event-store.workspace = true
 fava-events.workspace = true
 fava-live.workspace = true
 futures-util.workspace = true
@@ -17,5 +16,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+fava-event-model.workspace = true
+fava-event-store.workspace = true
 fava-event-store-sqlite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

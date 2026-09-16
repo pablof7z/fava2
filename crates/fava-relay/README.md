@@ -8,6 +8,7 @@ keeps one per URL.
 use fava_relay::{ReqItem, Sent};
 
 let relay = fava.relays().relay("wss://relay.example".parse()?);
+let connection = relay.connect();       // explicit connection demand
 
 let mut req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
 while let Some(item) = req.next().await {
@@ -24,9 +25,11 @@ let mut notices = relay.notices();
 let connected = relay.connected();        // Live<bool>
 ```
 
-- Holding a `Relay`, a `Req`, a `Notices` stream, or a `count` or `send` that
-  has not settled keeps the relay connected. The connection closes when the
-  last one is dropped. The NIP-11 document holds no connection.
+- Holding or observing a `Relay` creates no connection demand. A
+  `RelayConnection`, `Req`, `Notices` stream, or unsettled `count` or `send`
+  keeps it connected. The connection closes when the last demand is dropped,
+  while the stable relay identity and observations remain. The NIP-11 document
+  fetches without opening a WebSocket.
 - A REQ fava writes is a relay subscription under one id. Events reach the
   event cache from the relay subscription, not through the REQ. Each event is
   offered to the cache once per relay subscription, however many REQs hold it.
@@ -56,8 +59,9 @@ let connected = relay.connected();        // Live<bool>
   connection open.
 
 The crate also owns the wire frames (`InboundFrame`, `OutboundFrame`), their
-codec (`encode`, `decode`), the `Transport` contract, and `RelayContext`, which
-holds what every relay shares: the transport, the event cache, the AUTH policy
-and signer, and NIP-11 documents. `channel_transport` is a transport for tests.
+codec (`encode`, `decode`), and the `Transport` contract. Each stable `Relay`
+owns the URL-specific transport execution, event ingress, AUTH policy/signer,
+NIP-11 state, deadlines, and shutdown. `channel_transport` is a transport for
+tests.
 
 See [relays](../../docs/architecture/relays.md).

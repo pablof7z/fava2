@@ -6,15 +6,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Match, Request};
+use fava::{Fava, Match, Request, Sent};
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_live::{Changes, Live};
 use fava_publications::{
-    DeliveryState, MemoryPublicationStore, Publication, PublicationInput, PublicationState,
-    PublicationStore, PublicationStoreState, Publications, PublishError, StoreCommit, StoreFailure,
-    WriteRelays,
+    MemoryPublicationStore, Publication, PublicationInput, PublicationState, PublicationStore,
+    PublicationStoreState, Publications, PublishError, StoreCommit, StoreFailure, WriteRelays,
 };
 use fava_publications_redb::RedbPublicationStore;
 use fava_routing::{Destination, Route, RouteRequest, Router, RouterWork, Routers};
@@ -31,9 +30,9 @@ const SILENCE_OBSERVATION_DEADLINE: Duration = Duration::from_millis(750);
 const REWRITE_WITNESS_DEADLINE: Duration = Duration::from_millis(1_500);
 const ROUTE_CONTROL_KIND: Kind = Kind::Custom(30_078);
 
-type MemoryApp = Fava<MemoryPublicationStore, SqliteEventStore>;
-type MemoryPublication = Publication<MemoryPublicationStore, SqliteEventStore>;
-type InjectedPublication = Publication<RefuseOneCommitStore, SqliteEventStore>;
+type MemoryApp = Fava<MemoryPublicationStore>;
+type MemoryPublication = Publication<MemoryPublicationStore>;
+type InjectedPublication = Publication<RefuseOneCommitStore>;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
@@ -182,22 +181,22 @@ fn signed(keys: &Keys, content: &str) -> Result<Event, Box<dyn Error>> {
     Ok(EventBuilder::new(Kind::TextNote, content).finalize(keys)?)
 }
 
-/// Each delivery's outcome by relay, without the relay's message.
-fn delivery_states(state: &PublicationState) -> BTreeMap<RelayUrl, &'static str> {
+/// Each destination's outcome by relay, including unanswered destinations.
+fn answer_states(state: &PublicationState) -> BTreeMap<RelayUrl, &'static str> {
     state
-        .deliveries()
-        .map(|delivery| {
-            let outcome = match delivery.state() {
-                DeliveryState::Waiting => WAITING,
-                DeliveryState::Accepted { .. } => ACCEPTED,
-                DeliveryState::Refused { .. } => REFUSED,
+        .destinations()
+        .map(|relay| {
+            let outcome = match state.answer(relay) {
+                None => UNANSWERED,
+                Some(Sent::Accepted { .. }) => ACCEPTED,
+                Some(Sent::Refused { .. }) => REFUSED,
             };
-            (delivery.relay().clone(), outcome)
+            (relay.clone(), outcome)
         })
         .collect()
 }
 
-const WAITING: &str = "Waiting";
+const UNANSWERED: &str = "Unanswered";
 const ACCEPTED: &str = "Accepted";
 const REFUSED: &str = "Refused";
 
@@ -263,20 +262,16 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
     let fixed_state =
         wait_for_memory_state(&fixed, |state| state.is_terminal(), "fixed exact outcomes").await?;
     assert_eq!(
-        delivery_states(&fixed_state),
+        answer_states(&fixed_state),
         BTreeMap::from([
             (options.accept.clone(), ACCEPTED),
             (options.refuse.clone(), REFUSED),
         ])
     );
+    assert_eq!(fixed_state.event().map(|event| event.id), Some(exact_id));
     assert!(
-        fixed_state
-            .deliveries()
-            .all(|delivery| delivery.event_id() == exact_id)
-    );
-    assert!(
-        fixed_state.deliveries().any(|delivery| delivery.state()
-            == &DeliveryState::Refused {
+        fixed_state.answers().any(|(_, answer)| answer
+            == &Sent::Refused {
                 message: REFUSAL.into()
             }),
         "the refusal keeps the relay's message"
@@ -314,18 +309,17 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
         .current()
         .ok_or_else(|| io::Error::other("publication disappeared"))?;
     assert_eq!(
-        delivery_states(&rewritten),
-        BTreeMap::from([(options.failure.clone(), WAITING)])
+        answer_states(&rewritten),
+        BTreeMap::from([(options.failure.clone(), UNANSWERED)])
     );
-    assert!(
-        rewritten
-            .deliveries()
-            .all(|delivery| delivery.event_id() == dropped_event_id)
+    assert_eq!(
+        rewritten.event().map(|event| event.id),
+        Some(dropped_event_id)
     );
     assert!(!rewritten.is_terminal());
     assert!(!rewritten.all_destinations_accepted());
     println!(
-        "fixed failure event={} connections_ended={} rewritten=true delivery=Waiting terminal=false all_accepted=false",
+        "fixed failure event={} connections_ended={} rewritten=true answer=Unanswered terminal=false all_accepted=false",
         dropped_event_id,
         connected.revision() / 2
     );
@@ -337,11 +331,10 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
     let waiting = wait_for_memory_state(
         &silent,
         |state| {
-            state
-                .deliveries()
-                .any(|delivery| delivery.state() == &DeliveryState::Waiting)
+            !state.pending_projection()
+                && answer_states(state).get(&options.silence) == Some(&UNANSWERED)
         },
-        "silent delivery admission",
+        "silent unanswered destination",
     )
     .await?;
     assert!(!waiting.is_terminal());
@@ -351,15 +344,14 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
         .current()
         .ok_or_else(|| io::Error::other("publication disappeared after silence receipt"))?;
     assert_eq!(
-        delivery_states(&witnessed).get(&options.silence),
-        Some(&WAITING)
+        answer_states(&witnessed).get(&options.silence),
+        Some(&UNANSWERED)
     );
-    assert!(
-        witnessed
-            .deliveries()
-            .all(|delivery| delivery.event_id() == silent_event_id)
+    assert_eq!(
+        witnessed.event().map(|event| event.id),
+        Some(silent_event_id)
     );
-    let before = delivery_states(&witnessed);
+    let before = answer_states(&witnessed);
     let deadline = tokio::time::timeout(SILENCE_OBSERVATION_DEADLINE, silent.changed()).await;
     assert!(
         deadline.is_err(),
@@ -368,14 +360,14 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
     let after = silent
         .current()
         .ok_or_else(|| io::Error::other("publication disappeared"))?;
-    assert_eq!(delivery_states(&after), before);
+    assert_eq!(answer_states(&after), before);
     assert_eq!(
-        delivery_states(&after).get(&options.silence),
-        Some(&WAITING)
+        answer_states(&after).get(&options.silence),
+        Some(&UNANSWERED)
     );
     assert!(!after.is_terminal());
     println!(
-        "fixed silence event={} receipt=witnessed delivery=Waiting observation_deadline_ms=750 terminal=false",
+        "fixed silence event={} receipt=witnessed answer=Unanswered observation_deadline_ms=750 terminal=false",
         silent_event_id
     );
 
@@ -529,18 +521,14 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     let routed_exact = wait_for_memory_state(
         &publication,
         |state| {
-            let outcomes = delivery_states(state);
+            let outcomes = answer_states(state);
             outcomes.get(&options.accept) == Some(&ACCEPTED)
                 && outcomes.get(&options.refuse) == Some(&REFUSED)
         },
         "routed exact outcomes",
     )
     .await?;
-    assert!(
-        routed_exact
-            .deliveries()
-            .all(|delivery| delivery.event_id() == event_id)
-    );
+    assert_eq!(routed_exact.event().map(|event| event.id), Some(event_id));
     assert!(!routed_exact.is_terminal());
     assert!(!routed_exact.all_destinations_accepted());
     println!(
@@ -590,32 +578,25 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     let acquired = wait_for_memory_state(
         &publication,
         |state| {
-            state.deliveries().any(|delivery| {
-                delivery.relay() == &options.later
-                    && delivery.event_id() == event_id
-                    && matches!(delivery.state(), DeliveryState::Accepted { .. })
-            })
+            state.event().map(|event| event.id) == Some(event_id)
+                && matches!(state.answer(&options.later), Some(Sent::Accepted { .. }))
         },
         "later routed delivery",
     )
     .await?;
     assert_eq!(
-        delivery_states(&acquired),
+        answer_states(&acquired),
         BTreeMap::from([
             (options.accept.clone(), ACCEPTED),
             (options.refuse.clone(), REFUSED),
             (options.later.clone(), ACCEPTED),
         ])
     );
-    assert!(
-        acquired
-            .deliveries()
-            .all(|delivery| delivery.event_id() == event_id)
-    );
+    assert_eq!(acquired.event().map(|event| event.id), Some(event_id));
     assert!(!acquired.is_terminal());
     assert!(!acquired.all_destinations_accepted());
     println!(
-        "routed acquired route={} revision={} later={} event={} delivery=Accepted terminal=false",
+        "routed acquired route={} revision={} later={} event={} answer=Accepted terminal=false",
         expanded.id().get(),
         expanded.revision().get(),
         options.later,
@@ -664,16 +645,15 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
     let waiting = wait_for_injected_state(
         &publication,
         |state| {
-            delivery_states(state)
-                == BTreeMap::from([
-                    (options.store_failure.clone(), WAITING),
-                    (options.refuse.clone(), WAITING),
-                ])
-                && state
-                    .deliveries()
-                    .all(|delivery| delivery.event_id() == event_id)
+            !state.pending_projection()
+                && answer_states(state)
+                    == BTreeMap::from([
+                        (options.store_failure.clone(), UNANSWERED),
+                        (options.refuse.clone(), UNANSWERED),
+                    ])
+                && state.event().map(|event| event.id) == Some(event_id)
         },
-        "durable waiting deliveries",
+        "durable unanswered destinations",
     )
     .await?;
     assert!(!waiting.is_terminal());
@@ -719,14 +699,14 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
     // The refused commit recorded the refuse relay's answer; neither
     // delivery moved.
     let unanswered = BTreeMap::from([
-        (options.store_failure.clone(), WAITING),
-        (options.refuse.clone(), WAITING),
+        (options.store_failure.clone(), UNANSWERED),
+        (options.refuse.clone(), UNANSWERED),
     ]);
-    assert_eq!(delivery_states(&failed_state), unanswered);
+    assert_eq!(answer_states(&failed_state), unanswered);
     assert!(!failed_state.is_terminal());
     assert!(!failed_state.all_destinations_accepted());
     println!(
-        "store injection=PublicationStore-Aborted answer=refuse-relay-Refused owner=Failed deliveries=Waiting terminal=false all_accepted=false diagnostic={}",
+        "store injection=PublicationStore-Aborted answer=refuse-relay-Refused owner=Failed destinations=Unanswered terminal=false all_accepted=false diagnostic={}",
         failure
     );
 
@@ -748,7 +728,7 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
         .publication(publication_id)
         .ok_or_else(|| io::Error::other("reconstructed owner lost durable publication"))?;
     assert_eq!(rebuilt_state.event().map(|event| event.id), Some(event_id));
-    assert_eq!(delivery_states(rebuilt_state), unanswered);
+    assert_eq!(answer_states(rebuilt_state), unanswered);
     assert!(!rebuilt_state.is_terminal());
     assert!(
         rebuilt

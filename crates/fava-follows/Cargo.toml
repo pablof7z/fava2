@@ -8,7 +8,6 @@ description = "NIP-02 follow-list queries and lossless edits for Fava"
 
 [dependencies]
 fava.workspace = true
-fava-event-store.workspace = true
 fava-events.workspace = true
 fava-live.workspace = true
 fava-publications.workspace = true

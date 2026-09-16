@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use fava::Fava;
 use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
-use fava_event_model::{Delivery as EventDelivery, EventRecord, ManualClock, Source};
-use fava_event_store::EventStore;
-use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
+use fava_event_model::{EventRecord, ManualClock, Retention, Source, VerifiedEvent};
+use fava_event_store::{EventStore, EventStoreError};
+use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{AcceptError, Events};
 use fava_publications::{
-    DeliveryState, MemoryPublicationStore, PublicationInput, Publications, PublishError,
-    StoreCommit, StoreFailure, WriteRelays,
+    MemoryPublicationStore, PublicationInput, Publications, PublishError, StoreCommit,
+    StoreFailure, WriteRelays,
 };
 use fava_publications_redb::RedbPublicationStore;
 use fava_relay::{
@@ -31,13 +31,16 @@ use tokio::sync::{mpsc, oneshot};
 
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
-fn event_owner() -> Events<SqliteEventStore> {
+fn event_owner() -> Events {
     let path = std::env::temp_dir().join(format!(
         "fava-shutdown-release-{}-{}.db",
         std::process::id(),
         NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+    Events::new(
+        SqliteEventStore::<fava_event_model::SystemClock>::create(path, Default::default())
+            .unwrap(),
+    )
 }
 
 fn remove_sqlite(path: &Path) {
@@ -150,9 +153,7 @@ struct HeldReadStore {
     next_read: Arc<Mutex<Option<ReadPause>>>,
 }
 impl EventStore for HeldReadStore {
-    type Error = SqliteEventStoreError;
-
-    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+    fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
         let pause = self.next_read.lock().unwrap().take();
         if let Some(pause) = pause {
             let _ = pause.entered.send(());
@@ -161,15 +162,19 @@ impl EventStore for HeldReadStore {
         self.inner.has_event_id(id)
     }
 
-    fn save(&self, deliveries: &[EventDelivery]) -> Result<(), Self::Error> {
-        self.inner.save(deliveries)
+    fn save(
+        &self,
+        events: &[VerifiedEvent],
+        source: &Source,
+    ) -> Result<Vec<Retention>, EventStoreError> {
+        self.inner.save(events, source)
     }
 
     fn query(
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<Vec<EventRecord>, Self::Error> {
+    ) -> Result<Vec<EventRecord>, EventStoreError> {
         self.inner.query(filters, sources)
     }
 
@@ -177,7 +182,7 @@ impl EventStore for HeldReadStore {
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<u64, Self::Error> {
+    ) -> Result<u64, EventStoreError> {
         self.inner.count(filters, sources)
     }
 }
@@ -196,7 +201,11 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
         let publication_path = directory.join("publications.redb");
         let pause = Arc::new(Mutex::new(None));
         let events = Events::new(HeldReadStore {
-            inner: SqliteEventStore::create(&event_path, Default::default()).unwrap(),
+            inner: SqliteEventStore::<fava_event_model::SystemClock>::create(
+                &event_path,
+                Default::default(),
+            )
+            .unwrap(),
             next_read: pause.clone(),
         });
         let accounts = Accounts::new();
@@ -344,10 +353,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
                 .unwrap(),
         );
         events
-            .accept(&[EventDelivery {
-                event: Arc::new(cached.clone()),
-                source: Source::Relay(relay.clone()),
-            }])
+            .accept([cached.clone()], Source::Relay(relay.clone()))
             .into_iter()
             .next()
             .unwrap()
@@ -376,7 +382,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         let payload = result.events.values().next().unwrap().clone();
         let mut read = fava
             .relays()
-            .relay(relay)
+            .relay(relay.clone())
             .req([Filter::new().kind(Kind::TextNote)]);
         let mut connection = fixture.connects.recv().await.unwrap().succeed();
         let req = connection.writes.recv().await.unwrap();
@@ -417,10 +423,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         let done = fava.shutdown();
         assert!(matches!(
             events_for_closed_check
-                .accept(&[EventDelivery {
-                    event: Arc::new(cached.clone()),
-                    source: Source::Local,
-                }])
+                .accept([cached.clone()], Source::Local)
                 .into_iter()
                 .next()
                 .unwrap(),
@@ -468,10 +471,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         assert_eq!(read.next().await, None, "shutdown ended the REQ");
         let recovered = reopened.current();
         let recovered_publication = recovered.publication(publication_state.id()).unwrap();
-        assert_eq!(
-            recovered_publication.deliveries().next().unwrap().state(),
-            &DeliveryState::Waiting
-        );
+        assert_eq!(recovered_publication.answer(&relay), None);
         assert_eq!(recovered_publication.event(), publication_state.event());
         assert!(
             reopened_events

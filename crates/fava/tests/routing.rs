@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava::Fava;
 use fava_accounts::Accounts;
-use fava_event_model::{Delivery, Source, SystemClock};
+use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_publications::{MemoryPublicationStore, Publications};
@@ -131,15 +131,13 @@ async fn a_routed_publication_reaches_fallback_at_once_and_keeps_it_after_the_au
     );
 
     events
-        .accept(&[Delivery {
-            event: Arc::new(
-                EventBuilder::new(Kind::RelayList, "")
-                    .tag(Tag::parse(["r", ordinary.as_str(), "write"]).unwrap())
-                    .finalize(&author)
-                    .unwrap(),
-            ),
-            source: Source::Relay(indexer),
-        }])
+        .accept(
+            [EventBuilder::new(Kind::RelayList, "")
+                .tag(Tag::parse(["r", ordinary.as_str(), "write"]).unwrap())
+                .finalize(&author)
+                .unwrap()],
+            Source::Relay(indexer),
+        )
         .into_iter()
         .next()
         .unwrap()
@@ -150,7 +148,7 @@ async fn a_routed_publication_reaches_fallback_at_once_and_keeps_it_after_the_au
                 .current()
                 .unwrap()
                 .destinations()
-                .map(|destination| destination.relay().clone())
+                .cloned()
                 .collect::<BTreeSet<_>>();
             if selected == BTreeSet::from([fallback.clone(), ordinary.clone()]) {
                 break;

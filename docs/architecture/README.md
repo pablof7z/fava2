@@ -151,7 +151,7 @@ root-level decision shows a missing primitive or a wrong boundary.
 fava                         assembly and app entry point
 fava-accounts                accounts and the current account
 fava-live                    shared values, change signals, derived values
-fava-event-model             shared event-cache values: Delivery, Source, EventRecord, Clock
+fava-event-model             shared event-cache values: VerifiedEvent, Retention, Source, EventRecord, Clock
 fava-event-store             EventStore trait and conformance suite
 fava-event-store-sqlite      SQLite EventStore implementation
 fava-events                  accepted events over one EventStore; watches

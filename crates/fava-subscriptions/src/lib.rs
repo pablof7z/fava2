@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use fava_event_store::EventStore;
 use fava_events::{Change, EventRecord, Events, Source, Watch};
 use fava_live::{Input, Live, Value};
 use fava_relay::ReqItem;
@@ -555,16 +554,6 @@ impl std::error::Error for SubscribeError {}
 /// The app's unsigned publications, by event id.
 pub type Unsigned = BTreeMap<EventId, Arc<UnsignedEvent>>;
 
-trait Store: Send + Sync + 'static {
-    fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), String>;
-}
-
-impl<S: EventStore> Store for Events<S> {
-    fn watch(&self, filters: Vec<Filter>) -> Result<(Watch, Vec<EventRecord>), String> {
-        Events::watch(self, filters).map_err(|error| error.to_string())
-    }
-}
-
 struct Network {
     routing: Option<Routing>,
     relays: RelayPool,
@@ -573,7 +562,7 @@ struct Network {
 /// Opens subscriptions.
 #[derive(Clone)]
 pub struct Subscriptions {
-    store: Arc<dyn Store>,
+    store: Events,
     cores: Arc<Mutex<Vec<Weak<Core>>>>,
     holders: Arc<Mutex<HashMap<RequestKey, Vec<Weak<Holder>>>>>,
     network: Option<Arc<Network>>,
@@ -584,9 +573,9 @@ pub struct Subscriptions {
 
 impl Subscriptions {
     /// Subscriptions over `events` only; nothing is asked of relays.
-    pub fn new<S: EventStore>(events: Events<S>) -> Self {
+    pub fn new(events: Events) -> Self {
         Self {
-            store: Arc::new(events),
+            store: events,
             cores: Arc::new(Mutex::new(Vec::new())),
             holders: Arc::new(Mutex::new(HashMap::new())),
             network: None,
@@ -636,7 +625,7 @@ impl Subscriptions {
         let (watch, opening) = self
             .store
             .watch(applied.filters.clone())
-            .map_err(SubscribeError::Store)?;
+            .map_err(|error| SubscribeError::Store(error.to_string()))?;
         let initial_watch_changes = {
             let changes = watch.live().changes();
             (!changes.is_closed()).then_some(changes)
@@ -661,7 +650,7 @@ impl Subscriptions {
         drop(opening);
         let revisions = request.revisions();
         let core = Arc::new(Core {
-            store: Mutex::new(Some(Arc::clone(&self.store))),
+            store: Mutex::new(Some(self.store.clone())),
             request: request.clone(),
             unsigned: self.unsigned.clone(),
             inputs,
@@ -814,7 +803,7 @@ struct ReaderSlab {
 }
 
 impl ReaderSlab {
-    fn insert(&mut self, reader: ReaderState) -> u64 {
+    fn insert(&mut self, reader: ReaderState) -> usize {
         let index = if let Some(index) = self.free.pop() {
             self.slots[index] = Some(reader);
             index
@@ -823,18 +812,16 @@ impl ReaderSlab {
             self.slots.len() - 1
         };
         self.len += 1;
-        index as u64 + 1
+        index
     }
 
-    fn get_mut(&mut self, id: u64) -> Option<&mut ReaderState> {
-        let index = usize::try_from(id).ok()?.checked_sub(1)?;
-        self.slots.get_mut(index)?.as_mut()
+    fn get_mut(&mut self, id: usize) -> Option<&mut ReaderState> {
+        self.slots.get_mut(id)?.as_mut()
     }
 
-    fn remove(&mut self, id: u64) -> Option<ReaderState> {
-        let index = usize::try_from(id).ok()?.checked_sub(1)?;
-        let reader = self.slots.get_mut(index)?.take()?;
-        self.free.push(index);
+    fn remove(&mut self, id: usize) -> Option<ReaderState> {
+        let reader = self.slots.get_mut(id)?.take()?;
+        self.free.push(id);
         self.len -= 1;
         Some(reader)
     }
@@ -854,15 +841,11 @@ impl ReaderSlab {
 }
 
 #[cfg(test)]
-impl std::ops::Index<&u64> for ReaderSlab {
+impl std::ops::Index<&usize> for ReaderSlab {
     type Output = ReaderState;
 
-    fn index(&self, id: &u64) -> &Self::Output {
-        let index = usize::try_from(*id)
-            .ok()
-            .and_then(|id| id.checked_sub(1))
-            .expect("reader ids start at one");
-        self.slots[index].as_ref().expect("reader is present")
+    fn index(&self, id: &usize) -> &Self::Output {
+        self.slots[*id].as_ref().expect("reader is present")
     }
 }
 
@@ -1128,7 +1111,7 @@ impl ReaderQueue {
 struct Core {
     /// Held so the cache can be read again when the request changes, until
     /// the owner shuts down.
-    store: Mutex<Option<Arc<dyn Store>>>,
+    store: Mutex<Option<Events>>,
     request: Request,
     unsigned: Option<Live<Unsigned>>,
     /// Everything results depend on: live fields, the cache watch, relay
@@ -1404,7 +1387,7 @@ impl Core {
     }
 
     /// A reader whose queue starts with every current match.
-    fn add_reader(&self, accepts_ephemeral: bool) -> u64 {
+    fn add_reader(&self, accepts_ephemeral: bool) -> usize {
         self.sync();
         let mut state = self.lock();
         let relays = state.network.results(state.request_number).0;
@@ -1439,7 +1422,7 @@ impl Core {
         })
     }
 
-    fn poll_next(&self, reader: u64, context: &mut Context<'_>) -> Poll<Option<Item>> {
+    fn poll_next(&self, reader: usize, context: &mut Context<'_>) -> Poll<Option<Item>> {
         let mut state = self.lock();
         let Some(reader) = state.readers.get_mut(reader) else {
             return Poll::Ready(None);
@@ -1462,13 +1445,13 @@ impl Core {
     }
 
     #[cfg(test)]
-    fn pop_or_wait(&self, reader: u64) -> Option<Item> {
+    fn pop_or_wait(&self, reader: usize) -> Option<Item> {
         let mut state = self.lock();
         let reader = state.readers.get_mut(reader)?;
         reader.direct.take().or_else(|| reader.queue.pop())
     }
 
-    fn take_all(&self, reader: u64) -> Vec<Item> {
+    fn take_all(&self, reader: usize) -> Vec<Item> {
         self.sync();
         self.lock()
             .readers
@@ -1477,7 +1460,7 @@ impl Core {
             .unwrap_or_default()
     }
 
-    fn remove_reader(&self, reader: u64) {
+    fn remove_reader(&self, reader: usize) {
         self.lock().readers.remove(reader);
     }
 
@@ -1656,7 +1639,7 @@ pub struct Subscription {
 }
 
 struct SubscriptionReader {
-    id: u64,
+    id: usize,
 }
 
 impl Subscription {
@@ -1735,7 +1718,7 @@ impl Drop for Subscription {
 
 struct ReaderGuard {
     core: Arc<Core>,
-    id: u64,
+    id: usize,
 }
 
 impl Drop for ReaderGuard {
@@ -2246,8 +2229,10 @@ mod tests {
     use std::sync::{Barrier, Condvar, mpsc as std_mpsc};
     use std::time::Duration;
 
-    use fava_event_store_sqlite::{SqliteEventStore, SqliteEventStoreError};
-    use fava_relay::{RelayContext, channel_transport::ChannelTransport};
+    use fava_event_model::{Retention, VerifiedEvent};
+    use fava_event_store::{EventStore, EventStoreError};
+    use fava_event_store_sqlite::SqliteEventStore;
+    use fava_relay::{Relay, channel_transport::ChannelTransport};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag};
 
     use super::*;
@@ -2255,7 +2240,7 @@ mod tests {
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
     struct TestEvents {
-        events: Events<SqliteEventStore>,
+        events: Events,
         path: PathBuf,
     }
 
@@ -2301,21 +2286,23 @@ mod tests {
     }
 
     impl EventStore for GatedStore {
-        type Error = SqliteEventStoreError;
-
-        fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
+        fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
             self.inner.has_event_id(id)
         }
 
-        fn save(&self, deliveries: &[fava_events::Delivery]) -> Result<(), Self::Error> {
-            self.inner.save(deliveries)
+        fn save(
+            &self,
+            events: &[VerifiedEvent],
+            source: &Source,
+        ) -> Result<Vec<Retention>, EventStoreError> {
+            self.inner.save(events, source)
         }
 
         fn query(
             &self,
             filters: &[Filter],
             sources: Option<&BTreeSet<Source>>,
-        ) -> Result<Vec<EventRecord>, Self::Error> {
+        ) -> Result<Vec<EventRecord>, EventStoreError> {
             let mut state = self.gate.state.lock().unwrap();
             if state.armed {
                 state.entered = true;
@@ -2333,7 +2320,7 @@ mod tests {
             &self,
             filters: &[Filter],
             sources: Option<&BTreeSet<Source>>,
-        ) -> Result<u64, Self::Error> {
+        ) -> Result<u64, EventStoreError> {
             self.inner.count(filters, sources)
         }
     }
@@ -2362,7 +2349,13 @@ mod tests {
         ));
         cleanup(&path);
         TestEvents {
-            events: Events::new(SqliteEventStore::create(&path, Default::default()).unwrap()),
+            events: Events::new(
+                SqliteEventStore::<fava_event_model::SystemClock>::create(
+                    &path,
+                    Default::default(),
+                )
+                .unwrap(),
+            ),
             path,
         }
     }
@@ -2394,9 +2387,9 @@ mod tests {
         ))
     }
 
-    fn accept(events: &Events<SqliteEventStore>, event: Event) {
+    fn accept(events: &Events, event: Event) {
         assert!(matches!(
-            events.accept(&[fava_events::Delivery::new(Arc::new(event), Source::Local)])[..],
+            events.accept([event], Source::Local)[..],
             [Ok(())]
         ));
     }
@@ -2917,10 +2910,7 @@ mod tests {
         let accepting = events.clone();
         let (accepted, accepted_waiting) = std_mpsc::channel();
         let accept_thread = std::thread::spawn(move || {
-            let result = accepting.accept(&[fava_events::Delivery::new(
-                Arc::new(unrelated),
-                Source::Local,
-            )]);
+            let result = accepting.accept([unrelated], Source::Local);
             accepted.send(result).unwrap();
         });
         let accepted = accepted_waiting
@@ -3152,7 +3142,8 @@ mod tests {
         let owner = test_events();
         let relay = RelayUrl::parse("wss://race.example").unwrap();
         let (transport, _control) = ChannelTransport::new();
-        let pool = RelayPool::new(RelayContext::new(transport, owner.events.clone()));
+        let events = owner.events.clone();
+        let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
         let subscriptions = Subscriptions::new(owner.events.clone()).with_relays(None, pool);
         let barrier = Arc::new(Barrier::new(3));
         let threads: Vec<_> = (0..2)

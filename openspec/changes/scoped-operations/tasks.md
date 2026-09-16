@@ -1,108 +1,59 @@
-Commands run from the repository root. This change lands after `event-cache-stores` and `event-ingest-matching`.
+> Reconciled with `separate-relay-event-ownership`: implementation uses
+> non-generic `Fava`, `Events`, and publication handles and adds no store adapter,
+> relay context, or delivery-record compatibility path.
 
-Public API removals and their caller migrations must land together. After the first workspace `Cargo.toml` change, run the first Cargo command without `--locked` to update `Cargo.lock`; use `--locked --offline` thereafter.
+Commands run from the repository root. Planning was revised after tasks 1.1 and 1.2 began; completed code that implements removed policy enums or unneeded generic live-scope machinery must be replaced rather than preserved.
 
-## 1. Scope model
+## 1. Prove the Rust API shape
 
-- [x] 1.1 Create the `fava-scope` leaf crate and register it with Cargo, Bazel, `//:all`, and the build-parity checks. Implement immutable partial `Scope` plus explicit `CachePolicy`, `NetworkPolicy`, and `VisibilityPolicy` states. The crate depends on `nostr` only and contains no runtime, owner, store, or `fava-live` dependency.
+- [ ] 1.1 Add an isolated compile spike for `Fava` and `FavaHandle` covering `scoped(...).subscribe`, chained modifiers, every forwarded operation, a future made from a temporary handle, `Fava: !Clone`, `FavaHandle: Clone`, no handle shutdown, and closed-handle errors. Instrument one private operation per verb and verify ordinary and scoped methods reach it with default and retained attributes respectively.
 
-  Test root defaults, every constructor, three-level inner-over-outer merging, empty explicit relay sets, and independence of network and visibility. Verify with:
+- [ ] 1.2 Revise `fava-scope`: keep the existing leaf crate, replace `NetworkPolicy`, `VisibilityPolicy`, and `CachePolicy` with ordinary account, relay-use, explicit-relay, and admitted-source attributes, and keep inner-over-outer composition. Support live relay sets only where long-lived subscriptions require them; remove unneeded generic live-scope conversion. Add `fava-scope` as a direct `fava` dependency and define no second attribute type there. Verify with `tools/cargow nextest run -p fava-scope -p fava-live -p fava --offline`, `tools/cargow tree -p fava-scope --offline`, and `tools/check-build-parity.sh`.
 
-  - `tools/cargow nextest run -p fava-scope --offline`
-  - `tools/cargow tree -p fava-scope --offline` (no Tokio and no other Fava crate)
-  - `tools/check-build-parity.sh`
+## 2. Publish observable pre-signature Events
 
-- [x] 1.2 Add the fixed-value conversion needed for `scoped(Scope)` to `fava-live` and a test proving it never revises. Add live-scope composition tests proving an inner live partial scope replaces only its set axes. Verify with `tools/cargow nextest run -p fava-live -p fava-scope --locked --offline`.
+- [ ] 2.1 In `fava-publications`, retain each observable pre-signature value as an `Event` with the final id and all-zero signature. Add filtered current reads and a change wake, then delete `Publications::unsigned`, `Unsigned`, and public `UnsignedEvent` exposure. Test missing-`created_at` stabilization, filter matching, restart recovery, signing failure removal, and no raw collection access with `tools/cargow nextest run -p fava-publications -p fava-publications-redb --locked --offline`.
 
-## 2. Narrow owner inputs
+- [ ] 2.2 Preserve the successful signing order: `Events::accept` verifies, persists, and wakes before Publications records acceptance and removes its pre-signature Event. Test a crash after accepted-event persistence but before Publications records acceptance, and verify restart converges to one signed Event with the same id.
 
-- [ ] 2.1 Add the single mapping from `VisibilityPolicy` to the source selection established by `event-cache-stores`:
+- [ ] 2.3 Keep empty-signature Events outside `Events::accept`, the event store, relay sends, and deletion application. Add boundary tests proving `Events::accept` still rejects the placeholder and that only its signed form changes accepted-event truth.
 
-  - `Any` maps to unrestricted;
-  - `Only(relays)` maps to those relay sources plus `Source::Local`;
-  - `LocalOnly` maps to `Source::Local` only.
+## 3. Rebuild subscription observation
 
-  Keep `EventStore::query(filters, sources)` and `count(filters, sources)` unchanged; stores do not receive `Scope`. Add unit tests for all mappings, including empty `Only`. Verify the event-model and sqlite store suites. (Revised Sep 14: the memory and redb store crates are deleted; SQLite is the only engine.)
+- [ ] 3.1 Make `fava-subscriptions` depend on `fava-publications` and read and follow accepted Events and Publications through filtered owner operations; this direction remains acyclic because Publications depends on Events, not subscriptions. Register both wakes before reading either level and drain intervening changes before exposing the initial result. Verify concurrent opening cannot lose accepted, published, signed, or failed-signing changes.
 
-- [ ] 2.2 In `fava-events`, accept narrow live source-selection/opening inputs rather than `Scope`. Make watches follow visibility revisions, add/remove rows using all known delivery sources, and preserve `Source::Local` as “accepted locally,” not “authored by the current account.”
+- [ ] 3.2 Replace public `Match::Signed`/`Match::Unsigned` and the unsigned map with raw `Event` payloads. Implement accepted-over-publication precedence for one id and ordinary Nostr ordering across different ids of one coordinate. Test pre-signature then signed without removal, signing failure with accepted fallback, replaceable fallback, and pre-signature deletion with no deletion effect.
 
-  Carry explicit cache-admission intent on accepted batches. Deliver all admitted batches to watches, but call the cache sink only when admission permits. Test regular, replaceable, addressable, and deletion events; known events later delivered by an allowed relay; a shrinking and growing live source set; and locally accepted foreign-authored events. Verify with `tools/cargow nextest run -p fava-events --locked --offline`.
+- [ ] 3.3 Keep subscription current results and reader queues derived from the two owners, with no authoritative pending rows in `fava-events`. Give Fava operations a filtered snapshot and count of the same merged current level. Verify new observers query complete current levels, existing observers update only after a wake, and snapshot/count agree with watch opening when neither owner changes.
 
-- [ ] 2.3 In `fava-relay` and `fava-relay-pools`, add scoped relay access carrying only resolved allowed targets, optional required account, and cache/replay policy.
+## 4. Put relay progress on the relay demand
 
-  Enforce `Off` and explicit-target membership before acquiring a relay. Return distinct typed errors for network-disabled and target-outside-scope. Carry an explicit account on REQs and counts into `AuthenticationPolicy::required_account`; keep unscoped work policy-selected; reuse the existing per-account connection behavior for a second explicit account.
+- [ ] 4.1 In `fava-relay`, give `Req` the explicit current states WaitingRelay, Asked, Eosed, and Closed(message), plus a change wake that requires rereading current state. Move every state transition into relay ownership, reset Eosed on disconnect, publish Eosed only after prior Events complete accepted-event ingest, and release connection demand after Closed. Replace reply-only observation rather than leaving a second API. Verify every modified `relay-access` scenario with `tools/cargow nextest run -p fava-relay -p fava-relay-pools -p fava-transport-websocket --locked --offline`.
 
-  Make physical REQ sharing depend on replay/cache compatibility. A late cache-off consumer must get a complete replay, opening fresh work when the existing wire cannot replay. Accepted batches cache only while they answer compatible cache-using work.
+- [ ] 4.2 Delete subscription-owned connection, physical REQ id, sharing, retry, forwarding, EOSE, CLOSED, and empty network state, including the existing `run_network` ownership. Retain only event observation, `Route`, `Req`, reader queues, and levels derived from those owners. Verify a source review and grep find no connection or physical-REQ ownership in `fava-subscriptions`.
 
-  Test every `relay-access` scenario, including zero connection attempts on rejection, two challenged accounts, declined authentication, a cache-off request starting before and after EOSE, and the last cache-using consumer leaving. Verify with `tools/cargow nextest run -p fava-relay -p fava-relay-pools -p fava-transport-websocket -p event-samples --locked --offline`.
+- [ ] 4.3 Remove relay selection from `Request`; delete `Request::from`, `Request::only_from`, and the private `Where`. For routed subscriptions, retain one `Route` and turn every current `(relay, filters)` into a `Req`. For explicit relays, create `Req` values directly. Add required demands before releasing obsolete ones when needed to avoid a gap.
 
-- [ ] 2.4 In `fava-routing`, carry only the route context needed to preserve scoped account and acquisition policy. Update routers that perform relay work to use the enforcing scoped relay access. Test that `NetworkPolicy::Off` never invokes routing or discovery and explicit selection bypasses routers. Verify the routing, outbox, hints, and fallback package suites.
+- [ ] 4.4 Expose relay filters, waiting/asked/EOSE/CLOSED, and whole-subscription completion from retained `Route` and `Req` current levels rather than copied progress maps. Test routing changes, reconnect after EOSE, CLOSED messages, shared demands, and deterministic release with `tools/cargow nextest run -p fava-subscriptions -p fava-routing -p fava-relay -p fava-relay-pools --locked --offline`.
 
-## 3. Scoped publications and subscriptions
+- [ ] 4.5 Prove a relay-disabled subscription opens only the two-source observation: no route computation, relay acquisition, network task, REQ bookkeeping, or empty relay state. Compare it with public `watch(filters)` in API and cost tests.
 
-- [ ] 3.1 In `fava-publications`, replace the public `publish`/`publish_as` split with one publication entry point receiving resolved signing, destination, and cache-admission inputs.
+## 5. Add the scoped Fava value
 
-  Implement and test:
+- [ ] 5.1 In `fava`, remove the current `#[derive(Clone)]` from `Fava`, make it the shutdown owner, and add cloneable `FavaHandle` carrying shared owners plus `fava_scope::Scope`. Give both types thin declarations for every scoped operation, each calling the single implementation proven in task 1.1. Do not implement `Deref` between them and do not pass `FavaHandle` into lower crates. Find and migrate every call site that clones a `Fava`; compile-fail tests prove `Fava: !Clone`.
 
-  - unsigned builders use the explicit account or current-account fallback;
-  - signed events are unchanged;
-  - routed, explicit, and network-off destinations;
-  - `no_relays` accepts locally with no destinations;
-  - explicit empty sets and destination-bearing inputs retain their existing errors; and
-  - cache-off publications reach live watches without being persisted.
+- [ ] 5.2 Add `scoped`, `account`, `via`, `only`, `no_relays`, and `local_only` on both types. Make each modifier construct the same attributes and return `FavaHandle`; test equivalence with explicit `scoped` construction, including `only([r]).account(bob)`, `only([r]).no_relays()`, and `via([])`.
 
-  Verify with `tools/cargow nextest run -p fava-publications -p fava-publications-redb --locked --offline`.
+- [ ] 5.3 Make `watch(filters)` return `Subscription`, call the subscription operation with relay use disabled, and stop re-exporting the raw accepted-event `Watch` as the app result. Make app-facing `query` and `count` read the same merged current Events as watch/subscribe while applying scoped source attributes and taking no source argument. Test query/count/watch/no-relay-subscribe agreement for accepted and pre-signature Events.
 
-- [ ] 3.2 In `fava-subscriptions`, remove relay/source selection from `Request` and accept the live resolved policy from the facade. Remove `Request::from`, `Request::only_from`, and `Where`.
+- [ ] 5.4 Make shutdown stop every owner despite retained handles; give handles no shutdown method or lifecycle `Drop`. Verify retained handles fail closed, all route and relay demands release, connections close, and the SQLite store can reopen.
 
-  Reconcile every policy revision across source visibility, cache opening, routing/account context, and relay work. Open newly required work before closing obsolete work where possible. Implement cache provenance or an equivalent reopening mechanism so Use -> Skip removes cache-only rows and performs a complete fresh relay replay; Skip -> Use adds store and pending matches. Preserve passive delivery from work acquired by other scopes.
+## 6. Migrate and delete
 
-  Test every `event-subscriptions` scenario plus `via([])`, `only([])`, `only(hosts).no_relays()`, routed-to-explicit, explicit-to-off, account revision, and both cache transitions. Assert no routing or connection attempt for relay-off work. Verify with `tools/cargow nextest run -p fava-subscriptions --locked --offline`.
+- [ ] 6.1 Remove `Fava::with_account`, `ActingAs`, `Fava::to`, `WriteAt`, `Publications::publish_as`, `Request::from`, `Request::only_from`, the private `Where`, the three policy enums, `Publications::unsigned`, unsigned subscription wrappers, and reply-only REQ observation with no compatibility aliases. Migrate routers, protocol crates, tests, examples, benchmarks, and direct Req consumers; verify a legacy-name grep is empty outside change history.
 
-## 4. FavaHandle and lifecycle
+- [ ] 6.2 Update architecture documentation and crate READMEs for the Fava/FavaHandle lifecycle, modifier-to-attribute equivalence, watch/subscribe unity, Publications observation, accepted-event boundaries, and route/relay demand ownership. Verify `tools/cargow test --workspace --doc --locked --offline`.
 
-- [ ] 4.1 In `fava`, add cloneable `FavaHandle` holding shared owners and `Live<Scope>`. Put each scope-sensitive operation on `FavaHandle` once. Add `scoped` plus `account`, `via`, `only`, `no_relays`, `no_cache`, and `local_only` on both `Fava` and `FavaHandle`; each convenience method constructs a partial scope and delegates to the same merge.
+## 7. Gates
 
-  Do not implement `Deref` from `Fava` to `FavaHandle`. Forward ordinary operations explicitly from `Fava`. Do not expose raw owner accessors that bypass policy; `FavaHandle::relays()` returns enforcing scoped relay access.
-  - `watch(filters)` is sugar for `no_relays().subscribe(filters)`: same code path, same subscription semantics; the facade's direct-to-`Events::watch` delegation is DELETED. API tests assert the two forms resolve identically (one shared Core via the holders map).
-  - DECOUPLING CONTRACT (the point, not a side effect): the subscription's two responsibility clusters — results machinery (cache watch, results map, reader queues, unsigned overlay) and fetch machinery (routing, REQ holding, relay reply state) — SHALL be distinct stages composed per scope, not one monolith with flags. `NetworkPolicy::Off` means the fetch stage is not constructed for that subscription — there is no route pass to skip, no network task to not spawn, no relay-state fields left empty. The cost-equivalence test (a no-relay subscription opens with no route computation and no network task) is the observable proxy; the structural requirement is that a review of the code shows the fetch machinery as a separately-owned stage (its own struct/task, composed in by the resolved scope), absent when the scope demands no relay work. A flag-checked monolith that merely skips the work FAILS this contract even if the benchmark passes.
-  - `query(filters)` and `count(filters)` take no sources argument; the handle's VisibilityPolicy projects to the internal sources restriction. The interim `sources` parameters are removed and their callers migrate.
-
-  Add API tests showing the concise and explicit forms resolve identically and chained modifiers return one `FavaHandle` type.
-
-- [ ] 4.2 Keep `Fava` as the unique non-clone shutdown owner and keep shutdown-on-drop behavior. Give `FavaHandle` no shutdown method and no lifecycle `Drop` behavior.
-
-  Add compile-fail tests that `Fava` cannot be cloned and `FavaHandle` cannot shut down. Extend the redb/router lifecycle test so a router and a live subscription retain cloned handles, then drop `Fava` without explicit shutdown and assert:
-
-  - router and subscription tasks stop;
-  - every REQ and relay connection is released;
-  - retained handle operations report closed; and
-  - the SQLite store file opens again. (Revised Sep 14: the redb event store is deleted; the lifecycle test extends against the SQLite store.)
-
-- [ ] 4.3 `FavaHandle::watch` (sugar for a no-relay subscription) retains and follows the handle's live scope on its non-network axes (account, cache, visibility) rather than snapshotting it. Add end-to-end tests through `Fava`/`FavaHandle` for live visibility growth/shrinkage, cache Use -> Skip reopening, relay Off transitions, direct relay rejection, passive cross-scope delivery, and locally accepted foreign-authored events.
-
-## 5. Migrate callers and documentation
-
-- [ ] 5.1 Remove `Fava::with_account`, `ActingAs`, `Fava::to`, `WriteAt`, `Publications::publish_as`, `Request::from`, `Request::only_from`, and `Where` with no compatibility layer.
-
-  Migrate routers and protocol crates to accept or retain `FavaHandle`. Migrate simple groups so its unrestricted host acquisition uses `via(live_hosts)` and its host-restricted feed uses `only(live_hosts)`. Migrate follows, tests, examples, and benchmarks.
-
-  Verify the legacy API grep is empty outside explicit migration history and run `tools/cargow nextest run --workspace --all-targets --locked --offline`.
-
-- [ ] 5.2 Update `docs/architecture/API.md`, `routing.md`, `subscriptions.md`, `publications.md`, `relays.md`, `accounts.md`, `events.md`, crate READMEs, and e2e examples.
-
-  Document:
-
-  - `Fava` versus `FavaHandle` lifecycle;
-  - the concise modifier table and `scoped` advanced form;
-  - network acquisition versus source visibility;
-  - passive cross-scope delivery;
-  - complete cache-off replay;
-  - unset signing versus authentication account behavior; and
-  - `Source::Local` not being an authorship or security boundary.
-
-  Verify with `tools/cargow test --workspace --doc --locked --offline`.
-
-## 6. Gates
-
-- [ ] 6.1 Run Cargo formatting, Clippy, workspace nextest, doctests, Bazel tests, dependency policy, build parity, and every gate required by `docs/testing.md`. Run `openspec validate scoped-operations --strict`. Record commands and results in `openspec/changes/scoped-operations/verification.md`.
+- [ ] 7.1 Run formatting, Clippy, workspace nextest, doctests, Bazel tests, dependency checks, build parity, and every gate in `docs/testing.md`. Run `openspec validate scoped-operations --strict` and record commands and results in the existing verification artifact if implementation proceeds.

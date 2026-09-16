@@ -1,21 +1,19 @@
 # OWN-11: Publications owns the transport-uncertainty decision
 
-Status: closed as an ownership defect by direct resource composition. The
-existing `Unconfirmed -> Stopped` product policy is deliberately unchanged.
+Status: historical issue, superseded by durable destination/answer state.
 
 ## Current boundary
 
 ```text
 fava-relays: submitted EVENT loses its confirmed outcome
   -> RelaySendPhase::Ended(Unconfirmed)
-fava-publications retains RelaySend
-  -> rereads RelaySendPhase::Ended(Unconfirmed)
-  -> commits DeliveryState::Stopped; reconstruction does not retry it
+fava-publications retained the old send episode
+  -> interpreted an uncertain ending as a durable terminal outcome
 ```
 
-The facade attachment and caller-selected `record_delivery` transition are gone.
-Publications now makes the mapping at its own durable policy boundary. Local
-`Released` is excluded from durable outcomes; Unconfirmed remains Stopped.
+That older outcome model is gone. Current publication persistence stores
+destination URLs and only relay answers which actually exist; unanswered
+destinations resume after reconstruction.
 
 Transport uncertainty is a fact about one send episode. Whether the durable
 intention remains unfinished, retries, or ends is Publications policy. Claim

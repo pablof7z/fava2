@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fava_event_model::{Delivery, Source, SystemClock};
+use fava_event_model::{Source, SystemClock, VerifiedEvent};
 use fava_event_store::EventStore;
 use fava_event_store_sqlite::SqliteEventStore;
 use nostr::prelude::{Event, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Timestamp};
@@ -355,13 +355,10 @@ fn fill(
         if retained.len() < RETAINED_EVENTS {
             retained.push(Arc::clone(&event));
         }
-        batch.push(Delivery {
-            event,
-            source: Source::Local,
-        });
+        batch.push(VerifiedEvent::new(event.as_ref().clone())?);
         if batch.len() == FILL_BATCH || index + 1 == n {
             let started = Instant::now();
-            store.save(&batch)?;
+            store.save(&batch, &Source::Local)?;
             let elapsed = started.elapsed();
             timings.push(elapsed);
             save_total += elapsed;
@@ -383,12 +380,9 @@ fn timed_singles(store: &SqliteEventStore, events: &[Arc<Event>]) -> BenchResult
     let source = relay_source("single");
     let mut timings = Vec::with_capacity(SINGLE_SAVES);
     for event in events.iter().cycle().take(SINGLE_SAVES) {
-        let delivery = Delivery {
-            event: Arc::clone(event),
-            source: source.clone(),
-        };
+        let verified = VerifiedEvent::new(event.as_ref().clone())?;
         let started = Instant::now();
-        store.save(std::slice::from_ref(&delivery))?;
+        store.save(std::slice::from_ref(&verified), &source)?;
         timings.push(started.elapsed());
     }
     Ok(Summary::from_samples(timings))
@@ -402,17 +396,14 @@ fn timed_batches(
     let mut timings = Vec::with_capacity(BATCH_RUNS);
     for run in 0..BATCH_RUNS {
         let source = relay_source(&format!("batch-{batch_size}-{run}"));
-        let deliveries: Vec<_> = events
+        let verified: Vec<_> = events
             .iter()
             .cycle()
             .take(batch_size)
-            .map(|event| Delivery {
-                event: Arc::clone(event),
-                source: source.clone(),
-            })
-            .collect();
+            .map(|event| VerifiedEvent::new(event.as_ref().clone()))
+            .collect::<Result<_, _>>()?;
         let started = Instant::now();
-        store.save(&deliveries)?;
+        store.save(&verified, &source)?;
         timings.push(started.elapsed());
     }
     Ok(Summary::from_samples(timings))

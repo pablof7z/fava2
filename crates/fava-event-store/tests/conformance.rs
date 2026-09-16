@@ -8,18 +8,18 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use fava_event_model::{Delivery, EventRecord, ManualClock, Source};
+use fava_event_model::{EventRecord, ManualClock, Retention, Source, VerifiedEvent};
 use fava_event_store::EventStore;
 use nostr::prelude::{
-    Event, EventId, Filter, Keys, Kind, MatchEventOptions, PublicKey, RelayUrl, Signature,
-    SingleLetterTag, Tag, Tags, Timestamp,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, MatchEventOptions, PublicKey,
+    RelayUrl, SecretKey, SingleLetterTag, Tag, Timestamp,
 };
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
 /// Adapter supplied by each store implementation to the shared suite.
 trait StoreFixture: Sized {
-    type Store: EventStore;
+    type Store: EventStore + Clone;
 
     const FILE_BACKED: bool = false;
 
@@ -105,49 +105,36 @@ fn cleanup(path: &Path) {
 }
 
 fn event(
-    author: PublicKey,
+    author: &Keys,
     kind: Kind,
     created_at: u64,
     content: impl Into<String>,
     tags: impl IntoIterator<Item = Tag>,
 ) -> Arc<Event> {
-    let created_at = Timestamp::from_secs(created_at);
-    let content = content.into();
-    let tags: Vec<Tag> = tags.into_iter().collect();
-    let id = EventId::compute(
-        &author,
-        &created_at,
-        &kind,
-        &Tags::from_list(tags.clone()),
-        &content,
-    );
-    let event = Event::new(
-        id,
-        author,
-        created_at,
-        kind,
-        tags,
-        content,
-        Signature::from_byte_array([0; 64]),
-    );
-    assert!(event.verify_id());
-    assert_eq!(event.sig.to_bytes(), [0; 64]);
-    Arc::new(event)
+    Arc::new(
+        EventBuilder::new(kind, content.into())
+            .tags(tags)
+            .custom_created_at(Timestamp::from_secs(created_at))
+            .finalize(author)
+            .unwrap(),
+    )
 }
 
 fn source(url: &str) -> Source {
     Source::Relay(RelayUrl::parse(url).unwrap())
 }
 
-fn delivery(event: &Arc<Event>, source: Source) -> Delivery {
-    Delivery {
-        event: Arc::clone(event),
-        source,
-    }
+fn verified(event: &Arc<Event>) -> VerifiedEvent {
+    VerifiedEvent::new(event.as_ref().clone()).unwrap()
 }
 
-fn save<S: EventStore>(store: &S, deliveries: &[Delivery]) {
-    store.save(deliveries).unwrap();
+fn save<S: EventStore>(store: &S, events: &[Arc<Event>], source: Source) -> Vec<Retention> {
+    let events: Vec<_> = events.iter().map(verified).collect();
+    store.save(&events, &source).unwrap()
+}
+
+fn save_one<S: EventStore>(store: &S, event: &Arc<Event>, source: Source) -> Retention {
+    save(store, std::slice::from_ref(event), source)[0]
 }
 
 fn query<S: EventStore>(
@@ -195,14 +182,8 @@ mod cases {
 
     pub(super) fn has_event_id_finds_saved_note_after_reopen<F: StoreFixture>() {
         let mut harness = Harness::<F>::new(100);
-        let note = event(
-            Keys::generate().public_key(),
-            Kind::TextNote,
-            10,
-            "saved",
-            [],
-        );
-        save(&harness.store(), &[delivery(&note, Source::Local)]);
+        let note = event(&Keys::generate(), Kind::TextNote, 10, "saved", []);
+        save_one(&harness.store(), &note, Source::Local);
         assert!(harness.store().has_event_id(&note.id).unwrap());
 
         if F::FILE_BACKED {
@@ -214,13 +195,13 @@ mod cases {
     pub(super) fn has_event_id_drops_replaced_note<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let alice = Keys::generate().public_key();
-        let monday = event(alice, Kind::Metadata, 10, "monday", []);
-        let tuesday = event(alice, Kind::Metadata, 20, "tuesday", []);
-        save(&store, &[delivery(&monday, Source::Local)]);
+        let alice = Keys::generate();
+        let monday = event(&alice, Kind::Metadata, 10, "monday", []);
+        let tuesday = event(&alice, Kind::Metadata, 20, "tuesday", []);
+        save_one(&store, &monday, Source::Local);
         assert!(store.has_event_id(&monday.id).unwrap());
 
-        save(&store, &[delivery(&tuesday, Source::Local)]);
+        save_one(&store, &tuesday, Source::Local);
 
         assert!(!store.has_event_id(&monday.id).unwrap());
         assert!(store.has_event_id(&tuesday.id).unwrap());
@@ -230,13 +211,13 @@ mod cases {
         let harness = Harness::<F>::new(10);
         let store = harness.store();
         let note = event(
-            Keys::generate().public_key(),
+            &Keys::generate(),
             Kind::TextNote,
             5,
             "brief",
             [Tag::expiration(Timestamp::from_secs(20))],
         );
-        save(&store, &[delivery(&note, Source::Local)]);
+        save_one(&store, &note, Source::Local);
         assert!(store.has_event_id(&note.id).unwrap());
 
         harness.clock.set(Timestamp::from_secs(21));
@@ -247,26 +228,20 @@ mod cases {
     pub(super) fn has_event_id_drops_deleted_note<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let alice = Keys::generate().public_key();
-        let note = event(alice, Kind::TextNote, 10, "note", []);
-        let deletion = event(alice, Kind::EventDeletion, 11, "", [Tag::event(note.id)]);
-        save(&store, &[delivery(&note, Source::Local)]);
+        let alice = Keys::generate();
+        let note = event(&alice, Kind::TextNote, 10, "note", []);
+        let deletion = event(&alice, Kind::EventDeletion, 11, "", [Tag::event(note.id)]);
+        save_one(&store, &note, Source::Local);
         assert!(store.has_event_id(&note.id).unwrap());
 
-        save(&store, &[delivery(&deletion, Source::Local)]);
+        save_one(&store, &deletion, Source::Local);
 
         assert!(!store.has_event_id(&note.id).unwrap());
     }
 
     pub(super) fn has_event_id_rejects_unknown_note<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
-        let unknown = event(
-            Keys::generate().public_key(),
-            Kind::TextNote,
-            10,
-            "unknown",
-            [],
-        );
+        let unknown = event(&Keys::generate(), Kind::TextNote, 10, "unknown", []);
 
         assert!(!harness.store().has_event_id(&unknown.id).unwrap());
     }
@@ -274,18 +249,12 @@ mod cases {
     pub(super) fn sources_and_duplicates<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let note = event(
-            Keys::generate().public_key(),
-            Kind::TextNote,
-            10,
-            "one event",
-            [],
-        );
+        let note = event(&Keys::generate(), Kind::TextNote, 10, "one event", []);
         let relay = source("wss://one.example");
 
-        save(&store, &[delivery(&note, Source::Local)]);
-        save(&store, &[delivery(&note, relay.clone())]);
-        save(&store, &[delivery(&note, relay.clone())]);
+        assert_eq!(save_one(&store, &note, Source::Local), Retention::Held);
+        assert_eq!(save_one(&store, &note, relay.clone()), Retention::Held);
+        assert_eq!(save_one(&store, &note, relay.clone()), Retention::Held);
 
         let records = query(&store, &[Filter::new()], None);
         assert_eq!(ids(&records), vec![note.id]);
@@ -299,11 +268,11 @@ mod cases {
     pub(super) fn replacement_addressing_and_deletion_are_arrival_order_independent<
         F: StoreFixture,
     >() {
-        let alice = Keys::generate().public_key();
+        let alice = Keys::generate();
         let replaceable = Kind::Custom(10_001);
-        let old = event(alice, replaceable, 10, "old", []);
-        let middle = event(alice, replaceable, 20, "middle", []);
-        let new = event(alice, replaceable, 30, "new", []);
+        let old = event(&alice, replaceable, 10, "old", []);
+        let middle = event(&alice, replaceable, 20, "middle", []);
+        let new = event(&alice, replaceable, 30, "new", []);
         for order in [
             vec![old.clone(), middle.clone(), new.clone()],
             vec![new.clone(), old.clone(), middle.clone()],
@@ -311,7 +280,7 @@ mod cases {
             let harness = Harness::<F>::new(100);
             let store = harness.store();
             for event in order {
-                save(&store, &[delivery(&event, Source::Local)]);
+                save_one(&store, &event, Source::Local);
             }
             assert_eq!(
                 ids(&query(&store, &[Filter::new().kind(replaceable)], None)),
@@ -321,21 +290,21 @@ mod cases {
 
         let addressable = Kind::Custom(30_023);
         let first_old = event(
-            alice,
+            &alice,
             addressable,
             10,
             "first old",
             [Tag::identifier("first")],
         );
         let first_new = event(
-            alice,
+            &alice,
             addressable,
             20,
             "first new",
             [Tag::identifier("first")],
         );
         let second = event(
-            alice,
+            &alice,
             addressable,
             15,
             "second",
@@ -348,7 +317,7 @@ mod cases {
             let harness = Harness::<F>::new(100);
             let store = harness.store();
             for event in order {
-                save(&store, &[delivery(&event, Source::Local)]);
+                save_one(&store, &event, Source::Local);
             }
             assert_eq!(
                 ids(&query(&store, &[Filter::new().kind(addressable)], None)),
@@ -356,8 +325,8 @@ mod cases {
             );
         }
 
-        let target = event(alice, Kind::TextNote, 40, "target", []);
-        let deletion = event(alice, Kind::EventDeletion, 41, "", [Tag::event(target.id)]);
+        let target = event(&alice, Kind::TextNote, 40, "target", []);
+        let deletion = event(&alice, Kind::EventDeletion, 41, "", [Tag::event(target.id)]);
         for order in [
             vec![target.clone(), deletion.clone()],
             vec![deletion.clone(), target.clone()],
@@ -365,7 +334,7 @@ mod cases {
             let harness = Harness::<F>::new(100);
             let store = harness.store();
             for event in order {
-                save(&store, &[delivery(&event, Source::Local)]);
+                save_one(&store, &event, Source::Local);
             }
             assert!(query(&store, &[Filter::new().id(target.id)], None).is_empty());
         }
@@ -374,39 +343,36 @@ mod cases {
     pub(super) fn indexed_queries_equal_match_event_scan<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let alice = Keys::generate().public_key();
-        let bob = Keys::generate().public_key();
+        let alice = Keys::generate();
+        let bob = Keys::generate();
         let events = vec![
             event(
-                alice,
+                &alice,
                 Kind::TextNote,
                 10,
                 "one exact",
-                [Tag::parse(["t", "Exact"]).unwrap(), Tag::public_key(bob)],
+                [
+                    Tag::parse(["t", "Exact"]).unwrap(),
+                    Tag::public_key(bob.public_key()),
+                ],
             ),
             event(
-                alice,
+                &alice,
                 Kind::TextNote,
                 20,
                 "two exact",
                 [Tag::parse(["t", "Exact"]).unwrap()],
             ),
-            event(bob, Kind::Metadata, 30, "three", []),
+            event(&bob, Kind::Metadata, 30, "three", []),
         ];
-        save(
-            &store,
-            &events
-                .iter()
-                .map(|event| delivery(event, Source::Local))
-                .collect::<Vec<_>>(),
-        );
+        save(&store, &events, Source::Local);
 
         let filters = [
             Filter::new().id(events[0].id),
-            Filter::new().author(alice),
+            Filter::new().author(alice.public_key()),
             Filter::new().kind(Kind::Metadata),
             Filter::new()
-                .author(alice)
+                .author(alice.public_key())
                 .kind(Kind::TextNote)
                 .since(Timestamp::from_secs(10))
                 .until(Timestamp::from_secs(20))
@@ -425,13 +391,13 @@ mod cases {
         let harness = Harness::<F>::new(10);
         let store = harness.store();
         let note = event(
-            Keys::generate().public_key(),
+            &Keys::generate(),
             Kind::TextNote,
             5,
             "expires",
             [Tag::expiration(Timestamp::from_secs(20))],
         );
-        save(&store, &[delivery(&note, Source::Local)]);
+        save_one(&store, &note, Source::Local);
         assert_eq!(ids(&query(&store, &[Filter::new()], None)), vec![note.id]);
         harness.clock.set(Timestamp::from_secs(21));
         assert!(query(&store, &[Filter::new()], None).is_empty());
@@ -442,20 +408,14 @@ mod cases {
         let harness = Harness::<F>::new(1_000);
         let store = harness.store();
         let writer_store = store.clone();
-        let author = Keys::generate().public_key();
+        let author = Keys::generate();
         let done = Arc::new(AtomicBool::new(false));
         let writer_done = Arc::clone(&done);
         let writer = std::thread::spawn(move || {
             for batch in 0..32 {
-                let first = event(author, Kind::TextNote, batch * 2, "first", []);
-                let second = event(author, Kind::TextNote, batch * 2 + 1, "second", []);
-                save(
-                    &writer_store,
-                    &[
-                        delivery(&first, Source::Local),
-                        delivery(&second, Source::Local),
-                    ],
-                );
+                let first = event(&author, Kind::TextNote, batch * 2, "first", []);
+                let second = event(&author, Kind::TextNote, batch * 2 + 1, "second", []);
+                save(&writer_store, &[first, second], Source::Local);
             }
             writer_done.store(true, Ordering::Release);
         });
@@ -474,15 +434,15 @@ mod cases {
     }
 
     pub(super) fn rule_same_timestamp_uses_lowest_id<F: StoreFixture>() {
-        let alice = Keys::generate().public_key();
-        let left = event(alice, Kind::Metadata, 10, "left", []);
-        let right = event(alice, Kind::Metadata, 10, "right", []);
+        let alice = Keys::generate();
+        let left = event(&alice, Kind::Metadata, 10, "left", []);
+        let right = event(&alice, Kind::Metadata, 10, "right", []);
         let winner_id = left.id.min(right.id);
         for order in [vec![left.clone(), right.clone()], vec![right, left]] {
             let harness = Harness::<F>::new(100);
             let store = harness.store();
             for event in order {
-                save(&store, &[delivery(&event, Source::Local)]);
+                save_one(&store, &event, Source::Local);
             }
             assert_eq!(
                 ids(&query(&store, &[Filter::new().kind(Kind::Metadata)], None)),
@@ -494,34 +454,34 @@ mod cases {
     pub(super) fn rule_deletion_before_target_is_permanent<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let alice = Keys::generate().public_key();
-        let note = event(alice, Kind::TextNote, 10, "target", []);
-        let deletion = event(alice, Kind::EventDeletion, 11, "", [Tag::event(note.id)]);
-        save(&store, &[delivery(&deletion, Source::Local)]);
-        save(&store, &[delivery(&note, Source::Local)]);
-        save(&store, &[delivery(&note, source("wss://again.example"))]);
+        let alice = Keys::generate();
+        let note = event(&alice, Kind::TextNote, 10, "target", []);
+        let deletion = event(&alice, Kind::EventDeletion, 11, "", [Tag::event(note.id)]);
+        save_one(&store, &deletion, Source::Local);
+        save_one(&store, &note, Source::Local);
+        save_one(&store, &note, source("wss://again.example"));
         assert!(query(&store, &[Filter::new().id(note.id)], None).is_empty());
     }
 
     pub(super) fn rule_address_deletion_allows_later_version<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let alice = Keys::generate().public_key();
+        let alice = Keys::generate();
         let kind = Kind::Custom(30_023);
-        let old = event(alice, kind, 40, "old", [Tag::identifier("post")]);
+        let old = event(&alice, kind, 40, "old", [Tag::identifier("post")]);
         let coordinate = old.coordinate().unwrap();
         let deletion = event(
-            alice,
+            &alice,
             Kind::EventDeletion,
             50,
             "",
             [Tag::coordinate(coordinate, None)],
         );
-        let new = event(alice, kind, 60, "new", [Tag::identifier("post")]);
-        save(&store, &[delivery(&old, Source::Local)]);
-        save(&store, &[delivery(&deletion, Source::Local)]);
+        let new = event(&alice, kind, 60, "new", [Tag::identifier("post")]);
+        save_one(&store, &old, Source::Local);
+        save_one(&store, &deletion, Source::Local);
         assert!(query(&store, &[Filter::new().id(old.id)], None).is_empty());
-        save(&store, &[delivery(&new, Source::Local)]);
+        save_one(&store, &new, Source::Local);
         assert_eq!(
             ids(&query(&store, &[Filter::new().kind(kind)], None)),
             vec![new.id]
@@ -531,27 +491,15 @@ mod cases {
     pub(super) fn rule_foreign_deletion_does_not_apply<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let note = event(
-            Keys::generate().public_key(),
-            Kind::TextNote,
-            10,
-            "protected",
-            [],
-        );
+        let note = event(&Keys::generate(), Kind::TextNote, 10, "protected", []);
         let deletion = event(
-            Keys::generate().public_key(),
+            &Keys::generate(),
             Kind::EventDeletion,
             11,
             "",
             [Tag::event(note.id)],
         );
-        save(
-            &store,
-            &[
-                delivery(&note, Source::Local),
-                delivery(&deletion, Source::Local),
-            ],
-        );
+        save(&store, &[note.clone(), deletion], Source::Local);
         assert_eq!(
             ids(&query(&store, &[Filter::new().id(note.id)], None)),
             vec![note.id]
@@ -561,33 +509,27 @@ mod cases {
     pub(super) fn rule_expired_newer_version_hides_older<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let alice = Keys::generate().public_key();
-        let old = event(alice, Kind::Metadata, 10, "monday", []);
+        let alice = Keys::generate();
+        let old = event(&alice, Kind::Metadata, 10, "monday", []);
         let expired_new = event(
-            alice,
+            &alice,
             Kind::Metadata,
             20,
             "tuesday",
             [Tag::expiration(Timestamp::from_secs(50))],
         );
-        save(&store, &[delivery(&old, Source::Local)]);
-        save(&store, &[delivery(&expired_new, Source::Local)]);
+        save_one(&store, &old, Source::Local);
+        save_one(&store, &expired_new, Source::Local);
         assert!(query(&store, &[Filter::new().kind(Kind::Metadata)], None).is_empty());
-        save(&store, &[delivery(&old, Source::Local)]);
+        save_one(&store, &old, Source::Local);
         assert!(query(&store, &[Filter::new().kind(Kind::Metadata)], None).is_empty());
     }
 
     pub(super) fn rule_ephemeral_is_not_stored<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let ephemeral = event(
-            Keys::generate().public_key(),
-            Kind::Custom(20_001),
-            10,
-            "ephemeral",
-            [],
-        );
-        save(&store, &[delivery(&ephemeral, Source::Local)]);
+        let ephemeral = event(&Keys::generate(), Kind::Custom(20_001), 10, "ephemeral", []);
+        save_one(&store, &ephemeral, Source::Local);
         assert!(query(&store, &[Filter::new()], None).is_empty());
         assert_eq!(store.count(&[Filter::new()], None).unwrap(), 0);
     }
@@ -596,7 +538,7 @@ mod cases {
         let harness = Harness::<F>::new(99);
         let store = harness.store();
         let note = event(
-            Keys::generate().public_key(),
+            &Keys::generate(),
             Kind::TextNote,
             10,
             "first expiration wins",
@@ -605,7 +547,7 @@ mod cases {
                 Tag::expiration(Timestamp::from_secs(90)),
             ],
         );
-        save(&store, &[delivery(&note, Source::Local)]);
+        save_one(&store, &note, Source::Local);
         assert_eq!(ids(&query(&store, &[Filter::new()], None)), vec![note.id]);
         harness.clock.set(Timestamp::from_secs(100));
         assert_eq!(ids(&query(&store, &[Filter::new()], None)), vec![note.id]);
@@ -616,15 +558,15 @@ mod cases {
     pub(super) fn expiry_without_save_and_old_coordinate_stays_hidden<F: StoreFixture>() {
         let harness = Harness::<F>::new(10);
         let store = harness.store();
-        let alice = Keys::generate().public_key();
+        let alice = Keys::generate();
         let current = event(
-            alice,
+            &alice,
             Kind::Metadata,
             10,
             "current",
             [Tag::expiration(Timestamp::from_secs(20))],
         );
-        save(&store, &[delivery(&current, Source::Local)]);
+        save_one(&store, &current, Source::Local);
         harness.clock.set(Timestamp::from_secs(21));
         assert!(query(&store, &[Filter::new().kind(Kind::Metadata)], None).is_empty());
         assert_eq!(
@@ -634,38 +576,38 @@ mod cases {
             0
         );
 
-        let older = event(alice, Kind::Metadata, 5, "older", []);
-        save(&store, &[delivery(&older, Source::Local)]);
+        let older = event(&alice, Kind::Metadata, 5, "older", []);
+        save_one(&store, &older, Source::Local);
         assert!(query(&store, &[Filter::new().kind(Kind::Metadata)], None).is_empty());
     }
 
     pub(super) fn filters_match_every_field_and_combination<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let alice = Keys::generate().public_key();
-        let bob = Keys::generate().public_key();
+        let alice = Keys::generate();
+        let bob = Keys::generate();
         let first = event(
-            alice,
+            &alice,
             Kind::TextNote,
             10,
             "Hello World",
-            [Tag::parse(["t", "x"]).unwrap(), Tag::public_key(bob)],
+            [
+                Tag::parse(["t", "x"]).unwrap(),
+                Tag::public_key(bob.public_key()),
+            ],
         );
         let second = event(
-            alice,
+            &alice,
             Kind::TextNote,
             20,
             "Rust",
             [Tag::parse(["t", "y"]).unwrap()],
         );
-        let third = event(bob, Kind::Metadata, 15, "profile", []);
+        let third = event(&bob, Kind::Metadata, 15, "profile", []);
         save(
             &store,
-            &[
-                delivery(&first, Source::Local),
-                delivery(&second, Source::Local),
-                delivery(&third, Source::Local),
-            ],
+            &[first.clone(), second.clone(), third.clone()],
+            Source::Local,
         );
 
         let cases = [
@@ -674,8 +616,11 @@ mod cases {
                 Filter::new().ids([first.id, third.id]),
                 vec![third.id, first.id],
             ),
-            (Filter::new().author(bob), vec![third.id]),
-            (Filter::new().authors([alice]), vec![second.id, first.id]),
+            (Filter::new().author(bob.public_key()), vec![third.id]),
+            (
+                Filter::new().authors([alice.public_key()]),
+                vec![second.id, first.id],
+            ),
             (Filter::new().kind(Kind::Metadata), vec![third.id]),
             (
                 Filter::new().kinds([Kind::TextNote]),
@@ -697,7 +642,7 @@ mod cases {
             (
                 Filter::new()
                     .id(first.id)
-                    .author(alice)
+                    .author(alice.public_key())
                     .kind(Kind::TextNote)
                     .custom_tag(SingleLetterTag::LOWERCASE_T, "x")
                     .since(Timestamp::from_secs(10))
@@ -717,27 +662,33 @@ mod cases {
     pub(super) fn filters_match_two_tag_letters_case_and_empty_sets<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let alice = Keys::generate().public_key();
-        let bob = Keys::generate().public_key();
-        let target = event(alice, Kind::TextNote, 1, "target", []);
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        let target = event(&alice, Kind::TextNote, 1, "target", []);
         let both = event(
-            alice,
+            &alice,
             Kind::TextNote,
             4,
             "both",
-            [Tag::event(target.id), Tag::public_key(bob)],
+            [Tag::event(target.id), Tag::public_key(bob.public_key())],
         );
-        let only_e = event(alice, Kind::TextNote, 3, "only e", [Tag::event(target.id)]);
-        let only_p = event(alice, Kind::TextNote, 2, "only p", [Tag::public_key(bob)]);
+        let only_e = event(&alice, Kind::TextNote, 3, "only e", [Tag::event(target.id)]);
+        let only_p = event(
+            &alice,
+            Kind::TextNote,
+            2,
+            "only p",
+            [Tag::public_key(bob.public_key())],
+        );
         let lower = event(
-            alice,
+            &alice,
             Kind::TextNote,
             6,
             "lower",
             [Tag::parse(["t", "case"]).unwrap()],
         );
         let upper = event(
-            alice,
+            &alice,
             Kind::TextNote,
             5,
             "upper",
@@ -752,15 +703,9 @@ mod cases {
             lower.clone(),
             upper.clone(),
         ];
-        save(
-            &store,
-            &events
-                .iter()
-                .map(|event| delivery(event, Source::Local))
-                .collect::<Vec<_>>(),
-        );
+        save(&store, &events, Source::Local);
 
-        let two_letters = Filter::new().event(target_id).pubkey(bob);
+        let two_letters = Filter::new().event(target_id).pubkey(bob.public_key());
         assert_eq!(ids(&query(&store, &[two_letters], None)), vec![both.id]);
         assert_eq!(
             ids(&query(
@@ -818,16 +763,16 @@ mod cases {
     pub(super) fn filters_time_limits_distinct_ties_and_search<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let author = Keys::generate().public_key();
+        let author = Keys::generate();
         let oldest = event(
-            author,
+            &author,
             Kind::TextNote,
             10,
             "old hello",
             [Tag::parse(["t", "x"]).unwrap()],
         );
         let middle = event(
-            author,
+            &author,
             Kind::TextNote,
             20,
             "middle",
@@ -836,16 +781,12 @@ mod cases {
                 Tag::parse(["t", "y"]).unwrap(),
             ],
         );
-        let tied = event(author, Kind::TextNote, 20, "tied", []);
-        let reaction = event(author, Kind::Reaction, 30, "+", []);
+        let tied = event(&author, Kind::TextNote, 20, "tied", []);
+        let reaction = event(&author, Kind::Reaction, 30, "+", []);
         save(
             &store,
-            &[
-                delivery(&oldest, Source::Local),
-                delivery(&middle, Source::Local),
-                delivery(&tied, Source::Local),
-                delivery(&reaction, Source::Local),
-            ],
+            &[oldest.clone(), middle.clone(), tied.clone(), reaction],
+            Source::Local,
         );
 
         let mut tied_ids = vec![middle.id, tied.id];
@@ -897,20 +838,15 @@ mod cases {
     pub(super) fn source_restrictions_and_count<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let author = Keys::generate().public_key();
-        let first = event(author, Kind::TextNote, 10, "r1", []);
-        let second = event(author, Kind::TextNote, 20, "r2", []);
-        let local = event(author, Kind::TextNote, 30, "local", []);
+        let author = Keys::generate();
+        let first = event(&author, Kind::TextNote, 10, "r1", []);
+        let second = event(&author, Kind::TextNote, 20, "r2", []);
+        let local = event(&author, Kind::TextNote, 30, "local", []);
         let r1 = source("wss://r1.example");
         let r2 = source("wss://r2.example");
-        save(
-            &store,
-            &[
-                delivery(&first, r1.clone()),
-                delivery(&second, r2.clone()),
-                delivery(&local, Source::Local),
-            ],
-        );
+        save_one(&store, &first, r1.clone());
+        save_one(&store, &second, r2.clone());
+        save_one(&store, &local, Source::Local);
 
         let only_r1 = BTreeSet::from([r1.clone()]);
         assert_eq!(
@@ -940,15 +876,15 @@ mod cases {
     pub(super) fn count_equals_query_without_limit<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let author = Keys::generate().public_key();
+        let author = Keys::generate();
         for index in 0..6 {
             let kind = if index % 2 == 0 {
                 Kind::TextNote
             } else {
                 Kind::Reaction
             };
-            let event = event(author, kind, 10 + index, index.to_string(), []);
-            save(&store, &[delivery(&event, Source::Local)]);
+            let event = event(&author, kind, 10 + index, index.to_string(), []);
+            save_one(&store, &event, Source::Local);
         }
         let filters = [
             Filter::new().kind(Kind::TextNote),
@@ -970,25 +906,39 @@ mod cases {
     pub(super) fn batch_note_then_deletion_leaves_no_note<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let alice = Keys::generate().public_key();
-        let note = event(alice, Kind::TextNote, 10, "note", []);
-        let deletion = event(alice, Kind::EventDeletion, 11, "", [Tag::event(note.id)]);
-        save(
-            &store,
-            &[
-                delivery(&note, Source::Local),
-                delivery(&deletion, Source::Local),
-            ],
+        let alice = Keys::generate();
+        let note = event(&alice, Kind::TextNote, 10, "note", []);
+        let deletion = event(&alice, Kind::EventDeletion, 11, "", [Tag::event(note.id)]);
+        assert_eq!(
+            save(&store, &[note.clone(), deletion], Source::Local),
+            vec![Retention::Dropped, Retention::Held]
         );
         assert!(query(&store, &[Filter::new().id(note.id)], None).is_empty());
+    }
+
+    pub(super) fn batch_replacement_reports_final_ordered_retention<F: StoreFixture>() {
+        let harness = Harness::<F>::new(100);
+        let store = harness.store();
+        let alice = Keys::generate();
+        let kind = Kind::Custom(10_001);
+        let old = event(&alice, kind, 10, "old", []);
+        let new = event(&alice, kind, 20, "new", []);
+        assert_eq!(
+            save(&store, &[old.clone(), new.clone()], Source::Local),
+            vec![Retention::Dropped, Retention::Held]
+        );
+        assert_eq!(
+            ids(&query(&store, &[Filter::new().kind(kind)], None)),
+            vec![new.id]
+        );
     }
 
     pub(super) fn concurrent_reads_are_saved_prefixes<F: StoreFixture>() {
         let harness = Harness::<F>::new(1_000);
         let store = harness.store();
-        let author = Keys::generate().public_key();
+        let author = Keys::generate();
         let events: Vec<_> = (0..32)
-            .map(|index| event(author, Kind::TextNote, index, index.to_string(), []))
+            .map(|index| event(&author, Kind::TextNote, index, index.to_string(), []))
             .collect();
         let writer_events = events.clone();
         let writer_store = store.clone();
@@ -996,7 +946,7 @@ mod cases {
         let writer_done = Arc::clone(&done);
         let writer = std::thread::spawn(move || {
             for event in writer_events {
-                save(&writer_store, &[delivery(&event, Source::Local)]);
+                save_one(&writer_store, &event, Source::Local);
             }
             writer_done.store(true, Ordering::Release);
         });
@@ -1022,34 +972,22 @@ mod cases {
     pub(super) fn clones_save_concurrently<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
-        let author = Keys::generate().public_key();
+        let author = Keys::generate();
         let left: Vec<_> = (0..16)
-            .map(|index| event(author, Kind::TextNote, index, format!("left {index}"), []))
+            .map(|index| event(&author, Kind::TextNote, index, format!("left {index}"), []))
             .collect();
         let right: Vec<_> = (16..32)
-            .map(|index| event(author, Kind::TextNote, index, format!("right {index}"), []))
+            .map(|index| event(&author, Kind::TextNote, index, format!("right {index}"), []))
             .collect();
         let left_store = store.clone();
         let left_events = left.clone();
         let left_thread = std::thread::spawn(move || {
-            save(
-                &left_store,
-                &left_events
-                    .iter()
-                    .map(|event| delivery(event, Source::Local))
-                    .collect::<Vec<_>>(),
-            );
+            save(&left_store, &left_events, Source::Local);
         });
         let right_store = store.clone();
         let right_events = right.clone();
         let right_thread = std::thread::spawn(move || {
-            save(
-                &right_store,
-                &right_events
-                    .iter()
-                    .map(|event| delivery(event, Source::Local))
-                    .collect::<Vec<_>>(),
-            );
+            save(&right_store, &right_events, Source::Local);
         });
         left_thread.join().unwrap();
         right_thread.join().unwrap();
@@ -1062,10 +1000,10 @@ mod cases {
         }
         let mut harness = Harness::<F>::new(100);
         let store = harness.store();
-        let author = Keys::generate().public_key();
+        let author = Keys::generate();
         let relay = source("wss://reopen.example");
-        let note = event(author, Kind::TextNote, 10, "persisted", []);
-        save(&store, &[delivery(&note, relay)]);
+        let note = event(&author, Kind::TextNote, 10, "persisted", []);
+        save_one(&store, &note, relay);
         let before = query(&store, &[Filter::new()], None);
         let held_event = before[0].event_arc();
         let held_sources = before[0].sources().clone();
@@ -1079,10 +1017,11 @@ mod cases {
     }
 
     fn crash_event(index: u64) -> Arc<Event> {
-        let author =
-            PublicKey::from_hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
-                .unwrap();
-        event(author, Kind::TextNote, index, format!("crash {index}"), [])
+        let author = Keys::new(
+            SecretKey::from_hex("0000000000000000000000000000000000000000000000000000000000000001")
+                .unwrap(),
+        );
+        event(&author, Kind::TextNote, index, format!("crash {index}"), [])
     }
 
     pub(super) fn file_store_recovers_after_abort<F: StoreFixture>(test_name: &str) {
@@ -1097,7 +1036,7 @@ mod cases {
             let store = fixture.store();
             for index in 0..1_000 {
                 let event = crash_event(index);
-                save(&store, &[delivery(&event, Source::Local)]);
+                save_one(&store, &event, Source::Local);
             }
             std::process::abort();
         }
@@ -1253,6 +1192,11 @@ macro_rules! conformance {
             #[test]
             fn batch_note_then_deletion_leaves_no_note() {
                 cases::batch_note_then_deletion_leaves_no_note::<$fixture>();
+            }
+
+            #[test]
+            fn batch_replacement_reports_final_ordered_retention() {
+                cases::batch_replacement_reports_final_ordered_retention::<$fixture>();
             }
 
             #[test]

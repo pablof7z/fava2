@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava_event_model::{Clock, Delivery, EventRecord, Source, SystemClock};
-use fava_event_store::EventStore;
+use fava_event_model::{Clock, EventRecord, Retention, Source, SystemClock, VerifiedEvent};
+use fava_event_store::{EventStore, EventStoreError};
 use nostr::prelude::{Event, EventId, Filter, Kind, RelayUrl, Timestamp};
 use rusqlite::types::Value;
 use rusqlite::vtab::array::Array;
@@ -376,13 +376,14 @@ fn source_id(transaction: &Transaction<'_>, source: &Source) -> rusqlite::Result
     }
 }
 
-fn save_delivery(
+fn save_event(
     transaction: &Transaction<'_>,
-    delivery: &Delivery,
+    verified: &VerifiedEvent,
+    source: &Source,
     now: Timestamp,
     updates: &mut Vec<RecentIdUpdate>,
 ) -> Result<(), SqliteEventStoreError> {
-    let event = delivery.event.as_ref();
+    let event = verified.event();
     if event.kind.is_ephemeral() {
         return Ok(());
     }
@@ -398,7 +399,7 @@ fn save_delivery(
         )
         .optional()?
     {
-        let source = source_id(transaction, &delivery.source)?;
+        let source = source_id(transaction, source)?;
         transaction.execute(
             "INSERT OR IGNORE INTO sources (source, rank, id, event) VALUES (?1, ?2, ?3, ?4)",
             params![source, event_rank, event_id, rowid],
@@ -555,7 +556,7 @@ fn save_delivery(
             )?;
         }
     }
-    let source = source_id(transaction, &delivery.source)?;
+    let source = source_id(transaction, source)?;
     transaction.execute(
         "INSERT INTO sources (source, rank, id, event) VALUES (?1, ?2, ?3, ?4)",
         params![source, event_rank, event_id, rowid],
@@ -571,93 +572,126 @@ fn save_delivery(
 }
 
 impl<C: Clock> EventStore for SqliteEventStore<C> {
-    type Error = SqliteEventStoreError;
-
-    fn has_event_id(&self, id: &EventId) -> Result<bool, Self::Error> {
-        let now = self.inner.clock.now();
-        let connection = self
-            .inner
-            .writer
-            .lock()
-            .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
-        let mut recent = self
-            .inner
-            .recent_ids
-            .lock()
-            .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
-        if let Some(expiration) = recent.get(id) {
-            if expiration.is_none_or(|expiration| expiration >= now) {
-                return Ok(true);
+    fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
+        (|| -> Result<bool, SqliteEventStoreError> {
+            let now = self.inner.clock.now();
+            let connection = self
+                .inner
+                .writer
+                .lock()
+                .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
+            let mut recent = self
+                .inner
+                .recent_ids
+                .lock()
+                .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
+            if let Some(expiration) = recent.get(id) {
+                if expiration.is_none_or(|expiration| expiration >= now) {
+                    return Ok(true);
+                }
+                recent.remove(id);
+                return Ok(false);
             }
-            recent.remove(id);
-            return Ok(false);
-        }
 
-        let expiration = connection
-            .query_row(
-                "SELECT expiration FROM events WHERE id = ?1",
-                [id.as_bytes().as_slice()],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .optional()?;
-        let expiration = expiration.map(|expiration| {
-            expiration.map(|expiration| Timestamp::from_secs((expiration as u64) ^ (1 << 63)))
-        });
-        match expiration {
-            Some(expiration) if expiration.is_none_or(|expiration| expiration >= now) => {
-                recent.insert(*id, expiration);
-                Ok(true)
+            let expiration = connection
+                .query_row(
+                    "SELECT expiration FROM events WHERE id = ?1",
+                    [id.as_bytes().as_slice()],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .optional()?;
+            let expiration = expiration.map(|expiration| {
+                expiration.map(|expiration| Timestamp::from_secs((expiration as u64) ^ (1 << 63)))
+            });
+            match expiration {
+                Some(expiration) if expiration.is_none_or(|expiration| expiration >= now) => {
+                    recent.insert(*id, expiration);
+                    Ok(true)
+                }
+                Some(_) | None => Ok(false),
             }
-            Some(_) | None => Ok(false),
-        }
+        })()
+        .map_err(EventStoreError::new)
     }
 
-    fn save(&self, deliveries: &[Delivery]) -> Result<(), Self::Error> {
-        let now = self.inner.clock.now();
-        let mut connection = self
-            .inner
-            .writer
-            .lock()
-            .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
-        let mut recent = self
-            .inner
-            .recent_ids
-            .lock()
-            .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut updates = Vec::new();
-        delete_expired(&transaction, now, &mut updates)?;
-        for delivery in deliveries {
-            save_delivery(&transaction, delivery, now, &mut updates)?;
-        }
-        transaction.commit()?;
-        for update in updates {
-            match update {
-                RecentIdUpdate::Held(id, expiration) => recent.insert(id, expiration),
-                RecentIdUpdate::Removed(id) => recent.remove_bytes(&id),
+    fn save(
+        &self,
+        events: &[VerifiedEvent],
+        source: &Source,
+    ) -> Result<Vec<Retention>, EventStoreError> {
+        (|| -> Result<Vec<Retention>, SqliteEventStoreError> {
+            let now = self.inner.clock.now();
+            let mut connection = self
+                .inner
+                .writer
+                .lock()
+                .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
+            let mut recent = self
+                .inner
+                .recent_ids
+                .lock()
+                .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut updates = Vec::new();
+            delete_expired(&transaction, now, &mut updates)?;
+            for event in events {
+                save_event(&transaction, event, source, now, &mut updates)?;
             }
-        }
-        Ok(())
+            let mut final_retention: BTreeMap<Vec<u8>, Retention> = events
+                .iter()
+                .map(|event| (event.event().id.as_bytes().to_vec(), Retention::Dropped))
+                .collect();
+            for update in &updates {
+                match update {
+                    RecentIdUpdate::Held(id, _) => {
+                        if let Some(retention) = final_retention.get_mut(id.as_bytes().as_slice()) {
+                            *retention = Retention::Held;
+                        }
+                    }
+                    RecentIdUpdate::Removed(id) => {
+                        if let Some(retention) = final_retention.get_mut(id.as_slice()) {
+                            *retention = Retention::Dropped;
+                        }
+                    }
+                }
+            }
+            let retentions = events
+                .iter()
+                .map(|event| final_retention[&event.event().id.as_bytes()[..]])
+                .collect();
+            transaction.commit()?;
+            for update in updates {
+                match update {
+                    RecentIdUpdate::Held(id, expiration) => recent.insert(id, expiration),
+                    RecentIdUpdate::Removed(id) => recent.remove_bytes(&id),
+                }
+            }
+            Ok(retentions)
+        })()
+        .map_err(EventStoreError::new)
     }
 
     fn query(
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<Vec<EventRecord>, Self::Error> {
+    ) -> Result<Vec<EventRecord>, EventStoreError> {
         let now = self.inner.clock.now();
         self.with_reader(|transaction| query_records(transaction, filters, sources, now))
+            .map_err(EventStoreError::new)
     }
 
     fn count(
         &self,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
-    ) -> Result<u64, Self::Error> {
+    ) -> Result<u64, EventStoreError> {
         let now = self.inner.clock.now();
         self.with_reader(|transaction| {
             Ok(query_records_ignoring_limits(transaction, filters, sources, now)?.len() as u64)
         })
+        .map_err(EventStoreError::new)
     }
 }
 
@@ -1311,6 +1345,35 @@ mod tests {
     }
 
     #[test]
+    fn failed_batch_rolls_back_every_event() {
+        let path = path("batch-rollback");
+        cleanup(&path);
+        let store = SqliteEventStore::create(&path, clock()).unwrap();
+        {
+            let connection = store.inner.writer.lock().unwrap();
+            connection
+                .execute_batch(
+                    r#"CREATE TRIGGER fail_second BEFORE INSERT ON events
+                     WHEN NEW.json LIKE '%"content":"fail"%'
+                     BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"#,
+                )
+                .unwrap();
+        }
+        let keys = Keys::generate();
+        let events = ["first", "fail"].map(|content| {
+            VerifiedEvent::new(
+                EventBuilder::new(Kind::TextNote, content)
+                    .finalize(&keys)
+                    .unwrap(),
+            )
+            .unwrap()
+        });
+        assert!(store.save(&events, &Source::Local).is_err());
+        assert!(store.query(&[Filter::new()], None).unwrap().is_empty());
+        cleanup(&path);
+    }
+
+    #[test]
     fn query_plans_use_driver_indexes_without_temp_sorting() {
         let path = path("plans");
         let store = SqliteEventStore::create(&path, clock()).unwrap();
@@ -1398,26 +1461,24 @@ mod tests {
         let store = SqliteEventStore::create(&path, clock()).unwrap();
         let keys = Keys::generate();
         let tagged = Keys::generate().public_key();
-        let deliveries: Vec<_> = (0..104)
+        let events: Vec<_> = (0..104)
             .map(|index| {
                 let kind = if index < 100 {
                     Kind::Custom(6)
                 } else {
                     Kind::TextNote
                 };
-                Delivery {
-                    event: Arc::new(
-                        EventBuilder::new(kind, index.to_string())
-                            .tag(Tag::public_key(tagged))
-                            .custom_created_at(Timestamp::from_secs(index))
-                            .finalize(&keys)
-                            .unwrap(),
-                    ),
-                    source: Source::Local,
-                }
+                VerifiedEvent::new(
+                    EventBuilder::new(kind, index.to_string())
+                        .tag(Tag::public_key(tagged))
+                        .custom_created_at(Timestamp::from_secs(index))
+                        .finalize(&keys)
+                        .unwrap(),
+                )
+                .unwrap()
             })
             .collect();
-        store.save(&deliveries).unwrap();
+        store.save(&events, &Source::Local).unwrap();
 
         RANGE_ROWS_READ.set(0);
         let results = store
@@ -1455,15 +1516,13 @@ mod tests {
             transaction.commit().unwrap();
         }
         let keys = Keys::generate();
-        let delivery = Delivery {
-            event: Arc::new(
-                EventBuilder::new(Kind::TextNote, "counted")
-                    .custom_created_at(Timestamp::from_secs(999_999))
-                    .finalize(&keys)
-                    .unwrap(),
-            ),
-            source: Source::Local,
-        };
+        let event = VerifiedEvent::new(
+            EventBuilder::new(Kind::TextNote, "counted")
+                .custom_created_at(Timestamp::from_secs(999_999))
+                .finalize(&keys)
+                .unwrap(),
+        )
+        .unwrap();
         TRACED_STATEMENTS.store(0, Ordering::Relaxed);
         {
             store
@@ -1473,7 +1532,7 @@ mod tests {
                 .unwrap()
                 .trace(Some(trace_statement));
         }
-        store.save(&[delivery]).unwrap();
+        store.save(&[event], &Source::Local).unwrap();
         {
             store.inner.writer.lock().unwrap().trace(None);
         }
@@ -1498,18 +1557,18 @@ mod tests {
         let path = path("limit");
         let store = SqliteEventStore::create(&path, clock()).unwrap();
         let keys = Keys::generate();
-        let deliveries: Vec<_> = (0..100)
-            .map(|index| Delivery {
-                event: Arc::new(
+        let events: Vec<_> = (0..100)
+            .map(|index| {
+                VerifiedEvent::new(
                     EventBuilder::new(Kind::TextNote, index.to_string())
                         .custom_created_at(Timestamp::from_secs(index))
                         .finalize(&keys)
                         .unwrap(),
-                ),
-                source: Source::Local,
+                )
+                .unwrap()
             })
             .collect();
-        store.save(&deliveries).unwrap();
+        store.save(&events, &Source::Local).unwrap();
         let mut reader = open_reader(&path).unwrap();
         reader.trace(Some(trace_statement));
         store.inner.readers.lock().unwrap().push(reader);

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use fava::{Fava, LiveFilter, Subscription};
 use fava_accounts::Accounts;
-use fava_event_model::{Delivery, Source};
+use fava_event_model::Source;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_publications::{MemoryPublicationStore, Publications};
@@ -23,22 +23,22 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
-type App = Fava<MemoryPublicationStore, SqliteEventStore>;
+type App = Fava<MemoryPublicationStore>;
 
-fn event_owner(name: &str) -> Events<SqliteEventStore> {
+fn event_owner(name: &str) -> Events {
     let path = std::env::temp_dir().join(format!(
         "fava-resource-demand-{name}-{}.db",
         std::process::id()
     ));
-    Events::new(SqliteEventStore::create(path, Default::default()).unwrap())
+    Events::new(
+        SqliteEventStore::<fava_event_model::SystemClock>::create(path, Default::default())
+            .unwrap(),
+    )
 }
 
-fn accept(events: &Events<SqliteEventStore>, event: Event) {
+fn accept(events: &Events, event: Event) {
     events
-        .accept(&[Delivery {
-            event: std::sync::Arc::new(event),
-            source: Source::Local,
-        }])
+        .accept([event], Source::Local)
         .into_iter()
         .next()
         .unwrap()
@@ -161,7 +161,7 @@ fn relay_list(keys: &Keys, time: u64, relay: &RelayUrl) -> Event {
         .unwrap()
 }
 
-fn app(events: Events<SqliteEventStore>, routers: impl FnOnce(&App) -> Routers) -> App {
+fn app(events: Events, routers: impl FnOnce(&App) -> Routers) -> App {
     let accounts = Accounts::new();
     let publications = Publications::new(
         MemoryPublicationStore::new(),

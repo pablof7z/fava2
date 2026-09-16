@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fava_accounts::Signer;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Change, EventRecord, Events, Source};
-use fava_relay::{RelayContext, ReqItem, Transport};
+use fava_relay::{Relay, ReqItem, Transport};
 use fava_relay_pools::RelayPool;
 use fava_signer_local::LocalSigner;
 use nostr::prelude::RelayUrl;
@@ -485,8 +485,8 @@ pub async fn fetch_events(
     let events = Events::new(store);
     let (watch, _) = events.watch(vec![filter.clone()])?;
     let mut event_changes = watch.live();
-    let context = RelayContext::new(transport, events.clone());
-    let pool = RelayPool::new(context);
+    let relay_events = events.clone();
+    let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
     let mut tasks = JoinSet::new();
     for url in &relays {
         let mut req = pool.relay(url.clone()).req([filter.clone()]);

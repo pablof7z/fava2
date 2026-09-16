@@ -11,8 +11,8 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_live::Live;
 use fava_publications::{
-    DeliveryState, EventInput, MemoryPublicationStore, Publication, PublicationState, Publications,
-    PublishError, WriteRelays,
+    EventInput, MemoryPublicationStore, Publication, PublicationState, Publications, PublishError,
+    WriteRelays,
 };
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -26,8 +26,8 @@ use nostr::prelude::{
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
-type App = Fava<MemoryPublicationStore, SqliteEventStore>;
-type AppPublication = Publication<MemoryPublicationStore, SqliteEventStore>;
+type App = Fava<MemoryPublicationStore>;
+type AppPublication = Publication<MemoryPublicationStore>;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Default)]
@@ -79,7 +79,7 @@ fn account_result<T>(result: Result<T, AccountError>) -> Result<T, io::Error> {
     result.map_err(|error| io::Error::other(format!("account operation failed: {error:?}")))
 }
 
-fn assembly(policy: RecordingDecline) -> Result<(App, Events<SqliteEventStore>), Box<dyn Error>> {
+fn assembly(policy: RecordingDecline) -> Result<(App, Events), Box<dyn Error>> {
     let accounts = Accounts::new();
     let path = std::env::temp_dir().join(format!(
         "fava2-publish-as-account-{}-{}.db",
@@ -103,7 +103,7 @@ fn assembly(policy: RecordingDecline) -> Result<(App, Events<SqliteEventStore>),
     Ok((fava, events))
 }
 
-fn stored_events(events: &Events<SqliteEventStore>) -> Result<usize, Box<dyn Error>> {
+fn stored_events(events: &Events) -> Result<usize, Box<dyn Error>> {
     let (_, opening) = events.watch(vec![Filter::new()])?;
     Ok(opening.len())
 }
@@ -154,12 +154,10 @@ async fn wait_for_acceptance(
         .event()
         .map(|event| event.id)
         .ok_or_else(|| io::Error::other(format!("accepted publication has no event: {state:?}")))?;
-    let delivery = state
-        .deliveries()
-        .find(|delivery| delivery.relay() == relay)
-        .ok_or_else(|| io::Error::other("exact relay delivery is absent"))?;
-    assert_eq!(delivery.event_id(), event_id);
-    assert!(matches!(delivery.state(), DeliveryState::Accepted { .. }));
+    let answer = state
+        .answer(relay)
+        .ok_or_else(|| io::Error::other("exact relay answer is absent"))?;
+    assert!(matches!(answer, fava::Sent::Accepted { .. }));
     Ok(event_id)
 }
 
@@ -295,7 +293,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         unavailable_state.event().is_none() && unavailable_state.error().is_none(),
         "the publication waits for its signer"
     );
-    assert!(unavailable_state.deliveries().next().is_none());
+    assert!(unavailable_state.answers().next().is_none());
     assert!(unavailable_publication.route().is_none());
     assert_eq!(
         fava.publications().current().publications().count(),
@@ -409,24 +407,15 @@ async fn run() -> Result<(), Box<dyn Error>> {
         // so the send is refused with the relay's message.
         let state = wait_for_publication(
             &publication,
-            |state| {
-                state.is_terminal()
-                    && state
-                        .deliveries()
-                        .any(|delivery| delivery.relay() == &auth_relay)
-            },
+            |state| state.is_terminal() && state.answer(&auth_relay).is_some(),
             "declined authentication delivery",
         )
         .await?;
         assert_eq!(state.author(), author);
         assert!(!state.all_destinations_accepted());
-        let refusal = state
-            .deliveries()
-            .find(|delivery| delivery.relay() == &auth_relay)
-            .unwrap()
-            .state();
+        let refusal = state.answer(&auth_relay).unwrap();
         assert!(
-            matches!(refusal, DeliveryState::Refused { message } if message.starts_with("auth-required:")),
+            matches!(refusal, fava::Sent::Refused { message } if message.starts_with("auth-required:")),
             "the delivery keeps the relay's auth-required answer: {refusal:?}"
         );
     }
