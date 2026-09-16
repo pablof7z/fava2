@@ -144,13 +144,6 @@ When a subscription's request changes, it SHALL be routed again as a new request
 - **THEN** a REQ on Dave's write relay is opened
 - **AND** REQs on relays that the new route no longer uses are closed after the new REQs are open
 
-### Requirement: Search is answered by relays, not by subscriptions
-Subscribing with a filter that carries NIP-50 search text SHALL be refused with an error naming search.
-
-#### Scenario: Subscribing with search
-- **WHEN** an app subscribes with a filter whose search text is `nostr`
-- **THEN** the subscription is refused with an error naming search
-
 ### Requirement: Per-event mappings count contributions
 Mapping each event of a subscription to a set of values SHALL keep a value while at least one current event maps to it, and SHALL drop it when the last such event stops matching.
 

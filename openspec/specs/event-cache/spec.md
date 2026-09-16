@@ -54,20 +54,22 @@ The memory, redb and SQLite stores SHALL give the same query results and counts 
 - **WHEN** the same sequence of new, repeated and out-of-order events, replaceable and addressable versions, deletions arriving before and after their targets, and expiring events is saved into each store, with the same clock readings
 - **THEN** after every step the three stores give identical query results and counts
 
-### Requirement: A save stores a batch of deliveries
-A store SHALL save a batch of deliveries in one transaction, in order, completely or not at all. Each delivery is an event and its source: a relay, or the app itself. A delivery's event SHALL have been verified unless the store already holds that event. A save of an event the store already holds SHALL record the delivery's source. A store SHALL record every source of each event it keeps. A later event in a batch SHALL be able to replace or delete an earlier one.
+### Requirement: A save stores one verified event batch
+A store SHALL save an ordered batch of verified events in one transaction, completely or not at all. The call SHALL carry one source that applies to the whole batch. A save of an event the store already holds SHALL record the batch's source. A store SHALL record every source of each event it keeps. A later event in a batch SHALL be able to replace or delete an earlier one.
+
+The store SHALL return one retention result per input, in input order. `Held` and `Dropped` SHALL describe whether that input event is held after every event in the transaction has been applied, not whether an insert happened temporarily. Only the event owner SHALL construct verified events, and only the event owner SHALL call the store.
 
 #### Scenario: A note and its deletion in one batch
 - **WHEN** one batch holds Alice's note and, after it, her deletion of that note
-- **THEN** the note is not returned
+- **THEN** the note's result is Dropped, the deletion's result reflects its own final retention, and the note is not returned
 
 #### Scenario: The store fails
 - **WHEN** the store fails to write a batch
-- **THEN** no event of the batch is stored and the caller gets the error
+- **THEN** no event or source from the batch is stored and the caller gets the error
 
 #### Scenario: A copy of a held note
-- **WHEN** a store holds note N received from relay R and saves N received from relay S
-- **THEN** it keeps one N whose sources are R and S
+- **WHEN** a store holds verified note N received from relay R and saves a verified N from relay S
+- **THEN** it keeps one N whose sources are R and S and reports N Held
 
 ### Requirement: A store says exactly whether it holds an event
 A store SHALL answer exactly whether it holds an event id.
@@ -92,8 +94,9 @@ A store SHALL answer exactly whether it holds an event id.
 A query SHALL return the stored events that nostr's `Filter::match_event` matches with any of its filters, each once, in nostr's `Event` order: newest `created_at` first, then lowest id. So:
 - `ids`, `authors`, `kinds` and each single-letter tag condition each match any of their values;
 - the tag conditions of different letters all have to match, and letters are case-sensitive;
-- `since` and `until` bound `created_at` inclusively;
-- `search` matches content containing its text, ignoring ASCII case.
+- `since` and `until` bound `created_at` inclusively.
+
+The `search` bullet is removed. Fava strips `filter.search` to `None` at every entry point that accepts a `nostr::Filter` (subscription matching, `Events::watch`, `Events::query`, `Events::count`, and relay REQ wire encoding), so no query or count issued through Fava ever carries a non-`None` `search` value.
 
 A filter's `limit` SHALL keep that filter's first matching events in that order and count distinct events. A count SHALL give the number of distinct matching events, ignoring `limit`.
 
@@ -163,3 +166,14 @@ A redb or SQLite store SHALL, when closed and reopened, give the same results as
 #### Scenario: A file from the old layout
 - **WHEN** a redb file written by the previous one-value layout is opened
 - **THEN** opening fails and the file is unchanged
+
+### Requirement: One store contract crosses the event-owner boundary
+The event owner SHALL hide the concrete event-store implementation from relay, subscription, publication, and facade types. Store operations SHALL report one store-operation error type that preserves the backend error as its cause. Constructing or opening a concrete store MAY still report its concrete construction error.
+
+#### Scenario: Two store implementations
+- **WHEN** two event-store implementations satisfy the store contract
+- **THEN** either can be installed into the same event-owner type without changing the types of the relay pool, relay, subscriptions, publications, or app facade
+
+#### Scenario: A backend operation fails
+- **WHEN** the installed store fails a save or query with a backend error
+- **THEN** the caller receives the common store-operation error and can inspect the backend error as its cause

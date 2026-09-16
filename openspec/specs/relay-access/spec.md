@@ -5,34 +5,42 @@ Give apps and fava's own crates one handle per relay, where holding the handle i
 
 ## Requirements
 
-### Requirement: Holding a relay handle is the demand for that relay
-The relay pool SHALL return a relay handle for a relay URL. While a handle, or any REQ, count, send or notice stream made from one, is alive, the pool SHALL keep that relay connected: connecting if needed and reconnecting after a drop. When the last of them is gone, the pool SHALL close the relay's connection. Handles for the same URL SHALL share one relay.
+### Requirement: Connection use is the demand for a relay
+The relay pool SHALL return one stable `Relay` for a relay URL. Merely holding or observing a `Relay` SHALL NOT demand its WebSocket connection. An explicit `RelayConnection`, or any REQ, count, send, or notice stream made from the relay, SHALL demand the connection: connecting if needed and reconnecting after a drop. When the last connection demand is gone, the relay SHALL close its WebSocket connection. Callers asking for the same URL SHALL share one relay and its observations.
 
 #### Scenario: Asking for a disconnected relay
-- **WHEN** an app gets the handle for a relay that is not connected
-- **THEN** the pool starts connecting to it
+- **WHEN** an app gets a relay that has no connection demand
+- **THEN** no WebSocket connection is opened
 
 #### Scenario: A REQ outlives its handle
-- **WHEN** an app makes a REQ from a relay handle and then drops the handle
+- **WHEN** an app makes a REQ from a relay and then drops that relay clone
 - **THEN** the relay stays connected for as long as the REQ is alive
 
 #### Scenario: Last user goes away
-- **WHEN** the last handle for a relay is dropped and nothing made from it is alive
-- **THEN** the relay's connection is closed
+- **WHEN** the last explicit connection and connection-using operation for a relay is dropped
+- **THEN** the relay's WebSocket connection is closed while the relay and its observations remain
 
-### Requirement: A relay handle says whether the relay is connected
-A relay handle SHALL give a live value that is true while the relay's connection is open and false otherwise.
+#### Scenario: Explicit connection demand
+- **WHEN** an app takes an explicit connection from a disconnected relay
+- **THEN** the relay connects and remains demanded until that connection is dropped
+
+### Requirement: A relay says whether it is connected
+A relay SHALL give one live value that is true while its WebSocket connection is open and false otherwise. Getting the relay, reading or holding this value, and awaiting its changes SHALL NOT demand a connection. The value SHALL remain the same value while the relay exists and SHALL close when the relay shuts down.
 
 #### Scenario: Connection drops
 - **WHEN** the connection to a connected relay drops
-- **THEN** the handle's connected value becomes false, and true again once the relay reconnects
+- **THEN** the relay's connected value becomes false, and true again once demanded reconnection succeeds
 
 ### Requirement: A REQ hands what the relay sends to the event cache
-A REQ SHALL forward to the event cache every event the relay sends for it, in the order the relay sent them. The event cache SHALL process each forwarded event as it sees fit; whether an event is stored, visible, or discarded is the event cache's decision, and is specified by the event cache, not by the REQ. A REQ SHALL NOT yield events; consumers SHALL read events from the event cache. A REQ SHALL yield only the relay's `EOSE` and the relay's `CLOSED` with its message, after which the REQ ends. `EOSE` SHALL be yielded only after every event the relay sent before it has been forwarded, so nothing from that REQ reaches a reader of the event cache later than the REQ's `EOSE`. An `EOSE` or `CLOSED` the relay sent on a connection SHALL NOT be yielded, or change any REQ's state, once that connection has dropped. A REQ SHALL NOT report connection steps.
+A REQ SHALL hand every event the relay sends for it directly to the app's one event owner, in the order the relay sent them. Events queued together from one relay subscription SHALL be handed over as one batch carrying that relay source once. No relay-specific cache, acceptor, or event-store interface SHALL exist. Whether an event is stored, visible, or discarded is solely the event owner's decision. A REQ SHALL NOT yield events; consumers SHALL read events from the event owner. A REQ SHALL yield only the relay's `EOSE` and the relay's `CLOSED` with its message, after which the REQ ends. `EOSE` SHALL be yielded only after every event the relay sent before it has been processed by the event owner. An `EOSE` or `CLOSED` the relay sent on a connection SHALL NOT be yielded, or change any REQ's state, once that connection has dropped. A REQ SHALL NOT report connection steps.
 
 #### Scenario: Events then EOSE
 - **WHEN** a relay answers a REQ with events A and B, then `EOSE`
-- **THEN** the event cache has received A and B when the REQ yields EOSE, and the REQ yields nothing else
+- **THEN** the event owner has processed the A/B batch from that relay when the REQ yields EOSE, and the REQ yields nothing else
+
+#### Scenario: Many REQs on one relay subscription
+- **WHEN** 1,000 REQs hold one relay subscription and the relay sends an event on it
+- **THEN** the event is handed to the event owner once
 
 #### Scenario: Relay closes the REQ
 - **WHEN** the relay answers `CLOSED` with the message `restricted: members only`
@@ -44,39 +52,28 @@ A REQ SHALL forward to the event cache every event the relay sends for it, in th
 
 #### Scenario: Relay challenges without refusing
 - **WHEN** a relay sends an AUTH challenge and fava's policy agrees to authenticate
-- **THEN** fava authenticates, and sends every open REQ again so that events withheld from the unauthenticated connection are forwarded
+- **THEN** fava authenticates and sends every open REQ again so events withheld from the unauthenticated connection are processed
 
 #### Scenario: Connection drops and returns
 - **WHEN** the connection drops while a REQ is open and the relay later reconnects
-- **THEN** the REQ is sent again on the new connection, the relay's events are forwarded, and the REQ yields the new `EOSE`
+- **THEN** the REQ is sent again on the new connection, the relay's events are processed, and the REQ yields the new `EOSE`
 
 #### Scenario: Reading what a relay already sent
 - **WHEN** a REQ is made on a relay where a REQ with the same filters is open and has already sent `EOSE`
-- **THEN** the new consumer reads the events the relay already sent from the event cache, and the new REQ yields `EOSE`
+- **THEN** the new consumer reads the events the relay already sent from the event owner, and the new REQ yields `EOSE`
 
 #### Scenario: A reply from a dropped connection
-- **WHEN** a relay sends event A then `EOSE` for a REQ, the connection drops while A is still being forwarded to the cache, and the relay reconnects before that finishes
-- **THEN** A is forwarded to the cache, the REQ does not yield that `EOSE`, and yields EOSE only once the relay sends `EOSE` on the new connection
+- **WHEN** a relay sends event A then `EOSE` for a REQ, the connection drops while A is still being processed, and the relay reconnects before that finishes
+- **THEN** A finishes through the one event owner, the REQ does not yield that `EOSE`, and it yields EOSE only after the relay sends `EOSE` on the new connection
 
 #### Scenario: A reply handled while reconnecting
-- **WHEN** a relay sends event A then `EOSE` for a REQ, the connection drops, and A has been forwarded to the cache before the relay reconnects
+- **WHEN** a relay sends event A then `EOSE` for a REQ, the connection drops, and A has been processed before the relay reconnects
 - **THEN** the REQ does not yield that `EOSE` while disconnected, and yields EOSE only once the relay sends `EOSE` on the new connection
-
-#### Scenario: Many REQs on one relay subscription
-- **WHEN** 1,000 REQs hold one relay subscription and the relay sends an event on it
-- **THEN** the event is forwarded to the event cache once
-
-### Requirement: Search asks the relay's NIP-50 search
-A relay handle SHALL offer search: a REQ whose filters carry the given NIP-50 search text. Every result the relay sends SHALL be forwarded to the event cache, including results a local text match would not select, and the search SHALL record that each result answered that search on that relay. The search SHALL give its results from the event cache, as the events that answered it, without applying a local text match of its own.
-
-#### Scenario: Relay ranks its own results
-- **WHEN** an app searches a relay for `nostr clients` and the relay returns an event whose content does not contain that text
-- **THEN** the search gives that event
 
 ### Requirement: A REQ asks the relay only for what its open relay subscriptions do not cover
 When a REQ is made, each of its filters SHALL be compared with the filters of the relay subscriptions open on that relay, pending or written. A set field is `ids`, `authors`, `kinds` or one single-letter tag. An open filter F SHALL cover a new filter N only as follows:
 - If F and N are equal in every field, F covers all of N.
-- If neither has `limit` or `search`, and F and N are equal in every field except the values of exactly one set field, which both list, F covers the values of that field they share. What is left of N is N with those values removed.
+- If neither has `limit`, and F and N are equal in every field except the values of exactly one set field, which both list, F covers the values of that field they share. What is left of N is N with those values removed.
 - Otherwise F covers none of N. A field F leaves unconstrained, a different `since` or `until`, or a second differing set field SHALL NOT count as covered.
 
 The comparison SHALL run against open filters oldest first, each on what is left of N. The REQ SHALL hold a reference to every relay subscription that covered some of its filters. Only what is left SHALL be asked of the relay. A filter entirely covered SHALL add references and ask nothing.
@@ -111,7 +108,7 @@ The comparison SHALL run against open filters oldest first, each on what is left
 - **THEN** the relay is asked for the whole new filter
 
 ### Requirement: REQs combine only while they wait to be sent
-Each relay SHALL have one deadline for its pending relay subscriptions, set 5 milliseconds after the first REQ that made one pending and not moved by later REQs. Its pending relay subscriptions SHALL be written once the connection is ready and that deadline has passed. Until it is written, a pending relay subscription SHALL absorb what is left of a new REQ's filter when they are equal in every field except the values of one set field, taking the union of those values. Filters with `limit` or `search` SHALL combine only with an equal filter. A relay subscription whose last REQ is dropped before it is written SHALL NOT be written. Events the relay sends on a written relay subscription SHALL be forwarded to the event cache whatever they match; the cache decides what to do with them.
+Each relay SHALL have one deadline for its pending relay subscriptions, set 5 milliseconds after the first REQ that made one pending and not moved by later REQs. Its pending relay subscriptions SHALL be written once the connection is ready and that deadline has passed. Until it is written, a pending relay subscription SHALL absorb what is left of a new REQ's filter when they are equal in every field except the values of one set field, taking the union of those values. Filters with `limit` SHALL combine only with an equal filter. A relay subscription whose last REQ is dropped before it is written SHALL NOT be written. Events the relay sends on a written relay subscription SHALL be forwarded to the event cache whatever they match; the cache decides what to do with them.
 
 #### Scenario: Two profiles at once
 - **WHEN** REQs for Alice's profile and for Bob's profile are made on a connected relay within one millisecond
@@ -186,16 +183,20 @@ Sending an event SHALL settle only when the relay answers `OK`: accepted, or ref
 - **WHEN** the relay answers `auth-required:` and fava's policy declines to authenticate, signing fails, or the relay rejects the AUTH
 - **THEN** the send is refused with the relay's message
 
-### Requirement: A relay handle gives the relay's NIP-11 document
-A relay handle SHALL give the relay's NIP-11 document as a live value: nothing while it is first being fetched, then the document or the reason it could not be fetched, including when the relay serves none. The document SHALL be fetched when first asked for and again each time the relay connects anew, and never on a timer. A later fetch that cannot reach the relay SHALL keep the document already fetched. Holding the document SHALL NOT keep the relay connected. No other crate SHALL fetch or define NIP-11 documents.
+### Requirement: A relay gives its NIP-11 document
+A relay SHALL give its NIP-11 document as one live value: nothing while it is first being fetched, then the document or the reason it could not be fetched, including when the relay serves none. The relay SHALL own the value and fetch lifecycle. The document SHALL be fetched when first asked for and again each time the relay connects anew, and never on a timer. A later fetch that cannot reach the relay SHALL keep the document already fetched. Getting the relay, asking for the document, and holding the document SHALL NOT demand a WebSocket connection. No other crate SHALL fetch or define NIP-11 documents.
 
 #### Scenario: Relay without a document
 - **WHEN** a relay serves no NIP-11 document
-- **THEN** its handle gives the reason instead of a document
+- **THEN** the relay gives the reason instead of a document
 
 #### Scenario: Key changes across a reconnect
 - **WHEN** a relay's document changes its `self` key and the relay then reconnects
-- **THEN** the handle's document shows the new key
+- **THEN** the relay's document shows the new key
+
+#### Scenario: Reading a document without connecting
+- **WHEN** an app asks a relay for its document and creates no connection demand
+- **THEN** the relay fetches and gives the document without opening a WebSocket connection
 
 ### Requirement: Relay notices are delivered, not treated as failures
 A relay handle SHALL stream the text of each `NOTICE` the relay sends while the stream is held. A `NOTICE`, or a message of a type fava does not handle, SHALL NOT interrupt the connection or any REQ, count or send on it.
@@ -208,3 +209,33 @@ A relay handle SHALL stream the text of each `NOTICE` the relay sends while the 
 #### Scenario: Relay sends an unknown message
 - **WHEN** a connected relay sends a `NEG-MSG` message
 - **THEN** it is ignored and the connection stays open
+
+### Requirement: Relay pooling and relay execution stay separate
+The relay pool SHALL own URL membership, retain one stable relay for each URL it has returned, reuse that relay, and stop the relays it created. Each relay SHALL own its URL's connection state, NIP-11 document, and protocol work. The pool SHALL create a missing relay through a construction operation without receiving or inspecting transport, event, authentication, timeout, document, or protocol internals. Apps using the Fava facade SHALL NOT construct or pass shared relay assembly plumbing.
+
+#### Scenario: Two requests use one URL
+- **WHEN** two callers ask the pool for the same relay URL
+- **THEN** they receive clones of one stable relay with one connection value and one document value
+
+#### Scenario: A missing relay is created
+- **WHEN** a caller asks the pool for a URL it does not hold
+- **THEN** the pool supplies only the URL to its relay-construction operation and stores the resulting relay without inspecting how it connects, authenticates, accepts events, or reads its document
+
+#### Scenario: Observation survives connection release
+- **WHEN** the last connection demand for relay R ends while a caller holds R's connection or document observation
+- **THEN** the same relay retains that observation, reports no open connection, and updates it when R is next demanded
+
+#### Scenario: The app shuts down
+- **WHEN** the Fava owner shuts down
+- **THEN** the pool prevents new relay acquisition, stops every relay it created, waits until their work has ended, and each relay closes its own observations
+
+### Requirement: A relay receives only its own dependencies
+A relay SHALL receive the transport, event owner, authentication choices, reply timeout, and other immutable or scoped values its own work uses. One relay SHALL own its connection state and tasks, request state, sends, counts, notices, authentication exchange, and NIP-11 document and fetch lifecycle. No object SHALL group these values merely because every relay was built by the same app.
+
+#### Scenario: Two relays authenticate independently
+- **WHEN** two relays issue different authentication challenges concurrently
+- **THEN** each relay resolves its own protocol exchange using the shared capabilities it was given, without reading mutable protocol state from the other relay
+
+#### Scenario: One relay's connection demand ends
+- **WHEN** the final connection demand for relay R ends while relay S remains demanded
+- **THEN** R ends its connection work, retains its individual observations, and S is unaffected

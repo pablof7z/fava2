@@ -7,6 +7,22 @@ connection, or any live REQ, count, send, or notice operation made from the rela
 SHALL demand the connection until that demand ends. The final demand ending SHALL
 close only that relay's connection while its identity and observations remain.
 
+#### Scenario: Asking for a disconnected relay
+- **WHEN** an app gets a relay that has no connection demand
+- **THEN** no WebSocket connection is opened
+
+#### Scenario: A REQ outlives its handle
+- **WHEN** an app makes a REQ from a relay and then drops that relay clone
+- **THEN** the relay stays connected for as long as the REQ is alive
+
+#### Scenario: Last user goes away
+- **WHEN** the last explicit connection and connection-using operation for a relay is dropped
+- **THEN** the relay's WebSocket connection is closed while the relay and its observations remain
+
+#### Scenario: Explicit connection demand
+- **WHEN** an app takes an explicit connection from a disconnected relay
+- **THEN** the relay connects and remains demanded until that connection is dropped
+
 #### Scenario: Observation without connection
 - **WHEN** an app gets a relay and observes its connection state
 - **THEN** no WebSocket connection is opened
