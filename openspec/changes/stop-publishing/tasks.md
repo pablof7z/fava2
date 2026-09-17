@@ -1,8 +1,9 @@
 ## 1. Retained stop fact
 
-- [ ] 1.1 Add the private stopped fact, persist it beside destinations and answers,
-  and make terminality derive from stopped or complete answers. Prove restart,
-  idempotence, and unchanged `all_destinations_accepted()` semantics.
+- [ ] 1.1 Add the private stopped fact, persist it beside retained `routing`,
+  destinations, and answers, and make terminality require a destination set closed
+  by `!routing || stopped`. Prove stopped, failed, and fully answered cases,
+  restart, idempotence, and unchanged `all_destinations_accepted()` semantics.
 
 ## 2. Stop one publication
 

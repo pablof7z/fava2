@@ -11,7 +11,8 @@ until they settle even when the caller no longer wants that work.
 - Preserve its destination set and every relay answer already received.
 - Represent an unanswered destination only by the absence of an answer; stopping
   does not synthesize an answer or another per-destination state.
-- A stopped publication is terminal, never restarts sends, and remains observable.
+- Retain `routing` as the fact that keeps a destination set open; stopping closes
+  routed growth and makes that publication terminal.
 - Give each publication one owner-closing change wait without a raw channel.
 
 This plan is reconciled with `separate-relay-event-ownership`: it uses destination

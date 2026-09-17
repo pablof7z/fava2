@@ -20,9 +20,12 @@ other publications, adding readable owner state, or restoring delivery records.
    commit together before runtime work is released.
 2. Keep destinations and answers unchanged. Pending work remains
    `destinations - answers.keys()`; stopped gates all creation/retry of that work.
-3. A stopped publication is terminal regardless of unanswered destinations.
-   `all_destinations_accepted()` remains true only when every destination has an
-   accepted answer.
+3. Retained `routing` says whether destinations can still grow. A publication
+   is terminal only when that set is closed by `!routing || stopped` and it is
+   stopped, its event failed, or every destination has answered. Stopping closes
+   routed growth immediately, so a stopped publication is terminal regardless of
+   unanswered destinations. `all_destinations_accepted()` remains true only for
+   a non-routed publication when every destination has an accepted answer.
 4. Remove its signing task, route, and send tasks after the retained stop commit.
    Late relay answers have no listener and create no retained fact.
 5. `changed()` tracks a revision per handle clone and reports `false` after the

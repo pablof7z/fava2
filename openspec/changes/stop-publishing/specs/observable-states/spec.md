@@ -6,7 +6,11 @@ send for which no relay answer exists SHALL end and release its relay demand. No
 new signing, route, or send work SHALL start for it. Its destination URLs and
 existing relay answers SHALL remain unchanged; an unanswered destination SHALL
 remain represented only by the absence of an answer. Nothing SHALL be rolled
-back, resent, retried, or fabricated. A stopped publication SHALL be terminal,
+back, resent, retried, or fabricated. Retained `routing` SHALL distinguish an
+open routed destination set from a fixed set. A publication SHALL be terminal
+only when its destination set is closed by `!routing || stopped` and it is
+stopped, its event failed, or every destination has answered. A stopped
+publication SHALL be terminal,
 absent from unsigned publications, and still stopped after restart. Calling
 `stop()` again SHALL change nothing. A failed or shut-down owner SHALL be returned
 as the error.
