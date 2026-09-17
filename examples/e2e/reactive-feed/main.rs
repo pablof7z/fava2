@@ -14,7 +14,7 @@ use fava_live::Live;
 use fava_publications::{MemoryPublicationStore, Publications};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
-use fava_simple_groups::{METADATA, SimpleGroupState, saved_by, state_of};
+use fava_simple_groups::{METADATA, SimpleGroup, SimpleGroupState, saved_by, state_of};
 use nostr::prelude::{
     Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag, Timestamp,
 };
@@ -53,10 +53,11 @@ impl Fixture {
     }
 }
 
-/// The live values of the chain the example reads: each one feeds the next.
+/// The live list composition and the current fixed-group state operation.
 struct Feed {
     followed: Live<BTreeSet<PublicKey>>,
-    states: Live<Vec<SimpleGroupState>>,
+    saved: Live<BTreeSet<SimpleGroup>>,
+    states: Option<Live<Vec<SimpleGroupState>>>,
 }
 
 fn loopback_url(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
@@ -188,6 +189,13 @@ fn groups(states: &[SimpleGroupState]) -> GroupSet {
                 state.group.relay.to_string(),
             )
         })
+        .collect()
+}
+
+fn saved_group_set(groups: &BTreeSet<SimpleGroup>) -> GroupSet {
+    groups
+        .iter()
+        .map(|group| (group.id.as_str().to_owned(), group.relay.to_string()))
         .collect()
 }
 
@@ -375,14 +383,33 @@ async fn wait_for_level(
     label: &str,
     fava: &App,
     fixture: &Fixture,
-    feed: &Feed,
+    feed: &mut Feed,
     wanted: &GroupSet,
     wanted_connections: [bool; 3],
 ) -> Result<(), Box<dyn Error>> {
-    let mut changes = feed.states.changes();
+    let mut saved_changes = feed.saved.changes();
+    tokio::time::timeout(OPERATION_TIMEOUT, async {
+        while saved_group_set(&feed.saved.snapshot()) != *wanted {
+            saved_changes
+                .changed()
+                .await
+                .map_err(|_| io::Error::other("saved-group observation closed"))?;
+        }
+        Ok::<_, io::Error>(())
+    })
+    .await
+    .map_err(|_| io::Error::other(format!("{label} saved groups did not settle")))??;
+    drop(feed.states.take());
+    feed.states = Some(state_of(fava, feed.saved.snapshot().as_ref().clone())?);
+    let states = feed
+        .states
+        .as_ref()
+        .expect("the state operation was just created");
+
+    let mut changes = states.changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
-            if groups(&feed.states.snapshot()) == *wanted
+            if groups(&states.snapshot()) == *wanted
                 && connections(fava, fixture) == wanted_connections
             {
                 return;
@@ -398,18 +425,18 @@ async fn wait_for_level(
     .map_err(|_| {
         io::Error::other(format!(
             "{label} did not reach its complete level in ten seconds: groups={:?}, wanted={wanted:?}, connections={:?}, wanted_connections={wanted_connections:?}",
-            groups(&feed.states.snapshot()),
+            groups(&states.snapshot()),
             connections(fava, fixture),
         ))
     })?;
-    let states = feed.states.snapshot();
+    let snapshot = states.snapshot();
     let followed = feed.followed.snapshot();
     let selected = fava.current_account();
-    check_provenance(fava, fixture, selected, &followed, &states).await?;
+    check_provenance(fava, fixture, selected, &followed, &snapshot).await?;
     println!(
         "case={label} revision={} groups={:?} connected={:?} provenance={}",
-        feed.states.revision(),
-        groups(&states),
+        states.revision(),
+        groups(&snapshot),
         wanted_connections,
         if selected.is_some() {
             "relay-sent"
@@ -504,22 +531,26 @@ async fn run() -> Result<(), Box<dyn Error>> {
     )
     .await?;
 
-    // The whole feed is one chain of live values: the current account, whom
-    // it follows, the groups they saved, and those groups' state. Nothing
-    // below reacts to an account switch or a list change; the chain does.
+    // Account, follow, and saved-group composition stays live. Each asserted
+    // level explicitly replaces the group-state operation from a saved-list
+    // snapshot, making its relay demand fixed for that operation.
     let selected = fava
         .accounts()
         .live()
         .map(|accounts| accounts.current().into_iter().collect::<BTreeSet<_>>());
     let followed = follows(&fava, selected)?;
-    let states = state_of(&fava, saved_by(&fava, followed.clone())?)?;
-    let feed = Feed { followed, states };
+    let saved = saved_by(&fava, followed.clone())?;
+    let mut feed = Feed {
+        followed,
+        saved,
+        states: None,
+    };
 
     wait_for_level(
         "selected-a",
         &fava,
         &fixture,
-        &feed,
+        &mut feed,
         &expected(&[
             ("photos", &fixture.first_group_relay),
             ("common", &fixture.first_group_relay),
@@ -543,7 +574,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         "follow-added",
         &fava,
         &fixture,
-        &feed,
+        &mut feed,
         &expected(&[
             ("photos", &fixture.first_group_relay),
             ("common", &fixture.first_group_relay),
@@ -570,7 +601,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         "saved-groups-replaced",
         &fava,
         &fixture,
-        &feed,
+        &mut feed,
         &expected(&[
             ("archive", &fixture.first_group_relay),
             ("common", &fixture.first_group_relay),
@@ -590,7 +621,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         "follow-retracted",
         &fava,
         &fixture,
-        &feed,
+        &mut feed,
         &expected(&[
             ("common", &fixture.first_group_relay),
             ("photos", &fixture.second_group_relay),
@@ -604,7 +635,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         "selected-b",
         &fava,
         &fixture,
-        &feed,
+        &mut feed,
         &expected(&[
             ("archive", &fixture.first_group_relay),
             ("common", &fixture.first_group_relay),
@@ -618,7 +649,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         "selected-none",
         &fava,
         &fixture,
-        &feed,
+        &mut feed,
         &GroupSet::new(),
         [false, false, false],
     )

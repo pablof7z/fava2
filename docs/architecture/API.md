@@ -402,9 +402,9 @@ a builder with no timestamp.
 ```rust
 pub fn saved_by(fava: &Fava, authors: Live<BTreeSet<PublicKey>>)
     -> Result<Live<BTreeSet<SimpleGroup>>, SubscribeError>;
-pub fn events_in(fava: &Fava, groups: Live<BTreeSet<SimpleGroup>>, filter: Filter)
+pub fn events_in(fava: &Fava, groups: BTreeSet<SimpleGroup>, filter: Filter)
     -> Result<Subscription, SubscribeError>;
-pub fn state_of(fava: &Fava, groups: Live<BTreeSet<SimpleGroup>>)
+pub fn state_of(fava: &Fava, groups: BTreeSet<SimpleGroup>)
     -> Result<Live<Vec<SimpleGroupState>>, SubscribeError>;
 pub fn apply(group: &SimpleGroup, input: PublicationInput)
     -> Result<PublicationInput, ApplyGroupError>;
@@ -449,12 +449,17 @@ registers nothing.
 let me = fava.accounts().live().map(|a| a.current().into_iter().collect());
 let follows = fava_follows::follows(&fava, me)?;
 let groups = fava_simple_groups::saved_by(&fava, follows)?;
-for state in fava_simple_groups::state_of(&fava, groups)?.snapshot().iter() {
+let selected = groups.snapshot().as_ref().clone();
+for state in fava_simple_groups::state_of(&fava, selected)?.snapshot().iter() {
     if let Some(metadata) = &state.metadata {
         println!("{:?}", metadata.value.name);
     }
 }
 ```
+Follow and saved-group composition stays live. Relay-dependent group
+operations capture an owned group snapshot; start replacement work to use a
+later list. Their subscription results and captured hosts' NIP-11 documents
+remain live.
 Unknown kinds and malformed unrelated tags stay available as raw event data.
 
 

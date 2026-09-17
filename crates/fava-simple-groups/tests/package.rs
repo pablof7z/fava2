@@ -8,7 +8,7 @@ use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_live::Live;
+use fava_live::{Live, Value};
 use fava_publications::{MemoryPublicationStore, Publications};
 use fava_relay::{
     BoxFuture, Decline, DocumentResult, InboundFrame, OutboundFrame, Transport, TransportError,
@@ -186,7 +186,7 @@ async fn equal_ids_at_different_relays_remain_two_groups_with_their_own_state() 
 
     let saved = saved_by(&fava, Live::fixed(BTreeSet::from([me.public_key()]))).unwrap();
     assert_eq!(*saved.snapshot(), BTreeSet::from(groups.clone()));
-    let states = state_of(&fava, saved).unwrap();
+    let states = state_of(&fava, saved.snapshot().as_ref().clone()).unwrap();
     until(&states, |states| states.len() == 2).await;
     let by_host: BTreeMap<RelayUrl, Option<String>> = states
         .snapshot()
@@ -205,6 +205,53 @@ async fn equal_ids_at_different_relays_remain_two_groups_with_their_own_state() 
 }
 
 #[tokio::test]
+async fn saved_groups_keep_following_their_live_author_input() {
+    let (fava, events, _, first) = fixture();
+    let second = Keys::generate();
+    let first_group = group("first", relay("wss://first.example"));
+    let second_group = group("second", relay("wss://second.example"));
+    save(&events, &first, std::slice::from_ref(&first_group));
+    save(&events, &second, std::slice::from_ref(&second_group));
+    let authors = Value::new(BTreeSet::from([first.public_key()]));
+    let saved = saved_by(&fava, authors.live()).unwrap();
+    assert_eq!(*saved.snapshot(), BTreeSet::from([first_group]));
+
+    authors.set(BTreeSet::from([second.public_key()])).unwrap();
+    assert_eq!(*saved.snapshot(), BTreeSet::from([second_group]));
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn later_mutation_of_the_caller_group_set_does_not_retarget_state() {
+    let (fava, events, hosts, _) = fixture();
+    let (first_host, second_host) = (relay("wss://first.example"), relay("wss://second.example"));
+    let (first_key, second_key) = (Keys::generate(), Keys::generate());
+    hosts.set(&first_host, first_key.public_key());
+    hosts.set(&second_host, second_key.public_key());
+    accept(
+        &events,
+        metadata(&first_key, "first", "first"),
+        Source::Relay(first_host.clone()),
+    );
+    accept(
+        &events,
+        metadata(&second_key, "second", "second"),
+        Source::Relay(second_host.clone()),
+    );
+    let first_group = group("first", first_host);
+    let second_group = group("second", second_host);
+    let mut selected = BTreeSet::from([first_group.clone()]);
+    let states = state_of(&fava, selected.clone()).unwrap();
+    until(&states, |states| states.len() == 1).await;
+
+    selected.insert(second_group);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(states.snapshot()[0].group, first_group);
+    assert_eq!(states.snapshot().len(), 1);
+    fava.shutdown().await;
+}
+
+#[tokio::test]
 async fn foreign_state_never_becomes_authoritative() {
     let (fava, events, hosts, _) = fixture();
     let host = relay("wss://host.example");
@@ -214,7 +261,7 @@ async fn foreign_state_never_becomes_authoritative() {
         metadata(&Keys::generate(), "raw", "forged"),
         Source::Relay(host.clone()),
     );
-    let states = state_of(&fava, Live::fixed(BTreeSet::from([group("raw", host)]))).unwrap();
+    let states = state_of(&fava, BTreeSet::from([group("raw", host)])).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(states.snapshot().is_empty());
     fava.shutdown().await;
@@ -235,11 +282,7 @@ async fn the_hosts_key_change_switches_whose_events_count() {
         metadata(&second, "late", "by the second key"),
         Source::Relay(host.clone()),
     );
-    let states = state_of(
-        &fava,
-        Live::fixed(BTreeSet::from([group("late", host.clone())])),
-    )
-    .unwrap();
+    let states = state_of(&fava, BTreeSet::from([group("late", host.clone())])).unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
         states.snapshot().is_empty(),

@@ -225,12 +225,11 @@ impl Request {
         AppliedRequest { filters }
     }
 
-    fn key(&self, options: &SubscribeOptions, live_on_relays: bool) -> RequestKey {
+    fn key(&self, options: &SubscribeOptions) -> RequestKey {
         RequestKey {
             filters: self.filters.iter().map(LiveFilter::key).collect(),
             event_references: self.event_references.clone(),
             options: options.clone(),
-            live_on_relays,
         }
     }
 
@@ -315,7 +314,6 @@ struct RequestKey {
     filters: Vec<LiveFilterKey>,
     event_references: BTreeSet<Nip19Event>,
     options: SubscribeOptions,
-    live_on_relays: bool,
 }
 
 impl From<Filter> for Request {
@@ -574,35 +572,11 @@ impl Subscriptions {
         request: impl Into<Request>,
         options: SubscribeOptions,
     ) -> Result<Subscription, SubscribeError> {
-        let on_relays = Live::fixed(options.on_relays.clone());
-        self.subscribe_with_relay_input(request, options, on_relays, false)
-    }
-
-    /// Lower-owner entry point for protocol projections whose relay URLs are
-    /// themselves reactive. Fava's scoped facade always supplies a fixed
-    /// snapshot instead.
-    pub fn subscribe_with_live_relays(
-        &self,
-        request: impl Into<Request>,
-        mut options: SubscribeOptions,
-        on_relays: Live<BTreeSet<RelayUrl>>,
-    ) -> Result<Subscription, SubscribeError> {
-        options.on_relays.clear();
-        self.subscribe_with_relay_input(request, options, on_relays, true)
-    }
-
-    fn subscribe_with_relay_input(
-        &self,
-        request: impl Into<Request>,
-        options: SubscribeOptions,
-        on_relays: Live<BTreeSet<RelayUrl>>,
-        live_on_relays: bool,
-    ) -> Result<Subscription, SubscribeError> {
         let mut request = request.into();
         for live_filter in &mut request.filters {
             live_filter.filter.search = None;
         }
-        let key = request.key(&options, live_on_relays);
+        let key = request.key(&options);
         {
             let mut holders = self.holders.lock().expect("subscription holders poisoned");
             if let Some(bucket) = holders.get_mut(&key) {
@@ -610,7 +584,7 @@ impl Subscriptions {
                 if let Some(holder) = bucket
                     .iter()
                     .filter_map(Weak::upgrade)
-                    .find(|holder| holder.matches(&request, self.unsigned.as_ref(), &on_relays))
+                    .find(|holder| holder.matches(&request, self.unsigned.as_ref()))
                 {
                     return Ok(Subscription {
                         holder,
@@ -647,7 +621,6 @@ impl Subscriptions {
         let watch_changes = Value::new(0_u64);
         let connected = Value::new(Vec::<Live<bool>>::new());
         let mut inputs = request.inputs();
-        inputs.push(Input::from(&on_relays));
         inputs.push(Input::from(watch_changes.live()));
         inputs.push(Input::from(replies.live()));
         inputs.push(Input::from(connected.live().all()));
@@ -660,7 +633,6 @@ impl Subscriptions {
             store: Mutex::new(Some(self.store.clone())),
             request: request.clone(),
             options,
-            on_relays,
             unsigned: self.unsigned.clone(),
             inputs,
             replies,
@@ -696,20 +668,21 @@ impl Subscriptions {
             holders: Arc::downgrade(&self.holders),
             key: key.clone(),
         });
-        let holder =
+        let holder = {
+            let mut holders = self.holders.lock().expect("subscription holders poisoned");
+            let bucket = holders.entry(key).or_default();
+            bucket.retain(|holder| holder.strong_count() != 0);
+            if let Some(shared) = bucket
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|shared| shared.matches(&request, self.unsigned.as_ref()))
             {
-                let mut holders = self.holders.lock().expect("subscription holders poisoned");
-                let bucket = holders.entry(key).or_default();
-                bucket.retain(|holder| holder.strong_count() != 0);
-                if let Some(shared) = bucket.iter().filter_map(Weak::upgrade).find(|shared| {
-                    shared.matches(&request, self.unsigned.as_ref(), &core.on_relays)
-                }) {
-                    shared
-                } else {
-                    bucket.push(Arc::downgrade(&holder));
-                    Arc::clone(&holder)
-                }
-            };
+                shared
+            } else {
+                bucket.push(Arc::downgrade(&holder));
+                Arc::clone(&holder)
+            }
+        };
         if !Arc::ptr_eq(&holder.core, &core) {
             return Ok(Subscription {
                 holder,
@@ -1122,7 +1095,6 @@ struct Core {
     store: Mutex<Option<Events>>,
     request: Request,
     options: SubscribeOptions,
-    on_relays: Live<BTreeSet<RelayUrl>>,
     unsigned: Option<Live<Unsigned>>,
     /// Everything results depend on: live fields, the cache watch, relay
     /// replies and unsigned publications.
@@ -1142,14 +1114,8 @@ struct Holder {
 }
 
 impl Holder {
-    fn matches(
-        &self,
-        request: &Request,
-        unsigned: Option<&Live<Unsigned>>,
-        on_relays: &Live<BTreeSet<RelayUrl>>,
-    ) -> bool {
+    fn matches(&self, request: &Request, unsigned: Option<&Live<Unsigned>>) -> bool {
         self.core.request.same_live_inputs(request)
-            && same_live(&self.core.on_relays, on_relays)
             && match (&self.core.unsigned, unsigned) {
                 (None, None) => true,
                 (Some(left), Some(right)) => same_live(left, right),
@@ -1993,10 +1959,8 @@ async fn run_network(
     let mut retry: VecDeque<(ReqKey, u64, ReqItem)> = VecDeque::new();
     let mut deferred: VecDeque<(ReqKey, u64, ReqItem)> = VecDeque::new();
     // A request with no live field never changes: its cursor is closed.
-    let mut wanted_inputs = core.request.inputs();
-    wanted_inputs.push(Input::from(&core.on_relays));
-    let mut wanted_changes =
-        Some(Live::derived(wanted_inputs, || ()).changes()).filter(|changes| !changes.is_closed());
+    let mut wanted_changes = Some(Live::derived(core.request.inputs(), || ()).changes())
+        .filter(|changes| !changes.is_closed());
     loop {
         if holder.strong_count() == 0 {
             break;
@@ -2040,7 +2004,7 @@ async fn run_network(
             }
         }
         if core.options.relay_work {
-            for relay in core.on_relays.snapshot().iter() {
+            for relay in &core.options.on_relays {
                 for filter in &filters {
                     want(relay, filter);
                 }
@@ -3151,13 +3115,13 @@ mod tests {
             routing: false,
             ..SubscribeOptions::default()
         };
-        assert_eq!(left.key(&options, false), right.key(&options, false));
+        assert_eq!(left.key(&options), right.key(&options));
         assert!(left.same_live_inputs(&right));
 
         let referenced = right
             .clone()
             .event_references([Nip19Event::new(EventId::from_byte_array([0; 32]))]);
-        assert_ne!(right.key(&options, false), referenced.key(&options, false));
+        assert_ne!(right.key(&options), referenced.key(&options));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

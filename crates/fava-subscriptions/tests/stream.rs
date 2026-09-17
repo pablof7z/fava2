@@ -389,6 +389,15 @@ struct ByAuthorWork {
     request: RouteRequest,
 }
 
+#[derive(Clone)]
+struct ControlledRouter {
+    destinations: Value<Vec<Destination>>,
+}
+
+struct ControlledRouterWork {
+    destinations: Value<Vec<Destination>>,
+}
+
 impl Router for ByAuthor {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         self.opened.fetch_add(1, Ordering::SeqCst);
@@ -431,11 +440,35 @@ impl RouterWork for ByAuthorWork {
     }
 }
 
+impl Router for ControlledRouter {
+    fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
+        Box::new(ControlledRouterWork {
+            destinations: self.destinations.clone(),
+        })
+    }
+}
+
+impl RouterWork for ControlledRouterWork {
+    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
+        self.destinations.snapshot().as_ref().clone()
+    }
+
+    fn changes(&self) -> Option<fava_live::Changes> {
+        Some(self.destinations.live().changes())
+    }
+}
+
 struct Net {
     events: Events,
     subscriptions: Subscriptions,
     control: Control,
     router: ByAuthor,
+    _routing: Routing,
+}
+
+struct ControlledNet {
+    subscriptions: Subscriptions,
+    control: Control,
     _routing: Routing,
 }
 
@@ -460,6 +493,29 @@ fn network(relays: BTreeMap<PublicKey, RelayUrl>) -> Net {
         router,
         _routing: routing,
     }
+}
+
+fn controlled_network(destinations: Vec<Destination>) -> (ControlledNet, ControlledRouter) {
+    let events = events();
+    let (transport, control) = ChannelTransport::new();
+    let relay_events = events.clone();
+    let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
+    let controlled = ControlledRouter {
+        destinations: Value::new(destinations),
+    };
+    let routing = Routing::new();
+    routing
+        .install(Routers::new().with(controlled.clone()))
+        .unwrap();
+    let subscriptions = Subscriptions::new(events.clone()).with_relays(Some(routing.clone()), pool);
+    (
+        ControlledNet {
+            subscriptions,
+            control,
+            _routing: routing,
+        },
+        controlled,
+    )
 }
 
 async fn connect(control: &mut Control) -> (RelayUrl, ChannelConnection) {
@@ -1003,32 +1059,96 @@ async fn explicit_relays_ask_no_router_and_dropping_closes_the_reqs() {
 }
 
 #[tokio::test]
-async fn lower_owner_live_relays_replace_reqs_without_public_request_selectors() {
-    let mut net = network(BTreeMap::new());
-    let relays = Value::new(set([relay_of("h")]));
-    let _notes = net
+async fn equal_fixed_options_share_and_different_explicit_relays_do_not() {
+    let net = network(BTreeMap::new());
+    let request = Request::new([Filter::new().kind(Kind::TextNote)]);
+    let options = SubscribeOptions {
+        on_relays: set([relay_of("h")]),
+        ..SubscribeOptions::default()
+    };
+    let _first = net
         .subscriptions
-        .subscribe_with_live_relays(
-            Request::new([Filter::new().kind(Kind::TextNote)]),
+        .subscribe_with(request.clone(), options.clone())
+        .unwrap();
+    let _shared = net
+        .subscriptions
+        .subscribe_with(request.clone(), options)
+        .unwrap();
+    wait_for(|| net.router.opened.load(Ordering::SeqCst) == 1).await;
+
+    let _different = net
+        .subscriptions
+        .subscribe_with(
+            request,
             SubscribeOptions {
-                routing: false,
+                on_relays: set([relay_of("i")]),
                 ..SubscribeOptions::default()
             },
-            relays.live(),
         )
         .unwrap();
-    let (first, mut first_connection) = connect(&mut net.control).await;
-    assert_eq!(first, relay_of("h"));
-    req(written(&mut first_connection).await);
+    wait_for(|| net.router.opened.load(Ordering::SeqCst) == 2).await;
+}
 
-    relays.set(set([relay_of("i")])).unwrap();
-    let (second, mut second_connection) = connect(&mut net.control).await;
-    assert_eq!(second, relay_of("i"));
-    req(written(&mut second_connection).await);
-    tokio::time::timeout(BOUND, &mut first_connection.closed)
-        .await
-        .expect("the obsolete relay stayed connected")
-        .ok();
+#[tokio::test]
+async fn router_route_changes_add_beside_retained_router_and_explicit_relays() {
+    let filter = Filter::new().kind(Kind::TextNote);
+    let destination = |relay| Destination {
+        relay,
+        filters: vec![filter.clone()],
+        covers: BTreeSet::new(),
+    };
+    let (mut net, router) = controlled_network(vec![destination(relay_of("r"))]);
+    let notes = net
+        .subscriptions
+        .subscribe_with(
+            Request::new([filter.clone()]),
+            SubscribeOptions {
+                on_relays: set([relay_of("h")]),
+                ..SubscribeOptions::default()
+            },
+        )
+        .unwrap();
+    let results = notes.live();
+
+    let mut connections = BTreeMap::new();
+    for _ in 0..2 {
+        let (relay, mut connection) = connect(&mut net.control).await;
+        req(written(&mut connection).await);
+        connections.insert(relay, connection);
+    }
+    assert_eq!(
+        connections.keys().cloned().collect::<BTreeSet<_>>(),
+        set([relay_of("h"), relay_of("r")])
+    );
+    wait_for(|| {
+        results
+            .snapshot()
+            .relays
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            == set([relay_of("h"), relay_of("r")])
+    })
+    .await;
+
+    router
+        .destinations
+        .set(vec![destination(relay_of("s"))])
+        .unwrap();
+    let (added_relay, mut added_connection) = connect(&mut net.control).await;
+    assert_eq!(added_relay, relay_of("s"));
+    req(written(&mut added_connection).await);
+
+    wait_for(|| {
+        results
+            .snapshot()
+            .relays
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            == set([relay_of("h"), relay_of("r"), relay_of("s")])
+    })
+    .await;
 }
 
 #[tokio::test]

@@ -12,7 +12,7 @@ use fava::{
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
-use fava_live::{Live, Value};
+use fava_live::Live;
 use fava_publications::{
     MemoryPublicationStore, Publication, PublicationInput, PublicationState, Publications,
 };
@@ -178,8 +178,8 @@ fn group(id: String, relay: RelayUrl) -> Result<SimpleGroup, Box<dyn Error>> {
     Ok(SimpleGroup::new(id, relay))
 }
 
-fn groups(groups: &[&SimpleGroup]) -> Live<BTreeSet<SimpleGroup>> {
-    Live::fixed(groups.iter().map(|group| (*group).clone()).collect())
+fn groups(groups: &[&SimpleGroup]) -> BTreeSet<SimpleGroup> {
+    groups.iter().map(|group| (*group).clone()).collect()
 }
 
 /// Waits until `live` satisfies `predicate`, rereading it on each wake.
@@ -694,10 +694,7 @@ async fn qualification_scenario(fava: &App, fixture: &Fixture) -> Result<(), Box
         format!("qualification-{}", std::process::id()),
         fixture.qualification.clone(),
     )?;
-    // The groups the app shows. The app stops showing the group and shows it
-    // again below; the same `state_of` value follows.
-    let shown = Value::new(BTreeSet::from([group.clone()]));
-    let state = state_of(fava, shown.live())?;
+    let state = state_of(fava, BTreeSet::from([group.clone()]))?;
     wait_document(
         fava,
         &fixture.qualification,
@@ -749,14 +746,12 @@ async fn qualification_scenario(fava: &App, fixture: &Fixture) -> Result<(), Box
     assert_eq!(raw, BTreeSet::from([host_id, foreign_id]));
     let unqualified = state.level();
     assert!(unqualified.value().is_empty());
-    let before_revision = unqualified.revision();
 
     fixture.enable_qualification_self()?;
     // A relay's document is fetched again when the relay connects anew. The
-    // app stops showing the group, which releases the relay's connection, and
-    // then shows it again.
-    shown.set(BTreeSet::new())?;
-    wait_states(&state, "group hidden", <[SimpleGroupState]>::is_empty).await?;
+    // app drops the fixed-group operation, which releases the relay's
+    // connection, then starts a new operation from another fixed snapshot.
+    drop(state);
     wait_connected(
         fava,
         &fixture.qualification,
@@ -764,7 +759,7 @@ async fn qualification_scenario(fava: &App, fixture: &Fixture) -> Result<(), Box
         "qualification relay release",
     )
     .await?;
-    shown.set(BTreeSet::from([group.clone()]))?;
+    let state = state_of(fava, BTreeSet::from([group.clone()]))?;
     let qualified = wait_states(&state, "metadata requalification", |states| {
         states.iter().any(|state| {
             state.metadata.as_ref().is_some_and(|metadata| {
@@ -774,7 +769,6 @@ async fn qualification_scenario(fava: &App, fixture: &Fixture) -> Result<(), Box
         })
     })
     .await?;
-    assert!(state.revision() > before_revision);
     let metadata = state_for(&qualified, &group)?.metadata.as_ref().unwrap();
     assert_eq!(
         metadata.event.pubkey,
@@ -796,12 +790,8 @@ async fn qualification_scenario(fava: &App, fixture: &Fixture) -> Result<(), Box
     .await?;
     assert_eq!(refreshed.self_key, Some(metadata.event.pubkey));
     println!(
-        "scenario=host-qualification group={} raw_events=2 typed_events=1 foreign_rejected={} refreshed_self={} same_value_revisions={}>{}",
-        group.id,
-        foreign_id,
-        metadata.event.pubkey,
-        state.revision(),
-        before_revision
+        "scenario=host-qualification group={} raw_events=2 typed_events=1 foreign_rejected={} refreshed_self={} replacement_operation=started",
+        group.id, foreign_id, metadata.event.pubkey,
     );
     Ok(())
 }

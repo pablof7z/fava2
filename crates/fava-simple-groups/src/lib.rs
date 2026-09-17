@@ -1,8 +1,9 @@
 //! NIP-29 groups: values, codecs, live group state, and builders.
 //!
-//! Group lists and relay-authored group state are live values built from
-//! ordinary subscriptions. Accounts signs the builders and Publications
-//! delivers them.
+//! Group lists are live values built from ordinary subscriptions. Operations
+//! over selected groups capture an owned group set, while their results and
+//! relay-authored state stay live. Accounts signs the builders and
+//! Publications delivers them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -254,52 +255,54 @@ fn tag(letter: char) -> SingleLetterTag {
     SingleLetterTag::from_char(letter).expect("a valid single-letter tag")
 }
 
-fn ids(groups: &Live<BTreeSet<SimpleGroup>>) -> Live<BTreeSet<String>> {
-    groups.map(|groups| groups.iter().map(|group| group.id.to_string()).collect())
+fn ids(groups: &BTreeSet<SimpleGroup>) -> BTreeSet<String> {
+    groups.iter().map(|group| group.id.to_string()).collect()
 }
 
-fn hosts(groups: &Live<BTreeSet<SimpleGroup>>) -> Live<BTreeSet<RelayUrl>> {
-    groups.map(|groups| groups.iter().map(|group| group.relay.clone()).collect())
+fn hosts(groups: &BTreeSet<SimpleGroup>) -> BTreeSet<RelayUrl> {
+    groups.iter().map(|group| group.relay.clone()).collect()
 }
 
-/// Events in `groups` matching `filter`: asked of each group's host, and
-/// including matching events already cached wherever they were seen.
+/// Events in the captured `groups` matching `filter`: asked of each group's
+/// host, and including matching events already cached wherever they were seen.
 pub fn events_in<P: PublicationStore>(
     fava: &Fava<P>,
-    groups: Live<BTreeSet<SimpleGroup>>,
+    groups: BTreeSet<SimpleGroup>,
     filter: Filter,
 ) -> Result<Subscription, SubscribeError> {
-    fava.subscriptions().subscribe_with_live_relays(
-        Request::new([LiveFilter::from(filter).tag(tag('h'), ids(&groups))]),
+    let group_ids = ids(&groups);
+    let hosts = hosts(&groups);
+    fava.subscriptions().subscribe_with(
+        Request::new([LiveFilter::from(filter).tag(tag('h'), Live::fixed(group_ids))]),
         SubscribeOptions {
+            on_relays: hosts,
             routing: false,
             ..SubscribeOptions::default()
         },
-        hosts(&groups),
     )
 }
 
-/// The relay-authored state of each of `groups`: its kinds 39000–39005 from
-/// the host, authored by the key in the host's current NIP-11 document. A
-/// group whose host has no usable key, or that has no state yet, is left out.
+/// The relay-authored state of each captured group: its kinds 39000–39005
+/// from the host, authored by the key in the host's current NIP-11 document.
+/// A group whose host has no usable key, or that has no state yet, is left out.
 pub fn state_of<P: PublicationStore>(
     fava: &Fava<P>,
-    groups: Live<BTreeSet<SimpleGroup>>,
+    groups: BTreeSet<SimpleGroup>,
 ) -> Result<Live<Vec<SimpleGroupState>>, SubscribeError> {
+    let group_ids = ids(&groups);
+    let hosts = hosts(&groups);
     let relays = fava.relays().clone();
-    let documents = hosts(&groups).map(move |hosts| {
-        hosts
-            .iter()
-            .map(|host| {
-                let host = host.clone();
-                relays
-                    .relay(host.clone())
-                    .nip11()
-                    .map(move |document| (host.clone(), key_of(document)))
-            })
-            .collect::<Vec<_>>()
-    });
-    let keys: Live<BTreeMap<RelayUrl, PublicKey>> = documents.all().map(|documents| {
+    let documents = hosts
+        .iter()
+        .map(move |host| {
+            let host = host.clone();
+            relays
+                .relay(host.clone())
+                .nip11()
+                .map(move |document| (host.clone(), key_of(document)))
+        })
+        .collect::<Vec<_>>();
+    let keys: Live<BTreeMap<RelayUrl, PublicKey>> = Live::fixed(documents).all().map(|documents| {
         documents
             .iter()
             .filter_map(|document| Some((document.0.clone(), document.1?)))
@@ -308,7 +311,7 @@ pub fn state_of<P: PublicationStore>(
     // Every author is asked for and authorship is checked here: the host is
     // asked even before its key is known, so its connection exists and a new
     // connection fetches its document again.
-    let events = fava.subscriptions().subscribe_with_live_relays(
+    let events = fava.subscriptions().subscribe_with(
         Request::new([LiveFilter::from(Filter::new().kinds([
             METADATA,
             ADMINS,
@@ -317,27 +320,22 @@ pub fn state_of<P: PublicationStore>(
             PARTICIPANTS,
             PINS,
         ]))
-        .tag(tag('d'), ids(&groups))]),
+        .tag(tag('d'), Live::fixed(group_ids))]),
         SubscribeOptions {
+            on_relays: hosts,
             routing: false,
             ..SubscribeOptions::default()
         },
-        hosts(&groups),
     )?;
     let results = events.live();
-    let (read_groups, read_keys, read_results) = (groups.clone(), keys.clone(), results.clone());
+    let (read_keys, read_results) = (keys.clone(), results.clone());
     Ok(Live::derived(
-        [
-            Input::from(&groups),
-            Input::from(&keys),
-            Input::from(&results),
-        ],
+        [Input::from(&keys), Input::from(&results)],
         move || {
             let _held = &events;
             let keys = read_keys.snapshot();
             let results = read_results.snapshot();
-            read_groups
-                .snapshot()
+            groups
                 .iter()
                 .filter_map(|group| {
                     let key = keys.get(&group.relay)?;
