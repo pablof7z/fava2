@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, FavaHandle, Match, Request, Scope, Sent, Sources};
+use fava::{Fava, FavaHandle, Match, Request, Scope, ScopeError, Sent, Sources};
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
@@ -38,7 +38,7 @@ static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 fn on(
     app: &MemoryApp,
     relays: impl IntoIterator<Item = RelayUrl>,
-) -> FavaHandle<MemoryPublicationStore> {
+) -> Result<FavaHandle<MemoryPublicationStore>, ScopeError> {
     app.scoped(Scope {
         sources: Sources {
             on_relays: Some(relays.into_iter().collect()),
@@ -268,7 +268,7 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
 
     let exact = signed(&keys, "fixed accept and refusal")?;
     let exact_id = exact.id;
-    let fixed = on(&app, [options.accept.clone(), options.refuse.clone()]).publish(exact)?;
+    let fixed = on(&app, [options.accept.clone(), options.refuse.clone()])?.publish(exact)?;
     assert!(fixed.route().is_none());
     let fixed_state =
         wait_for_memory_state(&fixed, |state| state.is_terminal(), "fixed exact outcomes").await?;
@@ -296,7 +296,7 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
 
     let dropped_event = signed(&keys, "fixed transport ending")?;
     let dropped_event_id = dropped_event.id;
-    let dropped = on(&app, [options.failure.clone()]).publish(dropped_event)?;
+    let dropped = on(&app, [options.failure.clone()])?.publish(dropped_event)?;
     // The pool shares one relay per URL, so this is the relay the send uses.
     let failure_relay = app.relays().relay(options.failure.clone());
     let connected = failure_relay.connected();
@@ -338,7 +338,7 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
 
     let silent_event = signed(&keys, "fixed relay silence")?;
     let silent_event_id = silent_event.id;
-    let silent = on(&app, [options.silence.clone()]).publish(silent_event)?;
+    let silent = on(&app, [options.silence.clone()])?.publish(silent_event)?;
     let waiting = wait_for_memory_state(
         &silent,
         |state| {
@@ -383,7 +383,7 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
     );
 
     let empty =
-        on(&app, Vec::<RelayUrl>::new()).publish(signed(&keys, "valid empty destination set")?)?;
+        on(&app, Vec::<RelayUrl>::new())?.publish(signed(&keys, "valid empty destination set")?)?;
     assert!(empty.current().unwrap().destinations().next().is_none());
     println!("fixed empty destinations=admitted-without-delivery");
     Ok(())
@@ -404,7 +404,7 @@ impl ExpandingRouter {
         indexer: RelayUrl,
         controller: PublicKey,
         initial: [RelayUrl; 2],
-    ) -> Self {
+    ) -> Result<Self, Box<dyn Error>> {
         let named = app
             .scoped(Scope {
                 sources: Sources {
@@ -412,15 +412,15 @@ impl ExpandingRouter {
                     ..Sources::default()
                 },
                 ..Scope::default()
-            })
+            })?
             .subscribe(Request::new([Filter::new()
                 .kind(ROUTE_CONTROL_KIND)
-                .author(controller)]))
-            .ok()
-            .map(|control| {
-                control.flat_map(|control: &Match| control.content().parse::<RelayUrl>().ok())
-            });
-        Self { named, initial }
+                .author(controller)]))?
+            .flat_map(|control: &Match| control.content().parse::<RelayUrl>().ok());
+        Ok(Self {
+            named: Some(named),
+            initial,
+        })
     }
 }
 
@@ -506,9 +506,9 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     let indexer = options.indexer.clone();
     let controller_key = controller.public_key();
     let initial = [options.accept.clone(), options.refuse.clone()];
-    let app = Fava::new(accounts, events, publications).routers(move |app| {
-        Routers::new().with(ExpandingRouter::new(app, indexer, controller_key, initial))
-    });
+    let app = Fava::new(accounts, events, publications);
+    let router = ExpandingRouter::new(&app, indexer, controller_key, initial)?;
+    let app = app.routers(move |_| Routers::new().with(router));
 
     let event = signed(&Keys::generate(), "routed exact event")?;
     let event_id = event.id;
@@ -555,7 +555,7 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
 
     let control =
         EventBuilder::new(ROUTE_CONTROL_KIND, options.later.to_string()).finalize(&controller)?;
-    let control_publication = on(&app, [options.indexer.clone()]).publish(control)?;
+    let control_publication = on(&app, [options.indexer.clone()])?.publish(control)?;
     let control_state = wait_for_memory_state(
         &control_publication,
         |state| state.all_destinations_accepted(),

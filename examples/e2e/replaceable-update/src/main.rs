@@ -138,7 +138,7 @@ async fn publish_signed(
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .publish(event)?;
     let actual = wait_for_acceptance(&publication, relay).await?;
     if actual != expected {
@@ -221,7 +221,7 @@ async fn default_timestamp_scenario(relay: RelayUrl) -> Result<(), Box<dyn Error
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .publish(update)?;
     let update_id = wait_for_acceptance(&publication, &relay).await?;
     let record = wait_for_winner(&lists, update_id).await?;
@@ -313,7 +313,7 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .publish(update)?;
     let update_id = wait_for_acceptance(&publication, &relay).await?;
     let publication_state = publication

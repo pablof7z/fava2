@@ -117,7 +117,7 @@ async fn publish(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<d
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .publish(event)?;
     let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
@@ -250,7 +250,7 @@ async fn sent_by(
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .subscribe(Request::new([filter.clone()]))?;
     let source = Source::Relay(relay.clone());
     tokio::time::timeout(OPERATION_TIMEOUT, async {
@@ -279,7 +279,7 @@ async fn sent_by(
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .subscribe(Request::new([filter]))?;
     Ok(cached
         .live()

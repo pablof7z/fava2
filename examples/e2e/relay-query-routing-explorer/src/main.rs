@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use fava::{
     Fava, FavaHandle, Item, LiveFilter, Match, RelayReply, RelayStatus, Request, Results, Scope,
-    Sources,
+    ScopeError, Sources,
 };
 use fava_accounts::Accounts;
 use fava_event_model::Source;
@@ -35,7 +35,7 @@ static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 fn on(
     fava: &App,
     relays: impl IntoIterator<Item = RelayUrl>,
-) -> FavaHandle<MemoryPublicationStore> {
+) -> Result<FavaHandle<MemoryPublicationStore>, ScopeError> {
     fava.scoped(Scope {
         sources: Sources {
             on_relays: Some(relays.into_iter().collect()),
@@ -45,7 +45,7 @@ fn on(
     })
 }
 
-fn local(fava: &App) -> FavaHandle<MemoryPublicationStore> {
+fn local(fava: &App) -> Result<FavaHandle<MemoryPublicationStore>, ScopeError> {
     fava.scoped(Scope {
         sources: Sources {
             relays: Some(false),
@@ -193,7 +193,7 @@ async fn observe_document(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn Err
 }
 
 async fn publish_owned(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<dyn Error>> {
-    let publication = on(fava, [relay.clone()]).publish(event)?;
+    let publication = on(fava, [relay.clone()])?.publish(event)?;
     let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
@@ -225,9 +225,9 @@ async fn publish_owned(fava: &App, relay: &RelayUrl, event: Event) -> Result<(),
 fn occurrences(
     fava: &App,
     ids: impl IntoIterator<Item = EventId>,
-) -> Result<BTreeMap<EventId, BTreeSet<RelayUrl>>, io::Error> {
+) -> Result<BTreeMap<EventId, BTreeSet<RelayUrl>>, Box<dyn Error>> {
     let ids = ids.into_iter().collect::<Vec<_>>();
-    let subscription = local(fava)
+    let subscription = local(fava)?
         .subscribe(Request::new([Filter::new().ids(ids.clone())]))
         .map_err(|error| {
             io::Error::other(format!("reading stored event sources failed: {error}"))
@@ -303,7 +303,7 @@ fn event_ids(results: &Results) -> BTreeSet<EventId> {
 async fn wait_for(
     live: &Live<Results>,
     what: &str,
-    mut done: impl FnMut(&Results) -> Result<bool, io::Error>,
+    mut done: impl FnMut(&Results) -> Result<bool, Box<dyn Error>>,
 ) -> Result<Arc<Results>, Box<dyn Error>> {
     let mut changes = live.changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
@@ -311,7 +311,7 @@ async fn wait_for(
             let results = live.snapshot();
             failure(&results)?;
             if done(&results)? {
-                return Ok::<_, io::Error>(results);
+                return Ok::<_, Box<dyn Error>>(results);
             }
             changes
                 .changed()
@@ -321,7 +321,6 @@ async fn wait_for(
     })
     .await
     .map_err(|_| io::Error::other(format!("{what} exceeded ten seconds")))?
-    .map_err(Into::into)
 }
 
 /// What reaches a subscription asking only `relay`, up to its EOSE.
@@ -330,7 +329,7 @@ async fn relay_sent(
     relay: &RelayUrl,
     filter: Filter,
 ) -> Result<Vec<Arc<Event>>, Box<dyn Error>> {
-    let mut subscription = on(fava, [relay.clone()]).subscribe(Request::new([filter.clone()]))?;
+    let mut subscription = on(fava, [relay.clone()])?.subscribe(Request::new([filter.clone()]))?;
     let source = Source::Relay(relay.clone());
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
@@ -351,7 +350,7 @@ async fn relay_sent(
     })
     .await
     .map_err(|_| io::Error::other(format!("{relay} sent no EOSE within ten seconds")))??;
-    let cached = local(fava).subscribe(Request::new([filter]))?;
+    let cached = local(fava)?.subscribe(Request::new([filter]))?;
     Ok(cached
         .live()
         .snapshot()
@@ -471,7 +470,7 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
                 .chain(followed.iter().copied())
                 .collect::<BTreeSet<PublicKey>>()
         });
-    let subscription = on(fava, [relay.clone()]).subscribe(Request::new([LiveFilter::from(
+    let subscription = on(fava, [relay.clone()])?.subscribe(Request::new([LiveFilter::from(
         Filter::new().kind(Kind::TextNote),
     )
     .authors(authors)]))?;
@@ -584,8 +583,8 @@ fn asked_relays(results: &Results) -> BTreeSet<RelayUrl> {
 }
 
 /// The ids of every kind-1 note in the cache, wherever it came from.
-fn cached_notes(fava: &App) -> Result<BTreeSet<EventId>, io::Error> {
-    let subscription = local(fava)
+fn cached_notes(fava: &App) -> Result<BTreeSet<EventId>, Box<dyn Error>> {
+    let subscription = local(fava)?
         .subscribe(Request::new([Filter::new().kind(Kind::TextNote)]))
         .map_err(|error| io::Error::other(format!("reading stored notes failed: {error}")))?;
     Ok(subscription
@@ -649,7 +648,8 @@ async fn routed_read_case(case: RoutedReadCase<'_>) -> Result<(), Box<dyn Error>
             return Err(io::Error::other(format!(
                 "{name} relays sent {} notes that are not the author's",
                 notes.difference(&expected).count()
-            )));
+            ))
+            .into());
         }
         Ok(event_ids(results) == expected
             && occurrences(&fava, [case.event.id])?[&case.event.id]

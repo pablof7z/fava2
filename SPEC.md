@@ -127,7 +127,7 @@ fava.publish(note);                    // alice signs, alice's connection
 let as_bob = fava.scoped(Scope {
     account: Update::set(Some(bob)),
     ..Default::default()
-});
+})?;
 as_bob.publish(note);                  // bob signs, bob's connection
 
 // The follow list produces the edit; the scope says who is acting.
@@ -283,7 +283,7 @@ fava.publish(note);                    // the current account signs
 fava.scoped(Scope {
     account: Update::set(Some(bob)),
     ..Default::default()
-}).publish(note);                      // bob's signer signs
+})?.publish(note);                     // bob's signer signs
 
 // Whether it could sign now, without asking it to.
 fava.can_sign_as(bob)
@@ -688,11 +688,17 @@ fava.scoped(Scope {
         ..Default::default()
     },
     ..Default::default()
-}).publish(article);
+})?.publish(article);
 
 // Where would this go, without sending it, and which router said so.
 fava.destinations_for(query)
 ```
+
+Creating or applying a scope fails immediately if its resolved context combines
+`exclusive_relays` with enabled routing. No handle is returned and a rejected
+default update changes nothing. `on_relays` remains valid with routing enabled;
+explicit exclusivity with omitted routing remains valid because it resolves
+routing to false.
 
 Composing routers is the third startup decision, alongside where data lives and which relays
 the app brings. An app that names none gets a working default; an app that wants only its own

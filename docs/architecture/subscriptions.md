@@ -130,7 +130,7 @@ fava.scoped(Scope {
         ..Default::default()
     },
     ..Default::default()
-}).subscribe(Request::new([filter])); // ask only R
+})?.subscribe(Request::new([filter])); // ask only R
 ```
 
 `on_relays` decides where Fava asks. `routing: true` lets routers add more.
@@ -139,6 +139,9 @@ when supplied alone, also becomes `on_relays`. These sets may intentionally
 differ: Fava can ask R while admitting matches retained from S. `cache: false`
 skips the opening history query but still observes future matching admissions.
 `relays: false` opens no REQ. Relay sets are snapshot URLs, not live handles.
+Combining resolved `exclusive_relays` with enabled routing is rejected before a
+subscription handle exists. `on_relays` plus routing remains valid and asks the
+explicit URLs plus router-selected URLs.
 
 `Request::event_references` passes NIP-19 references whose relay hints routers
 may use.

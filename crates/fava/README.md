@@ -46,7 +46,7 @@ fava.scoped(Scope {
         on_relays: Some(BTreeSet::from([relay.clone()])),
         ..Default::default()
     },
-}).publish(signed_event)?;
+})?.publish(signed_event)?;
 
 // One relay, for what only that relay says.
 let relay = fava.relays().relay(relay);
@@ -55,8 +55,8 @@ let count = relay.count([Filter::new().kind(Kind::Reaction)]).await;
 let document = relay.nip11();
 ```
 
-`Fava::apply(scope)` atomically changes the shared defaults seen by later
-ordinary calls. `Fava::scoped(scope)` snapshots those defaults, applies the
+`Fava::apply(scope)?` atomically changes the shared defaults seen by later
+ordinary calls. `Fava::scoped(scope)?` snapshots those defaults, applies the
 partial scope, and returns a cloneable `FavaHandle`. Its `sign`, `publish`,
 `query`, `count`, `watch`, and `subscribe` methods all use that immutable
 snapshot; later `apply` calls cannot change admitted work.
@@ -70,6 +70,12 @@ same scope explicitly sets it true. `relays: false` creates no relay work.
 future matching admissions. A scoped account selects signing and required read
 AUTH without changing the current account.
 
+A resolved scope with `exclusive_relays` set and routing enabled is rejected at
+`scoped` or `apply`. `scoped` returns no handle, and `apply` leaves all shared
+defaults unchanged. Exclusivity with omitted routing is valid because it
+normalizes routing to false; `on_relays` without exclusivity remains valid with
+routing enabled.
+
 Scope normalization produces ordinary patch values; Fava retains no record of
 whether a value was explicit or derived. Clearing `exclusive_relays` later does
 not undo a previously derived `on_relays` value or restore an earlier routing
@@ -79,7 +85,7 @@ again. Callers that want a particular reset explicitly supply the desired
 `on_relays` and `routing` values, together in one Scope when needed atomically.
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`,
-`ResolvedScope`), the subscription types (`Subscription`, `Request`,
+`ResolvedScope`, `ScopeError`), the subscription types (`Subscription`, `Request`,
 `LiveFilter`, `Match`, `Item`, `Results`, `RelayReply`, `RelayStatus`,
 `SubscribeError`), the relay types (`Relay`, `Req`, `ReqItem`, `Count`, `Sent`,
 `RelayDocument`) and `RelayPool`.

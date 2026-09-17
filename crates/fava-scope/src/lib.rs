@@ -4,6 +4,25 @@ use std::collections::BTreeSet;
 
 use nostr::prelude::{PublicKey, RelayUrl};
 
+/// An invalid resolved operation context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopeError {
+    /// Exclusive relay admission cannot be combined with routed relay work.
+    ExclusiveRelaysWithRouting,
+}
+
+impl std::fmt::Display for ScopeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ExclusiveRelaysWithRouting => {
+                formatter.write_str("exclusive_relays cannot be set when routing is enabled")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ScopeError {}
+
 /// One partial field update.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Update<T> {
@@ -76,10 +95,10 @@ impl Scope {
     }
 
     /// Resolves this partial context against the root defaults.
-    pub fn resolve(&self) -> ResolvedScope {
+    pub fn resolve(&self) -> Result<ResolvedScope, ScopeError> {
         let mut resolved = ResolvedScope::default();
-        resolved.apply(self);
-        resolved
+        resolved.apply(self)?;
+        Ok(resolved)
     }
 
     fn normalized(&self) -> Self {
@@ -130,26 +149,32 @@ impl Default for ResolvedScope {
 
 impl ResolvedScope {
     /// Applies a partial Scope to this resolved value.
-    pub fn apply(&mut self, scope: &Scope) {
+    pub fn apply(&mut self, scope: &Scope) -> Result<(), ScopeError> {
+        let mut candidate = self.clone();
         let scope = scope.normalized();
         if let Update::Set(account) = scope.account {
-            self.account = account;
+            candidate.account = account;
         }
         if let Some(relays) = scope.sources.relays {
-            self.relays = relays;
+            candidate.relays = relays;
         }
         if let Some(on_relays) = scope.sources.on_relays {
-            self.on_relays = on_relays;
+            candidate.on_relays = on_relays;
         }
         if let Update::Set(exclusive_relays) = scope.sources.exclusive_relays {
-            self.exclusive_relays = exclusive_relays;
+            candidate.exclusive_relays = exclusive_relays;
         }
         if let Some(cache) = scope.sources.cache {
-            self.cache = cache;
+            candidate.cache = cache;
         }
         if let Some(routing) = scope.sources.routing {
-            self.routing = routing;
+            candidate.routing = routing;
         }
+        if candidate.exclusive_relays.is_some() && candidate.routing {
+            return Err(ScopeError::ExclusiveRelaysWithRouting);
+        }
+        *self = candidate;
+        Ok(())
     }
 
     pub const fn account(&self) -> Option<PublicKey> {
@@ -179,7 +204,7 @@ impl ResolvedScope {
 
 #[cfg(test)]
 mod tests {
-    use super::{ResolvedScope, Scope, Sources, Update};
+    use super::{ResolvedScope, Scope, ScopeError, Sources, Update};
     use nostr::prelude::{Keys, RelayUrl};
     use std::collections::BTreeSet;
 
@@ -189,7 +214,7 @@ mod tests {
 
     #[test]
     fn root_defaults_preserve_ordinary_behavior() {
-        let resolved = Scope::new().resolve();
+        let resolved = Scope::new().resolve().unwrap();
         assert_eq!(resolved, ResolvedScope::default());
         assert_eq!(resolved.account(), None);
         assert!(resolved.relays());
@@ -209,7 +234,8 @@ mod tests {
                 ..Sources::default()
             },
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
         assert_eq!(resolved.account(), Some(bob));
         assert!(!resolved.cache());
@@ -227,15 +253,18 @@ mod tests {
                 ..Sources::default()
             },
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
-        resolved.apply(&Scope {
-            account: Update::set(None),
-            sources: Sources {
-                exclusive_relays: Update::set(None),
-                ..Sources::default()
-            },
-        });
+        resolved
+            .apply(&Scope {
+                account: Update::set(None),
+                sources: Sources {
+                    exclusive_relays: Update::set(None),
+                    ..Sources::default()
+                },
+            })
+            .unwrap();
 
         assert_eq!(resolved.account(), None);
         assert_eq!(resolved.exclusive_relays(), None);
@@ -251,7 +280,8 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
         assert_eq!(resolved.on_relays(), &relays);
         assert_eq!(resolved.exclusive_relays(), Some(&relays));
@@ -270,7 +300,8 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
         assert_eq!(resolved.on_relays(), &on);
         assert_eq!(resolved.exclusive_relays(), Some(&exclusive));
@@ -287,9 +318,83 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
         assert!(resolved.routing());
+    }
+
+    #[test]
+    fn exclusive_relays_with_routing_are_rejected() {
+        for exclusive_relays in [BTreeSet::from([relay("one")]), BTreeSet::new()] {
+            let error = Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(exclusive_relays)),
+                    routing: Some(true),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            }
+            .resolve()
+            .unwrap_err();
+
+            assert_eq!(error, ScopeError::ExclusiveRelaysWithRouting);
+            assert_eq!(
+                error.to_string(),
+                "exclusive_relays cannot be set when routing is enabled"
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_relay_work_does_not_waive_exclusive_routing_conflict() {
+        let error = Scope {
+            sources: Sources {
+                relays: Some(false),
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay("one")]))),
+                routing: Some(true),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        }
+        .resolve()
+        .unwrap_err();
+
+        assert_eq!(error, ScopeError::ExclusiveRelaysWithRouting);
+    }
+
+    #[test]
+    fn rejected_apply_preserves_every_resolved_field() {
+        let bob = Keys::generate().public_key();
+        let mut resolved = Scope {
+            account: Update::set(Some(bob)),
+            sources: Sources {
+                relays: Some(false),
+                on_relays: Some(BTreeSet::from([relay("one")])),
+                cache: Some(false),
+                routing: Some(true),
+                ..Sources::default()
+            },
+        }
+        .resolve()
+        .unwrap();
+        let before = resolved.clone();
+
+        let error = resolved
+            .apply(&Scope {
+                account: Update::set(None),
+                sources: Sources {
+                    relays: Some(true),
+                    on_relays: Some(BTreeSet::from([relay("two")])),
+                    exclusive_relays: Update::set(Some(BTreeSet::new())),
+                    cache: Some(true),
+                    routing: Some(true),
+                },
+            })
+            .unwrap_err();
+
+        assert_eq!(error, ScopeError::ExclusiveRelaysWithRouting);
+        assert_eq!(resolved, before);
     }
 
     #[test]
@@ -301,15 +406,18 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
-        resolved.apply(&Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::new()),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::new()),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
 
         assert!(resolved.on_relays().is_empty());
         assert!(!resolved.routing());
@@ -336,10 +444,10 @@ mod tests {
             ..Scope::default()
         };
 
-        let resolved = outer.merge(&inner).resolve();
-        assert_eq!(resolved.on_relays(), &two);
-        assert!(resolved.routing());
-        assert!(!resolved.cache());
+        assert_eq!(
+            outer.merge(&inner).resolve(),
+            Err(ScopeError::ExclusiveRelaysWithRouting)
+        );
     }
 
     #[test]
@@ -354,7 +462,8 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
         assert!(!resolved.relays());
         assert_eq!(resolved.on_relays(), &relays);
@@ -372,15 +481,18 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
-        resolved.apply(&Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(None),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(None),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
 
         assert_eq!(resolved.exclusive_relays(), None);
         assert_eq!(resolved.on_relays(), &relays);
@@ -399,15 +511,18 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
-        resolved.apply(&Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(Some(second.clone())),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(second.clone())),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
 
         assert_eq!(resolved.exclusive_relays(), Some(&second));
         assert_eq!(resolved.on_relays(), &second);
@@ -424,29 +539,36 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
-        resolved.apply(&Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(None),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
-        resolved.apply(&Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::new()),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
-        resolved.apply(&Scope {
-            sources: Sources {
-                routing: Some(true),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(None),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::new()),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    routing: Some(true),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
 
         assert_eq!(resolved.exclusive_relays(), None);
         assert!(resolved.on_relays().is_empty());
@@ -463,29 +585,36 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
-        resolved.apply(&Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(None),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
-        resolved.apply(&Scope {
-            sources: Sources {
-                routing: Some(true),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
-        resolved.apply(&Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::new()),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(None),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    routing: Some(true),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::new()),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
 
         assert_eq!(resolved.exclusive_relays(), None);
         assert!(resolved.on_relays().is_empty());
@@ -502,22 +631,27 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
-        resolved.apply(&Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(None),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
-        resolved.apply(&Scope {
-            sources: Sources {
-                routing: Some(true),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(None),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    routing: Some(true),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
 
         assert_eq!(resolved.exclusive_relays(), None);
         assert_eq!(resolved.on_relays(), &relays);
@@ -534,17 +668,20 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
 
-        resolved.apply(&Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::new()),
-                exclusive_relays: Update::set(None),
-                routing: Some(true),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
+        resolved
+            .apply(&Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::new()),
+                    exclusive_relays: Update::set(None),
+                    routing: Some(true),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
 
         assert_eq!(resolved.exclusive_relays(), None);
         assert!(resolved.on_relays().is_empty());
@@ -561,7 +698,8 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
         let mut explicit = Scope {
             sources: Sources {
                 on_relays: Some(relays.clone()),
@@ -571,7 +709,8 @@ mod tests {
             },
             ..Scope::default()
         }
-        .resolve();
+        .resolve()
+        .unwrap();
         assert_eq!(derived, explicit);
 
         let later = Scope {
@@ -582,8 +721,8 @@ mod tests {
             },
             ..Scope::default()
         };
-        derived.apply(&later);
-        explicit.apply(&later);
+        derived.apply(&later).unwrap();
+        explicit.apply(&later).unwrap();
 
         assert_eq!(derived, explicit);
         assert_eq!(derived.exclusive_relays(), None);

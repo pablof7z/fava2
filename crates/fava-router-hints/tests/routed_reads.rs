@@ -203,6 +203,7 @@ async fn releasing_a_route_keeps_the_req_it_shared_with_the_app() {
                 },
                 ..Scope::default()
             })
+            .unwrap()
             .subscribe(Request::new([Filter::new()
                 .kind(Kind::RelayList)
                 .author(bob.public_key())]))

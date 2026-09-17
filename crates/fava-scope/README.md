@@ -13,8 +13,12 @@ orchestration owners.
 
 Supplying `exclusive_relays` without `on_relays` uses the same URLs for both.
 Supplying either URL field defaults routing to false unless the same Scope
-explicitly enables it. Relay URLs are ordinary snapshot values, never connected
-relay handles or live values.
+explicitly enables it. A resolved scope cannot combine `exclusive_relays` with
+enabled routing: `Scope::resolve` and `ResolvedScope::apply` return
+`ScopeError::ExclusiveRelaysWithRouting`, and a failed apply leaves the resolved
+value unchanged. `on_relays` without exclusivity remains compatible with
+routing. Relay URLs are ordinary snapshot values, never connected relay handles
+or live values.
 
 Normalization writes ordinary patch values. Once applied, an `on_relays` or
 `routing` value derived from exclusivity is indistinguishable from the same

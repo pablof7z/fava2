@@ -243,7 +243,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use fava_scope::{Scope, Sources, Update};
+    use fava_scope::{Scope, ScopeError, Sources, Update};
     use nostr::prelude::Keys;
     use nostr::types::RelayUrl;
 
@@ -431,14 +431,10 @@ mod tests {
             .zip(&inner.live())
             .map(|(outer, inner)| outer.merge(inner));
 
-        let initial = composed.snapshot().resolve();
-        assert_eq!(initial.account(), Some(alice));
-        assert!(!initial.cache());
         assert_eq!(
-            initial.exclusive_relays(),
-            Some(&BTreeSet::from([relay("outer")]))
+            composed.snapshot().resolve(),
+            Err(ScopeError::ExclusiveRelaysWithRouting)
         );
-        assert!(initial.routing());
 
         inner
             .set(Scope {
@@ -449,7 +445,7 @@ mod tests {
                 ..Scope::default()
             })
             .unwrap();
-        let revised = composed.snapshot().resolve();
+        let revised = composed.snapshot().resolve().unwrap();
         assert_eq!(revised.account(), Some(alice));
         assert!(!revised.cache());
         assert!(!revised.relays());
@@ -457,6 +453,7 @@ mod tests {
             revised.exclusive_relays(),
             Some(&BTreeSet::from([relay("outer")]))
         );
+        assert!(!revised.routing());
     }
 
     #[test]
@@ -491,7 +488,7 @@ mod tests {
             })
             .unwrap();
 
-        let revised = composed.snapshot().resolve();
+        let revised = composed.snapshot().resolve().unwrap();
         assert!(!revised.cache());
         assert!(!revised.relays());
         assert_eq!(

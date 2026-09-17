@@ -215,7 +215,7 @@ fn subscribe_from(
                 ..Sources::default()
             },
             ..Scope::default()
-        })
+        })?
         .subscribe(Request::new([filter]))?)
 }
 
@@ -256,7 +256,7 @@ fn cached_ids_from(
                 ..Sources::default()
             },
             ..Scope::default()
-        })
+        })?
         .subscribe(Request::new([filter]))?;
     Ok(cached
         .live()
@@ -295,7 +295,7 @@ async fn isolated_read_and_send(
                 on_relays: Some(BTreeSet::from([relay.clone()])),
                 ..Sources::default()
             },
-        })
+        })?
         .publish(EventBuilder::new(
             Kind::TextNote,
             "relay-auth disposable proof",
@@ -383,7 +383,7 @@ async fn foreign_author_decline(
                 ..Sources::default()
             },
             ..Scope::default()
-        })
+        })?
         .publish(event)?;
     let prompt = policy.next().await?;
     decline(prompt, foreign);

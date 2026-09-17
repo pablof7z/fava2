@@ -39,11 +39,12 @@ fava.can_sign_as(bob);
 let as_alice = fava.scoped(Scope {
     account: Update::set(Some(alice)),
     ..Default::default()
-});
+})?;
 as_alice.publish(article)?;
 let authorization = as_alice.sign(builder)?;
 ```
 Not naming an account uses the current account. A scoped override never changes which account is current.
+Scope creation is fallible: a resolved exclusive-relay plus routing conflict is rejected before an account-scoped handle exists.
 Direct `sign` uses the same account selection and Signer boundary when the app needs a signed event without a Publication. It returns the signed event to the caller and creates no accepted Event, relay work or durable intention. Publications and NIP-42 use the same signing primitive internally rather than adding another signer door.
 
 

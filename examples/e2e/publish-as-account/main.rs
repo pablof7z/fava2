@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, FavaHandle, Item, Match, Request, Scope, Sources, Update};
+use fava::{Fava, FavaHandle, Item, Match, Request, Scope, ScopeError, Sources, Update};
 use fava_accounts::{AccountError, Accounts, Signer, SignerAvailability, SignerError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
@@ -33,7 +33,7 @@ fn scoped(
     fava: &App,
     account: Option<PublicKey>,
     relays: impl IntoIterator<Item = RelayUrl>,
-) -> FavaHandle<MemoryPublicationStore> {
+) -> Result<FavaHandle<MemoryPublicationStore>, ScopeError> {
     fava.scoped(Scope {
         account: account.map_or(Update::Inherit, |account| Update::set(Some(account))),
         sources: Sources {
@@ -184,7 +184,7 @@ async fn query_expect(
     let expected = expected.into_iter().collect::<BTreeSet<_>>();
     let source = Source::Relay(relay.clone());
     let filters = vec![Filter::new().ids(requested)];
-    let mut subscription = scoped(fava, None, [relay.clone()]).subscribe(filters.clone())?;
+    let mut subscription = scoped(fava, None, [relay.clone()])?.subscribe(filters.clone())?;
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             match subscription.next().await {
@@ -211,7 +211,7 @@ async fn query_expect(
                 ..Sources::default()
             },
             ..Scope::default()
-        })
+        })?
         .subscribe(Request::new(filters))?;
     let events = cached
         .live()
@@ -253,7 +253,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let before_refusal = fava.publications().current();
     fava.clear_current_account();
     assert!(matches!(
-        scoped(&fava, None, [relay.clone()])
+        scoped(&fava, None, [relay.clone()])?
             .publish(EventBuilder::new(Kind::TextNote, "no signer")),
         Err(PublishError::NoCurrentAccount { .. })
     ));
@@ -269,7 +269,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     account_result(fava.add_account(no_signer))?;
     let publications_before_no_signer = fava.publications().current();
     let events_before_no_signer = stored_events(&events)?;
-    let no_signer_result = scoped(&fava, Some(no_signer), [relay.clone()]).publish(
+    let no_signer_result = scoped(&fava, Some(no_signer), [relay.clone()])?.publish(
         EventBuilder::new(Kind::TextNote, "account has no attached signer"),
     );
     let publications_after_no_signer = fava.publications().current();
@@ -294,7 +294,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     );
     let publications_before_unavailable = fava.publications().current();
     let events_before_unavailable = stored_events(&events)?;
-    let unavailable_publication = scoped(&fava, Some(unavailable), [relay.clone()]).publish(
+    let unavailable_publication = scoped(&fava, Some(unavailable), [relay.clone()])?.publish(
         EventBuilder::new(Kind::TextNote, "attached signer temporarily unavailable"),
     )?;
     let unavailable_state = unavailable_publication.current().unwrap();
@@ -312,7 +312,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     assert!(fava.publications().current().revision() > publications_before_unavailable.revision());
     assert_eq!(stored_events(&events)?, events_before_unavailable);
 
-    let alice_publication = scoped(&fava, None, [relay.clone()])
+    let alice_publication = scoped(&fava, None, [relay.clone()])?
         .publish(EventBuilder::new(Kind::TextNote, "gm from alice"))?;
     assert_eq!(alice_publication.current().unwrap().author(), alice);
     account_result(fava.switch_account(bob))?;
@@ -320,14 +320,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
     assert_eq!(alice_publication.current().unwrap().author(), alice);
     account_result(fava.switch_account(alice))?;
 
-    let bob_publication = scoped(&fava, Some(bob), [relay.clone()])
+    let bob_publication = scoped(&fava, Some(bob), [relay.clone()])?
         .publish(EventBuilder::new(Kind::TextNote, "gm from bob"))?;
     assert_eq!(fava.current_account(), Some(alice));
     let bob_id = wait_for_acceptance(&bob_publication, &relay, bob).await?;
 
     let publications_before_sign = fava.publications().current();
     let events_before_sign = stored_events(&events)?;
-    let bob_signed = scoped(&fava, Some(bob), std::iter::empty())
+    let bob_signed = scoped(&fava, Some(bob), std::iter::empty())?
         .sign(EventBuilder::new(Kind::TextNote, "bob signed first"))?;
     assert_eq!(bob_signed.pubkey, bob);
     bob_signed.verify()?;
@@ -349,7 +349,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     );
 
     let bob_signed_publication =
-        scoped(&fava, None, [relay.clone()]).publish(bob_signed.clone())?;
+        scoped(&fava, None, [relay.clone()])?.publish(bob_signed.clone())?;
     assert!(matches!(
         bob_signed_publication.current().unwrap().input(),
         EventInput::Signed(event) if event == &bob_signed
@@ -370,7 +370,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             .any(|account| account.public_key() == foreign_author)
     );
     let foreign_id = foreign.id;
-    let foreign_publication = scoped(&fava, None, [relay.clone()]).publish(foreign.clone())?;
+    let foreign_publication = scoped(&fava, None, [relay.clone()])?.publish(foreign.clone())?;
     let materialized_foreign_id =
         wait_for_acceptance(&foreign_publication, &relay, foreign_author).await?;
     assert_eq!(materialized_foreign_id, foreign_id);
@@ -409,7 +409,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             .get(&event_id)
             .ok_or_else(|| io::Error::other("accepted relay event is absent"))?
             .clone();
-        let publication = scoped(&fava, None, [auth_relay.clone()]).publish(event)?;
+        let publication = scoped(&fava, None, [auth_relay.clone()])?.publish(event)?;
         // The relay answers the send `auth-required:`; the policy declines,
         // so the send is refused with the relay's message.
         let state = wait_for_publication(

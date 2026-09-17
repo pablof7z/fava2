@@ -257,7 +257,7 @@ async fn sent_by(
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .subscribe(Request::new([filter.clone()]))?;
     let source = Source::Relay(relay.clone());
     tokio::time::timeout(OPERATION_TIMEOUT, async {
@@ -286,7 +286,7 @@ async fn sent_by(
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .subscribe(Request::new([filter]))?;
     Ok(cached
         .live()
@@ -389,7 +389,7 @@ async fn publish_to_group(
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .publish(group_input(group, builder)?)?;
     wait_publication(
         &publication,
@@ -558,7 +558,7 @@ async fn multi_group_content_scenario(
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .publish(input)?;
     let event_id = wait_publication(
         &publication,
@@ -643,7 +643,7 @@ async fn saved_groups_scenario(
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .publish(saved_builder(
             &[group_a],
             Timestamp::from_secs(base.saturating_sub(1)),
@@ -668,7 +668,7 @@ async fn saved_groups_scenario(
                 ..Default::default()
             },
             ..Default::default()
-        })
+        })?
         .publish(saved_builder(&[group_b], Timestamp::from_secs(base))?)?;
     wait_publication(
         &second,
@@ -724,7 +724,7 @@ async fn qualification_scenario(fava: &App, fixture: &Fixture) -> Result<(), Box
                     ..Default::default()
                 },
                 ..Default::default()
-            })
+            })?
             .publish(event)?;
         wait_publication(
             &publication,

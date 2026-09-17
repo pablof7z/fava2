@@ -60,6 +60,7 @@ async fn public_fava_api_round_trips_through_an_autonomous_relay() {
             },
             ..Scope::default()
         })
+        .unwrap()
         .publish(event.clone())
         .unwrap();
     let mut publication_changes = publication.subscribe_changes();
@@ -90,6 +91,7 @@ async fn public_fava_api_round_trips_through_an_autonomous_relay() {
             },
             ..Scope::default()
         })
+        .unwrap()
         .subscribe(Request::new([Filter::new().id(event.id)]))
         .unwrap();
     let results = subscription.live();

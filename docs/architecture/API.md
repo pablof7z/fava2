@@ -46,8 +46,8 @@ impl<P: PublicationStore> Fava<P> {
     ) -> Self;
     fn routers(self, build: impl FnOnce(&Self) -> Routers) -> Self;
 
-    fn apply(&self, scope: Scope);
-    fn scoped(&self, scope: Scope) -> FavaHandle<P>;
+    fn apply(&self, scope: Scope) -> Result<(), ScopeError>;
+    fn scoped(&self, scope: Scope) -> Result<FavaHandle<P>, ScopeError>;
 
     fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError>;
     fn accept(&self, event: Event) -> Result<(), AcceptError>;
@@ -89,16 +89,19 @@ let as_alice_on_relay = fava.scoped(Scope {
         on_relays: Some(BTreeSet::from([relay])),
         ..Default::default()
     },
-});
+})?;
 as_alice_on_relay.publish(note)?;
 let signed = as_alice_on_relay.sign(builder)?;
 ```
 An account override does not change the current account. `sign` returns a
 signed event without creating a publication, an accepted event or relay work.
-`Fava::apply` changes shared defaults atomically; existing handles keep their
-prior snapshots.
+`Fava::apply(scope)?` changes shared defaults atomically; existing handles keep
+their prior snapshots. Both entry points reject a resolved
+`exclusive_relays` plus enabled-routing combination before returning a handle
+or changing any default. Exclusivity with omitted routing resolves to false and
+remains valid, as does `on_relays` plus routing.
 
-`fava` re-exports `Subscription`, `Request`, `LiveFilter`, `Match`, `Item`,
+`fava` re-exports `ScopeError`, `Subscription`, `Request`, `LiveFilter`, `Match`, `Item`,
 `Results`, `RelayReply`, `RelayStatus` and `SubscribeError` from `fava-subscriptions`;
 `Relay`, `Req`, `ReqItem`, `Count`, `Sent` and `RelayDocument` from
 `fava-relay`; and `RelayPool` from `fava-relay-pools`.

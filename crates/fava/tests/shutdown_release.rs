@@ -422,6 +422,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
                 },
                 ..fava::Scope::default()
             })
+            .unwrap()
             .publish(cached.clone())
             .unwrap();
         fava.publications().advance_event_acceptance();
