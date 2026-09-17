@@ -41,8 +41,9 @@ snapshot or `fava.relays()`. The app passes no owner to a router, and fava has
 no API that exists only for routers. `fava-router-outbox` and
 `fava-router-hints` depend on `fava`; `fava` imports no router crate.
 
-A `Fava` built without `.routers(..)` routes nothing. Explicit scoped
-`sources.on_relays` still work for subscriptions and publications. A route opened before the routers are installed,
+A `Fava` built without `.routers(..)` routes nothing. Scoped
+`sources.on_relays` still seed explicit subscription work and Publication
+destinations. A route opened before the routers are installed,
 such as a publication recovered from the store while `Fava` is being built,
 stays empty until they are and then fills like any other.
 
@@ -208,12 +209,14 @@ tests check, not an engine guard.
 
 Subscriptions and Publications read `RouteState::destinations()`:
 `SelectedDestination { relay, filters }`. They see no router identities, router
-count, coverage, fallback status or reasons. Publications store only relay URLs.
-Adding a custom router changes nothing in either owner.
+count, coverage, fallback status or reasons. Publications retain the resolved
+`routing` fact at admission and store only the relay URLs acquired from the
+Route. Adding a custom router changes nothing in either owner.
 
 A subscription keeps its route to itself. Its results list the relays it reads
 from, with each relay's EOSE and CLOSED (see [subscriptions](subscriptions.md)).
-A routed publication gives its route:
+A publication gives its route exactly when its operation resolved `routing`
+true, even when the route currently has no destinations:
 
 ```rust
 let publication = fava.publish(note)?;
@@ -242,9 +245,9 @@ connections alive.
 
 Scoped `sources.on_relays` supplies explicit URLs. Supplying it defaults
 `routing` to false; explicitly setting `routing: true` lets the route add more.
-`exclusive_relays` intersects publication destinations and filters admitted
-read provenance. An empty final publication destination set is valid and
-performs no relay delivery.
+`exclusive_relays` filters admitted event sources only; it does not add,
+remove, or intersect publication destinations. An empty final publication
+destination set is valid and performs no relay delivery.
 
 A prospective resolved scope with `exclusive_relays` set and routing enabled is
 rejected at `Fava::scoped` or `Fava::apply`, before routing or any operation can

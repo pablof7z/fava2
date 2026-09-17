@@ -7,7 +7,7 @@ orchestration owners.
 
 - `relays` enables or disables relay REQs and publication deliveries.
 - `on_relays` is the explicit set of relay URLs on which to do that work.
-- `exclusive_relays` filters read provenance and publication destinations.
+- `exclusive_relays` constrains admitted event sources only.
 - `cache` controls historical store reads.
 - `routing` lets routers add relay URLs.
 

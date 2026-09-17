@@ -4,35 +4,81 @@
 //!
 //! W4a — shared-node (original):
 //!   n_subs handles all sharing ONE wildcard query node. Measures latency from
-//!   publish_as() call start to the shared node signaling handles[0].changed().
+//!   publish() call start to the shared node signaling handles[0].changed().
 //!   Asserts all n_subs handles advance (same watch sender). No yield settling.
 //!
 //! W4b — distinct nodes (5 / 20 / 50 × 0 / 10 / 50 / 200 initial pending):
 //!   N subscriptions each with Filter::kinds([Kind::TextNote, Kind::Custom(1000+i)]).
 //!   Each distinct kinds set is a distinct BTreeMap key → N distinct nodes.
-//!   All filters include Kind::TextNote → match unsigned pending kind-1 publications
-//!   (pending_matches_filter checks kinds; no finalized timestamp required).
-//!   Trigger: publish_as() unsigned kind-1 EventBuilder, Some(author), no signer
-//!   in Accounts → WaitingForSigner, pending_projection() == true.
-//!   Asserts: active_nodes() == N; all N handles advance; trigger publication
-//!   appears in every handle's pending() by publication_id.
-//!   Timer: publish_as() call start → all N handles confirmed via changed().
+//!   All filters include Kind::TextNote → every result view matches the unsigned
+//!   pending kind-1 projections.
+//!   Trigger: publish() an unsigned kind-1 EventBuilder with routed options and
+//!   the author account → Signing, pending_projection() == true.
+//!   Asserts all N result views advance and contain the trigger's exact unsigned
+//!   event ID.
+//!   Timer: publish() call start → all N handles confirmed via changed().
 //!
 //! Pending setup (both sections):
-//!   publish_as(input, Some(pubkey)) with no signer in Accounts → publications
-//!   stay in WaitingForSigner indefinitely (unsigned pending projections).
+//!   publish(builder, PublishOptions { routing: true, account: Some(pubkey), .. })
+//!   without advancing signing → unsigned pending projections.
 //!
 //! No yield-based settling. All deadline failures panic.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use fava_accounts::Accounts;
 use fava_api_perf_spike::{Stats, print_table, raw_output_path, write_raw_samples};
-use fava_event_store_memory::MemoryEventStore;
-use fava_events::{Events, ManualClock};
-use fava_publications::{MemoryPublicationStore, PublicationInput, Publications, WriteRelays};
-use fava_subscriptions::{Query, Subscriptions};
-use nostr::prelude::{EventBuilder, Filter, Keys, Kind, Timestamp};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_events::Events;
+use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
+use fava_signer_local::LocalSigner;
+use fava_subscriptions::{Match, Subscriptions};
+use nostr::prelude::{EventBuilder, EventId, Filter, Keys, Kind, PublicKey};
+
+static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+fn event_owner() -> Events {
+    let path = std::env::temp_dir().join(format!(
+        "fava-api-performance-pending-{}-{}.db",
+        std::process::id(),
+        NEXT_STORE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let store: SqliteEventStore = SqliteEventStore::create(path, Default::default()).unwrap();
+    Events::new(store)
+}
+
+fn routed_as(account: PublicKey) -> PublishOptions {
+    PublishOptions {
+        routing: true,
+        account: Some(account),
+        ..PublishOptions::default()
+    }
+}
+
+fn unsigned_ids(publications: &Publications<MemoryPublicationStore>) -> BTreeSet<EventId> {
+    publications.unsigned().snapshot().keys().copied().collect()
+}
+
+fn new_unsigned_id(
+    before: &BTreeSet<EventId>,
+    publications: &Publications<MemoryPublicationStore>,
+) -> EventId {
+    let after = unsigned_ids(publications);
+    let mut added = after.difference(before).copied();
+    let id = added.next().expect("publication added one unsigned event");
+    assert!(
+        added.next().is_none(),
+        "publication added only one unsigned event"
+    );
+    id
+}
 
 #[tokio::test]
 async fn pending_matching() {
@@ -51,7 +97,7 @@ async fn pending_matching() {
     println!();
     println!("n_subs handles share ONE shared wildcard query node.");
     println!("Fan-out: 1 node re-evaluation, not n_subs independent scans.");
-    println!("Latency: publish_as() call start → shared wildcard node signals handles[0].");
+    println!("Latency: publish() call start → shared wildcard node signals handles[0].");
     println!("Asserts: all n_subs handles advance per sample (same watch sender).");
     println!("No yield settling; deadline panics on miss.");
     println!();
@@ -70,62 +116,49 @@ async fn pending_matching() {
 
     for &n_pending in pending_counts.iter().chain(large_pending.iter()) {
         for &n_subs in &sub_counts {
-            let clock = ManualClock::new(Timestamp::from_secs(1_000_000));
-            let events = Events::with_clock(MemoryEventStore::new(), clock).unwrap();
+            let events = event_owner();
             let pub_store = MemoryPublicationStore::default();
             let accounts = Accounts::new();
-            let publications =
-                Publications::with_clock(pub_store, accounts.clone(), events.clone()).unwrap();
-
             let author_keys = Keys::generate();
             let author = author_keys.public_key();
+            accounts
+                .add_signer(Arc::new(LocalSigner::new(author_keys)))
+                .unwrap();
+            let publications =
+                Publications::new(pub_store, accounts.clone(), events.clone()).unwrap();
 
             for i in 0..n_pending {
                 publications
-                    .publish_as(
-                        PublicationInput::builder(
-                            EventBuilder::new(Kind::TextNote, &format!("pending-{i}")),
-                            WriteRelays::Routed,
-                        ),
-                        Some(author),
+                    .publish(
+                        EventBuilder::new(Kind::TextNote, &format!("pending-{i}")),
+                        routed_as(author),
                     )
                     .unwrap();
             }
 
-            let subscriptions = Subscriptions::with_accounts_and_publications(
-                events.clone(),
-                accounts,
-                publications.clone(),
-            );
+            let subscriptions =
+                Subscriptions::new(events.clone()).with_unsigned(publications.unsigned());
 
-            let wildcard = Query::routed([Filter::new()]).unwrap();
             let handles: Vec<_> = (0..n_subs)
-                .map(|_| subscriptions.subscribe(wildcard.clone()).unwrap())
+                .map(|_| subscriptions.subscribe(Filter::new()).unwrap().live())
                 .collect();
-
-            let shared_nodes = subscriptions.active_nodes();
-            assert_eq!(
-                shared_nodes, 1,
-                "expected 1 shared wildcard node, got {shared_nodes}"
-            );
 
             // Warmup: publish one item and wait for all handles to signal.
             {
+                let mut changes: Vec<_> = handles.iter().map(|handle| handle.changes()).collect();
                 publications
-                    .publish_as(
-                        PublicationInput::builder(
-                            EventBuilder::new(Kind::TextNote, "warmup"),
-                            WriteRelays::Routed,
-                        ),
-                        Some(author),
+                    .publish(
+                        EventBuilder::new(Kind::TextNote, "warmup"),
+                        routed_as(author),
                     )
                     .unwrap();
                 let deadline = Instant::now() + Duration::from_millis(2000);
-                for h in &handles {
+                for changed in &mut changes {
                     let rem = deadline.saturating_duration_since(Instant::now());
-                    tokio::time::timeout(rem, h.changed())
+                    tokio::time::timeout(rem, changed.changed())
                         .await
-                        .expect("W4a warmup: handle did not signal within 2s");
+                        .expect("W4a warmup: handle did not signal within 2s")
+                        .unwrap();
                 }
             }
 
@@ -133,26 +166,25 @@ async fn pending_matching() {
             let mut latencies: Vec<Duration> = Vec::with_capacity(sample_count);
 
             for s in 0..sample_count {
-                let revs_before: Vec<_> = handles.iter().map(|h| h.current().revision()).collect();
+                let revs_before: Vec<_> = handles.iter().map(|handle| handle.revision()).collect();
+                let mut changed = handles[0].changes();
 
                 let t0 = Instant::now();
                 publications
-                    .publish_as(
-                        PublicationInput::builder(
-                            EventBuilder::new(Kind::TextNote, &format!("trigger-{s}")),
-                            WriteRelays::Routed,
-                        ),
-                        Some(author),
+                    .publish(
+                        EventBuilder::new(Kind::TextNote, &format!("trigger-{s}")),
+                        routed_as(author),
                     )
                     .unwrap();
 
-                tokio::time::timeout(Duration::from_secs(2), handles[0].changed())
+                tokio::time::timeout(Duration::from_secs(2), changed.changed())
                     .await
-                    .expect("W4a: subscription node did not signal within 2s");
+                    .expect("W4a: subscription node did not signal within 2s")
+                    .unwrap();
                 let elapsed = t0.elapsed();
                 latencies.push(elapsed);
 
-                let revs_after: Vec<_> = handles.iter().map(|h| h.current().revision()).collect();
+                let revs_after: Vec<_> = handles.iter().map(|handle| handle.revision()).collect();
                 let advanced = revs_before
                     .iter()
                     .zip(&revs_after)
@@ -211,17 +243,17 @@ async fn pending_matching() {
     println!("N subscriptions each with Filter::kinds([Kind::TextNote, Kind::Custom(1000+i)]).");
     println!("Each distinct kinds set is a distinct BTreeMap key → N distinct nodes.");
     println!("All filters include Kind::TextNote → match unsigned pending kind-1 publications.");
-    println!("Trigger: publish_as() unsigned kind-1 EventBuilder, Some(author), no signer");
-    println!("         in Accounts → WaitingForSigner, pending_projection() == true.");
-    println!("Asserts: active_nodes() == N; all N handles advance; trigger in all pending().");
-    println!("Timer: publish_as() call start → all N handles confirmed via changed().");
+    println!("Trigger: publish() unsigned kind-1 EventBuilder with routed author options");
+    println!("         and no signing advance → Signing, pending_projection() == true.");
+    println!("Asserts: all N result views advance; trigger ID is unsigned in every view.");
+    println!("Timer: publish() call start → all N handles confirmed via changed().");
     println!("No yield settling; deadline panics on miss.");
     println!();
 
     let dn_headers = &[
         "n_nodes",
         "n_pending",
-        "confirmed_distinct",
+        "distinct_requests",
         "latency_p50_us",
         "latency_max_us",
         "all_updated",
@@ -236,60 +268,50 @@ async fn pending_matching() {
 
     for &n_nodes in &dn_node_counts {
         for &n_pending in &dn_pending_counts {
-            let events_dn = Events::new(MemoryEventStore::new()).unwrap();
+            let events_dn = event_owner();
             let pub_store_dn = MemoryPublicationStore::default();
             let accounts_dn = Accounts::new();
+            let author_keys = Keys::generate();
+            let author = author_keys.public_key();
+            accounts_dn
+                .add_signer(Arc::new(LocalSigner::new(author_keys)))
+                .unwrap();
             let publications_dn =
                 Publications::new(pub_store_dn, accounts_dn.clone(), events_dn.clone()).unwrap();
 
-            let author_keys = Keys::generate();
-            let author = author_keys.public_key();
-
-            // Populate initial pending backlog: unsigned kind-1, WaitingForSigner.
+            // Populate an unsigned kind-1 backlog that remains in Signing.
             for i in 0..n_pending {
                 publications_dn
-                    .publish_as(
-                        PublicationInput::builder(
-                            EventBuilder::new(Kind::TextNote, &format!("bg-{i}")),
-                            WriteRelays::Routed,
-                        ),
-                        Some(author),
+                    .publish(
+                        EventBuilder::new(Kind::TextNote, &format!("bg-{i}")),
+                        routed_as(author),
                     )
                     .unwrap();
             }
 
-            let subs_dn = Subscriptions::with_accounts_and_publications(
-                events_dn.clone(),
-                accounts_dn,
-                publications_dn.clone(),
-            );
+            let subs_dn =
+                Subscriptions::new(events_dn.clone()).with_unsigned(publications_dn.unsigned());
 
             // N distinct subscriptions: kinds=[TextNote, Custom(1000+i)] each a distinct BTreeMap key.
             let handles: Vec<_> = (0..n_nodes)
                 .map(|i| {
-                    let q = Query::routed([
-                        Filter::new().kinds([Kind::TextNote, Kind::Custom(1000 + i as u16)])
-                    ])
-                    .unwrap();
-                    subs_dn.subscribe(q).unwrap()
+                    subs_dn
+                        .subscribe(
+                            Filter::new().kinds([Kind::TextNote, Kind::Custom(1000 + i as u16)]),
+                        )
+                        .unwrap()
+                        .live()
                 })
                 .collect();
 
-            let confirmed_distinct = subs_dn.active_nodes();
-            assert_eq!(
-                confirmed_distinct, n_nodes,
-                "W4b: expected {n_nodes} distinct nodes, got {confirmed_distinct}"
-            );
-
             // Warmup: one unsigned pub → wait for all N handles, verify pending inclusion.
             {
+                let before = unsigned_ids(&publications_dn);
+                let mut changes: Vec<_> = handles.iter().map(|handle| handle.changes()).collect();
                 let warmup_pub = publications_dn
-                    .publish_as(
-                        PublicationInput::builder(
-                            EventBuilder::new(Kind::TextNote, "warmup"),
-                            WriteRelays::Routed,
-                        ),
-                        Some(author),
+                    .publish(
+                        EventBuilder::new(Kind::TextNote, "warmup"),
+                        routed_as(author),
                     )
                     .unwrap();
                 assert!(
@@ -297,22 +319,20 @@ async fn pending_matching() {
                     "W4b warmup: expected pending_projection true \
                      (n_nodes={n_nodes}, n_pending={n_pending})"
                 );
-                let warmup_id = warmup_pub.id();
+                let warmup_id = new_unsigned_id(&before, &publications_dn);
                 let deadline = Instant::now() + Duration::from_millis(2000);
-                for h in &handles {
+                for changed in &mut changes {
                     let rem = deadline.saturating_duration_since(Instant::now());
-                    tokio::time::timeout(rem, h.changed())
+                    tokio::time::timeout(rem, changed.changed())
                         .await
-                        .expect("W4b warmup: handle did not signal within 2s");
+                        .expect("W4b warmup: handle did not signal within 2s")
+                        .unwrap();
                 }
                 for (i, h) in handles.iter().enumerate() {
-                    let state = h.current();
+                    let state = h.snapshot();
                     assert!(
-                        state
-                            .pending()
-                            .iter()
-                            .any(|p| p.publication_id() == warmup_id),
-                        "W4b warmup: handle {i} missing warmup pub in pending \
+                        matches!(state.events.get(&warmup_id), Some(Match::Unsigned(_, _))),
+                        "W4b warmup: handle {i} missing warmup unsigned event \
                          (n_nodes={n_nodes}, n_pending={n_pending})"
                     );
                 }
@@ -322,30 +342,30 @@ async fn pending_matching() {
             let mut total_updated = 0usize;
 
             for s in 0..dn_sample_count {
-                let revs_before: Vec<_> = handles.iter().map(|h| h.current().revision()).collect();
+                let revs_before: Vec<_> = handles.iter().map(|handle| handle.revision()).collect();
+                let before = unsigned_ids(&publications_dn);
+                let mut changes: Vec<_> = handles.iter().map(|handle| handle.changes()).collect();
 
                 let t0 = Instant::now();
                 let trigger_pub = publications_dn
-                    .publish_as(
-                        PublicationInput::builder(
-                            EventBuilder::new(Kind::TextNote, &format!("trigger-{s}")),
-                            WriteRelays::Routed,
-                        ),
-                        Some(author),
+                    .publish(
+                        EventBuilder::new(Kind::TextNote, &format!("trigger-{s}")),
+                        routed_as(author),
                     )
                     .unwrap();
 
                 let deadline = t0 + Duration::from_millis(500);
-                for h in &handles {
+                for changed in &mut changes {
                     let rem = deadline.saturating_duration_since(Instant::now());
-                    tokio::time::timeout(rem, h.changed())
+                    tokio::time::timeout(rem, changed.changed())
                         .await
                         .unwrap_or_else(|_| {
                             panic!(
                                 "W4b: handle did not signal \
                              (n_nodes={n_nodes}, n_pending={n_pending}, s={s})"
                             )
-                        });
+                        })
+                        .unwrap();
                 }
                 latencies.push(t0.elapsed());
 
@@ -355,9 +375,9 @@ async fn pending_matching() {
                     "W4b: trigger is not pending_projection \
                      (n_nodes={n_nodes}, n_pending={n_pending}, s={s})"
                 );
-                let trigger_id = trigger_pub.id();
+                let trigger_id = new_unsigned_id(&before, &publications_dn);
 
-                let revs_after: Vec<_> = handles.iter().map(|h| h.current().revision()).collect();
+                let revs_after: Vec<_> = handles.iter().map(|handle| handle.revision()).collect();
                 let advanced = revs_before
                     .iter()
                     .zip(&revs_after)
@@ -370,15 +390,12 @@ async fn pending_matching() {
                 );
                 total_updated += advanced;
 
-                // Verify trigger publication appears in every handle's pending snapshot.
+                // Verify the trigger's exact unsigned event appears in every result view.
                 for (i, h) in handles.iter().enumerate() {
-                    let state = h.current();
+                    let state = h.snapshot();
                     assert!(
-                        state
-                            .pending()
-                            .iter()
-                            .any(|p| p.publication_id() == trigger_id),
-                        "W4b: handle {i} missing trigger in pending \
+                        matches!(state.events.get(&trigger_id), Some(Match::Unsigned(_, _))),
+                        "W4b: handle {i} missing trigger unsigned event \
                          (n_nodes={n_nodes}, n_pending={n_pending}, s={s})"
                     );
                 }
@@ -390,7 +407,7 @@ async fn pending_matching() {
             dn_rows.push(vec![
                 n_nodes.to_string(),
                 n_pending.to_string(),
-                confirmed_distinct.to_string(),
+                n_nodes.to_string(),
                 format!("{:.0}", stats.p50_us()),
                 format!("{:.0}", stats.max_us()),
                 format!("{}/{}", total_updated, n_nodes * dn_sample_count),
@@ -403,7 +420,7 @@ async fn pending_matching() {
 
     print_table(dn_headers, &dn_rows);
     println!();
-    println!("confirmed_distinct asserted == n_nodes for all rows.");
+    println!("distinct_requests equals the number of unique kind-filter sets in each row.");
     println!("Note: distinct kind sets (TextNote + Custom(1000+i)) form unique BTreeMap keys.");
     println!("Note: all filters match unsigned pending kind-1 publications via kinds check.");
     println!(

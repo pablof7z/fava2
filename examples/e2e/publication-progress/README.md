@@ -5,7 +5,8 @@ This runnable app executes full local-relay scenarios through `Fava`:
 - a fixed publication gets exact `Accepted` and `Refused` outcomes, the refusal keeping the relay's message, becomes terminal, and does not report all destinations accepted;
 - a relay that drops the connection after the `EVENT`, without `OK`, leaves its delivery `Waiting`, not terminal: a delivery settles only on the relay's answer. The app watches `fava.relays().relay(url).connected()`; two connections ending within 1.5 s show the event was written again on the second, because the endpoint ends a connection early only after reading an `EVENT`;
 - a fixture receipt side channel first witnesses the intended exact `EVENT` at the silent relay; only then does the app observe its public delivery remaining `Waiting` for 750 ms, an observer deadline rather than publication completion;
-- `to([])` returns `PublishError::EmptyDestinations` before admission;
+- an empty fixed destination set is admitted, becomes terminal after event
+  materialization, and creates no relay delivery;
 - one routed publication gets the same exact accepted/refused outcomes but never becomes terminal;
 - the retained `Route` is read with `Route::snapshot` and observed with `Route::live`. The router follows one scoped `fava.subscribe(Request::new(..))` for the controller's control events, with `on_relays` asking only the indexer, through `Subscription::flat_map` into a live set of named relays. Publishing a control event expands that same route, and the original event is delivered to the later destination;
 - an explicitly labelled `PublicationStore` boundary wrapper refuses one post-admission commit before delegating to a real isolated `RedbPublicationStore`; the retained publication wakes, a later publish returns `PublishError::Failed` with the store's failure, neither terminal predicate changes, the failed owner and storage are dropped, and a new owner is reconstructed from reopened Redb storage.

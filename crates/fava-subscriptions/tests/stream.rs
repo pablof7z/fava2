@@ -1322,7 +1322,7 @@ async fn a_reader_started_after_eose_yields_it() {
 // ---- Unsigned publications ----
 
 use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
-use fava_publications::{MemoryPublicationStore, PublicationInput, Publications, WriteRelays};
+use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
 use fava_signer_local::LocalSigner;
 use nostr::prelude::UnsignedEvent;
 
@@ -1383,11 +1383,15 @@ fn offline(alice: &Keys) -> Local {
     }
 }
 
-fn draft(kind: Kind, content: &str, tags: Vec<Tag>) -> PublicationInput {
-    PublicationInput::builder(
-        EventBuilder::new(kind, content).tags(tags),
-        WriteRelays::to([]),
-    )
+fn draft(kind: Kind, content: &str, tags: Vec<Tag>) -> EventBuilder {
+    EventBuilder::new(kind, content).tags(tags)
+}
+
+fn local_only() -> PublishOptions {
+    PublishOptions {
+        routing: false,
+        ..PublishOptions::default()
+    }
 }
 
 fn unsigned_id(item: Item) -> EventId {
@@ -1411,7 +1415,10 @@ async fn an_offline_note_shows_unsigned_then_signed_with_the_same_id() {
         .unwrap();
     local
         .publications
-        .publish(draft(Kind::TextNote, "written offline", vec![]))
+        .publish(
+            draft(Kind::TextNote, "written offline", vec![]),
+            local_only(),
+        )
         .unwrap();
     let id = unsigned_id(next(&mut notes).await);
 
@@ -1447,7 +1454,10 @@ async fn follow_list_offline(signer_after: impl FnOnce(&Keys) -> Option<Arc<dyn 
     let dave = Keys::generate().public_key();
     local
         .publications
-        .publish(draft(Kind::ContactList, "", vec![Tag::public_key(dave)]))
+        .publish(
+            draft(Kind::ContactList, "", vec![Tag::public_key(dave)]),
+            local_only(),
+        )
         .unwrap();
     let new = unsigned_id(next(&mut list).await);
     assert_eq!(next(&mut list).await, Item::Removed(stored.id));

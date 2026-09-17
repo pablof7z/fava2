@@ -10,12 +10,9 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use fava::{Fava, LiveFilter, Match, Request, SubscribeError, Subscription};
+use fava::{Fava, LiveFilter, Match, Request, Scope, Sources, SubscribeError, Subscription};
 use fava_live::{Input, Live};
-use fava_publications::{
-    ConstructionError, EventBuilderExt, EventInput, PublicationInput, PublicationStore, TagValue,
-    WriteRelays,
-};
+use fava_publications::{ConstructionError, EventBuilderExt, PublicationStore, TagValue};
 use fava_subscriptions::SubscribeOptions;
 use nostr::nips::nip01::Coordinate;
 use nostr::nips::nip19::{FromBech32, Nip19Coordinate, ToBech32};
@@ -745,43 +742,39 @@ pub fn edit_metadata(group: &SimpleGroup, edit: MetadataEdit) -> EventBuilder {
     )
 }
 
-/// Failure while applying group context to a publication input.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ApplyGroupError {
-    SignedEvent,
-}
-
-/// Add one `h` tag and the group's exact host destination to an ordinary,
-/// authorless publication input. Applying several groups composes by union.
+/// Add one `h` tag to an unsigned event builder.
 ///
 /// # Arguments
 ///
-/// * `group` - group whose `h` tag and host destination are added
-/// * `input` - unsigned publication input to constrain to that group
-pub fn apply(
-    group: &SimpleGroup,
-    input: PublicationInput,
-) -> Result<PublicationInput, ApplyGroupError> {
-    let EventInput::Builder(builder) = input.event().clone() else {
-        return Err(ApplyGroupError::SignedEvent);
-    };
+/// * `group` - group whose `h` tag is added
+/// * `event` - unsigned event to bind to the group
+pub fn apply(group: &SimpleGroup, event: EventBuilder) -> EventBuilder {
     // `apply` is composable: an app may apply the same group through two
     // product paths, but that must preserve one event body rather than append
     // duplicate group context tags.
-    let has_group_tag = builder
+    let has_group_tag = event
         .tags
         .iter()
         .any(|tag| tag.as_slice() == ["h", group.id.as_str()]);
-    let builder = if has_group_tag {
-        builder
+    if has_group_tag {
+        event
     } else {
-        builder.tag_value(group.clone()).expect("valid group tag")
-    };
-    let mut relays = match input.write_relays() {
-        WriteRelays::To(relays) => relays.clone(),
-        WriteRelays::Routed => BTreeSet::new(),
-        WriteRelays::RoutedWith { on_relays, .. } => on_relays.clone(),
-    };
-    relays.insert(group.relay.clone());
-    Ok(PublicationInput::builder(builder, WriteRelays::To(relays)))
+        event.tag_value(group.clone()).expect("valid group tag")
+    }
+}
+
+/// Returns the fixed host-relay scope required by all supplied groups.
+pub fn scope<'a>(groups: impl IntoIterator<Item = &'a SimpleGroup>) -> Scope {
+    Scope {
+        sources: Sources {
+            on_relays: Some(
+                groups
+                    .into_iter()
+                    .map(|group| group.relay.clone())
+                    .collect(),
+            ),
+            ..Sources::default()
+        },
+        ..Scope::default()
+    }
 }

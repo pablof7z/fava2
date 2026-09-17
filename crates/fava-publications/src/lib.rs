@@ -74,62 +74,6 @@ impl fmt::Display for PublicationId {
     }
 }
 
-/// The app supplies one complete event input and one destination mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublicationInput {
-    event: EventInput,
-    write_relays: WriteRelays,
-}
-
-impl PublicationInput {
-    /// Creates unsigned publication input that Publications will materialize.
-    ///
-    /// # Arguments
-    ///
-    /// * `event` - The builder to sign using the selected account.
-    /// * `write_relays` - The explicit or routed destination policy.
-    pub fn builder(event: EventBuilder, write_relays: WriteRelays) -> Self {
-        Self {
-            event: EventInput::Builder(event),
-            write_relays,
-        }
-    }
-
-    /// Creates publication input for an already signed event.
-    ///
-    /// # Arguments
-    ///
-    /// * `event` - The exact signed event to submit to Events.
-    /// * `write_relays` - The explicit or routed destination policy.
-    pub fn signed(event: Event, write_relays: WriteRelays) -> Self {
-        Self {
-            event: EventInput::Signed(event),
-            write_relays,
-        }
-    }
-
-    /// Returns the signed event or unsigned builder supplied by the app.
-    pub fn event(&self) -> &EventInput {
-        &self.event
-    }
-    /// Returns the destination policy fixed for this publication.
-    pub fn write_relays(&self) -> &WriteRelays {
-        &self.write_relays
-    }
-}
-
-impl From<EventBuilder> for PublicationInput {
-    fn from(event: EventBuilder) -> Self {
-        Self::builder(event, WriteRelays::Routed)
-    }
-}
-
-impl From<Event> for PublicationInput {
-    fn from(event: Event) -> Self {
-        Self::signed(event, WriteRelays::Routed)
-    }
-}
-
 /// The app's signed or unsigned event payload for a publication.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventInput {
@@ -160,6 +104,18 @@ impl EventInput {
             Self::Builder(builder) => &builder.content,
             Self::Signed(event) => &event.content,
         }
+    }
+}
+
+impl From<EventBuilder> for EventInput {
+    fn from(event: EventBuilder) -> Self {
+        Self::Builder(event)
+    }
+}
+
+impl From<Event> for EventInput {
+    fn from(event: Event) -> Self {
+        Self::Signed(event)
     }
 }
 
@@ -588,34 +544,22 @@ impl RoutedPublicationDescription {
     }
 }
 
-/// Explicit destinations are closed; routed work deliberately remains open.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WriteRelays {
-    Routed,
-    RoutedWith {
-        on_relays: BTreeSet<RelayUrl>,
-        exclusive_relays: Option<BTreeSet<RelayUrl>>,
-    },
-    To(BTreeSet<RelayUrl>),
+/// Resolved relay work and account selection for one publication.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PublishOptions {
+    pub relay_work: bool,
+    pub on_relays: BTreeSet<RelayUrl>,
+    pub routing: bool,
+    pub account: Option<PublicKey>,
 }
 
-impl WriteRelays {
-    /// Creates a closed, deduplicated set of explicit relay destinations.
-    ///
-    /// # Arguments
-    ///
-    /// * `relays` - Every destination that must receive the publication.
-    pub fn to(relays: impl IntoIterator<Item = RelayUrl>) -> Self {
-        Self::To(relays.into_iter().collect())
-    }
-
-    pub fn routed_with(
-        on_relays: BTreeSet<RelayUrl>,
-        exclusive_relays: Option<BTreeSet<RelayUrl>>,
-    ) -> Self {
-        Self::RoutedWith {
-            on_relays,
-            exclusive_relays,
+impl Default for PublishOptions {
+    fn default() -> Self {
+        Self {
+            relay_work: true,
+            on_relays: BTreeSet::new(),
+            routing: true,
+            account: None,
         }
     }
 }
@@ -659,7 +603,7 @@ pub struct PublicationState {
     id: PublicationId,
     author: PublicKey,
     input: EventInput,
-    write_relays: WriteRelays,
+    routing: bool,
     pending_projection: bool,
     event: Option<Event>,
     progress: Progress,
@@ -680,9 +624,9 @@ impl PublicationState {
     pub fn input(&self) -> &EventInput {
         &self.input
     }
-    /// Returns the fixed explicit or routed destination policy.
-    pub fn write_relays(&self) -> &WriteRelays {
-        &self.write_relays
+    /// Reports whether this publication may acquire routed destinations.
+    pub fn routing(&self) -> bool {
+        self.routing
     }
     /// Reports whether this publication contributes a local pending projection.
     pub fn pending_projection(&self) -> bool {
@@ -724,11 +668,7 @@ impl PublicationState {
     /// The immutable discovery description for implicit delivery. Explicit
     /// publications do not create a Route and therefore expose no description.
     pub fn routed_description(&self) -> Option<RoutedPublicationDescription> {
-        matches!(
-            self.write_relays,
-            WriteRelays::Routed | WriteRelays::RoutedWith { .. }
-        )
-        .then(|| RoutedPublicationDescription {
+        self.routing.then(|| RoutedPublicationDescription {
             author: self.author,
             kind: self.input.kind(),
             tags: self.input.tags().clone(),
@@ -739,16 +679,16 @@ impl PublicationState {
     /// True only for a closed destination set whose event failed or whose
     /// relays have all answered.
     pub fn is_terminal(&self) -> bool {
-        let WriteRelays::To(destinations) = &self.write_relays else {
+        if self.routing {
             return false;
-        };
+        }
         if self.error().is_some() {
             return true;
         }
         if self.accepted_id().is_none() {
             return false;
         }
-        destinations
+        self.destinations
             .iter()
             .all(|relay| self.answers.contains_key(relay))
     }
@@ -756,14 +696,15 @@ impl PublicationState {
     /// Stronger than terminality: a non-empty explicit set all accepted the
     /// exact event.
     pub fn all_destinations_accepted(&self) -> bool {
-        let WriteRelays::To(destinations) = &self.write_relays else {
+        if self.routing {
             return false;
-        };
+        }
         if self.accepted_id().is_none() {
             return false;
         }
-        !destinations.is_empty()
-            && destinations
+        !self.destinations.is_empty()
+            && self
+                .destinations
                 .iter()
                 .all(|relay| matches!(self.answers.get(relay), Some(Sent::Accepted { .. })))
     }
@@ -1246,25 +1187,16 @@ impl<P: PublicationStore> Publications<P> {
             .cloned()
     }
 
-    /// Accepts a new publication using the current account when signing is needed.
+    /// Accepts a new publication using resolved relay work and account selection.
     ///
     /// # Arguments
     ///
-    /// * `input` - The event input and destination policy to retain.
-    pub fn publish(&self, input: PublicationInput) -> Result<Publication<P>, PublishError> {
-        self.publish_as(input, None)
-    }
-
-    /// Accepts a new publication with an optional one-call author override.
-    ///
-    /// # Arguments
-    ///
-    /// * `input` - The event input and destination policy to retain.
-    /// * `selected_account` - The signer key for this input, if it is unsigned.
-    pub fn publish_as(
+    /// * `event` - The signed event or unsigned builder to retain.
+    /// * `options` - The already resolved relay work and account.
+    pub fn publish(
         &self,
-        input: PublicationInput,
-        selected_account: Option<PublicKey>,
+        event: impl Into<EventInput>,
+        options: PublishOptions,
     ) -> Result<Publication<P>, PublishError> {
         let id = PublicationId::new();
         let _transition = self
@@ -1283,8 +1215,8 @@ impl<P: PublicationStore> Publications<P> {
             Condition::Failed(error) => return Err(PublishError::Failed { id, error }),
             Condition::Closed => return Err(PublishError::Closed { id }),
         }
-        let mut input = input;
-        if let EventInput::Builder(builder) = &mut input.event
+        let mut input = event.into();
+        if let EventInput::Builder(builder) = &mut input
             && builder.created_at.is_none()
         {
             // Fixed now, so the event id is known before signing and stays
@@ -1292,10 +1224,11 @@ impl<P: PublicationStore> Publications<P> {
             builder.created_at = Some(Timestamp::now());
         }
         let accounts = self.inner.accounts.snapshot();
-        let author = match &input.event {
+        let author = match &input {
             EventInput::Signed(event) => event.pubkey,
             EventInput::Builder(_) => {
-                let author = selected_account
+                let author = options
+                    .account
                     .or(accounts.current())
                     .ok_or(PublishError::NoCurrentAccount { id })?;
                 if accounts
@@ -1317,23 +1250,12 @@ impl<P: PublicationStore> Publications<P> {
             .lock()
             .expect("Publications lock poisoned")
             .clone();
-        let destinations = match &input.write_relays {
-            WriteRelays::Routed => BTreeSet::new(),
-            WriteRelays::RoutedWith {
-                on_relays,
-                exclusive_relays,
-            } => on_relays
-                .iter()
-                .filter(|relay| {
-                    exclusive_relays
-                        .as_ref()
-                        .is_none_or(|exclusive| exclusive.contains(*relay))
-                })
-                .cloned()
-                .collect(),
-            WriteRelays::To(relays) => relays.clone(),
+        let (destinations, routing) = if options.relay_work {
+            (options.on_relays, options.routing)
+        } else {
+            (BTreeSet::new(), false)
         };
-        let (event, progress) = match &input.event {
+        let (event, progress) = match &input {
             EventInput::Builder(_) => (None, Progress::Signing),
             EventInput::Signed(event) => (Some(event.clone()), Progress::Accepting),
         };
@@ -1343,8 +1265,8 @@ impl<P: PublicationStore> Publications<P> {
             PublicationState {
                 id,
                 author,
-                input: input.event,
-                write_relays: input.write_relays,
+                input,
+                routing,
                 pending_projection: true,
                 event,
                 progress,
@@ -1583,9 +1505,26 @@ impl<P: PublicationStore> Publications<P> {
                     return;
                 };
                 let publications = Publications { inner };
-                if let Some(answer) = answer {
-                    let _ =
-                        publications.record_relay_outcome(key.0, key.1.clone(), event_id, answer);
+                let outcome = answer.map(|answer| {
+                    publications.record_relay_outcome(key.0, key.1.clone(), event_id, answer)
+                });
+                match outcome {
+                    Some(Err(
+                        ProgressError::Closed
+                        | ProgressError::Failed(_)
+                        | ProgressError::UnknownPublication(_)
+                        | ProgressError::WrongDelivery
+                        | ProgressError::NotRouted,
+                    )) => {
+                        publications
+                            .inner
+                            .sends
+                            .lock()
+                            .expect("Publications send lock poisoned")
+                            .remove(&key);
+                        return;
+                    }
+                    None | Some(Ok(())) => {}
                 }
                 publications
                     .inner
@@ -1654,7 +1593,9 @@ impl<P: PublicationStore> Publications<P> {
             drop(route);
             return;
         }
-        self.consume_route(id, &route);
+        if self.consume_route(id, &route).is_err() {
+            return;
+        }
         self.observe_route(id, route);
     }
 
@@ -1687,21 +1628,23 @@ impl<P: PublicationStore> Publications<P> {
                         return;
                     };
                     let publications = Publications { inner };
-                    publications.consume_route(id, &route);
+                    if publications.consume_route(id, &route).is_err() {
+                        return;
+                    }
                 }
             })
         };
         runtime.spawn(task);
     }
 
-    fn consume_route(&self, id: PublicationId, route: &Route) {
+    fn consume_route(&self, id: PublicationId, route: &Route) -> Result<(), ProgressError> {
         let destinations = route
             .snapshot()
             .destinations()
             .iter()
             .map(|destination| destination.relay().clone())
             .collect();
-        let _ = self.acquire_route_destinations(id, &destinations);
+        self.acquire_route_destinations(id, &destinations)
     }
 
     /// Atomically commits a complete Route level before it may create send
@@ -1727,18 +1670,12 @@ impl<P: PublicationStore> Publications<P> {
         let Some(publication) = next.publications.get_mut(&id) else {
             return Err(ProgressError::UnknownPublication(id));
         };
-        let exclusive = match &publication.write_relays {
-            WriteRelays::Routed => None,
-            WriteRelays::RoutedWith {
-                exclusive_relays, ..
-            } => exclusive_relays.as_ref(),
-            WriteRelays::To(_) => return Err(ProgressError::ExplicitDestinations),
-        };
+        if !publication.routing {
+            return Err(ProgressError::NotRouted);
+        }
         let mut changed = false;
         for destination in destinations {
-            if exclusive.is_none_or(|exclusive| exclusive.contains(destination)) {
-                changed |= publication.destinations.insert(destination.clone());
-            }
+            changed |= publication.destinations.insert(destination.clone());
         }
         if !changed {
             return Ok(());
@@ -2057,7 +1994,10 @@ impl<P: PublicationStore> Publications<P> {
                 (state.revision, unsigned_of(&state))
             };
             if *self.inner.unsigned.snapshot() != unsigned {
-                let _ = self.inner.unsigned.set(unsigned);
+                match self.inner.unsigned.set(unsigned) {
+                    Ok(()) => {}
+                    Err(fava_live::Closed) => return,
+                }
             }
             self.inner.signal.send_modify(|published| {
                 *published = (*published).max(revision);
@@ -2088,12 +2028,7 @@ impl<P: PublicationStore> Publication<P> {
     /// Explicit publications always return `None`.
     pub fn route(&self) -> Option<Route> {
         self.current()
-            .filter(|state| {
-                matches!(
-                    state.write_relays(),
-                    WriteRelays::Routed | WriteRelays::RoutedWith { .. }
-                )
-            })
+            .filter(|state| state.routing())
             .and_then(|_| self.publications.route(self.id))
     }
 
@@ -2111,8 +2046,6 @@ impl<P: PublicationStore> Publication<P> {
 /// Explains why a new publication could not be durably accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublishError {
-    /// The app selected explicit delivery but supplied no destinations.
-    EmptyDestinations,
     Closed {
         id: PublicationId,
     },
@@ -2140,9 +2073,6 @@ pub enum PublishError {
 impl fmt::Display for PublishError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyDestinations => {
-                f.write_str("an explicit publication requires at least one relay")
-            }
             Self::Closed { id } => write!(f, "publication {id} owner is closed"),
             Self::NoCurrentAccount { id } => {
                 write!(f, "publication {id} has no current account")
@@ -2165,8 +2095,7 @@ impl std::error::Error for PublishError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Indeterminate { error, .. } | Self::Failed { error, .. } => Some(error),
-            Self::EmptyDestinations
-            | Self::Closed { .. }
+            Self::Closed { .. }
             | Self::NoCurrentAccount { .. }
             | Self::NoSigner { .. }
             | Self::Aborted { .. } => None,
@@ -2181,7 +2110,7 @@ pub enum ProgressError {
     Failed(StoreFailure),
     UnknownPublication(PublicationId),
     WrongDelivery,
-    ExplicitDestinations,
+    NotRouted,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2196,7 +2125,7 @@ struct WirePublication {
     id: String,
     author: String,
     input: WireInput,
-    write_relays: WireRelays,
+    routing: bool,
     pending_projection: bool,
     event: Option<String>,
     progress: WireProgress,
@@ -2212,15 +2141,6 @@ enum WireInput {
         created_at: Option<u64>,
     },
     Signed(String),
-}
-#[derive(Serialize, Deserialize)]
-enum WireRelays {
-    Routed,
-    RoutedWith {
-        on_relays: Vec<String>,
-        exclusive_relays: Option<Vec<String>>,
-    },
-    To(Vec<String>),
 }
 #[derive(Serialize, Deserialize)]
 enum WireProgress {
@@ -2259,21 +2179,6 @@ pub fn encode_store_state(state: &PublicationStoreState) -> Result<Vec<u8>, Stor
                     WireInput::Signed(serde_json::to_string(event).map_err(codec)?)
                 }
             };
-            let write_relays = match &publication.write_relays {
-                WriteRelays::Routed => WireRelays::Routed,
-                WriteRelays::RoutedWith {
-                    on_relays,
-                    exclusive_relays,
-                } => WireRelays::RoutedWith {
-                    on_relays: on_relays.iter().map(ToString::to_string).collect(),
-                    exclusive_relays: exclusive_relays
-                        .as_ref()
-                        .map(|relays| relays.iter().map(ToString::to_string).collect()),
-                },
-                WriteRelays::To(relays) => {
-                    WireRelays::To(relays.iter().map(ToString::to_string).collect())
-                }
-            };
             let progress = match &publication.progress {
                 Progress::Signing => WireProgress::Signing,
                 Progress::Accepting => WireProgress::Accepting,
@@ -2289,7 +2194,7 @@ pub fn encode_store_state(state: &PublicationStoreState) -> Result<Vec<u8>, Stor
                 id: publication.id.to_string(),
                 author: publication.author.to_string(),
                 input,
-                write_relays,
+                routing: publication.routing,
                 pending_projection: publication.pending_projection,
                 event: publication
                     .event
@@ -2348,17 +2253,6 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
                 EventInput::Signed(serde_json::from_str(&event).map_err(codec)?)
             }
         };
-        let write_relays = match publication.write_relays {
-            WireRelays::Routed => WriteRelays::Routed,
-            WireRelays::RoutedWith {
-                on_relays,
-                exclusive_relays,
-            } => WriteRelays::RoutedWith {
-                on_relays: parse_relays(on_relays)?,
-                exclusive_relays: exclusive_relays.map(parse_relays).transpose()?,
-            },
-            WireRelays::To(relays) => WriteRelays::To(parse_relays(relays)?),
-        };
         let progress = match publication.progress {
             WireProgress::Signing => Progress::Signing,
             WireProgress::Accepting => Progress::Accepting,
@@ -2403,7 +2297,7 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
                 id,
                 author,
                 input,
-                write_relays,
+                routing: publication.routing,
                 pending_projection: publication.pending_projection,
                 event,
                 progress,
@@ -2420,15 +2314,6 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
 
 fn codec(error: serde_json::Error) -> StoreFailure {
     StoreFailure::new(format!("publication codec failure: {error}"))
-}
-
-fn parse_relays(relays: Vec<String>) -> Result<BTreeSet<RelayUrl>, StoreFailure> {
-    relays
-        .into_iter()
-        .map(|relay| {
-            RelayUrl::parse(&relay).map_err(|_| StoreFailure::new("invalid persisted relay"))
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -2456,6 +2341,14 @@ mod tests {
 
     fn relay(value: &str) -> RelayUrl {
         RelayUrl::parse(value).unwrap()
+    }
+
+    fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
+        PublishOptions {
+            on_relays: relays.into_iter().collect(),
+            routing: false,
+            ..PublishOptions::default()
+        }
     }
 
     fn event_store() -> SqliteEventStore {
@@ -2813,12 +2706,7 @@ mod tests {
             .unwrap()
             .tag_value(mentioned.public_key())
             .unwrap();
-        let publication = publications
-            .publish(PublicationInput::builder(
-                builder.clone(),
-                WriteRelays::to([]),
-            ))
-            .unwrap();
+        let publication = publications.publish(builder.clone(), fixed([])).unwrap();
         drop(publication);
         drop(publications);
 
@@ -2891,7 +2779,7 @@ mod tests {
         }
 
         fn set(&self, destinations: impl IntoIterator<Item = RelayUrl>) {
-            let _ = self.value.set(destinations.into_iter().collect());
+            self.value.set(destinations.into_iter().collect()).unwrap();
         }
 
         fn routing(&self) -> Routing {
@@ -2944,13 +2832,13 @@ mod tests {
         let publications =
             Publications::new(MemoryPublicationStore::new(), accounts, events).unwrap();
         let publication = publications
-            .publish(PublicationInput::builder(
+            .publish(
                 EventBuilder::new(Kind::TextNote, "offline routed").tag(
                     nostr::prelude::Tag::parse(["p", recipient.public_key().to_hex().as_str()])
                         .unwrap(),
                 ),
-                WriteRelays::Routed,
-            ))
+                PublishOptions::default(),
+            )
             .unwrap();
         let state = publication.current().unwrap();
         assert_eq!(state.progress, Progress::Signing);
@@ -2963,10 +2851,7 @@ mod tests {
         assert_eq!(description.tags(), state.input().tags());
 
         let explicit = publications
-            .publish(PublicationInput::builder(
-                EventBuilder::new(Kind::TextNote, "explicit"),
-                WriteRelays::to([]),
-            ))
+            .publish(EventBuilder::new(Kind::TextNote, "explicit"), fixed([]))
             .unwrap();
         assert!(explicit.current().unwrap().routed_description().is_none());
     }
@@ -3074,10 +2959,7 @@ mod tests {
         let keys = Keys::generate();
         let event = signed(&keys, "externally signed");
         let publication = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay("wss://one.example")]),
-            ))
+            .publish(event.clone(), fixed([relay("wss://one.example")]))
             .unwrap();
 
         publications.advance_signing();
@@ -3103,10 +2985,7 @@ mod tests {
         let store = MemoryPublicationStore::new();
         store.push_outcome(StoreCommit::Aborted);
         let publications = owner(store);
-        let error = match publications.publish(PublicationInput::signed(
-            signed(&Keys::generate(), "no"),
-            WriteRelays::to([]),
-        )) {
+        let error = match publications.publish(signed(&Keys::generate(), "no"), fixed([])) {
             Err(error) => error,
             Ok(_) => panic!("acceptance unexpectedly committed"),
         };
@@ -3124,10 +3003,7 @@ mod tests {
             "uncertain fsync",
         )));
         let publications = owner(store);
-        let error = match publications.publish(PublicationInput::signed(
-            signed(&Keys::generate(), "no"),
-            WriteRelays::to([]),
-        )) {
+        let error = match publications.publish(signed(&Keys::generate(), "no"), fixed([])) {
             Err(error) => error,
             Ok(_) => panic!("acceptance unexpectedly committed"),
         };
@@ -3158,10 +3034,7 @@ mod tests {
             first_result
                 .send(
                     first
-                        .publish(PublicationInput::signed(
-                            first_event_for_call,
-                            WriteRelays::to([]),
-                        ))
+                        .publish(first_event_for_call, fixed([]))
                         .map(|publication| publication.id()),
                 )
                 .unwrap();
@@ -3175,10 +3048,7 @@ mod tests {
             second_result
                 .send(
                     second
-                        .publish(PublicationInput::signed(
-                            second_event_for_call,
-                            WriteRelays::to([]),
-                        ))
+                        .publish(second_event_for_call, fixed([]))
                         .map(|publication| publication.id()),
                 )
                 .unwrap();
@@ -3214,10 +3084,7 @@ mod tests {
         let delivered_event = signed(&Keys::generate(), "delivery alongside admission");
         let relay = relay("wss://delivery.example");
         let delivered = publications
-            .publish(PublicationInput::signed(
-                delivered_event.clone(),
-                WriteRelays::to([relay.clone()]),
-            ))
+            .publish(delivered_event.clone(), fixed([relay.clone()]))
             .unwrap();
         publications.advance_event_acceptance();
         let admission_event = signed(&Keys::generate(), "paused admission alongside delivery");
@@ -3235,10 +3102,7 @@ mod tests {
             admission_result
                 .send(
                     admitting
-                        .publish(PublicationInput::signed(
-                            admission_event_for_call,
-                            WriteRelays::to([]),
-                        ))
+                        .publish(admission_event_for_call, fixed([]))
                         .map(|publication| publication.id()),
                 )
                 .unwrap();
@@ -3291,10 +3155,7 @@ mod tests {
         let publications = owner(store.clone());
         let event = signed(&Keys::generate(), "overlap");
         let publication = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay("wss://one.example")]),
-            ))
+            .publish(event.clone(), fixed([relay("wss://one.example")]))
             .unwrap();
         store.push_outcome(StoreCommit::Aborted);
 
@@ -3314,10 +3175,7 @@ mod tests {
         let publications = owner(store.clone());
         let event = signed(&Keys::generate(), "overlap");
         let publication = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay("wss://one.example")]),
-            ))
+            .publish(event.clone(), fixed([relay("wss://one.example")]))
             .unwrap();
         store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new("lost ack")));
 
@@ -3351,10 +3209,7 @@ mod tests {
         )
         .unwrap();
         let publication = publications
-            .publish(PublicationInput::signed(
-                signed(&Keys::generate(), "stale Events result"),
-                WriteRelays::to([]),
-            ))
+            .publish(signed(&Keys::generate(), "stale Events result"), fixed([]))
             .unwrap();
         let advancing = publications.clone();
         let (returned, observed_return) = mpsc::channel();
@@ -3385,19 +3240,13 @@ mod tests {
         let store = MemoryPublicationStore::new();
         let publications = owner(store.clone());
         let publication = publications
-            .publish(PublicationInput::signed(
-                signed(&Keys::generate(), "first"),
-                WriteRelays::to([]),
-            ))
+            .publish(signed(&Keys::generate(), "first"), fixed([]))
             .unwrap();
         store.push_outcome(StoreCommit::Aborted);
         publications.advance_event_acceptance();
 
         assert!(matches!(
-            publications.publish(PublicationInput::signed(
-                signed(&Keys::generate(), "second"),
-                WriteRelays::to([]),
-            )),
+            publications.publish(signed(&Keys::generate(), "second"), fixed([])),
             Err(PublishError::Failed { .. })
         ));
         assert!(matches!(
@@ -3411,10 +3260,7 @@ mod tests {
         let store = MemoryPublicationStore::new();
         let publications = owner(store.clone());
         let publication = publications
-            .publish(PublicationInput::signed(
-                signed(&Keys::generate(), "wake"),
-                WriteRelays::to([]),
-            ))
+            .publish(signed(&Keys::generate(), "wake"), fixed([]))
             .unwrap();
         store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new("lost ack")));
 
@@ -3439,10 +3285,10 @@ mod tests {
         let r1 = relay("wss://one.example");
         let r2 = relay("wss://two.example");
         let publication = publications
-            .publish(PublicationInput::signed(
+            .publish(
                 event.clone(),
-                WriteRelays::To(BTreeSet::from([r1.clone(), r2.clone()])),
-            ))
+                fixed(BTreeSet::from([r1.clone(), r2.clone()])),
+            )
             .unwrap();
         publications.advance_event_acceptance();
         assert!(!publication.current().unwrap().is_terminal());
@@ -3489,10 +3335,7 @@ mod tests {
         let event = signed(&Keys::generate(), "answered twice");
         let relay = relay("wss://one.example");
         let publication = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay.clone()]),
-            ))
+            .publish(event.clone(), fixed([relay.clone()]))
             .unwrap();
         publications.advance_event_acceptance();
         let first = Sent::Accepted {
@@ -3524,10 +3367,7 @@ mod tests {
         let event = signed(&Keys::generate(), "already answered");
         let relay = relay("wss://one.example");
         let publication = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay.clone()]),
-            ))
+            .publish(event.clone(), fixed([relay.clone()]))
             .unwrap();
         publications.advance_event_acceptance();
         publications
@@ -3567,10 +3407,10 @@ mod tests {
         let publications = owner(MemoryPublicationStore::new());
         let event = signed(&Keys::generate(), "silent");
         let publication = publications
-            .publish(PublicationInput::signed(
+            .publish(
                 event,
-                WriteRelays::to([relay("wss://one.example"), relay("wss://two.example")]),
-            ))
+                fixed([relay("wss://one.example"), relay("wss://two.example")]),
+            )
             .unwrap();
         publications.advance_event_acceptance();
 
@@ -3593,10 +3433,7 @@ mod tests {
         let events = event_owner();
         let publications = Publications::new(store, accounts, events).unwrap();
         let publication = publications
-            .publish(PublicationInput::builder(
-                EventBuilder::new(Kind::TextNote, "draft"),
-                WriteRelays::to([]),
-            ))
+            .publish(EventBuilder::new(Kind::TextNote, "draft"), fixed([]))
             .unwrap();
         publications.advance_signing();
         wait_for_state(&publication, |state| state.event().is_some()).await;
@@ -3626,10 +3463,7 @@ mod tests {
         )
         .unwrap();
         let publication = publications
-            .publish(PublicationInput::builder(
-                EventBuilder::new(Kind::TextNote, "offline"),
-                WriteRelays::to([]),
-            ))
+            .publish(EventBuilder::new(Kind::TextNote, "offline"), fixed([]))
             .unwrap();
         let unsigned = publications.unsigned();
         let ids: Vec<EventId> = unsigned.snapshot().keys().copied().collect();
@@ -3666,10 +3500,10 @@ mod tests {
         offline.select_account(keys.public_key()).unwrap();
         let before = Publications::new(store.clone(), offline, event_owner()).unwrap();
         let id = before
-            .publish(PublicationInput::builder(
+            .publish(
                 EventBuilder::new(Kind::TextNote, "survives a restart"),
-                WriteRelays::to([]),
-            ))
+                fixed([]),
+            )
             .unwrap()
             .id();
         let unsigned_id = *before.unsigned().snapshot().keys().next().unwrap();
@@ -3721,10 +3555,7 @@ mod tests {
         let publications =
             Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
         let publication = publications
-            .publish(PublicationInput::builder(
-                EventBuilder::new(Kind::TextNote, "refused"),
-                WriteRelays::to([]),
-            ))
+            .publish(EventBuilder::new(Kind::TextNote, "refused"), fixed([]))
             .unwrap();
         publications.advance_signing();
         wait_for_state(&publication, |state| {
@@ -3744,10 +3575,10 @@ mod tests {
         let publications = Publications::new(store.clone(), accounts, event_owner()).unwrap();
         let before = publications.current();
 
-        let error = match publications.publish(PublicationInput::builder(
+        let error = match publications.publish(
             EventBuilder::new(Kind::TextNote, "unsigned without signer"),
-            WriteRelays::to([]),
-        )) {
+            fixed([]),
+        ) {
             Ok(_) => panic!("unsigned publication without a signer was admitted"),
             Err(error) => error,
         };
@@ -3772,10 +3603,10 @@ mod tests {
             Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
 
         let publication = publications
-            .publish(PublicationInput::builder(
+            .publish(
                 EventBuilder::new(Kind::TextNote, "unsigned while unavailable"),
-                WriteRelays::to([]),
-            ))
+                fixed([]),
+            )
             .unwrap();
         publications.advance_signing();
         assert_eq!(publication.current().unwrap().progress, Progress::Signing);
@@ -3795,10 +3626,10 @@ mod tests {
             .unwrap();
         let initial = Publications::new(store.clone(), recovered_accounts, event_owner()).unwrap();
         let id = initial
-            .publish(PublicationInput::builder(
+            .publish(
                 EventBuilder::new(Kind::TextNote, "recovered draft"),
-                WriteRelays::to([]),
-            ))
+                fixed([]),
+            )
             .unwrap()
             .id();
         assert_eq!(
@@ -3849,12 +3680,12 @@ mod tests {
             Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
 
         let alice_publication = publications
-            .publish_as(
-                PublicationInput::builder(
-                    EventBuilder::new(Kind::TextNote, "alice waits"),
-                    WriteRelays::to([]),
-                ),
-                Some(alice.public_key()),
+            .publish(
+                EventBuilder::new(Kind::TextNote, "alice waits"),
+                PublishOptions {
+                    account: Some(alice.public_key()),
+                    ..fixed([])
+                },
             )
             .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
@@ -3866,12 +3697,12 @@ mod tests {
         .expect("Alice signing did not start");
 
         let bob_publication = publications
-            .publish_as(
-                PublicationInput::builder(
-                    EventBuilder::new(Kind::TextNote, "bob proceeds"),
-                    WriteRelays::to([]),
-                ),
-                Some(bob.public_key()),
+            .publish(
+                EventBuilder::new(Kind::TextNote, "bob proceeds"),
+                PublishOptions {
+                    account: Some(bob.public_key()),
+                    ..fixed([])
+                },
             )
             .unwrap();
         wait_for_state(&bob_publication, |state| {
@@ -3917,10 +3748,7 @@ mod tests {
     fn empty_explicit_set_is_terminal_only_after_materialization_and_never_all_accepted() {
         let publications = owner(MemoryPublicationStore::new());
         let publication = publications
-            .publish(PublicationInput::signed(
-                signed(&Keys::generate(), "local"),
-                WriteRelays::to([]),
-            ))
+            .publish(signed(&Keys::generate(), "local"), fixed([]))
             .unwrap();
         assert!(!publication.current().unwrap().is_terminal());
         publications.advance_event_acceptance();
@@ -3934,7 +3762,7 @@ mod tests {
         let publications = owner(MemoryPublicationStore::new());
         let event = signed(&Keys::generate(), "routed");
         let routed = publications
-            .publish(PublicationInput::signed(event.clone(), WriteRelays::Routed))
+            .publish(event.clone(), PublishOptions::default())
             .unwrap();
         publications.advance_event_acceptance();
         assert!(!routed.current().unwrap().is_terminal());
@@ -3942,10 +3770,7 @@ mod tests {
 
         let relay = relay("wss://one.example");
         let explicit = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay.clone()]),
-            ))
+            .publish(event.clone(), fixed([relay.clone()]))
             .unwrap();
         publications.advance_event_acceptance();
         assert_eq!(
@@ -3970,7 +3795,7 @@ mod tests {
         let route = TestRoute::new([relay.clone()]);
         publications.install_routing(route.routing());
         let publication = publications
-            .publish(PublicationInput::signed(event.clone(), WriteRelays::Routed))
+            .publish(event.clone(), PublishOptions::default())
             .unwrap();
         publications.advance_event_acceptance();
         let state = publication.current().unwrap();
@@ -4016,10 +3841,10 @@ mod tests {
         let route = TestRoute::new([r1.clone()]);
         publications.install_routing(route.routing());
         let publication = publications
-            .publish(PublicationInput::builder(
+            .publish(
                 EventBuilder::new(Kind::TextNote, "route before signing"),
-                WriteRelays::Routed,
-            ))
+                PublishOptions::default(),
+            )
             .unwrap();
         let first_route = publication
             .route()
@@ -4068,7 +3893,7 @@ mod tests {
         first.install_routing(fallback_route.routing());
         let event = signed(&Keys::generate(), "rebuild discovery");
         let id = first
-            .publish(PublicationInput::signed(event.clone(), WriteRelays::Routed))
+            .publish(event.clone(), PublishOptions::default())
             .unwrap()
             .id();
         first.advance_event_acceptance();
@@ -4107,7 +3932,7 @@ mod tests {
         publications.install_routing(route.routing());
         let event = signed(&Keys::generate(), "unconfirmed route acquisition");
         let publication = publications
-            .publish(PublicationInput::signed(event, WriteRelays::Routed))
+            .publish(event, PublishOptions::default())
             .unwrap();
         publications.advance_event_acceptance();
         assert!(publications.current().test_pending_sends().is_empty());
@@ -4147,10 +3972,7 @@ mod tests {
         let event = signed(&Keys::generate(), "retained");
         let relay = relay("wss://one.example");
         let id = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay.clone()]),
-            ))
+            .publish(event.clone(), fixed([relay.clone()]))
             .unwrap()
             .id();
 
@@ -4177,16 +3999,10 @@ mod tests {
         let event = signed(&Keys::generate(), "same bytes");
         let relay = relay("wss://one.example");
         let first = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay.clone()]),
-            ))
+            .publish(event.clone(), fixed([relay.clone()]))
             .unwrap();
         let second = publications
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay.clone()]),
-            ))
+            .publish(event.clone(), fixed([relay.clone()]))
             .unwrap();
         assert_ne!(first.id(), second.id());
         publications.advance_event_acceptance();
@@ -4218,11 +4034,11 @@ mod tests {
         let publications = Publications::new(store, accounts, events.clone()).unwrap();
         let relay = relay("wss://one.example");
         let publication = publications
-            .publish(PublicationInput::builder(
+            .publish(
                 EventBuilder::new(Kind::Metadata, "first update")
                     .custom_created_at(Timestamp::from_secs(1)),
-                WriteRelays::to([relay.clone()]),
-            ))
+                fixed([relay.clone()]),
+            )
             .unwrap();
         publications.advance_signing();
         publications.advance_signing();
@@ -4288,18 +4104,18 @@ mod tests {
         let publications = Publications::new(store, accounts, events.clone()).unwrap();
         let relay = relay("wss://one.example");
         let first = publications
-            .publish(PublicationInput::builder(
+            .publish(
                 EventBuilder::new(Kind::Metadata, "first")
                     .custom_created_at(Timestamp::from_secs(1)),
-                WriteRelays::to([relay.clone()]),
-            ))
+                fixed([relay.clone()]),
+            )
             .unwrap();
         let second = publications
-            .publish(PublicationInput::builder(
+            .publish(
                 EventBuilder::new(Kind::Metadata, "second")
                     .custom_created_at(Timestamp::from_secs(2)),
-                WriteRelays::to([relay.clone()]),
-            ))
+                fixed([relay.clone()]),
+            )
             .unwrap();
         publications.advance_signing();
         publications.advance_signing();
@@ -4366,10 +4182,7 @@ mod tests {
         let store = CommitThenIndeterminateStore(durable.clone());
         let events = event_owner();
         let publications = Publications::new(store, Accounts::new(), events).unwrap();
-        let error = match publications.publish(PublicationInput::signed(
-            signed(&Keys::generate(), "maybe"),
-            WriteRelays::to([]),
-        )) {
+        let error = match publications.publish(signed(&Keys::generate(), "maybe"), fixed([])) {
             Err(error) => error,
             Ok(_) => panic!("must report uncertainty"),
         };
@@ -4391,10 +4204,7 @@ mod tests {
             "lost commit acknowledgement",
         )));
         let publications = owner(durable.clone());
-        let error = publications.publish(PublicationInput::signed(
-            signed(&Keys::generate(), "maybe absent"),
-            WriteRelays::to([]),
-        ));
+        let error = publications.publish(signed(&Keys::generate(), "maybe absent"), fixed([]));
         let Err(PublishError::Indeterminate { id, .. }) = error else {
             panic!("must report uncertainty")
         };
@@ -4420,10 +4230,10 @@ mod tests {
         let route = TestRoute::new([relay("wss://destination.example")]);
         publications.install_routing(route.routing());
         publications
-            .publish(PublicationInput::builder(
+            .publish(
                 EventBuilder::new(Kind::TextNote, "encoding"),
-                WriteRelays::Routed,
-            ))
+                PublishOptions::default(),
+            )
             .unwrap();
 
         let encoded = encode_store_state(&store.read().unwrap()).unwrap();

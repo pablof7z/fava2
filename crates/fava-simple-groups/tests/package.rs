@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::Fava;
+use fava::{Fava, ResolvedScope};
 use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
@@ -17,8 +17,8 @@ use fava_relay::{
 use fava_simple_groups::{
     GroupId, GroupPin, GroupReference, GroupUser, METADATA, MetadataEdit, SimpleGroup,
     SimpleGroupState, apply, create_group, create_invite, delete_event, delete_group,
-    edit_metadata, join_request, leave_request, put_users, remove_users, saved_by, state_of,
-    update_pin_list,
+    edit_metadata, join_request, leave_request, put_users, remove_users, saved_by,
+    scope as group_scope, state_of, update_pin_list,
 };
 use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag};
 use serde_json::json;
@@ -305,8 +305,8 @@ async fn the_hosts_key_change_switches_whose_events_count() {
     fava.shutdown().await;
 }
 
-#[test]
-fn reference_builders_and_publication_application_remain_authorless() {
+#[tokio::test]
+async fn reference_builders_and_publication_application_remain_authorless() {
     let host = relay("wss://host.example");
     let group = group("builders", host.clone());
     let key = Keys::generate();
@@ -345,17 +345,7 @@ fn reference_builders_and_publication_application_remain_authorless() {
             .iter()
             .any(|tag| tag.as_slice() == ["h", "builders"])
     }));
-    let input = fava_publications::PublicationInput::builder(
-        EventBuilder::new(Kind::TextNote, "hello"),
-        fava_publications::WriteRelays::to([]),
-    );
-    let applied = apply(&group, input).unwrap();
-    assert!(
-        matches!(applied.write_relays(), fava_publications::WriteRelays::To(relays) if relays.contains(&host))
-    );
-    let fava_publications::EventInput::Builder(builder) = applied.event() else {
-        panic!("application must remain authorless")
-    };
+    let builder = apply(&group, EventBuilder::new(Kind::TextNote, "hello"));
     assert!(
         builder
             .tags
@@ -363,12 +353,9 @@ fn reference_builders_and_publication_application_remain_authorless() {
             .any(|tag| tag.as_slice() == ["h", "builders"])
     );
 
-    let twice_applied = apply(&group, applied).unwrap();
-    let fava_publications::EventInput::Builder(builder) = twice_applied.event() else {
-        panic!("repeated application must remain authorless")
-    };
+    let twice_applied = apply(&group, builder.clone());
     assert_eq!(
-        builder
+        twice_applied
             .tags
             .iter()
             .filter(|tag| tag.as_slice() == ["h", "builders"])
@@ -376,4 +363,38 @@ fn reference_builders_and_publication_application_remain_authorless() {
         1,
         "repeated group application must not duplicate its h tag"
     );
+
+    let second_host = relay("wss://second-host.example");
+    let second = SimpleGroup::new(GroupId::new("second").unwrap(), second_host.clone());
+    let mut resolved = ResolvedScope::default();
+    resolved.apply(&group_scope([&group, &second])).unwrap();
+    assert_eq!(
+        resolved.on_relays(),
+        &BTreeSet::from([host.clone(), second_host])
+    );
+    assert!(!resolved.routing());
+
+    let mut empty = ResolvedScope::default();
+    empty
+        .apply(&group_scope(std::iter::empty::<&SimpleGroup>()))
+        .unwrap();
+    assert!(empty.on_relays().is_empty());
+    assert!(!empty.routing());
+
+    let (fava, _events, _hosts, me) = fixture();
+    let publication = fava
+        .scoped(group_scope([&group]))
+        .unwrap()
+        .publish(builder.finalize(&me).unwrap())
+        .unwrap();
+    assert_eq!(
+        publication
+            .current()
+            .unwrap()
+            .destinations()
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([host])
+    );
+    fava.shutdown().await;
 }

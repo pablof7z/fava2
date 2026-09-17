@@ -45,11 +45,11 @@ path = "tests/redb_serialization.rs"
 
 [dependencies]
 fava-events = { path = "../../crates/fava-events" }
-fava-event-store-memory = { path = "../../crates/fava-event-store-memory" }
-fava-event-store-redb = { path = "../../crates/fava-event-store-redb" }
+fava-event-store-sqlite = { path = "../../crates/fava-event-store-sqlite" }
 fava-subscriptions = { path = "../../crates/fava-subscriptions" }
 fava-publications = { path = "../../crates/fava-publications" }
 fava-accounts = { path = "../../crates/fava-accounts" }
+fava-signer-local = { path = "../../crates/fava-signer-local" }
 nostr = { version = "=0.45.3", default-features = false, features = ["std", "os-rng"] }
 tokio = { version = "=1.53.1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 redb = "=3.1.0"

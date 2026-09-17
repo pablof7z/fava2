@@ -54,7 +54,7 @@ impl<P: PublicationStore> Fava<P> {
     fn watch(&self, filters: Vec<Filter>) -> Result<Watch, EventStoreError>;
     fn query(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, EventStoreError>;
     fn count(&self, filters: &[Filter]) -> Result<u64, EventStoreError>;
-    fn publish(&self, publication: impl Into<PublicationInput>)
+    fn publish(&self, event: impl Into<EventInput>)
         -> Result<Publication<P>, PublishError>;
     fn sign(&self, event: EventBuilder) -> Result<Event, SignError>;
 
@@ -257,8 +257,7 @@ relay's answer.
 ```rust
 impl<P: PublicationStore> Publications<P> {
     fn new(store: P, accounts: Accounts, events: Events) -> Result<Self, StoreFailure>;
-    fn publish(&self, input: PublicationInput) -> Result<Publication<P>, PublishError>;
-    fn publish_as(&self, input: PublicationInput, account: Option<PublicKey>)
+    fn publish(&self, event: impl Into<EventInput>, options: PublishOptions)
         -> Result<Publication<P>, PublishError>;
     fn unsigned(&self) -> Live<BTreeMap<EventId, Arc<UnsignedEvent>>>;
     fn current(&self) -> PublicationsSnapshot;
@@ -267,14 +266,22 @@ impl<P: PublicationStore> Publications<P> {
     fn install_routing(&self, routing: Routing);
     fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
 }
-impl PublicationInput {
-    fn builder(event: EventBuilder, relays: WriteRelays) -> Self; // From<EventBuilder>: Routed
-    fn signed(event: Event, relays: WriteRelays) -> Self;         // From<Event>: Routed
+pub enum EventInput {
+    Builder(EventBuilder),
+    Signed(Event),
 }
-pub enum WriteRelays { Routed, To(BTreeSet<RelayUrl>) }
+impl From<EventBuilder> for EventInput;
+impl From<Event> for EventInput;
+pub struct PublishOptions {
+    pub relay_work: bool,
+    pub on_relays: BTreeSet<RelayUrl>,
+    pub routing: bool,
+    pub account: Option<PublicKey>,
+}
 impl PublicationState {
     fn event(&self) -> Option<&Event>;             // the signed event, once it exists
     fn error(&self) -> Option<&PublicationError>;  // signing or the event failed
+    fn routing(&self) -> bool;
     fn destinations(&self) -> impl Iterator<Item = &RelayUrl>;
     fn answers(&self) -> impl Iterator<Item = (&RelayUrl, &Sent)>;
     fn answer(&self, relay: &RelayUrl) -> Option<&Sent>;
@@ -283,7 +290,7 @@ pub enum PublicationError { Signing(String), Event(String) }
 impl<P: PublicationStore> Publication<P> {
     fn id(&self) -> PublicationId;
     fn current(&self) -> Option<PublicationState>;
-    fn route(&self) -> Option<Route>; // None for explicit destinations
+    fn route(&self) -> Option<Route>; // None when routing is false
     async fn changed(&self) -> bool;
 }
 ```
@@ -300,11 +307,12 @@ impl<P: PublicationStore> Publication<P> {
   message. No waiting record or per-destination event id is persisted.
 - A store failure stops the owner: every later call that needs a write
   returns it as `PublishError::Failed`.
-- `Routed` opens a route from the unsigned event, so destinations exist before
-  signing. A route only adds destinations. `To` records the exact set and runs
-  no router.
+- When `routing` is true, Publications opens a route from the unsigned event;
+  the route can add destinations before signing and only grows the retained
+  destination set. When `routing` is false, Publications retains exactly the
+  destinations admitted with the publication and runs no router.
 - `is_terminal()` and `all_destinations_accepted()` are derived from the stored
-  fields, and are always false for `Routed`.
+  fields, and remain false while `routing` is true.
 
 See [publications](publications.md).
 
@@ -409,8 +417,8 @@ pub fn events_in(fava: &Fava, groups: BTreeSet<SimpleGroup>, filter: Filter)
     -> Result<Subscription, SubscribeError>;
 pub fn state_of(fava: &Fava, groups: BTreeSet<SimpleGroup>)
     -> Result<Live<Vec<SimpleGroupState>>, SubscribeError>;
-pub fn apply(group: &SimpleGroup, input: PublicationInput)
-    -> Result<PublicationInput, ApplyGroupError>;
+pub fn apply(group: &SimpleGroup, event: EventBuilder) -> EventBuilder;
+pub fn scope<'a>(groups: impl IntoIterator<Item = &'a SimpleGroup>) -> Scope;
 ```
 Management builders (`put_users`, `edit_metadata`, `create_invite` and so on)
 return authorless `EventBuilder`s. See [NIP-29](nip29.md).

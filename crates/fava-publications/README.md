@@ -18,12 +18,11 @@ identity and policy reasons are not publication state.
 ## Publish a signed event to an explicit relay
 
 ```rust,ignore
+use std::collections::BTreeSet;
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_publications::{
-    MemoryPublicationStore, PublicationInput, Publications, WriteRelays,
-};
+use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
 use fava_relay::Relay;
 use fava_relay_pools::RelayPool;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
@@ -39,7 +38,11 @@ let event = EventBuilder::new(Kind::TextNote, "durable intent")
     .finalize(&Keys::generate())?;
 
 let publication = publications
-    .publish(PublicationInput::signed(event, WriteRelays::to([relay])))
+    .publish(event, PublishOptions {
+        on_relays: BTreeSet::from([relay]),
+        routing: false,
+        ..PublishOptions::default()
+    })
     .expect("a signed publication is durably accepted");
 publications.advance_event_acceptance();
 
@@ -49,8 +52,10 @@ assert!(state.event().is_some() && state.error().is_none());
 // Accepted { message } or Refused { message } with its exact message.
 ```
 
-For an `EventBuilder`, attach and select an Accounts signer. Publications retains
-`Accounts::wait_and_sign` and progresses as the signer becomes available. An unsigned input for
+The event input carries no relay selection; `PublishOptions` contains the
+resolved relay work and account. For an `EventBuilder`, attach and select an
+Accounts signer. Publications retains `Accounts::wait_and_sign` and progresses
+as the signer becomes available. An unsigned input for
 an account with no attached signer returns `PublishError::NoSigner` before any
 durable publication is admitted. An attached signer that is temporarily
 unavailable is instead admitted and remains waiting.

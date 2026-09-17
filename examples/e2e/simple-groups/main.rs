@@ -13,9 +13,7 @@ use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_live::Live;
-use fava_publications::{
-    MemoryPublicationStore, Publication, PublicationInput, PublicationState, Publications,
-};
+use fava_publications::{MemoryPublicationStore, Publication, PublicationState, Publications};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, Sent,
@@ -23,7 +21,7 @@ use fava_relay::{
 use fava_signer_local::LocalSigner;
 use fava_simple_groups::{
     GroupId, GroupUser, METADATA, MetadataEdit, SimpleGroup, SimpleGroupState, apply, create_group,
-    edit_metadata, events_in, put_users, saved_by, state_of,
+    edit_metadata, events_in, put_users, saved_by, scope as group_scope, state_of,
 };
 use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{
@@ -368,14 +366,6 @@ async fn wait_publication(
     .map_err(Into::into)
 }
 
-fn group_input(
-    group: &SimpleGroup,
-    builder: EventBuilder,
-) -> Result<PublicationInput, Box<dyn Error>> {
-    apply(group, PublicationInput::from(builder))
-        .map_err(|error| io::Error::other(format!("group application failed: {error:?}")).into())
-}
-
 async fn publish_to_group(
     fava: &App,
     group: &SimpleGroup,
@@ -383,14 +373,8 @@ async fn publish_to_group(
     description: &str,
 ) -> Result<EventId, Box<dyn Error>> {
     let publication = fava
-        .scoped(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::from([group.relay.clone()])),
-                ..Default::default()
-            },
-            ..Default::default()
-        })?
-        .publish(group_input(group, builder)?)?;
+        .scoped(group_scope([group]))?
+        .publish(apply(group, builder))?;
     wait_publication(
         &publication,
         &BTreeSet::from([group.relay.clone()]),
@@ -544,21 +528,14 @@ async fn multi_group_content_scenario(
     let content_a = events_in(fava, groups(&[group_a]), filter.clone())?;
     let content_b = events_in(fava, groups(&[group_b]), filter)?;
 
-    let first = group_input(
+    let first = apply(
         group_a,
         EventBuilder::new(Kind::TextNote, "one event for two real groups"),
-    )?;
-    let input = apply(group_b, first)
-        .map_err(|error| io::Error::other(format!("second group application failed: {error:?}")))?;
+    );
+    let input = apply(group_b, first);
     let expected_relays = BTreeSet::from([group_a.relay.clone(), group_b.relay.clone()]);
     let publication = fava
-        .scoped(Scope {
-            sources: Sources {
-                on_relays: Some(expected_relays.clone()),
-                ..Default::default()
-            },
-            ..Default::default()
-        })?
+        .scoped(group_scope([group_a, group_b]))?
         .publish(input)?;
     let event_id = wait_publication(
         &publication,

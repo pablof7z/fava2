@@ -27,25 +27,27 @@ their existing ordinary coverage.
 
 Contract: [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
 
-## Original flow and evidence
+## Current flow and original evidence
 
-In `fava-publications`, [Publications::publish_as](../../../crates/fava-publications/src/lib.rs#L1258):
+In current `fava-publications`, [Publications::publish](../../../crates/fava-publications/src/lib.rs#L1196):
 
 1. Locks `Inner.transition` and checks the owner condition.
 2. Clones `Inner.state` and derives a replacement `PublicationStoreState`.
 3. Commits that replacement to `PublicationStore`.
-4. [Drops the transition guard](../../../crates/fava-publications/src/lib.rs#L1347).
-5. Only afterward installs `next` into `Inner.state`, or marks the owner failed
-   for an indeterminate commit.
+4. While still holding the guard, installs `next` into `Inner.state`, or marks
+   the owner failed for an indeterminate commit.
+5. [Drops the transition guard](../../../crates/fava-publications/src/lib.rs#L1294).
+6. Only afterward wakes observers and installs routed relay work.
 
-Other transitions, including [record_delivery](../../../crates/fava-publications/src/lib.rs#L1412),
-take that same guard and derive their replacement from `Inner.state`. The guard
-therefore stops serializing the admission before its result is locally installed.
+Other transitions, including [record_relay_outcome](../../../crates/fava-publications/src/lib.rs#L1363),
+take that same guard and derive their replacement from `Inner.state`. Keeping
+the guard through local installation prevents them from deriving from stale
+state.
 
 ## Permitted interleaving
 
 ```text
-A commits state S+A to the store, then unlocks
+In the former ordering, A commits state S+A to the store, then unlocks
 B acquires the lock and reads the still-old in-memory state S
 B derives and commits S+B
 A and B install their independently derived replacement states
@@ -85,8 +87,9 @@ transition after unlocking. This must also satisfy
 
 ## Preserve
 
-[PublicationsSnapshot::send_demand](../../../crates/fava-publications/src/lib.rs#L919)
-already requires a running owner, accepted materialization, the exact event,
-and waiting delivery records. This issue does not show the normal delivery
-attachment sending an uncommitted candidate. Preserve that committed-demand
-boundary rather than adding a second publication authority in assembly or Relays.
+[Publications::ensure_sends](../../../crates/fava-publications/src/lib.rs#L1442)
+installs demand only for an accepted ID whose retained event has that exact ID,
+and only for retained destinations that do not yet have relay answers. This
+issue does not show the normal delivery attachment sending an uncommitted
+candidate. Preserve that committed-demand boundary rather than adding a second
+publication authority in assembly or Relays.

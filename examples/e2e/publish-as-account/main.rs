@@ -11,7 +11,6 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_publications::{
     EventInput, MemoryPublicationStore, Publication, PublicationState, Publications, PublishError,
-    WriteRelays,
 };
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -160,9 +159,8 @@ async fn wait_for_acceptance(
     assert_eq!(state.author(), expected_author);
     assert!(state.is_terminal());
     assert!(publication.route().is_none());
-    assert!(
-        matches!(state.write_relays(), WriteRelays::To(relays) if relays == &BTreeSet::from([relay.clone()]))
-    );
+    assert!(!state.routing());
+    assert_eq!(state.destinations().collect::<Vec<_>>(), vec![relay]);
     let event_id = state
         .event()
         .map(|event| event.id)

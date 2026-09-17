@@ -62,9 +62,9 @@ partial scope, and returns a cloneable `FavaHandle`. Its `sign`, `publish`,
 snapshot; later `apply` calls cannot change admitted work.
 
 `sources.on_relays` names relay URLs to ask or publish on. Routers may add URLs
-when `routing` is true. `exclusive_relays` restricts both accepted read
-provenance and final publication destinations; on its own it also supplies
-`on_relays`. Supplying either URL set defaults `routing` to false unless that
+when `routing` is true. `exclusive_relays` constrains admitted event sources
+only; on its own it also supplies `on_relays`, but it never filters publication
+destinations. Supplying either URL set defaults `routing` to false unless that
 same scope explicitly sets it true. `relays: false` creates no relay work.
 `cache: false` skips stored history, while watches and subscriptions still see
 future matching admissions. A scoped account selects signing and required read

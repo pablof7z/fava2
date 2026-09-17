@@ -14,6 +14,7 @@ complete EventBuilder | exact signed Event
 the signed event, once it exists
 the error, if signing or the event failed
 monotonic set of destination relay URLs
+whether routing may add destinations
 map of relay URLs that answered to their exact `Sent` answer
 whether it still shows as unsigned
 ```
@@ -85,9 +86,11 @@ event cache and show each entry as `Match::Unsigned(id, event)`.
 
 ## Routing and destinations
 
-For `WriteRelays::Routed`, Publications asks the shared `Routing` engine directly
-for a retained Route. Each Route revision is a complete selected relay/filter
-level. Publications monotonically acquires its relay URLs:
+`PublishOptions` carries relay work already resolved by the facade. When relay
+work is enabled, `on_relays` seeds the exact durable destination set and
+`routing` decides whether Publications asks the shared `Routing` engine for a
+retained Route. Each Route revision is a complete selected relay/filter level.
+A routed Publication monotonically acquires its relay URLs:
 
 ```text
 route says r1          -> durable destination r1
@@ -98,8 +101,9 @@ later level omits r1   -> keep acquired r1
 This is why fallback is not removed after a later ordinary route appears.
 Acquired work is history, while the Route is current discovery state.
 
-Explicit `WriteRelays::To` bypasses Routing. The Fava boundary rejects an empty
-explicit set.
+An unrouted Publication bypasses Routing, so its admitted destination set never
+grows. An empty destination set is valid. Disabling relay work admits the
+Publication with no destination and routing off, and creates no relay delivery.
 
 ## Relay sends
 
@@ -141,10 +145,10 @@ event again.
 
 ## Terminality
 
-For fixed explicit destinations, `is_terminal()` is true when `error()` is set
-or every exact destination has an answer.
+For unrouted destinations, `is_terminal()` is true when `error()` is set or
+every exact destination has an answer.
 `all_destinations_accepted()` is stricter and requires a non-empty set whose every
-answer is Accepted. Routed Publications are not terminal because their retained
+answer is Accepted. A routed Publication is not terminal because its retained
 Route can still add a destination.
 
 Dropping an app-facing Publication handle is observation release, not

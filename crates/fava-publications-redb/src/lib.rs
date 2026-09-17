@@ -122,7 +122,7 @@ mod tests {
     use fava_event_model::SystemClock;
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_events::{Events, Source};
-    use fava_publications::{PublicationInput, Publications, WriteRelays};
+    use fava_publications::{Publications, PublishOptions};
     use fava_relay::{
         InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport,
     };
@@ -136,6 +136,14 @@ mod tests {
     use super::{KEY, RedbPublicationStore, STATE};
 
     static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+    fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
+        PublishOptions {
+            on_relays: relays.into_iter().collect(),
+            routing: false,
+            ..PublishOptions::default()
+        }
+    }
 
     fn event_owner() -> Events {
         let path = std::env::temp_dir().join(format!(
@@ -228,9 +236,7 @@ mod tests {
             .finalize(&keys)
             .unwrap();
         let publications = Publications::new(store, Accounts::new(), events).unwrap();
-        let publication = publications
-            .publish(PublicationInput::signed(event.clone(), WriteRelays::to([])))
-            .unwrap();
+        let publication = publications.publish(event.clone(), fixed([])).unwrap();
         let id = publication.id();
         drop(publication);
         drop(publications);
@@ -242,6 +248,8 @@ mod tests {
         let state = snapshot.publication(id).unwrap();
         assert_eq!(state.author(), event.pubkey);
         assert_eq!(state.event().map(|event| event.id), Some(event.id));
+        assert!(!state.routing());
+        assert!(state.destinations().next().is_none());
         drop(recovered);
         std::fs::remove_file(path).unwrap();
     }
@@ -271,10 +279,7 @@ mod tests {
             )
             .unwrap();
             owner
-                .publish(PublicationInput::builder(
-                    EventBuilder::new(Kind::TextNote, "restart"),
-                    WriteRelays::to([]),
-                ))
+                .publish(EventBuilder::new(Kind::TextNote, "restart"), fixed([]))
                 .unwrap()
                 .id()
         })
@@ -356,9 +361,7 @@ mod tests {
             events.clone(),
         )
         .unwrap();
-        let publication = owner
-            .publish(PublicationInput::signed(event.clone(), WriteRelays::to([])))
-            .unwrap();
+        let publication = owner.publish(event.clone(), fixed([])).unwrap();
         let id = publication.id();
 
         events
@@ -405,11 +408,10 @@ mod tests {
         let store = RedbPublicationStore::create(&path).unwrap();
         let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
         owner.install_routing(routing([relay.clone()]));
-        let publication = owner
-            .publish(PublicationInput::signed(event, WriteRelays::Routed))
-            .unwrap();
+        let publication = owner.publish(event, PublishOptions::default()).unwrap();
         let id = publication.id();
         owner.advance_event_acceptance();
+        assert!(publication.current().unwrap().routing());
         assert!(!publication.current().unwrap().is_terminal());
         let raw = String::from_utf8(raw_state(&store)).unwrap();
         assert!(
@@ -427,15 +429,12 @@ mod tests {
         )
         .unwrap();
         let snapshot = recovered.current();
-        let destination = snapshot
-            .publication(id)
-            .unwrap()
-            .destinations()
-            .next()
-            .unwrap();
+        let state = snapshot.publication(id).unwrap();
+        assert!(state.routing());
+        let destination = state.destinations().next().unwrap();
         assert_eq!(destination, &relay);
-        assert!(snapshot.publication(id).unwrap().answers().next().is_none());
-        assert!(!snapshot.publication(id).unwrap().is_terminal());
+        assert!(state.answers().next().is_none());
+        assert!(!state.is_terminal());
         drop(recovered);
         std::fs::remove_file(path).unwrap();
     }
@@ -452,16 +451,54 @@ mod tests {
         let store = RedbPublicationStore::create(&path).unwrap();
         let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
         owner
-            .publish(PublicationInput::signed(
+            .publish(
                 EventBuilder::new(Kind::TextNote, "previous layout")
                     .finalize(&Keys::generate())
                     .unwrap(),
-                WriteRelays::to([]),
-            ))
+                fixed([]),
+            )
             .unwrap();
         drop(owner);
         let current = String::from_utf8(raw_state(&store)).unwrap();
         let previous = current.replacen("\"answers\":[]", "\"deliveries\":[]", 1);
+        replace_raw_state(&store, previous.as_bytes());
+        let before = raw_state(&store);
+        drop(store);
+
+        let reopened = RedbPublicationStore::open(&path).unwrap();
+        assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
+        assert_eq!(raw_state(&reopened), before);
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn previous_relay_selection_layout_is_refused_without_modification() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-previous-relay-selection-{}.redb",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = RedbPublicationStore::create(&path).unwrap();
+        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
+        owner
+            .publish(
+                EventBuilder::new(Kind::TextNote, "previous relay selection")
+                    .finalize(&Keys::generate())
+                    .unwrap(),
+                fixed([]),
+            )
+            .unwrap();
+        drop(owner);
+        let current = String::from_utf8(raw_state(&store)).unwrap();
+        let old_field = "write_relays";
+        let previous = current.replacen(
+            "\"routing\":false",
+            &format!("\"{old_field}\":{{\"To\":[]}}"),
+            1,
+        );
         replace_raw_state(&store, previous.as_bytes());
         let before = raw_state(&store);
         drop(store);
@@ -497,10 +534,7 @@ mod tests {
         let relays = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
         owner.install_relays(relays.clone());
         let publication = owner
-            .publish(PublicationInput::signed(
-                event.clone(),
-                WriteRelays::to([relay.clone()]),
-            ))
+            .publish(event.clone(), fixed([relay.clone()]))
             .unwrap();
         let id = publication.id();
         owner.advance_event_acceptance();
@@ -560,7 +594,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(delivery(&recovered), Some(refused));
-        assert!(recovered.current().publication(id).unwrap().is_terminal());
+        let snapshot = recovered.current();
+        let state = snapshot.publication(id).unwrap();
+        assert!(!state.routing());
+        assert_eq!(state.destinations().collect::<Vec<_>>(), vec![&relay]);
+        assert!(state.is_terminal());
         drop(recovered);
         std::fs::remove_file(path).unwrap();
     }

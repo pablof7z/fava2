@@ -12,8 +12,8 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_live::{Changes, Live};
 use fava_publications::{
-    MemoryPublicationStore, Publication, PublicationInput, PublicationState, PublicationStore,
-    PublicationStoreState, Publications, PublishError, StoreCommit, StoreFailure, WriteRelays,
+    MemoryPublicationStore, Publication, PublicationState, PublicationStore, PublicationStoreState,
+    Publications, PublishError, PublishOptions, StoreCommit, StoreFailure,
 };
 use fava_publications_redb::RedbPublicationStore;
 use fava_routing::{Destination, Route, RouteRequest, Router, RouterWork, Routers};
@@ -28,6 +28,14 @@ const SILENCE_OBSERVATION_DEADLINE: Duration = Duration::from_millis(750);
 /// otherwise only after two seconds without one. Two connections ended
 /// within this deadline therefore each carried the event.
 const REWRITE_WITNESS_DEADLINE: Duration = Duration::from_millis(1_500);
+
+fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
+    PublishOptions {
+        on_relays: relays.into_iter().collect(),
+        routing: false,
+        ..PublishOptions::default()
+    }
+}
 const ROUTE_CONTROL_KIND: Kind = Kind::Custom(30_078);
 
 type MemoryApp = Fava<MemoryPublicationStore>;
@@ -384,8 +392,16 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
 
     let empty =
         on(&app, Vec::<RelayUrl>::new())?.publish(signed(&keys, "valid empty destination set")?)?;
-    assert!(empty.current().unwrap().destinations().next().is_none());
-    println!("fixed empty destinations=admitted-without-delivery");
+    assert!(empty.route().is_none());
+    let empty_state = wait_for_memory_state(
+        &empty,
+        |state| state.is_terminal(),
+        "empty fixed publication",
+    )
+    .await?;
+    assert!(empty_state.destinations().next().is_none());
+    assert!(empty_state.answers().next().is_none());
+    println!("fixed empty destinations=none answers=none route=none terminal=true");
     Ok(())
 }
 
@@ -653,10 +669,10 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
     let publications = Publications::new(store, accounts.clone(), events.clone())?;
     let event = signed(&Keys::generate(), "durable owner failure")?;
     let event_id = event.id;
-    let publication = publications.publish(PublicationInput::signed(
+    let publication = publications.publish(
         event,
-        WriteRelays::to([options.store_failure.clone(), options.refuse.clone()]),
-    ))?;
+        fixed([options.store_failure.clone(), options.refuse.clone()]),
+    )?;
     let publication_id = publication.id();
     let waiting = wait_for_injected_state(
         &publication,
@@ -696,10 +712,10 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
                 );
             }
         }
-        match publications.publish(PublicationInput::signed(
+        match publications.publish(
             signed(&Keys::generate(), "after the refused commit")?,
-            WriteRelays::to([]),
-        )) {
+            fixed([]),
+        ) {
             Err(PublishError::Failed { error, .. }) => Ok(error),
             Err(error) => Err(error.into()),
             Ok(_) => {
@@ -748,10 +764,10 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
     assert!(!rebuilt_state.is_terminal());
     assert!(
         rebuilt
-            .publish(PublicationInput::signed(
+            .publish(
                 signed(&Keys::generate(), "reconstructed owner takes writes")?,
-                WriteRelays::to([]),
-            ))
+                fixed([])
+            )
             .is_ok(),
         "the reconstructed owner takes writes"
     );

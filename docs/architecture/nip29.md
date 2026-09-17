@@ -57,11 +57,16 @@ A `SimpleGroupState` holds the group and the optional current metadata, admins, 
 
 
 ## Publications
-A group publication is one ordinary Publication. `apply(&group, input)` does both things that bind it to the group:
-- it adds the group's `h` tag to the event;
-- it adds the host to the input's explicit destinations.
+A group publication is one ordinary Publication with two explicit contributions.
+`apply(&group, builder)` adds the group's `h` tag to an unsigned event builder,
+while `fava_simple_groups::scope(groups)` supplies the union of the groups' host
+relays as fixed destinations. The app publishes the transformed builder under
+that scope.
 
-Applying the same group twice keeps one `h` tag and one destination. Applying several groups addresses several hosts, though NIP-29 does not promise that a relay accepts an event with several `h` tags. Each host's answer is recorded for the exact event id. `apply` refuses a signed event. Explicit destinations bypass routing.
+Applying the same group twice keeps one `h` tag. Supplying several groups to
+`scope` addresses every distinct host, though NIP-29 does not promise that a
+relay accepts an event with several `h` tags. Each host's answer is recorded for
+the exact event id. The fixed group scope bypasses routing.
 
 Management builders return authorless event builders for the NIP-29 kinds:
 ```text

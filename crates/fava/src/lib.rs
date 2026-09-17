@@ -7,10 +7,7 @@ use std::sync::{Arc, Mutex};
 use fava_accounts::{AccountError, Accounts, AccountsSnapshot, SignError, Signer};
 use fava_event_store::EventStoreError;
 use fava_events::{Events, WatchOptions};
-use fava_publications::{
-    EventInput, Publication, PublicationId, PublicationInput, PublicationStore, Publications,
-    PublishError, WriteRelays,
-};
+use fava_publications::{Publication, PublicationId, PublicationStore, Publications, PublishError};
 use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, Transport};
 use fava_routing::{Routers, Routing};
 use fava_subscriptions::{SubscribeOptions, Subscriptions};
@@ -18,6 +15,7 @@ use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag};
 
 pub use fava_events::{AcceptError, EventRecord, Source, Watch};
+pub use fava_publications::{EventInput, PublishOptions};
 pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqItem, Sent};
 pub use fava_relay_pools::RelayPool;
 pub use fava_scope::{ResolvedScope, Scope, ScopeError, Sources, Update};
@@ -237,11 +235,8 @@ impl<P: PublicationStore> Fava<P> {
     pub fn sign(&self, event: EventBuilder) -> Result<Event, SignError> {
         self.default_handle().sign(event)
     }
-    pub fn publish(
-        &self,
-        publication: impl Into<PublicationInput>,
-    ) -> Result<Publication<P>, PublishError> {
-        self.default_handle().publish(publication)
+    pub fn publish(&self, event: impl Into<EventInput>) -> Result<Publication<P>, PublishError> {
+        self.default_handle().publish(event)
     }
     pub fn publications(&self) -> Publications<P> {
         self.publications.clone()
@@ -312,6 +307,18 @@ impl<P: PublicationStore> Fava<P> {
 ///     handle.apply(Scope::default());
 /// }
 /// ```
+///
+/// Publication input carries only an event, not relay selection:
+///
+/// ```compile_fail
+/// use std::collections::BTreeSet;
+/// use fava::EventInput;
+/// use nostr::prelude::{EventBuilder, Kind, RelayUrl};
+///
+/// let builder = EventBuilder::new(Kind::TextNote, "relay-free");
+/// let relays = BTreeSet::<RelayUrl>::new();
+/// let _ = EventInput::Builder(builder, relays);
+/// ```
 #[derive(Clone)]
 pub struct FavaHandle<P: PublicationStore> {
     accounts: Accounts,
@@ -326,35 +333,16 @@ impl<P: PublicationStore> FavaHandle<P> {
         self.accounts.sign(event, self.scope.account())
     }
 
-    pub fn publish(
-        &self,
-        publication: impl Into<PublicationInput>,
-    ) -> Result<Publication<P>, PublishError> {
-        let publication = publication.into();
-        let write_relays = if !self.scope.relays() {
-            WriteRelays::to([])
-        } else if self.scope.routing() {
-            if self.scope.on_relays().is_empty() && self.scope.exclusive_relays().is_none() {
-                WriteRelays::Routed
-            } else {
-                WriteRelays::routed_with(
-                    self.scope.on_relays().clone(),
-                    self.scope.exclusive_relays().cloned(),
-                )
-            }
-        } else {
-            let mut relays = self.scope.on_relays().clone();
-            if let Some(exclusive) = self.scope.exclusive_relays() {
-                relays.retain(|relay| exclusive.contains(relay));
-            }
-            WriteRelays::To(relays)
-        };
-        let publication = match publication.event().clone() {
-            EventInput::Builder(event) => PublicationInput::builder(event, write_relays),
-            EventInput::Signed(event) => PublicationInput::signed(event, write_relays),
-        };
-        self.publications
-            .publish_as(publication, self.scope.account())
+    pub fn publish(&self, event: impl Into<EventInput>) -> Result<Publication<P>, PublishError> {
+        self.publications.publish(
+            event,
+            PublishOptions {
+                relay_work: self.scope.relays(),
+                on_relays: self.scope.on_relays().clone(),
+                routing: self.scope.routing(),
+                account: self.scope.account(),
+            },
+        )
     }
 
     pub fn query(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, EventStoreError> {
@@ -409,8 +397,7 @@ mod tests {
     use super::*;
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_publications::{
-        MemoryPublicationStore, PublicationInput, PublicationStore, PublicationStoreState,
-        StoreCommit, StoreFailure, WriteRelays,
+        MemoryPublicationStore, PublicationStore, PublicationStoreState, StoreCommit, StoreFailure,
     };
     use fava_relay::{
         AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture, Decline,
@@ -1039,7 +1026,13 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap();
         matches!(
-            publications.publish(PublicationInput::signed(probe, WriteRelays::to([]))),
+            publications.publish(
+                probe,
+                PublishOptions {
+                    routing: false,
+                    ..PublishOptions::default()
+                },
+            ),
             Err(PublishError::Failed { .. })
         )
     }
@@ -1206,13 +1199,9 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let explicit: RelayUrl = "wss://explicit.example".parse().unwrap();
         let routed: RelayUrl = "wss://routed.example".parse().unwrap();
+        let exclusive: RelayUrl = "wss://exclusive-only.example".parse().unwrap();
+        let outside: RelayUrl = "wss://outside-exclusive.example".parse().unwrap();
         let (fava, _control) = app();
-        let fava = fava.routers(|_| {
-            Routers::new().with(CountingRouter {
-                calls: Arc::clone(&calls),
-                relay: routed.clone(),
-            })
-        });
 
         let publish = |scope: Scope, content: &str| {
             let event = EventBuilder::new(Kind::TextNote, content)
@@ -1243,6 +1232,7 @@ mod tests {
             destinations(&explicit_only),
             BTreeSet::from([explicit.clone()])
         );
+        assert!(!explicit_only.current().unwrap().routing());
 
         let augmented = publish(
             Scope {
@@ -1255,9 +1245,45 @@ mod tests {
             },
             "augmented",
         );
+        assert_eq!(destinations(&augmented), BTreeSet::from([explicit.clone()]));
+        assert!(augmented.current().unwrap().routing());
+
+        let routed_empty = publish(
+            Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::new()),
+                    routing: Some(true),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            },
+            "routed empty",
+        );
+        assert!(destinations(&routed_empty).is_empty());
+        assert!(routed_empty.current().unwrap().routing());
+
+        let fava = fava.routers(|_| {
+            Routers::new().with(CountingRouter {
+                calls: Arc::clone(&calls),
+                relay: routed.clone(),
+            })
+        });
+        for publication in [&augmented, &routed_empty] {
+            tokio::time::timeout(BOUND, async {
+                while !destinations(publication).contains(&routed) {
+                    assert!(publication.changed().await);
+                }
+            })
+            .await
+            .expect("routed publication did not acquire the later destination");
+        }
         assert_eq!(
             destinations(&augmented),
             BTreeSet::from([explicit.clone(), routed.clone()])
+        );
+        assert_eq!(
+            destinations(&routed_empty),
+            BTreeSet::from([routed.clone()])
         );
 
         assert!(matches!(
@@ -1273,30 +1299,68 @@ mod tests {
             Err(ScopeError::ExclusiveRelaysWithRouting)
         ));
 
-        let exclusive_only = publish(
-            Scope {
+        let exclusive_only = fava
+            .scoped(Scope {
                 sources: Sources {
-                    exclusive_relays: Update::set(Some(BTreeSet::from([explicit.clone()]))),
+                    on_relays: Some(BTreeSet::from([explicit.clone(), outside.clone()])),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([
+                        explicit.clone(),
+                        exclusive,
+                    ]))),
+                    routing: Some(false),
                     ..Sources::default()
                 },
                 ..Scope::default()
-            },
-            "exclusive",
+            })
+            .unwrap()
+            .publish(
+                EventBuilder::new(Kind::TextNote, "exclusive")
+                    .finalize(&Keys::generate())
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            destinations(&exclusive_only),
+            BTreeSet::from([explicit, outside])
         );
-        assert_eq!(destinations(&exclusive_only), BTreeSet::from([explicit]));
+        assert!(!exclusive_only.current().unwrap().routing());
 
-        let disabled = publish(
-            Scope {
+        let disabled_calls = Arc::new(AtomicUsize::new(0));
+        let (disabled_fava, mut disabled_control) = app();
+        let disabled_fava = disabled_fava.routers(|_| {
+            Routers::new().with(CountingRouter {
+                calls: Arc::clone(&disabled_calls),
+                relay: routed,
+            })
+        });
+        let disabled = disabled_fava
+            .scoped(Scope {
                 sources: Sources {
                     relays: Some(false),
+                    on_relays: Some(BTreeSet::from(["wss://ignored.example".parse().unwrap()])),
+                    routing: Some(true),
                     ..Sources::default()
                 },
                 ..Scope::default()
-            },
-            "disabled",
-        );
+            })
+            .unwrap()
+            .publish(
+                EventBuilder::new(Kind::TextNote, "disabled")
+                    .finalize(&Keys::generate())
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(destinations(&disabled).is_empty());
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!disabled.current().unwrap().routing());
+        assert!(disabled.route().is_none());
+        assert_eq!(disabled_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), disabled_control.connects.recv())
+                .await
+                .is_err(),
+            "disabled relay work created a delivery connection"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

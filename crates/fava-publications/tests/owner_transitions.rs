@@ -16,8 +16,8 @@ use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_publications::{
-    MemoryPublicationStore, PublicationInput, PublicationStore, PublicationStoreState,
-    Publications, PublishError, StoreCommit, StoreFailure, WriteRelays,
+    MemoryPublicationStore, PublicationStore, PublicationStoreState, Publications, PublishError,
+    PublishOptions, StoreCommit, StoreFailure,
 };
 use fava_relay::{InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport};
 use fava_relay_pools::RelayPool;
@@ -25,6 +25,14 @@ use nostr::prelude::{Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, 
 
 const BOUND: Duration = Duration::from_secs(2);
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
+    PublishOptions {
+        on_relays: relays.into_iter().collect(),
+        routing: false,
+        ..PublishOptions::default()
+    }
+}
 
 fn event_store() -> SqliteEventStore {
     let path = std::env::temp_dir().join(format!(
@@ -103,18 +111,12 @@ fn publications_observer_can_reenter_publications() {
         let mut changed = std::pin::pin!(changes.changed());
         arm(changed.as_mut(), progress.clone(), move || {
             reentrant
-                .publish(PublicationInput::signed(
-                    signed("reentrant admission"),
-                    WriteRelays::to([]),
-                ))
+                .publish(signed("reentrant admission"), fixed([]))
                 .unwrap();
         });
 
         publications
-            .publish(PublicationInput::signed(
-                signed("outer admission"),
-                WriteRelays::to([]),
-            ))
+            .publish(signed("outer admission"), fixed([]))
             .unwrap();
         progress.send("outer transition returned").unwrap();
     });
@@ -178,10 +180,7 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     let publications =
         Publications::new(MemoryPublicationStore::new(), Accounts::new(), events).unwrap();
     publications
-        .publish(PublicationInput::signed(
-            signed("delayed handoff"),
-            WriteRelays::to([]),
-        ))
+        .publish(signed("delayed handoff"), fixed([]))
         .unwrap();
 
     let advancing = publications.clone();
@@ -193,10 +192,7 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     let admitting = publications.clone();
     let (admitted_tx, admitted_rx) = mpsc::channel();
     let admission = std::thread::spawn(move || {
-        let result = admitting.publish(PublicationInput::signed(
-            signed("independent admission"),
-            WriteRelays::to([]),
-        ));
+        let result = admitting.publish(signed("independent admission"), fixed([]));
         admitted_tx.send(result.is_ok()).unwrap();
     });
     let returned_while_events_was_delayed = admitted_rx.recv_timeout(BOUND);
@@ -224,10 +220,7 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
     let event = signed("failure notification reentry");
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     let publication = publications
-        .publish(PublicationInput::signed(
-            event.clone(),
-            WriteRelays::to([relay.clone()]),
-        ))
+        .publish(event.clone(), fixed([relay.clone()]))
         .unwrap();
     publications.advance_event_acceptance();
 
@@ -255,10 +248,7 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
     let mut changed = std::pin::pin!(changes.changed());
     arm(changed.as_mut(), progress_tx, move || {
         assert!(matches!(
-            reentrant.publish(PublicationInput::signed(
-                signed("reentry after failed progress"),
-                WriteRelays::to([]),
-            )),
+            reentrant.publish(signed("reentry after failed progress"), fixed([])),
             Err(PublishError::Failed { .. })
         ));
     });
@@ -288,10 +278,7 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
     assert_eq!(progress.1, Ok("callback returned"));
     assert!(
         matches!(
-            publications.publish(PublicationInput::signed(
-                signed("after failed progress"),
-                WriteRelays::to([]),
-            )),
+            publications.publish(signed("after failed progress"), fixed([])),
             Err(PublishError::Failed { .. })
         ),
         "every call that needs a write after the store failure returns the error"
@@ -330,10 +317,7 @@ async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_a
     let event = signed("delivered after a drop");
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     publications
-        .publish(PublicationInput::signed(
-            event.clone(),
-            WriteRelays::to([relay.clone()]),
-        ))
+        .publish(event.clone(), fixed([relay.clone()]))
         .unwrap();
     publications.advance_event_acceptance();
 
@@ -466,10 +450,7 @@ fn indeterminate_admission_rejects_a_concurrent_admission_before_it_can_be_insta
     let first = publications.clone();
     let (first_tx, first_rx) = mpsc::channel();
     let failing = std::thread::spawn(move || {
-        let result = first.publish(PublicationInput::signed(
-            signed("indeterminate admission"),
-            WriteRelays::to([]),
-        ));
+        let result = first.publish(signed("indeterminate admission"), fixed([]));
         first_tx
             .send(matches!(result, Err(PublishError::Indeterminate { .. })))
             .unwrap();
@@ -483,10 +464,7 @@ fn indeterminate_admission_rejects_a_concurrent_admission_before_it_can_be_insta
     let (second_tx, second_rx) = mpsc::channel();
     let concurrent = std::thread::spawn(move || {
         attempting_tx.send(()).unwrap();
-        let result = second.publish(PublicationInput::signed(
-            signed("must be rejected after failure"),
-            WriteRelays::to([]),
-        ));
+        let result = second.publish(signed("must be rejected after failure"), fixed([]));
         second_tx.send(admission_outcome(result)).unwrap();
     });
     attempting_rx

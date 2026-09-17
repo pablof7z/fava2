@@ -53,21 +53,20 @@ current key.
 ## Publish to a group
 
 ```rust,ignore
-use fava_publications::PublicationInput;
-use fava_simple_groups::{apply, edit_metadata, MetadataEdit};
+use fava_simple_groups::{apply, edit_metadata, scope, MetadataEdit};
 
 let builder = edit_metadata(&group, MetadataEdit {
     name: Some("Photography".into()),
     restricted: true,
     ..Default::default()
 });
-let input = apply(&group, PublicationInput::from(builder))?;
-fava.publish(input)?;
+let event = apply(&group, builder);
+fava.scoped(scope([&group]))?.publish(event)?;
 ```
 
-`apply` adds the group's `h` tag and adds the host to the input's explicit
-destinations, so routing is bypassed. Applying the same group again keeps one
-tag and one destination. It refuses a signed event.
+`apply` adds the group's `h` tag to the unsigned event. `scope` supplies the
+union of the groups' host relays as fixed publication destinations, so routing
+is bypassed. Applying the same group again keeps one tag.
 
 This crate keeps no state of its own. It opens subscriptions through `fava`
 like any app. See [NIP-29](../../docs/architecture/nip29.md).

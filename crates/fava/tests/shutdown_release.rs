@@ -13,8 +13,7 @@ use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{AcceptError, Events};
 use fava_publications::{
-    MemoryPublicationStore, PublicationInput, Publications, PublishError, StoreCommit,
-    StoreFailure, WriteRelays,
+    MemoryPublicationStore, Publications, PublishError, PublishOptions, StoreCommit, StoreFailure,
 };
 use fava_publications_redb::RedbPublicationStore;
 use fava_relay::{
@@ -30,6 +29,14 @@ use nostr::prelude::{
 use tokio::sync::{mpsc, oneshot};
 
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
+    PublishOptions {
+        on_relays: relays.into_iter().collect(),
+        routing: false,
+        ..PublishOptions::default()
+    }
+}
 
 fn event_owner() -> Events {
     let path = std::env::temp_dir().join(format!(
@@ -80,12 +87,12 @@ async fn publications_shutdown_tracks_started_signing_and_preserves_failed_facts
             let store = MemoryPublicationStore::new();
             let publications = Publications::new(store.clone(), accounts, event_owner()).unwrap();
             let publication = publications
-                .publish_as(
-                    PublicationInput::builder(
-                        EventBuilder::new(Kind::TextNote, "held publication signer"),
-                        WriteRelays::to([]),
-                    ),
-                    Some(keys.public_key()),
+                .publish(
+                    EventBuilder::new(Kind::TextNote, "held publication signer"),
+                    PublishOptions {
+                        account: Some(keys.public_key()),
+                        ..fixed([])
+                    },
                 )
                 .unwrap();
             signing.recv().await.unwrap();
@@ -94,22 +101,22 @@ async fn publications_shutdown_tracks_started_signing_and_preserves_failed_facts
             if failed {
                 store.push_outcome(StoreCommit::Indeterminate(failure.clone()));
                 assert!(matches!(
-                    publications.publish(PublicationInput::signed(
+                    publications.publish(
                         EventBuilder::new(Kind::TextNote, "indeterminate attempt")
                             .finalize(&keys)
                             .unwrap(),
-                        WriteRelays::to([])
-                    )),
+                        fixed([])
+                    ),
                     Err(PublishError::Indeterminate { .. })
                 ));
             }
             let done = publications.shutdown();
-            let after = publications.publish(PublicationInput::signed(
+            let after = publications.publish(
                 EventBuilder::new(Kind::TextNote, "after shutdown")
                     .finalize(&keys)
                     .unwrap(),
-                WriteRelays::to([]),
-            ));
+                fixed([]),
+            );
             if failed {
                 assert!(
                     matches!(&after, Err(PublishError::Failed { error, .. }) if *error == failure),

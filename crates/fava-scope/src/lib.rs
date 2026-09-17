@@ -53,7 +53,7 @@ pub struct Sources {
     pub relays: Option<bool>,
     /// Relay URLs on which the operation explicitly creates relay work.
     pub on_relays: Option<BTreeSet<RelayUrl>>,
-    /// Relay sources admitted by reads and destinations admitted by writes.
+    /// Relay sources admitted by reads.
     pub exclusive_relays: Update<Option<BTreeSet<RelayUrl>>>,
     /// Whether existing stored matches participate.
     pub cache: Option<bool>,
