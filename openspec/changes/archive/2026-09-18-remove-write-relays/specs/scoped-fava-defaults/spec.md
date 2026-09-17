@@ -26,9 +26,9 @@ signed Event only when its retained sources include at least one listed relay
 URL. A local-only Event SHALL not satisfy an exclusive relay constraint. A
 multi-source Event SHALL match when at least one relay source matches.
 
-`exclusive_relays` SHALL NOT add, remove, filter, or intersect any publication
-destination. It is a constraint on which retained Events an operation admits,
-not a relay-selection input for writes.
+`exclusive_relays` SHALL NOT affect any publication destination. It is a
+constraint on which retained Events an operation admits, not a relay-selection
+input for writes.
 
 #### Scenario: Active demand differs from admitted sources
 

@@ -245,12 +245,12 @@
 - [x] 7.1 `tools/cargow build --workspace --all-targets --locked --offline`
   and `tools/cargow nextest run --workspace --locked --offline`.
 - [x] 7.2 `npx openspec validate remove-write-relays --strict`.
-- [ ] 7.3 After merging this change's delta requirements into the canonical
+- [x] 7.3 After merging this change's delta requirements into the canonical
   requirements, and before moving this change directory to the archive,
   confirm no canonical requirement makes `exclusive_relays` act on
   publication destinations: `git grep -n 'intersect' -- openspec/specs` must
   not hit `scoped-fava-defaults`.
-- [ ] 7.4 **Blocking before archive — `unified-fava-event-observation`.** Read
+- [x] 7.4 **Blocking before archive — `unified-fava-event-observation`.** Read
   the canonical `openspec/specs/scoped-fava-defaults/spec.md` requirement this
   change removes. If that change archived first, its pre-signature admission
   paragraphs and their two scenarios must be carried into this change's
@@ -259,7 +259,7 @@
   constrained" scenario — before archiving. If it has not archived, tell that
   change's owner to drop those two items and retarget the new requirement
   name.
-- [ ] 7.5 **Blocking before archive — `stop-publishing`.** Read the canonical
+- [x] 7.5 **Blocking before archive — `stop-publishing`.** Read the canonical
   `openspec/specs/observable-states/spec.md`. If `stop-publishing` archived
   first, a stopped routed publication is terminal, so `is_terminal` must be
   `(!routing || stopped) && ...` rather than the bare `!routing && ...` this
