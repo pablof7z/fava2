@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 use fava_event_model::{EventRecord, ManualClock, Retention, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::{Change, Events};
+use fava_events::{Change, Events, WatchOptions};
 use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Tag, Timestamp,
 };
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
@@ -134,6 +134,10 @@ fn accept(events: &Events, event: &Event) {
         .unwrap();
 }
 
+fn relay(url: &str) -> Source {
+    Source::Relay(RelayUrl::parse(url).unwrap())
+}
+
 fn change_ids(changes: &[Change]) -> Vec<(bool, EventId)> {
     changes
         .iter()
@@ -142,6 +146,102 @@ fn change_ids(changes: &[Change]) -> Vec<(bool, EventId)> {
             Change::Removed(id) => (false, *id),
         })
         .collect()
+}
+
+#[test]
+fn history_disabled_skips_opening_and_refilter_queries_but_observes_future_events() {
+    let test = TestStore::new(1_000);
+    let store = QueryStore::new(test.store.clone());
+    let events = Events::new(store.clone());
+    let alice = Keys::generate();
+    let old = at(&alice, Kind::TextNote, 10, "old", vec![]);
+    accept(&events, &old);
+    store.queries.lock().unwrap().clear();
+
+    let (watch, opening) = events
+        .watch_with_options(
+            vec![Filter::new().kind(Kind::TextNote)],
+            WatchOptions {
+                include_history: false,
+                sources: None,
+            },
+        )
+        .unwrap();
+    assert!(opening.is_empty());
+    assert!(watch.current().is_empty());
+    assert!(store.queries.lock().unwrap().is_empty());
+
+    watch
+        .refilter(vec![Filter::new().author(alice.public_key())])
+        .unwrap();
+    assert!(store.queries.lock().unwrap().is_empty());
+
+    let future = at(&alice, Kind::TextNote, 20, "future", vec![]);
+    accept(&events, &future);
+    assert_eq!(change_ids(&watch.drain()), vec![(true, future.id)]);
+}
+
+#[test]
+fn source_constrained_watch_matches_history_future_and_new_provenance() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
+    let alice = Keys::generate();
+    let allowed = relay("wss://allowed.example");
+    let other = relay("wss://other.example");
+    let local_only = at(&alice, Kind::TextNote, 10, "local", vec![]);
+    let allowed_history = at(&alice, Kind::TextNote, 20, "history", vec![]);
+    events.accept([local_only.clone()], Source::Local)[0]
+        .as_ref()
+        .unwrap();
+    events.accept([allowed_history.clone()], allowed.clone())[0]
+        .as_ref()
+        .unwrap();
+
+    let allowed_sources = BTreeSet::from([allowed.clone()]);
+    let (watch, opening) = events
+        .watch_with_options(
+            vec![Filter::new().kind(Kind::TextNote)],
+            WatchOptions {
+                include_history: true,
+                sources: Some(allowed_sources.clone()),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        opening
+            .iter()
+            .map(|record| record.event().id)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([allowed_history.id])
+    );
+
+    let rejected_future = at(&alice, Kind::TextNote, 30, "other", vec![]);
+    events.accept([rejected_future], other)[0].as_ref().unwrap();
+    assert!(watch.drain().is_empty());
+
+    let allowed_future = at(&alice, Kind::TextNote, 40, "allowed", vec![]);
+    events.accept([allowed_future.clone()], allowed.clone())[0]
+        .as_ref()
+        .unwrap();
+    assert_eq!(change_ids(&watch.drain()), vec![(true, allowed_future.id)]);
+
+    events.accept([local_only.clone()], allowed)[0]
+        .as_ref()
+        .unwrap();
+    assert_eq!(change_ids(&watch.drain()), vec![(true, local_only.id)]);
+    let queried = events
+        .query(
+            &[Filter::new().kind(Kind::TextNote)],
+            Some(&allowed_sources),
+        )
+        .unwrap();
+    assert_eq!(
+        watch.current().keys().copied().collect::<BTreeSet<_>>(),
+        queried
+            .iter()
+            .map(|record| record.event().id)
+            .collect::<BTreeSet<_>>()
+    );
 }
 
 #[test]

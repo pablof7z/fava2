@@ -243,7 +243,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use fava_scope::{CachePolicy, NetworkPolicy, Scope, VisibilityPolicy};
+    use fava_scope::{Scope, Sources, Update};
     use nostr::prelude::Keys;
     use nostr::types::RelayUrl;
 
@@ -393,10 +393,17 @@ mod tests {
 
     #[tokio::test]
     async fn converting_a_value_makes_a_fixed_live_value_that_never_revises() {
-        let mut fixed: Live<Scope> = Scope::new().no_cache().into();
+        let mut fixed: Live<Scope> = Scope {
+            sources: Sources {
+                cache: Some(false),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        }
+        .into();
         let revision = fixed.revision();
 
-        assert_eq!(fixed.snapshot().cache_setting(), Some(&CachePolicy::Skip));
+        assert_eq!(fixed.snapshot().sources.cache, Some(false));
         assert_eq!(fixed.changed().await, Err(Closed));
         assert_eq!(fixed.revision(), revision);
     }
@@ -404,58 +411,92 @@ mod tests {
     #[test]
     fn live_scope_composition_replaces_only_inner_set_axes() {
         let alice = Keys::generate().public_key();
-        let outer = Value::new(
-            Scope::new()
-                .account(alice)
-                .no_cache()
-                .only([relay("outer")]),
-        );
-        let inner = Value::new(Scope::new().local_only());
+        let outer = Value::new(Scope {
+            account: Update::set(Some(alice)),
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay("outer")]))),
+                cache: Some(false),
+                ..Sources::default()
+            },
+        });
+        let inner = Value::new(Scope {
+            sources: Sources {
+                routing: Some(true),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         let composed = outer
             .live()
             .zip(&inner.live())
             .map(|(outer, inner)| outer.merge(inner));
 
-        let initial = composed.snapshot();
-        assert_eq!(initial.account_setting(), Some(&alice));
-        assert_eq!(initial.cache_setting(), Some(&CachePolicy::Skip));
-        assert!(matches!(
-            initial.network_setting(),
-            Some(NetworkPolicy::Explicit(_))
-        ));
+        let initial = composed.snapshot().resolve();
+        assert_eq!(initial.account(), Some(alice));
+        assert!(!initial.cache());
         assert_eq!(
-            initial.visibility_setting(),
-            Some(&VisibilityPolicy::LocalOnly)
+            initial.exclusive_relays(),
+            Some(&BTreeSet::from([relay("outer")]))
         );
+        assert!(initial.routing());
 
-        inner.set(Scope::new().no_relays()).unwrap();
-        let revised = composed.snapshot();
-        assert_eq!(revised.account_setting(), Some(&alice));
-        assert_eq!(revised.cache_setting(), Some(&CachePolicy::Skip));
-        assert_eq!(revised.network_setting(), Some(&NetworkPolicy::Off));
-        assert!(matches!(
-            revised.visibility_setting(),
-            Some(VisibilityPolicy::Only(_))
-        ));
+        inner
+            .set(Scope {
+                sources: Sources {
+                    relays: Some(false),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
+        let revised = composed.snapshot().resolve();
+        assert_eq!(revised.account(), Some(alice));
+        assert!(!revised.cache());
+        assert!(!revised.relays());
+        assert_eq!(
+            revised.exclusive_relays(),
+            Some(&BTreeSet::from([relay("outer")]))
+        );
     }
 
     #[test]
     fn live_scope_composition_follows_outer_axes_the_inner_leaves_unset() {
-        let outer = Value::new(Scope::new().via([relay("r")]));
-        let inner = Value::new(Scope::new().no_cache());
+        let outer = Value::new(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay("r")])),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
+        let inner = Value::new(Scope {
+            sources: Sources {
+                cache: Some(false),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         let composed = outer
             .live()
             .zip(&inner.live())
             .map(|(outer, inner)| outer.merge(inner));
 
-        outer.set(Scope::new().no_relays().local_only()).unwrap();
+        outer
+            .set(Scope {
+                sources: Sources {
+                    relays: Some(false),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([relay("local")]))),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap();
 
-        let revised = composed.snapshot();
-        assert_eq!(revised.cache_setting(), Some(&CachePolicy::Skip));
-        assert_eq!(revised.network_setting(), Some(&NetworkPolicy::Off));
+        let revised = composed.snapshot().resolve();
+        assert!(!revised.cache());
+        assert!(!revised.relays());
         assert_eq!(
-            revised.visibility_setting(),
-            Some(&VisibilityPolicy::LocalOnly)
+            revised.exclusive_relays(),
+            Some(&BTreeSet::from([relay("local")]))
         );
     }
 

@@ -41,9 +41,8 @@ snapshot or `fava.relays()`. The app passes no owner to a router, and fava has
 no API that exists only for routers. `fava-router-outbox` and
 `fava-router-hints` depend on `fava`; `fava` imports no router crate.
 
-A `Fava` built without `.routers(..)` routes nothing. Explicit relays
-(`Request::from`, `Request::only_from`) and explicit publication destinations
-(`fava.to([relay])`) still work. A route opened before the routers are installed,
+A `Fava` built without `.routers(..)` routes nothing. Explicit scoped
+`sources.on_relays` still work for subscriptions and publications. A route opened before the routers are installed,
 such as a publication recovered from the store while `Fava` is being built,
 stays empty until they are and then fills like any other.
 
@@ -241,9 +240,11 @@ connections alive.
 
 ## Explicit selection
 
-`Request::only_from` skips routing. `Request::from` adds relays to the route.
-Explicit publication destinations bypass routing. `fava.to([]).publish(..)` is
-rejected with `PublishError::EmptyDestinations`.
+Scoped `sources.on_relays` supplies explicit URLs. Supplying it defaults
+`routing` to false; explicitly setting `routing: true` lets the route add more.
+`exclusive_relays` intersects publication destinations and filters admitted
+read provenance. An empty final publication destination set is valid and
+performs no relay delivery.
 
 ## Crate ownership
 

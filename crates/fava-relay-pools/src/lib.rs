@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fava_relay::Relay;
-use nostr::prelude::RelayUrl;
+use nostr::prelude::{PublicKey, RelayUrl};
 
 struct State {
     stopped: bool,
-    relays: BTreeMap<RelayUrl, Relay>,
+    relays: BTreeMap<(RelayUrl, Option<PublicKey>), Relay>,
 }
 
 /// The app's stable set of relays.
@@ -37,21 +37,36 @@ impl RelayPool {
     /// Panics after shutdown; use [`Self::try_relay`] when acquisition races
     /// with owner teardown.
     pub fn relay(&self, url: RelayUrl) -> Relay {
-        self.try_relay(url)
+        self.try_relay_for(url, None)
+            .expect("relay acquisition after pool shutdown")
+    }
+
+    /// Returns the stable relay connection identity for one URL and optional
+    /// required read-authentication account.
+    pub fn relay_for(&self, url: RelayUrl, account: Option<PublicKey>) -> Relay {
+        self.try_relay_for(url, account)
             .expect("relay acquisition after pool shutdown")
     }
 
     /// Returns the stable relay for `url`, or `None` after pool shutdown.
     pub fn try_relay(&self, url: RelayUrl) -> Option<Relay> {
+        self.try_relay_for(url, None)
+    }
+
+    pub fn try_relay_for(&self, url: RelayUrl, account: Option<PublicKey>) -> Option<Relay> {
         let mut state = self.state.lock().expect("relay pool poisoned");
         if state.stopped {
             return None;
         }
-        if let Some(relay) = state.relays.get(&url) {
+        let key = (url.clone(), account);
+        if let Some(relay) = state.relays.get(&key) {
             return Some(relay.clone());
         }
-        let relay = (self.create)(url.clone());
-        state.relays.insert(url, relay.clone());
+        let relay = match account {
+            Some(account) => (self.create)(url).requiring_account(account),
+            None => (self.create)(url),
+        };
+        state.relays.insert(key, relay.clone());
         Some(relay)
     }
 
@@ -211,5 +226,25 @@ mod tests {
             .expect("second relay did not close")
             .ok();
         pool.shutdown().await;
+    }
+
+    #[test]
+    fn required_accounts_have_distinct_stable_relay_identities() {
+        let (transport, _) = ChannelTransport::new();
+        let events =
+            Events::new(SqliteEventStore::<SystemClock>::create(":memory:", SystemClock).unwrap());
+        let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
+        let url = RelayUrl::parse("wss://relay.example").unwrap();
+        let alice = nostr::prelude::Keys::generate().public_key();
+        let bob = nostr::prelude::Keys::generate().public_key();
+
+        let ordinary = pool.relay(url.clone());
+        let alice_first = pool.relay_for(url.clone(), Some(alice));
+        let alice_second = pool.relay_for(url.clone(), Some(alice));
+        let bob_relay = pool.relay_for(url, Some(bob));
+
+        assert!(alice_first.is_same(&alice_second));
+        assert!(!ordinary.is_same(&alice_first));
+        assert!(!alice_first.is_same(&bob_relay));
     }
 }

@@ -5,7 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Item, LiveFilter, Match, RelayReply, RelayStatus, Request, Results};
+use fava::{
+    Fava, FavaHandle, Item, LiveFilter, Match, RelayReply, RelayStatus, Request, Results, Scope,
+    Sources,
+};
 use fava_accounts::Accounts;
 use fava_event_model::Source;
 use fava_event_store_sqlite::SqliteEventStore;
@@ -28,6 +31,29 @@ const RELAY_WINDOW_SECONDS: u64 = 3_600;
 
 type App = Fava<MemoryPublicationStore>;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+fn on(
+    fava: &App,
+    relays: impl IntoIterator<Item = RelayUrl>,
+) -> FavaHandle<MemoryPublicationStore> {
+    fava.scoped(Scope {
+        sources: Sources {
+            on_relays: Some(relays.into_iter().collect()),
+            ..Sources::default()
+        },
+        ..Scope::default()
+    })
+}
+
+fn local(fava: &App) -> FavaHandle<MemoryPublicationStore> {
+    fava.scoped(Scope {
+        sources: Sources {
+            relays: Some(false),
+            ..Sources::default()
+        },
+        ..Scope::default()
+    })
+}
 
 fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
     let path = std::env::temp_dir().join(format!(
@@ -167,7 +193,7 @@ async fn observe_document(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn Err
 }
 
 async fn publish_owned(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<dyn Error>> {
-    let publication = fava.to([relay.clone()]).publish(event)?;
+    let publication = on(fava, [relay.clone()]).publish(event)?;
     let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
@@ -201,10 +227,8 @@ fn occurrences(
     ids: impl IntoIterator<Item = EventId>,
 ) -> Result<BTreeMap<EventId, BTreeSet<RelayUrl>>, io::Error> {
     let ids = ids.into_iter().collect::<Vec<_>>();
-    let subscription = fava
-        .subscribe(
-            Request::new([Filter::new().ids(ids.clone())]).only_from(Live::fixed(BTreeSet::new())),
-        )
+    let subscription = local(fava)
+        .subscribe(Request::new([Filter::new().ids(ids.clone())]))
         .map_err(|error| {
             io::Error::other(format!("reading stored event sources failed: {error}"))
         })?;
@@ -306,9 +330,7 @@ async fn relay_sent(
     relay: &RelayUrl,
     filter: Filter,
 ) -> Result<Vec<Arc<Event>>, Box<dyn Error>> {
-    let mut subscription = fava.subscribe(
-        Request::new([filter.clone()]).only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
-    )?;
+    let mut subscription = on(fava, [relay.clone()]).subscribe(Request::new([filter.clone()]))?;
     let source = Source::Relay(relay.clone());
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
@@ -329,8 +351,7 @@ async fn relay_sent(
     })
     .await
     .map_err(|_| io::Error::other(format!("{relay} sent no EOSE within ten seconds")))??;
-    let cached =
-        fava.subscribe(Request::new([filter]).only_from(Live::fixed(BTreeSet::<RelayUrl>::new())))?;
+    let cached = local(fava).subscribe(Request::new([filter]))?;
     Ok(cached
         .live()
         .snapshot()
@@ -450,10 +471,10 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
                 .chain(followed.iter().copied())
                 .collect::<BTreeSet<PublicKey>>()
         });
-    let subscription = fava.subscribe(
-        Request::new([LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors)])
-            .only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
-    )?;
+    let subscription = on(fava, [relay.clone()]).subscribe(Request::new([LiveFilter::from(
+        Filter::new().kind(Kind::TextNote),
+    )
+    .authors(authors)]))?;
     let roles = [
         (direct_note.id, "direct"),
         (old_note.id, "old-follow"),
@@ -564,11 +585,8 @@ fn asked_relays(results: &Results) -> BTreeSet<RelayUrl> {
 
 /// The ids of every kind-1 note in the cache, wherever it came from.
 fn cached_notes(fava: &App) -> Result<BTreeSet<EventId>, io::Error> {
-    let subscription = fava
-        .subscribe(
-            Request::new([Filter::new().kind(Kind::TextNote)])
-                .only_from(Live::fixed(BTreeSet::new())),
-        )
+    let subscription = local(fava)
+        .subscribe(Request::new([Filter::new().kind(Kind::TextNote)]))
         .map_err(|error| io::Error::other(format!("reading stored notes failed: {error}")))?;
     Ok(subscription
         .live()

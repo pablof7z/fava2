@@ -12,6 +12,7 @@ rust_library(
         "//crates/fava-events:lib",
         "//crates/fava-live:lib",
         "//crates/fava-publications:lib",
+        "//crates/fava-subscriptions:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml"],

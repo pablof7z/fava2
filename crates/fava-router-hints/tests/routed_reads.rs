@@ -3,12 +3,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::Fava;
+use fava::{Fava, Scope, Sources};
 use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events as event_streams;
-use fava_live::Live;
 use fava_publications::{MemoryPublicationStore, Publications};
 use fava_relay::{
     Decline, InboundFrame, OutboundFrame,
@@ -197,10 +196,16 @@ async fn releasing_a_route_keeps_the_req_it_shared_with_the_app() {
         let fava =
             fava.routers(|built| Routers::new().with(Outbox::new(built, [relay("indexer")])));
         let lists = fava
-            .subscribe(
-                Request::new([Filter::new().kind(Kind::RelayList).author(bob.public_key())])
-                    .only_from(Live::fixed(BTreeSet::from([relay("indexer")]))),
-            )
+            .scoped(Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::from([relay("indexer")])),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .subscribe(Request::new([Filter::new()
+                .kind(Kind::RelayList)
+                .author(bob.public_key())]))
             .unwrap();
         let mut connection = tokio::time::timeout(BOUND, transport.connects.recv())
             .await

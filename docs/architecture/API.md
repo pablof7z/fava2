@@ -46,17 +46,16 @@ impl<P: PublicationStore> Fava<P> {
     ) -> Self;
     fn routers(self, build: impl FnOnce(&Self) -> Routers) -> Self;
 
+    fn apply(&self, scope: Scope);
+    fn scoped(&self, scope: Scope) -> FavaHandle<P>;
+
     fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError>;
     fn accept(&self, event: Event) -> Result<(), AcceptError>;
     fn watch(&self, filters: Vec<Filter>) -> Result<Watch, EventStoreError>;
-    fn query(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
-        -> Result<Vec<EventRecord>, EventStoreError>;
-    fn count(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
-        -> Result<u64, EventStoreError>;
+    fn query(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, EventStoreError>;
+    fn count(&self, filters: &[Filter]) -> Result<u64, EventStoreError>;
     fn publish(&self, publication: impl Into<PublicationInput>)
         -> Result<Publication<P>, PublishError>;
-    fn to(&self, relays: impl IntoIterator<Item = RelayUrl>) -> WriteAt<'_>;
-    fn with_account(&self, account: PublicKey) -> ActingAs<'_>;
     fn sign(&self, event: EventBuilder) -> Result<Event, SignError>;
 
     fn relays(&self) -> &RelayPool;
@@ -81,15 +80,23 @@ policy; AUTH events are signed through Accounts. `Fava` is cloneable so routers
 can retain it. Dropping it does not run `shutdown`; an app calls and awaits
 `shutdown` explicitly, or its store and connections remain alive.
 
-The one-call wrappers bind one choice and call the same owner:
+The scoped handle snapshots all operation context and exposes the same six
+operations as `Fava`:
 ```rust
-fava.to([relay]).publish(note)?;          // only these relays; no router runs
-fava.with_account(alice).publish(note)?;  // sign as Alice, not the current account
-let signed = fava.with_account(alice).sign(builder)?;
+let as_alice_on_relay = fava.scoped(Scope {
+    account: Update::set(Some(alice)),
+    sources: Sources {
+        on_relays: Some(BTreeSet::from([relay])),
+        ..Default::default()
+    },
+});
+as_alice_on_relay.publish(note)?;
+let signed = as_alice_on_relay.sign(builder)?;
 ```
 An account override does not change the current account. `sign` returns a
 signed event without creating a publication, an accepted event or relay work.
-`fava.to([]).publish(..)` is refused with `PublishError::EmptyDestinations`.
+`Fava::apply` changes shared defaults atomically; existing handles keep their
+prior snapshots.
 
 `fava` re-exports `Subscription`, `Request`, `LiveFilter`, `Match`, `Item`,
 `Results`, `RelayReply`, `RelayStatus` and `SubscribeError` from `fava-subscriptions`;
@@ -108,11 +115,9 @@ impl LiveFilter {
     pub fn tag(self, tag: SingleLetterTag, values: Live<BTreeSet<String>>) -> Self;
 }
 
-pub struct Request; // filters, and where to ask
+pub struct Request; // filters and event references
 impl Request {
     pub fn new(filters: impl IntoIterator<Item = impl Into<LiveFilter>>) -> Self;
-    pub fn from(self, relays: Live<BTreeSet<RelayUrl>>) -> Self;      // routed, plus these
-    pub fn only_from(self, relays: Live<BTreeSet<RelayUrl>>) -> Self; // only these, no router
     pub fn event_references(self, references: impl IntoIterator<Item = Nip19Event>) -> Self;
 }
 // Request also comes from a Filter, a LiveFilter, [F; N] or Vec<F>.

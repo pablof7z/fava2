@@ -1,14 +1,14 @@
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Item, Match, Request, Sent, Subscription};
+use fava::{Fava, Item, Match, Request, Scope, Sent, Sources, Subscription, Update};
 use fava_accounts::{AccountError, Accounts};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
-use fava_live::Live;
 use fava_publications::{MemoryPublicationStore, Publication, Publications};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -208,9 +208,15 @@ fn subscribe_from(
     relay: &RelayUrl,
     filter: Filter,
 ) -> Result<Subscription, Box<dyn Error>> {
-    Ok(app.subscribe(Request::new([filter]).only_from(Live::fixed(
-        std::collections::BTreeSet::from([relay.clone()]),
-    )))?)
+    Ok(app
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        })
+        .subscribe(Request::new([filter]))?)
 }
 
 /// Reads the subscription until this relay's EOSE.
@@ -243,10 +249,15 @@ fn cached_ids_from(
     filter: Filter,
 ) -> Result<Vec<EventId>, Box<dyn Error>> {
     let source = Source::Relay(relay.clone());
-    let cached = app.subscribe(
-        Request::new([filter])
-            .only_from(Live::fixed(std::collections::BTreeSet::<RelayUrl>::new())),
-    )?;
+    let cached = app
+        .scoped(Scope {
+            sources: Sources {
+                relays: Some(false),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        })
+        .subscribe(Request::new([filter]))?;
     Ok(cached
         .live()
         .snapshot()
@@ -278,8 +289,13 @@ async fn isolated_read_and_send(
     println!("scenario=isolation witness=1 read-policy-pending required_account=none");
 
     let publication = app
-        .with_account(bob)
-        .to([relay.clone()])
+        .scoped(Scope {
+            account: Update::set(Some(bob)),
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Sources::default()
+            },
+        })
         .publish(EventBuilder::new(
             Kind::TextNote,
             "relay-auth disposable proof",
@@ -360,7 +376,15 @@ async fn foreign_author_decline(
     let foreign = foreign_keys.public_key();
     assert!(app.account_state().account(foreign).is_none());
     let event = EventBuilder::new(Kind::TextNote, "foreign author").finalize(&foreign_keys)?;
-    let publication = app.to([relay.clone()]).publish(event)?;
+    let publication = app
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        })
+        .publish(event)?;
     let prompt = policy.next().await?;
     decline(prompt, foreign);
     println!(

@@ -21,7 +21,11 @@ Before Events accepts it, the entry is `Match::Unsigned(id, event)`. Because `cr
 When signing succeeds, Publications records the signed event. An already signed `Event` starts here: Publications stores its exact bytes and goes straight to Events acceptance without asking Accounts to sign. Events then verifies and stores the signed event, without waiting for a relay.
 For a moment a subscription can see both the stored event and the unsigned entry. They have the same id, and the signed one wins. Publications then removes the unsigned entry. The app sees the note change from unsigned to signed, with no removal in between.
 If signing fails, or Events refuses or cannot store the signed event, Publications records that ending. The unsigned entry leaves, subscriptions yield its removal, and no delivery exists.
-Where a subscription asks (`from`, `only_from`) does not change which cached or unsigned events match it. A later winner for the same replaceable identity can remove the event from current results, but it does not change the Publication's event id or its deliveries.
+Scoped `on_relays` decides where a subscription asks. Scoped
+`exclusive_relays` independently restricts which retained relay provenance
+matches it. A later winner for the same replaceable identity can remove the
+event from current results, but it does not change the Publication's event id
+or its deliveries.
 
 
 ## Work continues from current state

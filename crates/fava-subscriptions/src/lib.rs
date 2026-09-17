@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use fava_events::{Change, EventRecord, Events, Source, Watch};
+use fava_events::{Change, EventRecord, Events, Source, Watch, WatchOptions};
 use fava_live::{Input, Live, Value};
 use fava_relay::ReqItem;
 use fava_relay_pools::RelayPool;
@@ -152,31 +152,39 @@ impl LiveFilter {
     }
 }
 
-#[derive(Clone)]
-enum Where {
-    Routed,
-    From(Live<BTreeSet<RelayUrl>>),
-    OnlyFrom(Live<BTreeSet<RelayUrl>>),
-}
-
-#[derive(Clone, PartialEq, Eq)]
-enum AppliedWhere {
-    Routed,
-    From(BTreeSet<RelayUrl>),
-    OnlyFrom(BTreeSet<RelayUrl>),
-}
-
 #[derive(Clone, PartialEq, Eq)]
 struct AppliedRequest {
     filters: Vec<Filter>,
-    relays: AppliedWhere,
+}
+
+/// Fixed execution context supplied when a subscription is admitted.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SubscribeOptions {
+    pub relay_work: bool,
+    pub on_relays: BTreeSet<RelayUrl>,
+    pub routing: bool,
+    pub include_history: bool,
+    pub sources: Option<BTreeSet<Source>>,
+    pub account: Option<PublicKey>,
+}
+
+impl Default for SubscribeOptions {
+    fn default() -> Self {
+        Self {
+            relay_work: true,
+            on_relays: BTreeSet::new(),
+            routing: true,
+            include_history: true,
+            sources: None,
+            account: None,
+        }
+    }
 }
 
 /// What to subscribe to: filters (any of them matches), and where to ask.
 #[derive(Clone)]
 pub struct Request {
     filters: Vec<LiveFilter>,
-    relays: Where,
     event_references: BTreeSet<Nip19Event>,
 }
 
@@ -184,21 +192,8 @@ impl Request {
     pub fn new(filters: impl IntoIterator<Item = impl Into<LiveFilter>>) -> Self {
         Self {
             filters: filters.into_iter().map(Into::into).collect(),
-            relays: Where::Routed,
             event_references: BTreeSet::new(),
         }
-    }
-
-    /// Also asks these relays, besides the routed ones.
-    pub fn from(mut self, relays: Live<BTreeSet<RelayUrl>>) -> Self {
-        self.relays = Where::From(relays);
-        self
-    }
-
-    /// Asks only these relays; no router is consulted.
-    pub fn only_from(mut self, relays: Live<BTreeSet<RelayUrl>>) -> Self {
-        self.relays = Where::OnlyFrom(relays);
-        self
     }
 
     /// NIP-19 references whose relay hints routers may use.
@@ -208,20 +203,13 @@ impl Request {
     }
 
     fn inputs(&self) -> Vec<Input> {
-        let mut inputs: Vec<Input> = self.filters.iter().flat_map(LiveFilter::inputs).collect();
-        if let Where::From(relays) | Where::OnlyFrom(relays) = &self.relays {
-            inputs.push(Input::from(relays));
-        }
-        inputs
+        self.filters.iter().flat_map(LiveFilter::inputs).collect()
     }
 
     fn revisions(&self) -> Vec<u64> {
         let mut revisions = Vec::new();
         for filter in &self.filters {
             filter.revisions(&mut revisions);
-        }
-        if let Where::From(relays) | Where::OnlyFrom(relays) = &self.relays {
-            revisions.push(relays.revision());
         }
         revisions
     }
@@ -234,23 +222,15 @@ impl Request {
             .iter()
             .filter_map(LiveFilter::current)
             .collect();
-        let relays = match &self.relays {
-            Where::Routed => AppliedWhere::Routed,
-            Where::From(relays) => AppliedWhere::From((*relays.snapshot()).clone()),
-            Where::OnlyFrom(relays) => AppliedWhere::OnlyFrom((*relays.snapshot()).clone()),
-        };
-        AppliedRequest { filters, relays }
+        AppliedRequest { filters }
     }
 
-    fn key(&self) -> RequestKey {
+    fn key(&self, options: &SubscribeOptions, live_on_relays: bool) -> RequestKey {
         RequestKey {
             filters: self.filters.iter().map(LiveFilter::key).collect(),
-            relays: match &self.relays {
-                Where::Routed => WhereKey::Routed,
-                Where::From(_) => WhereKey::From,
-                Where::OnlyFrom(_) => WhereKey::OnlyFrom,
-            },
             event_references: self.event_references.clone(),
+            options: options.clone(),
+            live_on_relays,
         }
     }
 
@@ -261,12 +241,6 @@ impl Request {
                 .iter()
                 .zip(&other.filters)
                 .all(|(left, right)| left.same_live_inputs(right))
-            && match (&self.relays, &other.relays) {
-                (Where::Routed, Where::Routed) => true,
-                (Where::From(left), Where::From(right))
-                | (Where::OnlyFrom(left), Where::OnlyFrom(right)) => same_live(left, right),
-                _ => false,
-            }
     }
 }
 
@@ -336,18 +310,12 @@ struct LiveFilterKey {
     tags: BTreeSet<SingleLetterTag>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum WhereKey {
-    Routed,
-    From,
-    OnlyFrom,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct RequestKey {
     filters: Vec<LiveFilterKey>,
-    relays: WhereKey,
     event_references: BTreeSet<Nip19Event>,
+    options: SubscribeOptions,
+    live_on_relays: bool,
 }
 
 impl From<Filter> for Request {
@@ -598,11 +566,43 @@ impl Subscriptions {
     }
 
     pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
+        self.subscribe_with(request, SubscribeOptions::default())
+    }
+
+    pub fn subscribe_with(
+        &self,
+        request: impl Into<Request>,
+        options: SubscribeOptions,
+    ) -> Result<Subscription, SubscribeError> {
+        let on_relays = Live::fixed(options.on_relays.clone());
+        self.subscribe_with_relay_input(request, options, on_relays, false)
+    }
+
+    /// Lower-owner entry point for protocol projections whose relay URLs are
+    /// themselves reactive. Fava's scoped facade always supplies a fixed
+    /// snapshot instead.
+    pub fn subscribe_with_live_relays(
+        &self,
+        request: impl Into<Request>,
+        mut options: SubscribeOptions,
+        on_relays: Live<BTreeSet<RelayUrl>>,
+    ) -> Result<Subscription, SubscribeError> {
+        options.on_relays.clear();
+        self.subscribe_with_relay_input(request, options, on_relays, true)
+    }
+
+    fn subscribe_with_relay_input(
+        &self,
+        request: impl Into<Request>,
+        options: SubscribeOptions,
+        on_relays: Live<BTreeSet<RelayUrl>>,
+        live_on_relays: bool,
+    ) -> Result<Subscription, SubscribeError> {
         let mut request = request.into();
         for live_filter in &mut request.filters {
             live_filter.filter.search = None;
         }
-        let key = request.key();
+        let key = request.key(&options, live_on_relays);
         {
             let mut holders = self.holders.lock().expect("subscription holders poisoned");
             if let Some(bucket) = holders.get_mut(&key) {
@@ -610,7 +610,7 @@ impl Subscriptions {
                 if let Some(holder) = bucket
                     .iter()
                     .filter_map(Weak::upgrade)
-                    .find(|holder| holder.matches(&request, self.unsigned.as_ref()))
+                    .find(|holder| holder.matches(&request, self.unsigned.as_ref(), &on_relays))
                 {
                     return Ok(Subscription {
                         holder,
@@ -624,7 +624,13 @@ impl Subscriptions {
         WATCHES_OPENED.fetch_add(1, Ordering::Relaxed);
         let (watch, opening) = self
             .store
-            .watch(applied.filters.clone())
+            .watch_with_options(
+                applied.filters.clone(),
+                WatchOptions {
+                    include_history: options.include_history,
+                    sources: options.sources.clone(),
+                },
+            )
             .map_err(|error| SubscribeError::Store(error.to_string()))?;
         let initial_watch_changes = {
             let changes = watch.live().changes();
@@ -641,6 +647,7 @@ impl Subscriptions {
         let watch_changes = Value::new(0_u64);
         let connected = Value::new(Vec::<Live<bool>>::new());
         let mut inputs = request.inputs();
+        inputs.push(Input::from(&on_relays));
         inputs.push(Input::from(watch_changes.live()));
         inputs.push(Input::from(replies.live()));
         inputs.push(Input::from(connected.live().all()));
@@ -652,6 +659,8 @@ impl Subscriptions {
         let core = Arc::new(Core {
             store: Mutex::new(Some(self.store.clone())),
             request: request.clone(),
+            options,
+            on_relays,
             unsigned: self.unsigned.clone(),
             inputs,
             replies,
@@ -687,21 +696,20 @@ impl Subscriptions {
             holders: Arc::downgrade(&self.holders),
             key: key.clone(),
         });
-        let holder = {
-            let mut holders = self.holders.lock().expect("subscription holders poisoned");
-            let bucket = holders.entry(key).or_default();
-            bucket.retain(|holder| holder.strong_count() != 0);
-            if let Some(shared) = bucket
-                .iter()
-                .filter_map(Weak::upgrade)
-                .find(|shared| shared.matches(&request, self.unsigned.as_ref()))
+        let holder =
             {
-                shared
-            } else {
-                bucket.push(Arc::downgrade(&holder));
-                Arc::clone(&holder)
-            }
-        };
+                let mut holders = self.holders.lock().expect("subscription holders poisoned");
+                let bucket = holders.entry(key).or_default();
+                bucket.retain(|holder| holder.strong_count() != 0);
+                if let Some(shared) = bucket.iter().filter_map(Weak::upgrade).find(|shared| {
+                    shared.matches(&request, self.unsigned.as_ref(), &core.on_relays)
+                }) {
+                    shared
+                } else {
+                    bucket.push(Arc::downgrade(&holder));
+                    Arc::clone(&holder)
+                }
+            };
         if !Arc::ptr_eq(&holder.core, &core) {
             return Ok(Subscription {
                 holder,
@@ -1113,6 +1121,8 @@ struct Core {
     /// the owner shuts down.
     store: Mutex<Option<Events>>,
     request: Request,
+    options: SubscribeOptions,
+    on_relays: Live<BTreeSet<RelayUrl>>,
     unsigned: Option<Live<Unsigned>>,
     /// Everything results depend on: live fields, the cache watch, relay
     /// replies and unsigned publications.
@@ -1132,8 +1142,14 @@ struct Holder {
 }
 
 impl Holder {
-    fn matches(&self, request: &Request, unsigned: Option<&Live<Unsigned>>) -> bool {
+    fn matches(
+        &self,
+        request: &Request,
+        unsigned: Option<&Live<Unsigned>>,
+        on_relays: &Live<BTreeSet<RelayUrl>>,
+    ) -> bool {
         self.core.request.same_live_inputs(request)
+            && same_live(&self.core.on_relays, on_relays)
             && match (&self.core.unsigned, unsigned) {
                 (None, None) => true,
                 (Some(left), Some(right)) => same_live(left, right),
@@ -1977,8 +1993,10 @@ async fn run_network(
     let mut retry: VecDeque<(ReqKey, u64, ReqItem)> = VecDeque::new();
     let mut deferred: VecDeque<(ReqKey, u64, ReqItem)> = VecDeque::new();
     // A request with no live field never changes: its cursor is closed.
-    let mut wanted_changes = Some(Live::derived(core.request.inputs(), || ()).changes())
-        .filter(|changes| !changes.is_closed());
+    let mut wanted_inputs = core.request.inputs();
+    wanted_inputs.push(Input::from(&core.on_relays));
+    let mut wanted_changes =
+        Some(Live::derived(wanted_inputs, || ()).changes()).filter(|changes| !changes.is_closed());
     loop {
         if holder.strong_count() == 0 {
             break;
@@ -1996,7 +2014,7 @@ async fn run_network(
             let key = (relay.clone(), filter_key(filter));
             wanted.insert(key, (relay.clone(), filter.clone()));
         };
-        let routed = !matches!(&applied.relays, AppliedWhere::OnlyFrom(_));
+        let routed = core.options.relay_work && core.options.routing;
         if routed && !filters.is_empty() {
             if let Some(routing) = &network.routing
                 && route
@@ -2021,14 +2039,13 @@ async fn run_network(
                 }
             }
         }
-        if let AppliedWhere::From(relays) | AppliedWhere::OnlyFrom(relays) = &applied.relays {
-            for relay in relays {
+        if core.options.relay_work {
+            for relay in core.on_relays.snapshot().iter() {
                 for filter in &filters {
                     want(relay, filter);
                 }
             }
         }
-
         let to_open: Vec<(ReqKey, RelayUrl, Filter)> = {
             let state = core.lock();
             wanted
@@ -2048,7 +2065,9 @@ async fn run_network(
             REQS_OPENED.fetch_add(1, Ordering::Relaxed);
             next_token = next_token.wrapping_add(1);
             let token = next_token;
-            let relay_handle = network.relays.relay(relay.clone());
+            let relay_handle = network
+                .relays
+                .relay_for(relay.clone(), core.options.account);
             let connected = relay_handle.connected();
             let req = relay_handle.req([filter]);
             let sender = items.clone();
@@ -2998,35 +3017,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_live_request_input_participates_in_sharing() {
+    async fn subscription_context_participates_in_sharing() {
         let owner = test_events();
         let base = Subscriptions::new(owner.events.clone());
         let relay = RelayUrl::parse("wss://sharing.example").unwrap();
-        let relays = Value::new(BTreeSet::from([relay.clone()]));
+        let options = SubscribeOptions {
+            on_relays: BTreeSet::from([relay.clone()]),
+            routing: false,
+            ..SubscribeOptions::default()
+        };
         let clone_a = base
-            .subscribe(Request::new([Filter::new()]).only_from(relays.live()))
+            .subscribe_with(Request::new([Filter::new()]), options.clone())
             .unwrap();
         let clone_b = base
-            .subscribe(Request::new([Filter::new()]).only_from(relays.live()))
+            .subscribe_with(Request::new([Filter::new()]), options.clone())
             .unwrap();
         assert!(Arc::ptr_eq(clone_a.core(), clone_b.core()));
 
-        let other_relays = Value::new(BTreeSet::from([relay.clone()]));
+        let other_options = SubscribeOptions {
+            account: Some(Keys::generate().public_key()),
+            ..options.clone()
+        };
         let other = base
-            .subscribe(Request::new([Filter::new()]).only_from(other_relays.live()))
+            .subscribe_with(Request::new([Filter::new()]), other_options)
             .unwrap();
         assert!(!Arc::ptr_eq(clone_a.core(), other.core()));
 
         let fixed_a = base
-            .subscribe(
-                Request::new([Filter::new()])
-                    .only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
-            )
+            .subscribe_with(Request::new([Filter::new()]), options.clone())
             .unwrap();
         let fixed_b = base
-            .subscribe(
-                Request::new([Filter::new()]).only_from(Live::fixed(BTreeSet::from([relay]))),
-            )
+            .subscribe_with(Request::new([Filter::new()]), options)
             .unwrap();
         assert!(Arc::ptr_eq(fixed_a.core(), fixed_b.core()));
 
@@ -3121,18 +3142,22 @@ mod tests {
     }
 
     #[test]
-    fn closed_live_values_match_but_event_references_do_not() {
+    fn equal_contexts_match_but_event_references_do_not() {
         let relay = RelayUrl::parse("wss://same.example").unwrap();
-        let left =
-            Request::new([Filter::new()]).only_from(Live::fixed(BTreeSet::from([relay.clone()])));
-        let right = Request::new([Filter::new()]).only_from(Live::fixed(BTreeSet::from([relay])));
-        assert_eq!(left.key(), right.key());
+        let left = Request::new([Filter::new()]);
+        let right = Request::new([Filter::new()]);
+        let options = SubscribeOptions {
+            on_relays: BTreeSet::from([relay]),
+            routing: false,
+            ..SubscribeOptions::default()
+        };
+        assert_eq!(left.key(&options, false), right.key(&options, false));
         assert!(left.same_live_inputs(&right));
 
         let referenced = right
             .clone()
             .event_references([Nip19Event::new(EventId::from_byte_array([0; 32]))]);
-        assert_ne!(right.key(), referenced.key());
+        assert_ne!(right.key(&options, false), referenced.key(&options, false));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3156,9 +3181,13 @@ mod tests {
                     let _entered = runtime.enter();
                     barrier.wait();
                     subscriptions
-                        .subscribe(
-                            Request::new([Filter::new().kind(Kind::TextNote)])
-                                .only_from(Live::fixed(BTreeSet::from([relay]))),
+                        .subscribe_with(
+                            Request::new([Filter::new().kind(Kind::TextNote)]),
+                            SubscribeOptions {
+                                on_relays: BTreeSet::from([relay]),
+                                routing: false,
+                                ..SubscribeOptions::default()
+                            },
                         )
                         .unwrap()
                 })

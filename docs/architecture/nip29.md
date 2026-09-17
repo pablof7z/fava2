@@ -37,12 +37,14 @@ Kinds `39000` to `39005` count for a group only when both are true:
 
 `state_of` works in three steps:
 1. For each host, it reads `fava.relays().relay(host).nip11()` and collects the documents with `all`. That gives each host's key.
-2. It opens one subscription for kinds `39000` to `39005`, with a live `#d` from the group ids, reading `only_from` the hosts. It has no author constraint. So the host is asked even before its key is known, its connection exists, and a new connection fetches its document again.
+2. It opens one subscription for kinds `39000` to `39005`, with a live `#d` from the group ids and a scoped `on_relays` snapshot of the hosts. It has no author constraint. So the host is asked even before its key is known, its connection exists, and a new connection fetches its document again.
 3. A derived value keeps, for each group, the events with `d = id` authored by that host's current key, and folds them into a `SimpleGroupState`.
 
 A group whose host has no usable key, or that has no state yet, is left out. When the host's document changes from key A to key B, the group's state is built from events by B and no longer from events by A. If a later fetch cannot reach the host, its last document and key stay. A host whose first fetch failed has no key until a fetch succeeds. Relay documents are described in [relays](relays.md#nip-11-document).
 
-`only_from` decides where fava asks, not which cached events count. A `39000` event authored by the host's key counts even if another relay sent it.
+`on_relays` decides where Fava asks. The group projection does not set
+`exclusive_relays`, so a `39000` event authored by the host's key counts even
+if another relay sent it.
 
 A `SimpleGroupState` holds the group and the optional current metadata, admins, members, roles, participants and pins. Missing `39002` state does not mean an empty or complete member list. Malformed or unrelated rows are ignored by the decoders and stay in the raw event.
 

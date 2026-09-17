@@ -62,6 +62,24 @@ pub struct Drained {
     pub current: OrdMap<EventId, EventRecord>,
 }
 
+/// Controls the cache history and source provenance visible to a watch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchOptions {
+    /// Whether opening and refiltering the watch may read stored history.
+    pub include_history: bool,
+    /// Optional allowlist of sources from which records may be observed.
+    pub sources: Option<BTreeSet<Source>>,
+}
+
+impl Default for WatchOptions {
+    fn default() -> Self {
+        Self {
+            include_history: true,
+            sources: None,
+        }
+    }
+}
+
 impl std::ops::Deref for Drained {
     type Target = [Change];
 
@@ -86,6 +104,8 @@ struct WatchShared {
     state: Mutex<WatchState>,
     signal: Value<u64>,
     query: Arc<Query>,
+    include_history: bool,
+    sources: Option<BTreeSet<Source>>,
 }
 
 struct WatchState {
@@ -98,13 +118,23 @@ struct WatchState {
 
 impl WatchShared {
     fn offer_matched_added(&self, record: EventRecord, ephemeral: bool) {
+        if !self.matches_sources(&record) {
+            return;
+        }
         let notification = {
             let mut state = self.state.lock().expect("watch state lock poisoned");
             if ephemeral {
                 state.ephemeral.push(record);
             } else {
                 let id = record.event().id;
+                if state.current.get(&id) == Some(&record) {
+                    return;
+                }
                 if state.current.contains_key(&id) {
+                    state.current.insert(id, record.clone());
+                    if matches!(state.pending.get(&id), Some(Change::Added(_))) {
+                        state.pending.insert(id, Change::Added(record));
+                    }
                     return;
                 }
                 state.current.insert(id, record.clone());
@@ -120,6 +150,15 @@ impl WatchShared {
         if let Some(notification) = notification {
             notification.notify();
         }
+    }
+
+    fn matches_sources(&self, record: &EventRecord) -> bool {
+        self.sources.as_ref().is_none_or(|allowed| {
+            record
+                .sources()
+                .iter()
+                .any(|source| allowed.contains(source))
+        })
     }
 
     fn offer_removed(&self, id: EventId) {
@@ -263,7 +302,11 @@ impl Watch {
             .register(self.shared.id, &filters);
         let mut state = self.shared.state.lock().expect("watch state lock poisoned");
         let old = state.filters.clone();
-        let queries = refilter_queries(&old, &filters);
+        let queries = if self.shared.include_history {
+            refilter_queries(&old, &filters)
+        } else {
+            Vec::new()
+        };
         let records = if queries.is_empty() {
             Vec::new()
         } else {
@@ -611,12 +654,20 @@ impl Events {
                         .collect();
                 }
             };
-            for ((index, stream), retention) in valid_work.into_iter().zip(retentions) {
+            let valid_ids: Vec<_> = valid.iter().map(|event| event.event().id).collect();
+            for (((index, stream), event_id), retention) in
+                valid_work.into_iter().zip(valid_ids).zip(retentions)
+            {
                 results[index] = Some(Ok(()));
-                if retention == Retention::Held
-                    && let Some(stream) = stream
-                {
-                    self.emit(stream);
+                if retention == Retention::Held {
+                    if let Some(stream) = stream {
+                        self.emit(stream);
+                    } else if let Ok(mut records) =
+                        self.inner.store.query(&[Filter::new().id(event_id)], None)
+                        && let Some(record) = records.pop()
+                    {
+                        self.stream_added(record, false);
+                    }
                 }
             }
         }
@@ -630,6 +681,14 @@ impl Events {
         &self,
         filters: Vec<Filter>,
     ) -> Result<(Watch, Vec<EventRecord>), EventStoreError> {
+        self.watch_with_options(filters, WatchOptions::default())
+    }
+
+    pub fn watch_with_options(
+        &self,
+        filters: Vec<Filter>,
+        options: WatchOptions,
+    ) -> Result<(Watch, Vec<EventRecord>), EventStoreError> {
         let filters: Vec<_> = filters
             .into_iter()
             .map(|mut f| {
@@ -638,9 +697,10 @@ impl Events {
             })
             .collect();
         let store = self.inner.store.clone();
+        let query_sources = options.sources.clone();
         let query: Arc<Query> = Arc::new(move |filters| {
             store
-                .query(filters, None)
+                .query(filters, query_sources.as_ref())
                 .map_err(|error| error.to_string())
         });
         let shared = Arc::new(WatchShared {
@@ -658,12 +718,14 @@ impl Events {
             }),
             signal: Value::new(0),
             query,
+            include_history: options.include_history,
+            sources: options.sources.clone(),
         });
         self.inner.registry.register(&shared, &filters);
-        let matches = if filters.is_empty() {
+        let matches = if filters.is_empty() || !options.include_history {
             Vec::new()
         } else {
-            match self.inner.store.query(&filters, None) {
+            match self.inner.store.query(&filters, options.sources.as_ref()) {
                 Ok(matches) => matches,
                 Err(error) => {
                     self.inner.registry.unregister(shared.id);

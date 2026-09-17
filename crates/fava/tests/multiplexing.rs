@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use fava::Fava;
+use fava::{Fava, Scope, Sources};
 use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
@@ -556,16 +556,9 @@ impl Bench {
         self.relay_urls.iter().cloned().collect()
     }
 
-    /// Opens one subscription for `filter`, `only_from` every relay this
-    /// bench has, and reads it in a background task.
+    /// Opens one subscription for `filter` on every relay this bench has.
     fn open_subscription(&self, filter: Filter, epoch: Instant) -> Observed {
-        self.open_request_with_frame_timing(
-            Request::new([filter]).only_from(Live::fixed(self.relay_set())),
-            epoch,
-            false,
-            None,
-            0,
-        )
+        self.open_request_with_frame_timing(Request::new([filter]), epoch, false, None, 0)
     }
 
     fn open_timed_subscription(
@@ -576,7 +569,7 @@ impl Bench {
         expected_deliveries: usize,
     ) -> Observed {
         self.open_request_with_frame_timing(
-            Request::new([filter]).only_from(Live::fixed(self.relay_set())),
+            Request::new([filter]),
             epoch,
             false,
             registry,
@@ -598,6 +591,13 @@ impl Bench {
     ) -> Observed {
         let mut subscription: Subscription = self
             .fava
+            .scoped(Scope {
+                sources: Sources {
+                    on_relays: Some(self.relay_set()),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
             .subscribe(request)
             .expect("subscribe never fails on the benchmark SQLite store");
         let live = keep_live.then(|| subscription.live());
@@ -707,8 +707,15 @@ async fn one_event_from_five_relays() {
         .author(author.public_key());
     let mut subscriptions: Vec<_> = (0..SUBSCRIPTIONS)
         .map(|_| {
-            fava.subscribe(Request::new([filter.clone()]).only_from(Live::fixed(relays.clone())))
-                .expect("the subscription opens")
+            fava.scoped(Scope {
+                sources: Sources {
+                    on_relays: Some(relays.clone()),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .subscribe(Request::new([filter.clone()]))
+            .expect("the subscription opens")
         })
         .collect();
 
@@ -1441,8 +1448,6 @@ async fn run_fan_out(
     let matching_filter = Filter::new()
         .kind(Kind::TextNote)
         .author(matching_author.public_key());
-    let relay_value = Value::new(bench.relay_set());
-    let relay_handle = relay_value.live();
     let mut live_kinds = Vec::with_capacity(
         matches!(shape, FanOutShape::Unshared)
             .then_some(k)
@@ -1451,19 +1456,15 @@ async fn run_fan_out(
     let mut matching_readers = Vec::with_capacity(k);
     for _ in 0..k {
         let request = match shape {
-            FanOutShape::Shared => {
-                Request::new([matching_filter.clone()]).only_from(Live::fixed(bench.relay_set()))
-            }
-            FanOutShape::SharedHandle => {
-                Request::new([matching_filter.clone()]).only_from(relay_handle.clone())
+            FanOutShape::Shared | FanOutShape::SharedHandle => {
+                Request::new([matching_filter.clone()])
             }
             FanOutShape::Unshared => {
                 let kinds = Value::new(BTreeSet::from([Kind::TextNote]));
                 let request = Request::new([LiveFilter::from(
                     Filter::new().author(matching_author.public_key()),
                 )
-                .kinds(kinds.live())])
-                .only_from(Live::fixed(bench.relay_set()));
+                .kinds(kinds.live())]);
                 live_kinds.push(kinds);
                 request
             }
@@ -1784,7 +1785,7 @@ async fn observer_latency_measure() {
                     if expected > 0
                         && bench
                             .fava
-                            .count(&[Filter::new().id(event.id)], None)
+                            .count(&[Filter::new().id(event.id)])
                             .expect("SQLite count succeeds")
                             == 0
                     {
@@ -1864,7 +1865,7 @@ async fn batch_head_latency() {
         let start = Instant::now();
         while bench
             .fava
-            .count(&[Filter::new().id(last)], None)
+            .count(&[Filter::new().id(last)])
             .expect("SQLite count succeeds")
             == 0
         {
@@ -1972,9 +1973,18 @@ async fn run_slow_observer(
     let mut stalled_live = None;
     let mut flat = None;
     if !matches!(kind, SlowObserverKind::Baseline) {
-        let request = Request::new([Filter::new().kind(Kind::TextNote)])
-            .only_from(Live::fixed(bench.relay_set()));
-        let mut slow = bench.fava.subscribe(request).expect("slow observer opens");
+        let request = Request::new([Filter::new().kind(Kind::TextNote)]);
+        let mut slow = bench
+            .fava
+            .scoped(Scope {
+                sources: Sources {
+                    on_relays: Some(bench.relay_set()),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .subscribe(request)
+            .expect("slow observer opens");
         stalled_live = Some(slow.live());
         extra_handles.push(match kind {
             SlowObserverKind::Stalled => tokio::spawn(async move {
@@ -1992,10 +2002,14 @@ async fn run_slow_observer(
             flat = Some(
                 bench
                     .fava
-                    .subscribe(
-                        Request::new([Filter::new().kind(Kind::TextNote)])
-                            .only_from(Live::fixed(bench.relay_set())),
-                    )
+                    .scoped(Scope {
+                        sources: Sources {
+                            on_relays: Some(bench.relay_set()),
+                            ..Sources::default()
+                        },
+                        ..Scope::default()
+                    })
+                    .subscribe(Request::new([Filter::new().kind(Kind::TextNote)]))
                     .expect("flat-map observer opens")
                     .flat_map(|matched| [matched.id()]),
             );
@@ -2117,15 +2131,12 @@ async fn memory_fan_out(shape: FanOutShape) {
     let mut readers = Vec::with_capacity(10_000);
     for _ in 0..10_000 {
         let request = match shape {
-            FanOutShape::Shared => {
-                Request::new([filter.clone()]).only_from(Live::fixed(bench.relay_set()))
-            }
+            FanOutShape::Shared => Request::new([filter.clone()]),
             FanOutShape::Unshared => {
                 let kinds = Value::new(BTreeSet::from([Kind::TextNote]));
                 let request =
                     Request::new([LiveFilter::from(Filter::new().author(author.public_key()))
-                        .kinds(kinds.live())])
-                    .only_from(Live::fixed(bench.relay_set()));
+                        .kinds(kinds.live())]);
                 live_kinds.push(kinds);
                 request
             }
@@ -2173,15 +2184,20 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
     let author = Keys::generate();
     let request = Request::new([Filter::new()
         .kind(Kind::TextNote)
-        .author(author.public_key())])
-    .only_from(Live::fixed(BTreeSet::new()));
+        .author(author.public_key())]);
+    let handle = bench.fava.scoped(Scope {
+        sources: Sources {
+            relays: Some(false),
+            ..Sources::default()
+        },
+        ..Scope::default()
+    });
     let mut subscriptions: Vec<_> = (0..readers)
-        .map(|_| bench.fava.subscribe(request.clone()).unwrap())
+        .map(|_| handle.subscribe(request.clone()).unwrap())
         .collect();
     let flat_maps: Vec<_> = (0..readers)
         .map(|_| {
-            bench
-                .fava
+            handle
                 .subscribe(request.clone())
                 .unwrap()
                 .flat_map(|matched| [matched.id()])

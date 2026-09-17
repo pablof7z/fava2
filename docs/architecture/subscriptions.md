@@ -120,21 +120,25 @@ each of Eve's reactions.
   opens and when its request changes. Events that arrive later are added
   without a cap.
 
-## Where fava asks
+## Where fava asks and what it admits
 
 ```rust
-use fava::Request;
-use fava_live::Live;
-
-Request::new([filter]);                                        // routed
-Request::new([filter]).from(Live::fixed(BTreeSet::from([r]))); // routed, plus R
-Request::new([filter]).only_from(hosts);                       // only these; no router
+fava.subscribe(Request::new([filter])); // routed defaults
+fava.scoped(Scope {
+    sources: Sources {
+        on_relays: Some(BTreeSet::from([r])),
+        ..Default::default()
+    },
+    ..Default::default()
+}).subscribe(Request::new([filter])); // ask only R
 ```
 
-The relay sets can be live too. Both choices decide which relays are asked,
-not which cached events match. Bob's note that came from relay S still matches
-a subscription that reads only from R. To see only what one relay sent, use
-that relay's `req` (see [relays](relays.md)).
+`on_relays` decides where Fava asks. `routing: true` lets routers add more.
+`exclusive_relays` decides which relay provenance the subscription admits and,
+when supplied alone, also becomes `on_relays`. These sets may intentionally
+differ: Fava can ask R while admitting matches retained from S. `cache: false`
+skips the opening history query but still observes future matching admissions.
+`relays: false` opens no REQ. Relay sets are snapshot URLs, not live handles.
 
 `Request::event_references` passes NIP-19 references whose relay hints routers
 may use.
@@ -145,8 +149,8 @@ Each subscription has one task. It wakes when a live field, the route or a REQ
 changes. It then:
 
 1. routes the request again if its filters changed;
-2. works out the (relay, filter) pairs: the route's destinations plus the
-   `from` relays, or only the `only_from` relays;
+2. works out the (relay, filter) pairs from scoped explicit URLs and, when
+   enabled, the route's destinations;
 3. opens the REQs it needs;
 4. only then closes the REQs it no longer needs;
 5. records each relay's `EOSE` and `CLOSED`, and does not reopen a REQ the

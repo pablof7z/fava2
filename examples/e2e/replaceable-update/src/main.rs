@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Match, Subscription};
+use fava::{Fava, Match, Scope, Sources, Subscription};
 use fava_accounts::Accounts;
 use fava_event_model::EventRecord;
 use fava_event_store_sqlite::SqliteEventStore;
@@ -131,7 +131,15 @@ async fn publish_signed(
     event: Event,
 ) -> Result<EventId, Box<dyn Error>> {
     let expected = event.id;
-    let publication = fava.to([relay.clone()]).publish(event)?;
+    let publication = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .publish(event)?;
     let actual = wait_for_acceptance(&publication, relay).await?;
     if actual != expected {
         return Err(io::Error::other("publication changed a signed event id").into());
@@ -206,7 +214,15 @@ async fn default_timestamp_scenario(relay: RelayUrl) -> Result<(), Box<dyn Error
         return Err(io::Error::other("follow did not preserve opaque base material").into());
     }
 
-    let publication = fava.to([relay.clone()]).publish(update)?;
+    let publication = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .publish(update)?;
     let update_id = wait_for_acceptance(&publication, &relay).await?;
     let record = wait_for_winner(&lists, update_id).await?;
     let event = record.event();
@@ -290,7 +306,15 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
     publish_signed(&competitor, &relay, competitor_event.clone()).await?;
     wait_for_winner(&lists, competitor_event.id).await?;
 
-    let publication = fava.to([relay.clone()]).publish(update)?;
+    let publication = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .publish(update)?;
     let update_id = wait_for_acceptance(&publication, &relay).await?;
     let publication_state = publication
         .current()

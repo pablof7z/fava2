@@ -1,12 +1,11 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use fava::{Fava, ReqItem, Request};
+use fava::{Fava, ReqItem, Request, Scope, Sources};
 use fava_accounts::Accounts;
 use fava_event_model::SystemClock;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_live::Live;
 use fava_publications::{MemoryPublicationStore, Publications};
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
@@ -53,7 +52,16 @@ async fn public_fava_api_round_trips_through_an_autonomous_relay() {
     )
     .finalize(&Keys::generate())
     .unwrap();
-    let publication = fava.to([relay.clone()]).publish(event.clone()).unwrap();
+    let publication = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        })
+        .publish(event.clone())
+        .unwrap();
     let mut publication_changes = publication.subscribe_changes();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -75,10 +83,14 @@ async fn public_fava_api_round_trips_through_an_autonomous_relay() {
     .expect("relay did not acknowledge the Fava publication");
 
     let subscription = fava
-        .subscribe(
-            Request::new([Filter::new().id(event.id)])
-                .only_from(Live::fixed(BTreeSet::from([relay]))),
-        )
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay])),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        })
+        .subscribe(Request::new([Filter::new().id(event.id)]))
         .unwrap();
     let results = subscription.live();
     tokio::time::timeout(Duration::from_secs(10), async {

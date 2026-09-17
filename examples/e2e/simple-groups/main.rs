@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Item, Match, RelayDocument, RelayStatus, Request, Results, Subscription};
+use fava::{
+    Fava, Item, Match, RelayDocument, RelayStatus, Request, Results, Scope, Sources, Subscription,
+};
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
@@ -248,9 +250,15 @@ async fn sent_by(
     relay: &RelayUrl,
     filter: Filter,
 ) -> Result<BTreeSet<EventId>, Box<dyn Error>> {
-    let mut subscription = fava.subscribe(
-        Request::new([filter.clone()]).only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
-    )?;
+    let mut subscription = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .subscribe(Request::new([filter.clone()]))?;
     let source = Source::Relay(relay.clone());
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
@@ -271,8 +279,15 @@ async fn sent_by(
     })
     .await
     .map_err(|_| io::Error::other(format!("{relay} sent no EOSE in fifteen seconds")))??;
-    let cached =
-        fava.subscribe(Request::new([filter]).only_from(Live::fixed(BTreeSet::<RelayUrl>::new())))?;
+    let cached = fava
+        .scoped(Scope {
+            sources: Sources {
+                relays: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .subscribe(Request::new([filter]))?;
     Ok(cached
         .live()
         .snapshot()
@@ -367,7 +382,15 @@ async fn publish_to_group(
     builder: EventBuilder,
     description: &str,
 ) -> Result<EventId, Box<dyn Error>> {
-    let publication = fava.publish(group_input(group, builder)?)?;
+    let publication = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([group.relay.clone()])),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .publish(group_input(group, builder)?)?;
     wait_publication(
         &publication,
         &BTreeSet::from([group.relay.clone()]),
@@ -527,8 +550,16 @@ async fn multi_group_content_scenario(
     )?;
     let input = apply(group_b, first)
         .map_err(|error| io::Error::other(format!("second group application failed: {error:?}")))?;
-    let publication = fava.publish(input)?;
     let expected_relays = BTreeSet::from([group_a.relay.clone(), group_b.relay.clone()]);
+    let publication = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(expected_relays.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .publish(input)?;
     let event_id = wait_publication(
         &publication,
         &expected_relays,
@@ -605,10 +636,18 @@ async fn saved_groups_scenario(
     let initial_revision = saved.revision();
     let base = Timestamp::now().as_secs();
 
-    let first = fava.to([group_a.relay.clone()]).publish(saved_builder(
-        &[group_a],
-        Timestamp::from_secs(base.saturating_sub(1)),
-    )?)?;
+    let first = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([group_a.relay.clone()])),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .publish(saved_builder(
+            &[group_a],
+            Timestamp::from_secs(base.saturating_sub(1)),
+        )?)?;
     wait_publication(
         &first,
         &BTreeSet::from([group_a.relay.clone()]),
@@ -623,7 +662,13 @@ async fn saved_groups_scenario(
     assert!(first_revision > initial_revision);
 
     let second = fava
-        .to([group_a.relay.clone()])
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([group_a.relay.clone()])),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
         .publish(saved_builder(&[group_b], Timestamp::from_secs(base))?)?;
     wait_publication(
         &second,
@@ -675,7 +720,15 @@ async fn qualification_scenario(fava: &App, fixture: &Fixture) -> Result<(), Box
         ("host metadata", host_event),
         ("foreign metadata", foreign_event),
     ] {
-        let publication = fava.to([fixture.qualification.clone()]).publish(event)?;
+        let publication = fava
+            .scoped(Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::from([fixture.qualification.clone()])),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .publish(event)?;
         wait_publication(
             &publication,
             &BTreeSet::from([fixture.qualification.clone()]),

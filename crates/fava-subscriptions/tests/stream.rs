@@ -8,13 +8,13 @@ use std::time::Duration;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_live::{Live, Value};
+use fava_live::Value;
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{InboundFrame, OutboundFrame, Relay, TransportError};
 use fava_relay_pools::RelayPool;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
 use fava_subscriptions::{
-    Item, LiveFilter, Match, RelayStatus, Request, Subscription, Subscriptions,
+    Item, LiveFilter, Match, RelayStatus, Request, SubscribeOptions, Subscription, Subscriptions,
 };
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
@@ -76,6 +76,14 @@ fn added(item: Item) -> EventId {
     match item {
         Item::Event(event) => event.id(),
         other => panic!("expected an event, got {other:?}"),
+    }
+}
+
+fn on_relays(relays: BTreeSet<RelayUrl>) -> SubscribeOptions {
+    SubscribeOptions {
+        on_relays: relays,
+        routing: false,
+        ..SubscribeOptions::default()
     }
 }
 
@@ -757,9 +765,9 @@ async fn scenario_waiting_for_an_offline_relay() {
     let relay = relay_of("offline");
     let subscription = net
         .subscriptions
-        .subscribe(
-            Request::new([Filter::new().kind(Kind::TextNote)])
-                .only_from(Live::fixed(set([relay.clone()]))),
+        .subscribe_with(
+            Request::new([Filter::new().kind(Kind::TextNote)]),
+            on_relays(set([relay.clone()])),
         )
         .unwrap();
     let results = subscription.live();
@@ -871,9 +879,9 @@ async fn scenario_connection_drops_after_eose() {
     let relay = relay_of("r");
     let subscription = net
         .subscriptions
-        .subscribe(
-            Request::new([Filter::new().kind(Kind::TextNote)])
-                .only_from(Live::fixed(set([relay.clone()]))),
+        .subscribe_with(
+            Request::new([Filter::new().kind(Kind::TextNote)]),
+            on_relays(set([relay.clone()])),
         )
         .unwrap();
     let results = subscription.live();
@@ -973,12 +981,14 @@ async fn a_relays_eose_resets_when_the_request_grows_on_it() {
 }
 
 #[tokio::test]
-async fn only_from_asks_no_router_and_dropping_closes_the_reqs() {
+async fn explicit_relays_ask_no_router_and_dropping_closes_the_reqs() {
     let mut net = network(BTreeMap::new());
-    let hosts = Live::fixed(set([relay_of("h")]));
     let notes = net
         .subscriptions
-        .subscribe(Request::new([Filter::new().kind(Kind::TextNote)]).only_from(hosts))
+        .subscribe_with(
+            Request::new([Filter::new().kind(Kind::TextNote)]),
+            on_relays(set([relay_of("h")])),
+        )
         .unwrap();
     let (relay, mut connection) = connect(&mut net.control).await;
     assert_eq!(relay, relay_of("h"));
@@ -993,14 +1003,46 @@ async fn only_from_asks_no_router_and_dropping_closes_the_reqs() {
 }
 
 #[tokio::test]
+async fn lower_owner_live_relays_replace_reqs_without_public_request_selectors() {
+    let mut net = network(BTreeMap::new());
+    let relays = Value::new(set([relay_of("h")]));
+    let _notes = net
+        .subscriptions
+        .subscribe_with_live_relays(
+            Request::new([Filter::new().kind(Kind::TextNote)]),
+            SubscribeOptions {
+                routing: false,
+                ..SubscribeOptions::default()
+            },
+            relays.live(),
+        )
+        .unwrap();
+    let (first, mut first_connection) = connect(&mut net.control).await;
+    assert_eq!(first, relay_of("h"));
+    req(written(&mut first_connection).await);
+
+    relays.set(set([relay_of("i")])).unwrap();
+    let (second, mut second_connection) = connect(&mut net.control).await;
+    assert_eq!(second, relay_of("i"));
+    req(written(&mut second_connection).await);
+    tokio::time::timeout(BOUND, &mut first_connection.closed)
+        .await
+        .expect("the obsolete relay stayed connected")
+        .ok();
+}
+
+#[tokio::test]
 async fn an_empty_live_set_opens_no_req() {
     let mut net = network(BTreeMap::new());
     let liked = Value::new(BTreeSet::<EventId>::new());
     let _feed = net
         .subscriptions
-        .subscribe(
-            Request::new([LiveFilter::from(Filter::new()).ids(liked.live())])
-                .from(Live::fixed(set([relay_of("f")]))),
+        .subscribe_with(
+            Request::new([LiveFilter::from(Filter::new()).ids(liked.live())]),
+            SubscribeOptions {
+                on_relays: set([relay_of("f")]),
+                ..SubscribeOptions::default()
+            },
         )
         .unwrap();
     assert!(

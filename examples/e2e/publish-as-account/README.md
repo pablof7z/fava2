@@ -4,8 +4,8 @@ This runnable proof creates fresh Alice, Bob, and foreign keys on every run. It 
 
 It proves that:
 
-- an authorless `EventBuilder` published through `fava.to(...).publish(...)` uses the current account;
-- `fava.with_account(bob)` selects Bob for one call without changing the current Alice account;
+- an authorless `EventBuilder` published through an explicit scoped relay set uses the current account;
+- a scoped Bob account selects Bob for one handle without changing the current Alice account;
 - changing the current account after publication acceptance does not change that publication's author;
 - publishing without a current account is refused without adding a Publication;
 - an unsigned publication naming an account with no attached signer returns `PublishError::NoSigner` without changing Publications or Events;
@@ -47,7 +47,7 @@ A successful run prints nine scenario records and `result=passed` with `ordinary
 
 ## Public surface exercised
 
-The app uses `Fava::with_transport_and_authentication`, `Fava::log_in`, `Fava::switch_account`, `Fava::clear_current_account`, `Fava::current_account`, `Fava::account_state`, `Fava::with_account`, `Fava::to`, `Fava::subscribe`, `Request::only_from`, `ActingAs::sign`, `WriteAt::publish`, `Publication::{current,subscribe_changes}`, `PublicationState` inspection, `fava_relay::AuthenticationPolicy`, `WebSocketTransport`, `LocalSigner`, and ordinary Nostr `EventBuilder`/`Event` verification.
+The app uses `Fava::with_transport_and_authentication`, `Fava::log_in`, `Fava::switch_account`, `Fava::clear_current_account`, `Fava::current_account`, `Fava::account_state`, `Fava::scoped`, `FavaHandle::{sign,publish,subscribe}`, `Scope`, `Sources`, `Publication::{current,subscribe_changes}`, `PublicationState` inspection, `fava_relay::AuthenticationPolicy`, `WebSocketTransport`, `LocalSigner`, and ordinary Nostr `EventBuilder`/`Event` verification.
 
 ## Deliberate deferral
 

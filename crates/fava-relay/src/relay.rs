@@ -190,6 +190,7 @@ impl State {
 
 struct Shared {
     url: RelayUrl,
+    required_account: Option<PublicKey>,
     transport: Arc<dyn Transport>,
     events: Mutex<Option<Events>>,
     authentication: Mutex<Option<Arc<Authentication>>>,
@@ -306,6 +307,7 @@ impl Relay {
         state.conns.insert(Conn::Main, ConnState::new());
         let shared = Arc::new(Shared {
             url,
+            required_account: None,
             transport,
             events: Mutex::new(Some(events)),
             authentication: Mutex::new(Some(Arc::new(Authentication { policy, signer }))),
@@ -324,6 +326,14 @@ impl Relay {
             main_running: AtomicBool::new(false),
         });
         Relay { inner: shared }
+    }
+
+    /// Fixes the account required by read authentication on this relay handle.
+    pub fn requiring_account(mut self, account: PublicKey) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("required account must be set before a Relay is shared")
+            .required_account = Some(account);
+        self
     }
 
     /// Replaces how long send and count operations wait for relay answers.
@@ -1459,7 +1469,7 @@ impl Shared {
             return None;
         }
         let required = match conn {
-            Conn::Main => sender,
+            Conn::Main => sender.or_else(|| reads.then_some(self.required_account).flatten()),
             Conn::Author(author) => Some(author),
         };
         if required.is_none() && (current.declined || !reads) {
@@ -1501,6 +1511,11 @@ impl Shared {
                     None => {
                         current.auth = Auth::None;
                         current.declined = true;
+                        Self::take_waiting(&mut state, conn)
+                    }
+                    Some(author) if conn == Conn::Main && self.required_account == Some(author) => {
+                        current.auth = Auth::Failed;
+                        current.required = None;
                         Self::take_waiting(&mut state, conn)
                     }
                     Some(author) => {

@@ -414,7 +414,16 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
             .await
             .expect("AUTH signing never reached the actual blocking closure");
 
-        let publication = fava.to([offline]).publish(cached.clone()).unwrap();
+        let publication = fava
+            .scoped(fava::Scope {
+                sources: fava::Sources {
+                    on_relays: Some(BTreeSet::from([offline])),
+                    ..fava::Sources::default()
+                },
+                ..fava::Scope::default()
+            })
+            .publish(cached.clone())
+            .unwrap();
         fava.publications().advance_event_acceptance();
         let held_connect = fixture.connects.recv().await.unwrap();
         let publication_state = publication.current().unwrap();

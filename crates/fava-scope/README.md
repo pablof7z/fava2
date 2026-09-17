@@ -1,18 +1,20 @@
 # fava-scope
 
-Immutable operation context shared by Fava's public facade and orchestration
-owners.
+Partial and resolved operation context shared by Fava's public facade and
+orchestration owners.
 
-A `Scope` is partial: each set axis replaces the same axis in an outer scope,
-while each unset axis is inherited. Resolving the root uses the cache, selects
-relays through routing, admits matching events from any source, and leaves the
-account unset.
+`Scope` carries an optional account update and nested source updates:
 
-- `account` selects an account.
-- `via` selects exact acquisition relays without changing visibility.
-- `only` selects exact acquisition relays and restricts visibility to those
-  relays plus locally accepted events.
-- `no_relays`, `no_cache`, and `local_only` set their named axis only.
+- `relays` enables or disables relay REQs and publication deliveries.
+- `on_relays` is the explicit set of relay URLs on which to do that work.
+- `exclusive_relays` filters read provenance and publication destinations.
+- `cache` controls historical store reads.
+- `routing` lets routers add relay URLs.
+
+Supplying `exclusive_relays` without `on_relays` uses the same URLs for both.
+Supplying either URL field defaults routing to false unless the same Scope
+explicitly enables it. Relay URLs are ordinary snapshot values, never connected
+relay handles or live values.
 
 The crate is a leaf: it depends only on `nostr` and owns no runtime, stores, or
 application resources.

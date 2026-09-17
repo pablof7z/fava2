@@ -28,9 +28,9 @@ let results = reactions.live().snapshot(); // events, per-relay filters/status, 
 - `ids`, `authors`, `kinds` and single-letter tags can be live sets. When one
   changes, the subscription yields the added matches and the removals. An
   empty live set matches nothing.
-- `Request::from(relays)` adds relays to the route. `Request::only_from(relays)`
-  asks only those relays and no router. Neither decides which cached events
-  match.
+- `Request` describes only filters and event references. Fava's `Scope`
+  supplies relay demand, routing, accepted relay provenance, cache history,
+  and required read-authentication account.
 - One task per subscription routes the request again when its filters change,
   opens the new REQs, then closes the ones no longer needed.
 - Each relay entry carries the route's exact narrowed filters and a derived

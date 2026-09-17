@@ -15,6 +15,7 @@ use fava_publications::{
     ConstructionError, EventBuilderExt, EventInput, PublicationInput, PublicationStore, TagValue,
     WriteRelays,
 };
+use fava_subscriptions::SubscribeOptions;
 use nostr::nips::nip01::Coordinate;
 use nostr::nips::nip19::{FromBech32, Nip19Coordinate, ToBech32};
 use nostr::prelude::{
@@ -268,8 +269,13 @@ pub fn events_in<P: PublicationStore>(
     groups: Live<BTreeSet<SimpleGroup>>,
     filter: Filter,
 ) -> Result<Subscription, SubscribeError> {
-    fava.subscribe(
-        Request::new([LiveFilter::from(filter).tag(tag('h'), ids(&groups))]).from(hosts(&groups)),
+    fava.subscriptions().subscribe_with_live_relays(
+        Request::new([LiveFilter::from(filter).tag(tag('h'), ids(&groups))]),
+        SubscribeOptions {
+            routing: false,
+            ..SubscribeOptions::default()
+        },
+        hosts(&groups),
     )
 }
 
@@ -302,7 +308,7 @@ pub fn state_of<P: PublicationStore>(
     // Every author is asked for and authorship is checked here: the host is
     // asked even before its key is known, so its connection exists and a new
     // connection fetches its document again.
-    let events = fava.subscribe(
+    let events = fava.subscriptions().subscribe_with_live_relays(
         Request::new([LiveFilter::from(Filter::new().kinds([
             METADATA,
             ADMINS,
@@ -311,8 +317,12 @@ pub fn state_of<P: PublicationStore>(
             PARTICIPANTS,
             PINS,
         ]))
-        .tag(tag('d'), ids(&groups))])
-        .only_from(hosts(&groups)),
+        .tag(tag('d'), ids(&groups))]),
+        SubscribeOptions {
+            routing: false,
+            ..SubscribeOptions::default()
+        },
+        hosts(&groups),
     )?;
     let results = events.live();
     let (read_groups, read_keys, read_results) = (groups.clone(), keys.clone(), results.clone());
@@ -772,6 +782,7 @@ pub fn apply(
     let mut relays = match input.write_relays() {
         WriteRelays::To(relays) => relays.clone(),
         WriteRelays::Routed => BTreeSet::new(),
+        WriteRelays::RoutedWith { on_relays, .. } => on_relays.clone(),
     };
     relays.insert(group.relay.clone());
     Ok(PublicationInput::builder(builder, WriteRelays::To(relays)))

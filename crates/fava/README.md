@@ -38,9 +38,15 @@ while let Some(item) = notes.next().await {
     /* Item::Event, Removed, RelayAdded, RelayRemoved, Eose, Closed */
 }
 
-// Publish: routed, or to exact relays.
+// Publish with the defaults, or with one scoped snapshot.
 let publication = fava.publish(EventBuilder::text_note("gm"))?;
-fava.to([relay.clone()]).publish(signed_event)?;
+fava.scoped(Scope {
+    account: Update::set(Some(bob)),
+    sources: Sources {
+        on_relays: Some(BTreeSet::from([relay.clone()])),
+        ..Default::default()
+    },
+}).publish(signed_event)?;
 
 // One relay, for what only that relay says.
 let relay = fava.relays().relay(relay);
@@ -49,16 +55,32 @@ let count = relay.count([Filter::new().kind(Kind::Reaction)]).await;
 let document = relay.nip11();
 ```
 
-`fava` re-exports the subscription types (`Subscription`, `Request`,
+`Fava::apply(scope)` atomically changes the shared defaults seen by later
+ordinary calls. `Fava::scoped(scope)` snapshots those defaults, applies the
+partial scope, and returns a cloneable `FavaHandle`. Its `sign`, `publish`,
+`query`, `count`, `watch`, and `subscribe` methods all use that immutable
+snapshot; later `apply` calls cannot change admitted work.
+
+`sources.on_relays` names relay URLs to ask or publish on. Routers may add URLs
+when `routing` is true. `exclusive_relays` restricts both accepted read
+provenance and final publication destinations; on its own it also supplies
+`on_relays`. Supplying either URL set defaults `routing` to false unless that
+same scope explicitly sets it true. `relays: false` creates no relay work.
+`cache: false` skips stored history, while watches and subscriptions still see
+future matching admissions. A scoped account selects signing and required read
+AUTH without changing the current account.
+
+`fava` re-exports the scope types (`Scope`, `Sources`, `Update`,
+`ResolvedScope`), the subscription types (`Subscription`, `Request`,
 `LiveFilter`, `Match`, `Item`, `Results`, `RelayReply`, `RelayStatus`,
 `SubscribeError`), the relay types (`Relay`, `Req`, `ReqItem`, `Count`, `Sent`,
 `RelayDocument`) and `RelayPool`.
 
 `Fava::new` declines every AUTH challenge.
 `with_transport_and_authentication` takes another transport and an AUTH
-policy; AUTH events are signed through Accounts. `fava.to([]).publish(..)` is
-refused with `PublishError::EmptyDestinations`. Dropping a `Publication`
-handle does not cancel the publication.
+policy; AUTH events are signed through Accounts. A publication whose resolved
+destination set is empty is valid and performs no delivery. Dropping a
+`Publication` handle does not cancel the publication.
 
 `Fava` is cloneable. Awaiting `fava.shutdown()` stops all owners and proves
 their tasks have finished; a `Fava` that is never shut down keeps its store and

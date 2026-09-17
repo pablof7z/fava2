@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Item, Match, Request, Sent};
+use fava::{Fava, Item, Match, Request, Scope, Sent, Sources};
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
@@ -109,7 +109,15 @@ fn assembly(discovery: RelayUrl) -> Result<App, Box<dyn Error>> {
 }
 
 async fn publish(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<dyn Error>> {
-    let publication = fava.to([relay.clone()]).publish(event)?;
+    let publication = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .publish(event)?;
     let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
@@ -227,9 +235,15 @@ async fn sent_by(
     relay: &RelayUrl,
     filter: Filter,
 ) -> Result<Vec<Arc<Event>>, Box<dyn Error>> {
-    let mut subscription = fava.subscribe(
-        Request::new([filter.clone()]).only_from(Live::fixed(BTreeSet::from([relay.clone()]))),
-    )?;
+    let mut subscription = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .subscribe(Request::new([filter.clone()]))?;
     let source = Source::Relay(relay.clone());
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
@@ -250,8 +264,15 @@ async fn sent_by(
     })
     .await
     .map_err(|_| io::Error::other(format!("{relay} sent no EOSE in ten seconds")))??;
-    let cached =
-        fava.subscribe(Request::new([filter]).only_from(Live::fixed(BTreeSet::<RelayUrl>::new())))?;
+    let cached = fava
+        .scoped(Scope {
+            sources: Sources {
+                relays: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .subscribe(Request::new([filter]))?;
     Ok(cached
         .live()
         .snapshot()

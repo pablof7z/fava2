@@ -592,6 +592,10 @@ impl RoutedPublicationDescription {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteRelays {
     Routed,
+    RoutedWith {
+        on_relays: BTreeSet<RelayUrl>,
+        exclusive_relays: Option<BTreeSet<RelayUrl>>,
+    },
     To(BTreeSet<RelayUrl>),
 }
 
@@ -603,6 +607,16 @@ impl WriteRelays {
     /// * `relays` - Every destination that must receive the publication.
     pub fn to(relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         Self::To(relays.into_iter().collect())
+    }
+
+    pub fn routed_with(
+        on_relays: BTreeSet<RelayUrl>,
+        exclusive_relays: Option<BTreeSet<RelayUrl>>,
+    ) -> Self {
+        Self::RoutedWith {
+            on_relays,
+            exclusive_relays,
+        }
     }
 }
 
@@ -710,7 +724,11 @@ impl PublicationState {
     /// The immutable discovery description for implicit delivery. Explicit
     /// publications do not create a Route and therefore expose no description.
     pub fn routed_description(&self) -> Option<RoutedPublicationDescription> {
-        matches!(self.write_relays, WriteRelays::Routed).then(|| RoutedPublicationDescription {
+        matches!(
+            self.write_relays,
+            WriteRelays::Routed | WriteRelays::RoutedWith { .. }
+        )
+        .then(|| RoutedPublicationDescription {
             author: self.author,
             kind: self.input.kind(),
             tags: self.input.tags().clone(),
@@ -1301,6 +1319,18 @@ impl<P: PublicationStore> Publications<P> {
             .clone();
         let destinations = match &input.write_relays {
             WriteRelays::Routed => BTreeSet::new(),
+            WriteRelays::RoutedWith {
+                on_relays,
+                exclusive_relays,
+            } => on_relays
+                .iter()
+                .filter(|relay| {
+                    exclusive_relays
+                        .as_ref()
+                        .is_none_or(|exclusive| exclusive.contains(*relay))
+                })
+                .cloned()
+                .collect(),
             WriteRelays::To(relays) => relays.clone(),
         };
         let (event, progress) = match &input.event {
@@ -1697,12 +1727,18 @@ impl<P: PublicationStore> Publications<P> {
         let Some(publication) = next.publications.get_mut(&id) else {
             return Err(ProgressError::UnknownPublication(id));
         };
-        if !matches!(publication.write_relays, WriteRelays::Routed) {
-            return Err(ProgressError::ExplicitDestinations);
-        }
+        let exclusive = match &publication.write_relays {
+            WriteRelays::Routed => None,
+            WriteRelays::RoutedWith {
+                exclusive_relays, ..
+            } => exclusive_relays.as_ref(),
+            WriteRelays::To(_) => return Err(ProgressError::ExplicitDestinations),
+        };
         let mut changed = false;
         for destination in destinations {
-            changed |= publication.destinations.insert(destination.clone());
+            if exclusive.is_none_or(|exclusive| exclusive.contains(destination)) {
+                changed |= publication.destinations.insert(destination.clone());
+            }
         }
         if !changed {
             return Ok(());
@@ -2052,7 +2088,12 @@ impl<P: PublicationStore> Publication<P> {
     /// Explicit publications always return `None`.
     pub fn route(&self) -> Option<Route> {
         self.current()
-            .filter(|state| matches!(state.write_relays(), WriteRelays::Routed))
+            .filter(|state| {
+                matches!(
+                    state.write_relays(),
+                    WriteRelays::Routed | WriteRelays::RoutedWith { .. }
+                )
+            })
             .and_then(|_| self.publications.route(self.id))
     }
 
@@ -2175,6 +2216,10 @@ enum WireInput {
 #[derive(Serialize, Deserialize)]
 enum WireRelays {
     Routed,
+    RoutedWith {
+        on_relays: Vec<String>,
+        exclusive_relays: Option<Vec<String>>,
+    },
     To(Vec<String>),
 }
 #[derive(Serialize, Deserialize)]
@@ -2216,6 +2261,15 @@ pub fn encode_store_state(state: &PublicationStoreState) -> Result<Vec<u8>, Stor
             };
             let write_relays = match &publication.write_relays {
                 WriteRelays::Routed => WireRelays::Routed,
+                WriteRelays::RoutedWith {
+                    on_relays,
+                    exclusive_relays,
+                } => WireRelays::RoutedWith {
+                    on_relays: on_relays.iter().map(ToString::to_string).collect(),
+                    exclusive_relays: exclusive_relays
+                        .as_ref()
+                        .map(|relays| relays.iter().map(ToString::to_string).collect()),
+                },
                 WriteRelays::To(relays) => {
                     WireRelays::To(relays.iter().map(ToString::to_string).collect())
                 }
@@ -2296,15 +2350,14 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
         };
         let write_relays = match publication.write_relays {
             WireRelays::Routed => WriteRelays::Routed,
-            WireRelays::To(relays) => WriteRelays::To(
-                relays
-                    .into_iter()
-                    .map(|relay| {
-                        RelayUrl::parse(&relay)
-                            .map_err(|_| StoreFailure::new("invalid persisted relay"))
-                    })
-                    .collect::<Result<_, _>>()?,
-            ),
+            WireRelays::RoutedWith {
+                on_relays,
+                exclusive_relays,
+            } => WriteRelays::RoutedWith {
+                on_relays: parse_relays(on_relays)?,
+                exclusive_relays: exclusive_relays.map(parse_relays).transpose()?,
+            },
+            WireRelays::To(relays) => WriteRelays::To(parse_relays(relays)?),
         };
         let progress = match publication.progress {
             WireProgress::Signing => Progress::Signing,
@@ -2367,6 +2420,15 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
 
 fn codec(error: serde_json::Error) -> StoreFailure {
     StoreFailure::new(format!("publication codec failure: {error}"))
+}
+
+fn parse_relays(relays: Vec<String>) -> Result<BTreeSet<RelayUrl>, StoreFailure> {
+    relays
+        .into_iter()
+        .map(|relay| {
+            RelayUrl::parse(&relay).map_err(|_| StoreFailure::new("invalid persisted relay"))
+        })
+        .collect()
 }
 
 #[cfg(test)]

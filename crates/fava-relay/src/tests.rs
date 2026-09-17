@@ -2053,6 +2053,94 @@ async fn a_replacement_challenge_is_answered() {
 }
 
 #[tokio::test]
+async fn required_read_account_is_passed_to_policy_and_signer() {
+    let bob = Keys::generate();
+    let (transport, mut control) = ChannelTransport::new();
+    let relay = Relay::with_authentication(
+        url(),
+        transport,
+        accepting_events(),
+        Arc::new(Policy(None)),
+        Arc::new(Signer(vec![bob.clone()])),
+    )
+    .requiring_account(bob.public_key());
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let mut connection = connect(&mut control).await;
+    let (sub, _) = req_of(written(&mut connection).await);
+
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "scoped-bob".into(),
+        },
+    )
+    .await;
+    let OutboundFrame::Auth { event: auth } = written(&mut connection).await else {
+        panic!("expected scoped read AUTH");
+    };
+    assert_eq!(auth.pubkey, bob.public_key());
+    send(
+        &connection,
+        InboundFrame::Ok {
+            event_id: auth.id,
+            accepted: true,
+            message: None,
+        },
+    )
+    .await;
+    assert!(matches!(
+        written(&mut connection).await,
+        OutboundFrame::Req { .. }
+    ));
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+}
+
+#[tokio::test]
+async fn declined_required_read_auth_closes_the_waiting_req() {
+    let bob = Keys::generate();
+    let (transport, mut control) = ChannelTransport::new();
+    let relay = Relay::with_authentication(
+        url(),
+        transport,
+        accepting_events(),
+        Arc::new(crate::Decline),
+        Arc::new(Signer(vec![bob.clone()])),
+    )
+    .requiring_account(bob.public_key());
+    let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let mut connection = connect(&mut control).await;
+    let (sub, _) = req_of(written(&mut connection).await);
+
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "declined-scoped-bob".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: sub,
+            message: "auth-required: members only".into(),
+        },
+    )
+    .await;
+
+    assert_eq!(
+        next(&mut req).await,
+        Some(ReqItem::Closed("auth-required: members only".into()))
+    );
+}
+
+#[tokio::test]
 async fn a_send_is_refused_with_the_relays_message_when_auth_cannot_be_done() {
     let alice = Keys::generate();
     let refused = Some(Sent::Refused {

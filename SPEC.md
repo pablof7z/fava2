@@ -124,10 +124,14 @@ the app publishes a note as bob
 fava.log_in(alice_signer);
 
 fava.publish(note);                    // alice signs, alice's connection
-fava.with_account(bob).publish(note);  // bob signs, bob's connection
+let as_bob = fava.scoped(Scope {
+    account: Update::set(Some(bob)),
+    ..Default::default()
+});
+as_bob.publish(note);                  // bob signs, bob's connection
 
-// The follow list produces the edit; with_account says who is acting.
-fava.with_account(bob).publish(follows.add(alice));
+// The follow list produces the edit; the scope says who is acting.
+as_bob.publish(follows.add(alice));
 
 // Who is acting, right now.
 fava.current_account()
@@ -276,7 +280,10 @@ fava.log_in(signer);
 // More than one account can be known at once. One of them is current.
 fava.log_in(bobs_signer);
 fava.publish(note);                    // the current account signs
-fava.with_account(bob).publish(note);  // bob's signer signs
+fava.scoped(Scope {
+    account: Update::set(Some(bob)),
+    ..Default::default()
+}).publish(note);                      // bob's signer signs
 
 // Whether it could sign now, without asking it to.
 fava.can_sign_as(bob)
@@ -674,8 +681,14 @@ let fava = Fava::new()
 fava.publish(article);
 fava.observe(notes_by(alice));
 
-// Overriding, for one call only. No router is consulted.
-fava.to([relay1]).publish(article);
+// Overriding for one scoped snapshot. No router is consulted.
+fava.scoped(Scope {
+    sources: Sources {
+        on_relays: Some(BTreeSet::from([relay1])),
+        ..Default::default()
+    },
+    ..Default::default()
+}).publish(article);
 
 // Where would this go, without sending it, and which router said so.
 fava.destinations_for(query)
