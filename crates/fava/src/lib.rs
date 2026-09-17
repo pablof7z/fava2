@@ -811,6 +811,77 @@ mod tests {
     }
 
     #[test]
+    fn applied_exclusive_clear_retains_normalized_default_values() {
+        let (fava, _control) = app();
+        let relays = BTreeSet::from([relay()]);
+
+        fava.apply(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(relays.clone())),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
+        fava.apply(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(None),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
+
+        let snapshot = fava.scoped(Scope::default());
+        assert_eq!(snapshot.scope.exclusive_relays(), None);
+        assert_eq!(snapshot.scope.on_relays(), &relays);
+        assert!(!snapshot.scope.routing());
+    }
+
+    #[test]
+    fn scoped_clear_is_local_and_explicit_values_reset_the_snapshot() {
+        let (fava, _control) = app();
+        let relays = BTreeSet::from([relay()]);
+        fava.apply(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(relays.clone())),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
+        let before = fava.scoped(Scope::default());
+
+        let cleared = fava.scoped(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(None),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
+        assert_eq!(cleared.scope.exclusive_relays(), None);
+        assert_eq!(cleared.scope.on_relays(), &relays);
+        assert!(!cleared.scope.routing());
+
+        let reset = fava.scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::new()),
+                exclusive_relays: Update::set(None),
+                routing: Some(true),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
+        assert_eq!(reset.scope.exclusive_relays(), None);
+        assert!(reset.scope.on_relays().is_empty());
+        assert!(reset.scope.routing());
+
+        let shared = fava.scoped(Scope::default());
+        for snapshot in [&before, &shared] {
+            assert_eq!(snapshot.scope.exclusive_relays(), Some(&relays));
+            assert_eq!(snapshot.scope.on_relays(), &relays);
+            assert!(!snapshot.scope.routing());
+        }
+    }
+
+    #[test]
     fn scoped_account_signing_does_not_change_the_current_account() {
         let (fava, _control) = app();
         let alice = Keys::generate();

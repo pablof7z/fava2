@@ -70,6 +70,14 @@ same scope explicitly sets it true. `relays: false` creates no relay work.
 future matching admissions. A scoped account selects signing and required read
 AUTH without changing the current account.
 
+Scope normalization produces ordinary patch values; Fava retains no record of
+whether a value was explicit or derived. Clearing `exclusive_relays` later does
+not undo a previously derived `on_relays` value or restore an earlier routing
+value, and the clear writes routing false when that Scope omits routing. Order
+matters: an `on_relays`-only Scope after `routing: true` writes routing false
+again. Callers that want a particular reset explicitly supply the desired
+`on_relays` and `routing` values, together in one Scope when needed atomically.
+
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`,
 `ResolvedScope`), the subscription types (`Subscription`, `Request`,
 `LiveFilter`, `Match`, `Item`, `Results`, `RelayReply`, `RelayStatus`,

@@ -246,6 +246,14 @@ Scoped `sources.on_relays` supplies explicit URLs. Supplying it defaults
 read provenance. An empty final publication destination set is valid and
 performs no relay delivery.
 
+Each supplied Scope is normalized into ordinary patch values before it is
+applied. Clearing `exclusive_relays` later does not undo an earlier derived
+`on_relays` value or restore an earlier routing value; the clear itself writes
+routing false when routing is omitted. Patch order therefore matters: a later
+`on_relays`-only Scope also writes routing false, even after a routing-true
+Scope. A caller that wants different `on_relays` and routing values supplies
+both desired values explicitly in the same Scope.
+
 ## Crate ownership
 
 | Crate | Owns |
