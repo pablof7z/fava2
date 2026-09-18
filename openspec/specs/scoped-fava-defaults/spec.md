@@ -69,10 +69,11 @@ handle or already admitted work.
 
 ### Requirement: Source configuration resolves predictably
 
-`sources.relays` SHALL control whether an operation creates relay REQs or
-publication delivery. `sources.on_relays` SHALL be a set of plain
-`RelayUrl` values naming relays on which the operation explicitly creates
-work. `sources.routing` SHALL control whether routers may add relay URLs.
+`sources.relays` SHALL control whether an operation has relay work: whether a
+read operation creates relay REQs, and whether a publish has a delivery path.
+`sources.on_relays` SHALL be a set of plain `RelayUrl` values naming relays on
+which the operation explicitly creates work. `sources.routing` SHALL control
+whether routers may add relay URLs.
 
 When a Scope supplies `exclusive_relays` but omits `on_relays`, that
 exclusive URL set SHALL also become its `on_relays` value. Supplying both
@@ -87,10 +88,15 @@ value is true. The prohibition SHALL apply regardless of the resolved
 routing. Supplying `on_relays` without `exclusive_relays` SHALL remain valid
 with either routing value.
 
-When relay work is disabled, a valid operation SHALL create neither REQ demand
-nor publication delivery regardless of relay or routing values. When enabled,
-active relay work SHALL be `on_relays` union router-selected URLs when routing
-is enabled.
+When relay work is disabled, a valid read operation SHALL create no REQ
+demand regardless of relay or routing values. A publish under a valid context
+with relay work disabled SHALL be refused with `PublishError::NoDeliveryPath`
+as the requirement "Publish refuses work with no delivery path" defines,
+regardless of relay or routing values; it SHALL NOT be admitted as a
+publication without delivery. Relay-disabled resolution SHALL stay valid for
+every operation; the refusal belongs to the publish, not to Scope resolution.
+When enabled, active relay work SHALL be `on_relays` union router-selected
+URLs when routing is enabled.
 
 #### Scenario: Exclusive relays are sufficient by themselves
 
@@ -138,8 +144,16 @@ is enabled.
 
 #### Scenario: Relay work is disabled
 
-- **WHEN** a valid operation resolves `relays = false`
-- **THEN** it creates no REQ demand or publication delivery
+- **WHEN** a valid read operation resolves `relays = false`
+- **THEN** it creates no REQ demand
+- **AND** the resolved context stays valid
+
+#### Scenario: Disabled relay work refuses a publish
+
+- **WHEN** a valid context resolves `relays = false` with any `on_relays` and any routing value
+- **AND** an event is published under it
+- **THEN** the publish returns `PublishError::NoDeliveryPath`
+- **AND** no publication is admitted and no publication delivery is created
 
 #### Scenario: Disabled relay work does not excuse the invalid combination
 
@@ -181,17 +195,17 @@ fields. A value that carries the already resolved `relays`, `on_relays`,
 `routing`, and account from the facade to the owner is that vocabulary, not a
 second one.
 
-When `relays` resolves false, the publication SHALL be created with no
-destination, SHALL be unrouted, and SHALL create no delivery. When `relays`
-resolves true, the publication's initial destinations SHALL be exactly the
-resolved `on_relays`, and the publication SHALL be routed exactly when
-`routing` resolves true.
+A publication SHALL be admitted only when it has a delivery path, as the
+requirement "Publish refuses work with no delivery path" defines. An admitted
+publication's initial destinations SHALL be exactly the resolved `on_relays`,
+and the publication SHALL be routed exactly when `routing` resolves true.
 
 A routed publication SHALL keep acquiring router-selected relay URLs into the
-same retained destination set. An unrouted publication SHALL acquire no
-destination after admission; its destination set SHALL stay exactly as
-admitted. An empty destination set SHALL be admitted rather than refused, and
-SHALL NOT produce a publication error.
+same retained destination set. A routed publication with an empty resolved
+`on_relays` SHALL be admitted with no destination, as a valid publication
+awaiting router selection, and SHALL NOT produce a publish error. An
+unrouted publication SHALL acquire no destination after admission; its
+destination set SHALL stay exactly as admitted and SHALL never be empty.
 
 Retained publication state SHALL persist whether the publication is routed,
 alongside its destinations and answers. It SHALL NOT persist any other
@@ -222,15 +236,15 @@ arrive; it states no terminality rule.
 
 - **WHEN** an operation resolves `relays = true`, empty `on_relays`, and routing true
 - **AND** it publishes an event
-- **THEN** that publication starts with no destination and is routed
+- **THEN** that publication is admitted with no destination and is routed
 - **AND** it acquires every relay URL the router selects
 
 #### Scenario: Disabled relay work publishes nowhere
 
 - **WHEN** an operation resolves `relays = false` with any `on_relays` and any routing value
 - **AND** it publishes an event
-- **THEN** the publication is admitted with no destination, is not routed, and creates no delivery
-- **AND** no router is consulted
+- **THEN** the publish returns `PublishError::NoDeliveryPath`
+- **AND** no publication exists, the publication store is unchanged, and no signer, router, or relay connection was used
 
 #### Scenario: Routed state survives restart
 
@@ -280,6 +294,11 @@ take those values together and return one `Scope` whose `on_relays` is their
 union, because merging separate `Scope` values replaces `on_relays` rather than
 uniting it.
 
+A helper SHALL NOT invent a delivery path its protocol values do not supply.
+When those values require no relay, the helper's `Scope` SHALL say exactly
+that, and SHALL NOT add a relay or enable routing to make a publication under
+it admissible.
+
 #### Scenario: A group contributes a tag and a destination separately
 
 - **WHEN** an app applies a simple group to an unsigned event
@@ -291,7 +310,8 @@ uniting it.
 
 - **WHEN** an app asks the helper for the scope of an empty group set
 - **THEN** the resolved `on_relays` is empty and routing is false
-- **AND** publishing under that scope creates no destination
+- **AND** publishing under that scope returns `PublishError::NoDeliveryPath`
+- **AND** no publication is created
 
 #### Scenario: Several groups unite their host relays
 
@@ -302,6 +322,71 @@ uniting it.
 
 - **WHEN** an app applies the same group to an unsigned event twice
 - **THEN** the event carries that group's `h` tag exactly once
+
+### Requirement: Publish refuses work with no delivery path
+
+A publish SHALL have a delivery path: resolved `relays` true, and either a
+non-empty resolved `on_relays` or resolved `routing` true. Fava SHALL have no
+local-only publication.
+
+A publish without a delivery path SHALL return
+`PublishError::NoDeliveryPath { id: PublicationId }`, a variant distinct from
+every other `PublishError` variant, when resolved `relays` is false, whatever
+`on_relays` and `routing` resolve to, or when resolved `relays` is true,
+`on_relays` is empty, and `routing` is false. `id` SHALL be the attempted
+publication id, allocated before the check like the id every other
+`PublishError` variant carries; it SHALL name nothing retained.
+
+The refusal SHALL be decided from the resolved relay work alone, as the first
+admissibility check after that id is allocated. It SHALL therefore be returned
+instead of the closed, failed-owner, missing-account, or missing-signer error
+when any of those conditions also holds.
+
+Allocating the attempted id SHALL be the only step a refused publish takes. A
+refused publish SHALL have no owner, store, signer, Event, Route, relay, or
+observer effect: no owner transition or condition change, no store commit or
+revision change, no publication, no signing, no Event acceptance, no pending
+publication Event, no change notification or pending-publication wake, no
+router consultation or Route, and no relay connection or delivery. The refusal
+SHALL be the same through the Publications owner, the scoped facade, and the
+ordinary facade after the default Scope is applied. Nothing SHALL substitute a
+relay, enable routing, or otherwise change the caller's relay work to make the
+publish admissible.
+
+Retained publication state SHALL contain no unrouted publication without a
+destination. A persisted record in that shape SHALL fail to load as a store
+failure rather than be admitted.
+
+#### Scenario: Unrouted work with no relay is refused
+
+- **WHEN** an operation resolves `relays = true`, empty `on_relays`, and routing false
+- **AND** it publishes an unsigned event for an account with an available signer
+- **THEN** the publish returns `PublishError::NoDeliveryPath` carrying the attempted id
+- **AND** the event is not signed, no Event is accepted, and no pending publication Event is observable
+
+#### Scenario: Routed-empty work is admitted
+
+- **WHEN** an operation resolves `relays = true`, empty `on_relays`, and routing true
+- **AND** it publishes an event
+- **THEN** the publish succeeds with a routed publication that has no destination yet
+
+#### Scenario: The missing path is reported before other publish errors
+
+- **WHEN** an operation with no delivery path publishes an unsigned event while the publication owner is closed, while it has failed, while no account is selected, or while the selected account has no signer
+- **THEN** the publish returns `PublishError::NoDeliveryPath` rather than the closed, failed-owner, missing-account, or missing-signer error
+
+#### Scenario: The ordinary facade refuses after the defaults are applied
+
+- **WHEN** an app applies a Scope whose resolution has relay work disabled, or relay work enabled with empty `on_relays` and routing false
+- **AND** it publishes through the ordinary facade with no scoped handle
+- **THEN** the publish returns `PublishError::NoDeliveryPath`
+- **AND** no publication is created
+
+#### Scenario: A persisted path-less publication does not load
+
+- **WHEN** a persisted publication store holds an unrouted publication with no destination
+- **THEN** opening the publication owner on that store fails with a store failure
+- **AND** the stored bytes are unchanged
 
 ### Requirement: Cache controls history, not future observation
 
