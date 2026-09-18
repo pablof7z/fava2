@@ -764,6 +764,9 @@ pub fn apply(group: &SimpleGroup, event: EventBuilder) -> EventBuilder {
 }
 
 /// Returns the fixed host-relay scope required by all supplied groups.
+///
+/// An empty group set yields empty `on_relays` with routing off. Publishing
+/// under that scope returns `PublishError::NoDeliveryPath`.
 pub fn scope<'a>(groups: impl IntoIterator<Item = &'a SimpleGroup>) -> Scope {
     Scope {
         sources: Sources {

@@ -111,12 +111,12 @@ fn publications_observer_can_reenter_publications() {
         let mut changed = std::pin::pin!(changes.changed());
         arm(changed.as_mut(), progress.clone(), move || {
             reentrant
-                .publish(signed("reentrant admission"), fixed([]))
+                .publish(signed("reentrant admission"), PublishOptions::default())
                 .unwrap();
         });
 
         publications
-            .publish(signed("outer admission"), fixed([]))
+            .publish(signed("outer admission"), PublishOptions::default())
             .unwrap();
         progress.send("outer transition returned").unwrap();
     });
@@ -180,7 +180,7 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     let publications =
         Publications::new(MemoryPublicationStore::new(), Accounts::new(), events).unwrap();
     publications
-        .publish(signed("delayed handoff"), fixed([]))
+        .publish(signed("delayed handoff"), PublishOptions::default())
         .unwrap();
 
     let advancing = publications.clone();
@@ -192,7 +192,7 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     let admitting = publications.clone();
     let (admitted_tx, admitted_rx) = mpsc::channel();
     let admission = std::thread::spawn(move || {
-        let result = admitting.publish(signed("independent admission"), fixed([]));
+        let result = admitting.publish(signed("independent admission"), PublishOptions::default());
         admitted_tx.send(result.is_ok()).unwrap();
     });
     let returned_while_events_was_delayed = admitted_rx.recv_timeout(BOUND);
@@ -248,7 +248,10 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
     let mut changed = std::pin::pin!(changes.changed());
     arm(changed.as_mut(), progress_tx, move || {
         assert!(matches!(
-            reentrant.publish(signed("reentry after failed progress"), fixed([])),
+            reentrant.publish(
+                signed("reentry after failed progress"),
+                PublishOptions::default()
+            ),
             Err(PublishError::Failed { .. })
         ));
     });
@@ -278,7 +281,7 @@ async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer()
     assert_eq!(progress.1, Ok("callback returned"));
     assert!(
         matches!(
-            publications.publish(signed("after failed progress"), fixed([])),
+            publications.publish(signed("after failed progress"), PublishOptions::default()),
             Err(PublishError::Failed { .. })
         ),
         "every call that needs a write after the store failure returns the error"
@@ -450,7 +453,7 @@ fn indeterminate_admission_rejects_a_concurrent_admission_before_it_can_be_insta
     let first = publications.clone();
     let (first_tx, first_rx) = mpsc::channel();
     let failing = std::thread::spawn(move || {
-        let result = first.publish(signed("indeterminate admission"), fixed([]));
+        let result = first.publish(signed("indeterminate admission"), PublishOptions::default());
         first_tx
             .send(matches!(result, Err(PublishError::Indeterminate { .. })))
             .unwrap();
@@ -464,7 +467,10 @@ fn indeterminate_admission_rejects_a_concurrent_admission_before_it_can_be_insta
     let (second_tx, second_rx) = mpsc::channel();
     let concurrent = std::thread::spawn(move || {
         attempting_tx.send(()).unwrap();
-        let result = second.publish(signed("must be rejected after failure"), fixed([]));
+        let result = second.publish(
+            signed("must be rejected after failure"),
+            PublishOptions::default(),
+        );
         second_tx.send(admission_outcome(result)).unwrap();
     });
     attempting_rx

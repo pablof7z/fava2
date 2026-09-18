@@ -1189,6 +1189,10 @@ impl<P: PublicationStore> Publications<P> {
 
     /// Accepts a new publication using resolved relay work and account selection.
     ///
+    /// Returns [`PublishError::NoDeliveryPath`] when relay work is disabled or
+    /// when no relay is set and routing is off. The attempted id is allocated
+    /// first and names nothing retained.
+    ///
     /// # Arguments
     ///
     /// * `event` - The signed event or unsigned builder to retain.
@@ -1199,6 +1203,9 @@ impl<P: PublicationStore> Publications<P> {
         options: PublishOptions,
     ) -> Result<Publication<P>, PublishError> {
         let id = PublicationId::new();
+        if !options.relay_work || (options.on_relays.is_empty() && !options.routing) {
+            return Err(PublishError::NoDeliveryPath { id });
+        }
         let _transition = self
             .inner
             .transition
@@ -1250,11 +1257,8 @@ impl<P: PublicationStore> Publications<P> {
             .lock()
             .expect("Publications lock poisoned")
             .clone();
-        let (destinations, routing) = if options.relay_work {
-            (options.on_relays, options.routing)
-        } else {
-            (BTreeSet::new(), false)
-        };
+        let destinations = options.on_relays;
+        let routing = options.routing;
         let (event, progress) = match &input {
             EventInput::Builder(_) => (None, Progress::Signing),
             EventInput::Signed(event) => (Some(event.clone()), Progress::Accepting),
@@ -2046,6 +2050,10 @@ impl<P: PublicationStore> Publication<P> {
 /// Explains why a new publication could not be durably accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublishError {
+    /// Relay work is disabled, or no relay is set and routing is off; nothing was admitted.
+    NoDeliveryPath {
+        id: PublicationId,
+    },
     Closed {
         id: PublicationId,
     },
@@ -2073,6 +2081,10 @@ pub enum PublishError {
 impl fmt::Display for PublishError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoDeliveryPath { id } => write!(
+                f,
+                "publication {id} has no delivery path: relay work is disabled, or no relay is set and routing is off"
+            ),
             Self::Closed { id } => write!(f, "publication {id} owner is closed"),
             Self::NoCurrentAccount { id } => {
                 write!(f, "publication {id} has no current account")
@@ -2095,7 +2107,8 @@ impl std::error::Error for PublishError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Indeterminate { error, .. } | Self::Failed { error, .. } => Some(error),
-            Self::Closed { .. }
+            Self::NoDeliveryPath { .. }
+            | Self::Closed { .. }
             | Self::NoCurrentAccount { .. }
             | Self::NoSigner { .. }
             | Self::Aborted { .. } => None,
@@ -2272,6 +2285,11 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
                     .map_err(|_| StoreFailure::new("invalid persisted destination relay"))
             })
             .collect::<Result<BTreeSet<_>, StoreFailure>>()?;
+        if !publication.routing && destinations.is_empty() {
+            return Err(StoreFailure::new(
+                "persisted publication has no delivery path",
+            ));
+        }
         let answers = publication
             .answers
             .into_iter()
@@ -2348,6 +2366,23 @@ mod tests {
             on_relays: relays.into_iter().collect(),
             routing: false,
             ..PublishOptions::default()
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordingStore {
+        memory: MemoryPublicationStore,
+        commits: Arc<AtomicUsize>,
+    }
+
+    impl PublicationStore for RecordingStore {
+        fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
+            self.memory.read()
+        }
+
+        fn commit(&self, next: PublicationStoreState) -> StoreCommit {
+            self.commits.fetch_add(1, Ordering::SeqCst);
+            self.memory.commit(next)
         }
     }
 
@@ -2706,7 +2741,9 @@ mod tests {
             .unwrap()
             .tag_value(mentioned.public_key())
             .unwrap();
-        let publication = publications.publish(builder.clone(), fixed([])).unwrap();
+        let publication = publications
+            .publish(builder.clone(), PublishOptions::default())
+            .unwrap();
         drop(publication);
         drop(publications);
 
@@ -2851,7 +2888,10 @@ mod tests {
         assert_eq!(description.tags(), state.input().tags());
 
         let explicit = publications
-            .publish(EventBuilder::new(Kind::TextNote, "explicit"), fixed([]))
+            .publish(
+                EventBuilder::new(Kind::TextNote, "explicit"),
+                fixed([relay("wss://explicit.example")]),
+            )
             .unwrap();
         assert!(explicit.current().unwrap().routed_description().is_none());
     }
@@ -2874,6 +2914,228 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Err(SignerError::new("signed input must not ask Accounts"))
         }
+    }
+
+    async fn assert_no_delivery_path_has_no_effect(
+        publications: &Publications<RecordingStore>,
+        store: &RecordingStore,
+        events: &Events,
+        signer_calls: &AtomicUsize,
+        input: EventInput,
+        options: PublishOptions,
+    ) {
+        let before = publications.current();
+        let persisted_before = store.read().unwrap().snapshot();
+        let pending = publications.unsigned();
+        let pending_before = pending.level();
+        let changes = publications.subscribe_changes();
+        let condition_before = publications.condition();
+        let commits_before = store.commits.load(Ordering::SeqCst);
+        let sign_calls_before = signer_calls.load(Ordering::SeqCst);
+        let accepted_before = events
+            .count(&[Filter::new().kind(Kind::TextNote)], None)
+            .unwrap();
+        let routes_before = publications
+            .inner
+            .routes
+            .lock()
+            .expect("Publications routes lock poisoned")
+            .len();
+
+        let error = match publications.publish(input, options) {
+            Ok(_) => panic!("path-less publication was admitted"),
+            Err(error) => error,
+        };
+        let PublishError::NoDeliveryPath { id } = error else {
+            panic!("expected NoDeliveryPath, got {error:?}")
+        };
+
+        let after = publications.current();
+        assert!(after.publication(id).is_none());
+        assert_eq!(after.revision(), before.revision());
+        assert_eq!(after.publications().count(), before.publications().count());
+        assert_eq!(after, before);
+        assert_eq!(store.read().unwrap().snapshot(), persisted_before);
+        assert_eq!(store.commits.load(Ordering::SeqCst), commits_before);
+        let pending_after = pending.level();
+        assert_eq!(pending_after.revision(), pending_before.revision());
+        assert_eq!(pending_after.value(), pending_before.value());
+        assert_eq!(signer_calls.load(Ordering::SeqCst), sign_calls_before);
+        assert_eq!(
+            events
+                .count(&[Filter::new().kind(Kind::TextNote)], None)
+                .unwrap(),
+            accepted_before
+        );
+        assert_eq!(publications.condition(), condition_before);
+        assert_eq!(
+            publications
+                .inner
+                .routes
+                .lock()
+                .expect("Publications routes lock poisoned")
+                .len(),
+            routes_before
+        );
+        assert!(!changes.has_changed().unwrap());
+    }
+
+    fn available_accounts(calls: &Arc<AtomicUsize>) -> (Accounts, Keys) {
+        let accounts = Accounts::new();
+        let keys = Keys::generate();
+        accounts
+            .add_signer(Arc::new(CountingSigner {
+                keys: keys.clone(),
+                calls: Arc::clone(calls),
+            }))
+            .unwrap();
+        accounts.select_account(keys.public_key()).unwrap();
+        (accounts, keys)
+    }
+
+    #[tokio::test]
+    async fn publish_refuses_every_missing_delivery_path_before_any_other_effect() {
+        let store = RecordingStore::default();
+        let signer_calls = Arc::new(AtomicUsize::new(0));
+        let (accounts, keys) = available_accounts(&signer_calls);
+        let events = event_owner();
+        let publications = Publications::new(store.clone(), accounts, events.clone()).unwrap();
+        publications.install_routing(TestRoute::new([relay("wss://routed.example")]).routing());
+        let disabled = PublishOptions {
+            relay_work: false,
+            on_relays: BTreeSet::from([relay("wss://explicit.example")]),
+            routing: true,
+            ..PublishOptions::default()
+        };
+        let empty_unrouted = PublishOptions {
+            routing: false,
+            ..PublishOptions::default()
+        };
+
+        for options in [disabled, empty_unrouted] {
+            assert_no_delivery_path_has_no_effect(
+                &publications,
+                &store,
+                &events,
+                &signer_calls,
+                EventInput::Signed(signed(&keys, "signed refusal")),
+                options.clone(),
+            )
+            .await;
+            assert_no_delivery_path_has_no_effect(
+                &publications,
+                &store,
+                &events,
+                &signer_calls,
+                EventInput::Builder(EventBuilder::new(Kind::TextNote, "unsigned refusal")),
+                options,
+            )
+            .await;
+        }
+        assert_eq!(signer_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn no_delivery_path_precedes_account_signer_closed_and_failed_errors() {
+        let no_path = PublishOptions {
+            routing: false,
+            ..PublishOptions::default()
+        };
+
+        let store = RecordingStore::default();
+        let events = event_owner();
+        let no_account_calls = Arc::new(AtomicUsize::new(0));
+        let publications =
+            Publications::new(store.clone(), Accounts::new(), events.clone()).unwrap();
+        assert_no_delivery_path_has_no_effect(
+            &publications,
+            &store,
+            &events,
+            &no_account_calls,
+            EventInput::Builder(EventBuilder::new(Kind::TextNote, "no account")),
+            no_path.clone(),
+        )
+        .await;
+
+        let store = RecordingStore::default();
+        let events = event_owner();
+        let account_without_signer = Keys::generate();
+        let accounts = Accounts::new();
+        accounts
+            .add_account(account_without_signer.public_key())
+            .unwrap();
+        accounts
+            .select_account(account_without_signer.public_key())
+            .unwrap();
+        let no_signer_calls = Arc::new(AtomicUsize::new(0));
+        let publications = Publications::new(store.clone(), accounts, events.clone()).unwrap();
+        assert_no_delivery_path_has_no_effect(
+            &publications,
+            &store,
+            &events,
+            &no_signer_calls,
+            EventInput::Builder(EventBuilder::new(Kind::TextNote, "no signer")),
+            no_path.clone(),
+        )
+        .await;
+
+        let store = RecordingStore::default();
+        let events = event_owner();
+        let closed_calls = Arc::new(AtomicUsize::new(0));
+        let (accounts, _) = available_accounts(&closed_calls);
+        let publications = Publications::new(store.clone(), accounts, events.clone()).unwrap();
+        publications.shutdown().await;
+        assert_no_delivery_path_has_no_effect(
+            &publications,
+            &store,
+            &events,
+            &closed_calls,
+            EventInput::Builder(EventBuilder::new(Kind::TextNote, "closed")),
+            no_path.clone(),
+        )
+        .await;
+
+        let store = RecordingStore::default();
+        let events = event_owner();
+        let failed_calls = Arc::new(AtomicUsize::new(0));
+        let (accounts, failed_keys) = available_accounts(&failed_calls);
+        let publications = Publications::new(store.clone(), accounts, events.clone()).unwrap();
+        store
+            .memory
+            .push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
+                "uncertain fsync",
+            )));
+        assert!(matches!(
+            publications.publish(
+                signed(&failed_keys, "fail owner"),
+                PublishOptions::default()
+            ),
+            Err(PublishError::Indeterminate { .. })
+        ));
+        assert!(matches!(publications.condition(), Condition::Failed(_)));
+        assert_no_delivery_path_has_no_effect(
+            &publications,
+            &store,
+            &events,
+            &failed_calls,
+            EventInput::Builder(EventBuilder::new(Kind::TextNote, "failed")),
+            no_path,
+        )
+        .await;
+    }
+
+    #[test]
+    fn routed_empty_publication_is_admitted() {
+        let publications = owner(MemoryPublicationStore::new());
+        let publication = publications
+            .publish(
+                signed(&Keys::generate(), "routed empty"),
+                PublishOptions::default(),
+            )
+            .unwrap();
+        let state = publication.current().unwrap();
+        assert!(state.routing());
+        assert!(state.destinations().next().is_none());
     }
 
     struct UnavailableSigner {
@@ -2985,7 +3247,9 @@ mod tests {
         let store = MemoryPublicationStore::new();
         store.push_outcome(StoreCommit::Aborted);
         let publications = owner(store);
-        let error = match publications.publish(signed(&Keys::generate(), "no"), fixed([])) {
+        let error = match publications
+            .publish(signed(&Keys::generate(), "no"), PublishOptions::default())
+        {
             Err(error) => error,
             Ok(_) => panic!("acceptance unexpectedly committed"),
         };
@@ -3003,7 +3267,9 @@ mod tests {
             "uncertain fsync",
         )));
         let publications = owner(store);
-        let error = match publications.publish(signed(&Keys::generate(), "no"), fixed([])) {
+        let error = match publications
+            .publish(signed(&Keys::generate(), "no"), PublishOptions::default())
+        {
             Err(error) => error,
             Ok(_) => panic!("acceptance unexpectedly committed"),
         };
@@ -3034,7 +3300,7 @@ mod tests {
             first_result
                 .send(
                     first
-                        .publish(first_event_for_call, fixed([]))
+                        .publish(first_event_for_call, PublishOptions::default())
                         .map(|publication| publication.id()),
                 )
                 .unwrap();
@@ -3048,7 +3314,7 @@ mod tests {
             second_result
                 .send(
                     second
-                        .publish(second_event_for_call, fixed([]))
+                        .publish(second_event_for_call, PublishOptions::default())
                         .map(|publication| publication.id()),
                 )
                 .unwrap();
@@ -3102,7 +3368,7 @@ mod tests {
             admission_result
                 .send(
                     admitting
-                        .publish(admission_event_for_call, fixed([]))
+                        .publish(admission_event_for_call, PublishOptions::default())
                         .map(|publication| publication.id()),
                 )
                 .unwrap();
@@ -3209,7 +3475,10 @@ mod tests {
         )
         .unwrap();
         let publication = publications
-            .publish(signed(&Keys::generate(), "stale Events result"), fixed([]))
+            .publish(
+                signed(&Keys::generate(), "stale Events result"),
+                PublishOptions::default(),
+            )
             .unwrap();
         let advancing = publications.clone();
         let (returned, observed_return) = mpsc::channel();
@@ -3240,13 +3509,19 @@ mod tests {
         let store = MemoryPublicationStore::new();
         let publications = owner(store.clone());
         let publication = publications
-            .publish(signed(&Keys::generate(), "first"), fixed([]))
+            .publish(
+                signed(&Keys::generate(), "first"),
+                PublishOptions::default(),
+            )
             .unwrap();
         store.push_outcome(StoreCommit::Aborted);
         publications.advance_event_acceptance();
 
         assert!(matches!(
-            publications.publish(signed(&Keys::generate(), "second"), fixed([])),
+            publications.publish(
+                signed(&Keys::generate(), "second"),
+                PublishOptions::default()
+            ),
             Err(PublishError::Failed { .. })
         ));
         assert!(matches!(
@@ -3260,7 +3535,7 @@ mod tests {
         let store = MemoryPublicationStore::new();
         let publications = owner(store.clone());
         let publication = publications
-            .publish(signed(&Keys::generate(), "wake"), fixed([]))
+            .publish(signed(&Keys::generate(), "wake"), PublishOptions::default())
             .unwrap();
         store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new("lost ack")));
 
@@ -3433,7 +3708,10 @@ mod tests {
         let events = event_owner();
         let publications = Publications::new(store, accounts, events).unwrap();
         let publication = publications
-            .publish(EventBuilder::new(Kind::TextNote, "draft"), fixed([]))
+            .publish(
+                EventBuilder::new(Kind::TextNote, "draft"),
+                PublishOptions::default(),
+            )
             .unwrap();
         publications.advance_signing();
         wait_for_state(&publication, |state| state.event().is_some()).await;
@@ -3463,7 +3741,10 @@ mod tests {
         )
         .unwrap();
         let publication = publications
-            .publish(EventBuilder::new(Kind::TextNote, "offline"), fixed([]))
+            .publish(
+                EventBuilder::new(Kind::TextNote, "offline"),
+                PublishOptions::default(),
+            )
             .unwrap();
         let unsigned = publications.unsigned();
         let ids: Vec<EventId> = unsigned.snapshot().keys().copied().collect();
@@ -3502,7 +3783,7 @@ mod tests {
         let id = before
             .publish(
                 EventBuilder::new(Kind::TextNote, "survives a restart"),
-                fixed([]),
+                PublishOptions::default(),
             )
             .unwrap()
             .id();
@@ -3555,7 +3836,10 @@ mod tests {
         let publications =
             Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
         let publication = publications
-            .publish(EventBuilder::new(Kind::TextNote, "refused"), fixed([]))
+            .publish(
+                EventBuilder::new(Kind::TextNote, "refused"),
+                PublishOptions::default(),
+            )
             .unwrap();
         publications.advance_signing();
         wait_for_state(&publication, |state| {
@@ -3577,7 +3861,7 @@ mod tests {
 
         let error = match publications.publish(
             EventBuilder::new(Kind::TextNote, "unsigned without signer"),
-            fixed([]),
+            PublishOptions::default(),
         ) {
             Ok(_) => panic!("unsigned publication without a signer was admitted"),
             Err(error) => error,
@@ -3605,7 +3889,7 @@ mod tests {
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "unsigned while unavailable"),
-                fixed([]),
+                PublishOptions::default(),
             )
             .unwrap();
         publications.advance_signing();
@@ -3628,7 +3912,7 @@ mod tests {
         let id = initial
             .publish(
                 EventBuilder::new(Kind::TextNote, "recovered draft"),
-                fixed([]),
+                PublishOptions::default(),
             )
             .unwrap()
             .id();
@@ -3684,7 +3968,7 @@ mod tests {
                 EventBuilder::new(Kind::TextNote, "alice waits"),
                 PublishOptions {
                     account: Some(alice.public_key()),
-                    ..fixed([])
+                    ..PublishOptions::default()
                 },
             )
             .unwrap();
@@ -3701,7 +3985,7 @@ mod tests {
                 EventBuilder::new(Kind::TextNote, "bob proceeds"),
                 PublishOptions {
                     account: Some(bob.public_key()),
-                    ..fixed([])
+                    ..PublishOptions::default()
                 },
             )
             .unwrap();
@@ -3742,19 +4026,6 @@ mod tests {
             alice_publication.current().unwrap().progress,
             Progress::Signing
         );
-    }
-
-    #[test]
-    fn empty_explicit_set_is_terminal_only_after_materialization_and_never_all_accepted() {
-        let publications = owner(MemoryPublicationStore::new());
-        let publication = publications
-            .publish(signed(&Keys::generate(), "local"), fixed([]))
-            .unwrap();
-        assert!(!publication.current().unwrap().is_terminal());
-        publications.advance_event_acceptance();
-        let state = publication.current().unwrap();
-        assert!(state.is_terminal());
-        assert!(!state.all_destinations_accepted());
     }
 
     #[test]
@@ -4182,7 +4453,10 @@ mod tests {
         let store = CommitThenIndeterminateStore(durable.clone());
         let events = event_owner();
         let publications = Publications::new(store, Accounts::new(), events).unwrap();
-        let error = match publications.publish(signed(&Keys::generate(), "maybe"), fixed([])) {
+        let error = match publications.publish(
+            signed(&Keys::generate(), "maybe"),
+            PublishOptions::default(),
+        ) {
             Err(error) => error,
             Ok(_) => panic!("must report uncertainty"),
         };
@@ -4204,7 +4478,10 @@ mod tests {
             "lost commit acknowledgement",
         )));
         let publications = owner(durable.clone());
-        let error = publications.publish(signed(&Keys::generate(), "maybe absent"), fixed([]));
+        let error = publications.publish(
+            signed(&Keys::generate(), "maybe absent"),
+            PublishOptions::default(),
+        );
         let Err(PublishError::Indeterminate { id, .. }) = error else {
             panic!("must report uncertainty")
         };

@@ -66,7 +66,9 @@ fava.scoped(scope([&group]))?.publish(event)?;
 
 `apply` adds the group's `h` tag to the unsigned event. `scope` supplies the
 union of the groups' host relays as fixed publication destinations, so routing
-is bypassed. Applying the same group again keeps one tag.
+is bypassed. Applying the same group again keeps one tag. Calling `scope` with
+no groups returns an empty scope, and publishing under it is refused with
+`PublishError::NoDeliveryPath`.
 
 This crate keeps no state of its own. It opens subscriptions through `fava`
 like any app. See [NIP-29](../../docs/architecture/nip29.md).

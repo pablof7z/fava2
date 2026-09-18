@@ -9,7 +9,7 @@ use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_live::{Live, Value};
-use fava_publications::{MemoryPublicationStore, Publications};
+use fava_publications::{MemoryPublicationStore, Publications, PublishError};
 use fava_relay::{
     BoxFuture, Decline, DocumentResult, InboundFrame, OutboundFrame, Transport, TransportError,
     TransportSession, TransportWriter,
@@ -382,6 +382,19 @@ async fn reference_builders_and_publication_application_remain_authorless() {
     assert!(!empty.routing());
 
     let (fava, _events, _hosts, me) = fixture();
+    let before = fava.publications().current().publications().count();
+    assert!(matches!(
+        fava.scoped(group_scope(std::iter::empty::<&SimpleGroup>()))
+            .unwrap()
+            .publish(
+                EventBuilder::new(Kind::TextNote, "no group")
+                    .finalize(&me)
+                    .unwrap()
+            ),
+        Err(PublishError::NoDeliveryPath { .. })
+    ));
+    assert_eq!(fava.publications().current().publications().count(), before);
+
     let publication = fava
         .scoped(group_scope([&group]))
         .unwrap()

@@ -1500,11 +1500,8 @@ fn draft(kind: Kind, content: &str, tags: Vec<Tag>) -> EventBuilder {
     EventBuilder::new(kind, content).tags(tags)
 }
 
-fn local_only() -> PublishOptions {
-    PublishOptions {
-        routing: false,
-        ..PublishOptions::default()
-    }
+fn no_network() -> PublishOptions {
+    PublishOptions::default()
 }
 
 fn unsigned_id(item: Item) -> EventId {
@@ -1530,7 +1527,7 @@ async fn an_offline_note_shows_unsigned_then_signed_with_the_same_id() {
         .publications
         .publish(
             draft(Kind::TextNote, "written offline", vec![]),
-            local_only(),
+            no_network(),
         )
         .unwrap();
     let id = unsigned_id(next(&mut notes).await);
@@ -1569,7 +1566,7 @@ async fn follow_list_offline(signer_after: impl FnOnce(&Keys) -> Option<Arc<dyn 
         .publications
         .publish(
             draft(Kind::ContactList, "", vec![Tag::public_key(dave)]),
-            local_only(),
+            no_network(),
         )
         .unwrap();
     let new = unsigned_id(next(&mut list).await);

@@ -30,14 +30,6 @@ use tokio::sync::{mpsc, oneshot};
 
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
-fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
-    PublishOptions {
-        on_relays: relays.into_iter().collect(),
-        routing: false,
-        ..PublishOptions::default()
-    }
-}
-
 fn event_owner() -> Events {
     let path = std::env::temp_dir().join(format!(
         "fava-shutdown-release-{}-{}.db",
@@ -91,7 +83,7 @@ async fn publications_shutdown_tracks_started_signing_and_preserves_failed_facts
                     EventBuilder::new(Kind::TextNote, "held publication signer"),
                     PublishOptions {
                         account: Some(keys.public_key()),
-                        ..fixed([])
+                        ..PublishOptions::default()
                     },
                 )
                 .unwrap();
@@ -105,7 +97,7 @@ async fn publications_shutdown_tracks_started_signing_and_preserves_failed_facts
                         EventBuilder::new(Kind::TextNote, "indeterminate attempt")
                             .finalize(&keys)
                             .unwrap(),
-                        fixed([])
+                        PublishOptions::default()
                     ),
                     Err(PublishError::Indeterminate { .. })
                 ));
@@ -115,7 +107,7 @@ async fn publications_shutdown_tracks_started_signing_and_preserves_failed_facts
                 EventBuilder::new(Kind::TextNote, "after shutdown")
                     .finalize(&keys)
                     .unwrap(),
-                fixed([]),
+                PublishOptions::default(),
             );
             if failed {
                 assert!(

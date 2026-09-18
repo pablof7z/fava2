@@ -246,8 +246,10 @@ connections alive.
 Scoped `sources.on_relays` supplies explicit URLs. Supplying it defaults
 `routing` to false; explicitly setting `routing: true` lets the route add more.
 `exclusive_relays` filters admitted event sources only; it does not add,
-remove, or intersect publication destinations. An empty final publication
-destination set is valid and performs no relay delivery.
+remove, or intersect publication destinations. A publish needs relay work and
+either an explicit relay or routing; otherwise it returns
+`PublishError::NoDeliveryPath` before admission. A routed publication may start
+with no destination; an unrouted publication may not.
 
 A prospective resolved scope with `exclusive_relays` set and routing enabled is
 rejected at `Fava::scoped` or `Fava::apply`, before routing or any operation can

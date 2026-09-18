@@ -288,6 +288,9 @@ pub struct PublishOptions {
     pub routing: bool,
     pub account: Option<PublicKey>,
 }
+
+// publish returns PublishError::NoDeliveryPath when relay_work is false, or
+// when on_relays is empty and routing is false.
 impl PublicationState {
     fn event(&self) -> Option<&Event>;             // the signed event, once it exists
     fn error(&self) -> Option<&PublicationError>;  // signing or the event failed

@@ -235,8 +235,11 @@ mod tests {
             .custom_created_at(Timestamp::from_secs(1))
             .finalize(&keys)
             .unwrap();
+        let relay = RelayUrl::parse("wss://durable.example").unwrap();
         let publications = Publications::new(store, Accounts::new(), events).unwrap();
-        let publication = publications.publish(event.clone(), fixed([])).unwrap();
+        let publication = publications
+            .publish(event.clone(), fixed([relay.clone()]))
+            .unwrap();
         let id = publication.id();
         drop(publication);
         drop(publications);
@@ -249,7 +252,7 @@ mod tests {
         assert_eq!(state.author(), event.pubkey);
         assert_eq!(state.event().map(|event| event.id), Some(event.id));
         assert!(!state.routing());
-        assert!(state.destinations().next().is_none());
+        assert_eq!(state.destinations().next(), Some(&relay));
         drop(recovered);
         std::fs::remove_file(path).unwrap();
     }
@@ -279,7 +282,10 @@ mod tests {
             )
             .unwrap();
             owner
-                .publish(EventBuilder::new(Kind::TextNote, "restart"), fixed([]))
+                .publish(
+                    EventBuilder::new(Kind::TextNote, "restart"),
+                    PublishOptions::default(),
+                )
                 .unwrap()
                 .id()
         })
@@ -361,7 +367,9 @@ mod tests {
             events.clone(),
         )
         .unwrap();
-        let publication = owner.publish(event.clone(), fixed([])).unwrap();
+        let publication = owner
+            .publish(event.clone(), PublishOptions::default())
+            .unwrap();
         let id = publication.id();
 
         events
@@ -455,7 +463,7 @@ mod tests {
                 EventBuilder::new(Kind::TextNote, "previous layout")
                     .finalize(&Keys::generate())
                     .unwrap(),
-                fixed([]),
+                PublishOptions::default(),
             )
             .unwrap();
         drop(owner);
@@ -483,12 +491,13 @@ mod tests {
         ));
         let store = RedbPublicationStore::create(&path).unwrap();
         let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
+        let relay = RelayUrl::parse("wss://old-layout.example").unwrap();
         owner
             .publish(
                 EventBuilder::new(Kind::TextNote, "previous relay selection")
                     .finalize(&Keys::generate())
                     .unwrap(),
-                fixed([]),
+                fixed([relay]),
             )
             .unwrap();
         drop(owner);
@@ -505,6 +514,51 @@ mod tests {
 
         let reopened = RedbPublicationStore::open(&path).unwrap();
         assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
+        assert_eq!(raw_state(&reopened), before);
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn unrouted_empty_persisted_publication_is_refused_without_modification() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-pathless-{}.redb",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = RedbPublicationStore::create(&path).unwrap();
+        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
+        let relay = RelayUrl::parse("wss://path.example").unwrap();
+        owner
+            .publish(
+                EventBuilder::new(Kind::TextNote, "path-less persisted state")
+                    .finalize(&Keys::generate())
+                    .unwrap(),
+                fixed([relay.clone()]),
+            )
+            .unwrap();
+        drop(owner);
+
+        let current = String::from_utf8(raw_state(&store)).unwrap();
+        let destination = format!("\"destinations\":[\"{relay}\"]");
+        let pathless = current.replacen(&destination, "\"destinations\":[]", 1);
+        assert_ne!(pathless, current);
+        assert!(pathless.contains("\"routing\":false"));
+        replace_raw_state(&store, pathless.as_bytes());
+        let before = raw_state(&store);
+        drop(store);
+
+        let reopened = RedbPublicationStore::open(&path).unwrap();
+        let error = match Publications::new(reopened.clone(), Accounts::new(), event_owner()) {
+            Ok(_) => panic!("path-less persisted publication was loaded"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            error.to_string(),
+            "persisted publication has no delivery path"
+        );
         assert_eq!(raw_state(&reopened), before);
         drop(reopened);
         std::fs::remove_file(path).unwrap();

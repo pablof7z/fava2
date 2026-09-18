@@ -1026,13 +1026,7 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap();
         matches!(
-            publications.publish(
-                probe,
-                PublishOptions {
-                    routing: false,
-                    ..PublishOptions::default()
-                },
-            ),
+            publications.publish(probe, PublishOptions::default()),
             Err(PublishError::Failed { .. })
         )
     }
@@ -1195,7 +1189,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scoped_publication_resolves_explicit_routed_exclusive_and_disabled_destinations() {
+    async fn scoped_publication_resolves_explicit_routed_exclusive_and_refuses_disabled_relay_work()
+    {
         let calls = Arc::new(AtomicUsize::new(0));
         let explicit: RelayUrl = "wss://explicit.example".parse().unwrap();
         let routed: RelayUrl = "wss://routed.example".parse().unwrap();
@@ -1326,7 +1321,7 @@ mod tests {
         assert!(!exclusive_only.current().unwrap().routing());
 
         let disabled_calls = Arc::new(AtomicUsize::new(0));
-        let (disabled_fava, mut disabled_control) = app();
+        let (disabled_fava, _disabled_control) = app();
         let disabled_fava = disabled_fava.routers(|_| {
             Routers::new().with(CountingRouter {
                 calls: Arc::clone(&disabled_calls),
@@ -1348,23 +1343,22 @@ mod tests {
                 EventBuilder::new(Kind::TextNote, "disabled")
                     .finalize(&Keys::generate())
                     .unwrap(),
-            )
-            .unwrap();
-        assert!(destinations(&disabled).is_empty());
-        assert!(!disabled.current().unwrap().routing());
-        assert!(disabled.route().is_none());
+            );
+        assert!(matches!(disabled, Err(PublishError::NoDeliveryPath { .. })));
         assert_eq!(disabled_calls.load(Ordering::SeqCst), 0);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), disabled_control.connects.recv())
-                .await
-                .is_err(),
-            "disabled relay work created a delivery connection"
+        assert_eq!(
+            disabled_fava
+                .publications()
+                .current()
+                .publications()
+                .count(),
+            0
         );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
-    async fn explicit_publication_bypasses_routing_and_empty_selection_is_valid() {
+    async fn explicit_publication_bypasses_routing_and_empty_selection_is_refused() {
         let calls = Arc::new(AtomicUsize::new(0));
         let (fava, _control) = app();
         let fava = fava.routers(|_| {
@@ -1409,10 +1403,79 @@ mod tests {
                 ..Scope::default()
             })
             .unwrap()
-            .publish(event)
-            .unwrap();
-        assert!(empty.current().unwrap().destinations().next().is_none());
+            .publish(event);
+        assert!(matches!(empty, Err(PublishError::NoDeliveryPath { .. })));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn ordinary_publish_uses_applied_delivery_path_defaults() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fava, _control) = app();
+        let fava = fava.routers(|_| {
+            Routers::new().with(CountingRouter {
+                calls: Arc::clone(&calls),
+                relay: "wss://implicit.example".parse().unwrap(),
+            })
+        });
+        let event = || {
+            EventBuilder::new(Kind::TextNote, "ordinary publish")
+                .finalize(&Keys::generate())
+                .unwrap()
+        };
+
+        fava.apply(Scope {
+            sources: Sources {
+                relays: Some(false),
+                on_relays: Some(BTreeSet::from(["wss://ignored.example".parse().unwrap()])),
+                routing: Some(true),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        })
+        .unwrap();
+        let before = fava.publications().current().publications().count();
+        assert!(matches!(
+            fava.publish(event()),
+            Err(PublishError::NoDeliveryPath { .. })
+        ));
+        assert_eq!(fava.publications().current().publications().count(), before);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        fava.apply(Scope {
+            sources: Sources {
+                relays: Some(true),
+                on_relays: Some(BTreeSet::new()),
+                routing: Some(false),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        })
+        .unwrap();
+        assert!(matches!(
+            fava.publish(event()),
+            Err(PublishError::NoDeliveryPath { .. })
+        ));
+        assert_eq!(fava.publications().current().publications().count(), before);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        fava.apply(Scope {
+            sources: Sources {
+                relays: Some(true),
+                on_relays: Some(BTreeSet::new()),
+                routing: Some(true),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        })
+        .unwrap();
+        let publication = fava.publish(event()).unwrap();
+        assert!(publication.current().unwrap().routing());
+        assert_eq!(
+            fava.publications().current().publications().count(),
+            before + 1
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[derive(Clone)]

@@ -60,6 +60,10 @@ an account with no attached signer returns `PublishError::NoSigner` before any
 durable publication is admitted. An attached signer that is temporarily
 unavailable is instead admitted and remains waiting.
 
+A publish needs relay work and either an explicit relay or routing. Otherwise
+it returns `PublishError::NoDeliveryPath` before admission. A routed publication
+may start with no destination and wait for router-selected relays.
+
 ## Build a reply from an accepted Events record
 
 ```rust,ignore

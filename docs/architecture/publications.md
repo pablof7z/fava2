@@ -102,8 +102,11 @@ This is why fallback is not removed after a later ordinary route appears.
 Acquired work is history, while the Route is current discovery state.
 
 An unrouted Publication bypasses Routing, so its admitted destination set never
-grows. An empty destination set is valid. Disabling relay work admits the
-Publication with no destination and routing off, and creates no relay delivery.
+grows. A publish needs relay work and either an explicit relay or routing;
+otherwise it returns `PublishError::NoDeliveryPath` before admission. After the
+attempted id is allocated, the refusal has no Publication or
+owner/store/signer/Event/route/relay/observer effect. A routed Publication may
+start with no destination.
 
 ## Relay sends
 

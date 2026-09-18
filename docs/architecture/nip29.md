@@ -66,7 +66,9 @@ that scope.
 Applying the same group twice keeps one `h` tag. Supplying several groups to
 `scope` addresses every distinct host, though NIP-29 does not promise that a
 relay accepts an event with several `h` tags. Each host's answer is recorded for
-the exact event id. The fixed group scope bypasses routing.
+the exact event id. The fixed group scope bypasses routing. Calling `scope` with
+no groups returns an empty scope, and publishing under it is refused with
+`PublishError::NoDeliveryPath`.
 
 Management builders return authorless event builders for the NIP-29 kinds:
 ```text

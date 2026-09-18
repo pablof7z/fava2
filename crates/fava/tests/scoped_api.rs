@@ -7,7 +7,7 @@ use fava_accounts::Accounts;
 use fava_event_model::SystemClock;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_publications::{MemoryPublicationStore, Publications};
+use fava_publications::{MemoryPublicationStore, Publications, PublishError};
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, Filter, Keys, Kind, RelayUrl};
 
@@ -71,9 +71,10 @@ async fn scoped_surface_has_one_snapshot_handle_and_six_operations() {
         .sign(EventBuilder::new(Kind::TextNote, "sign"))
         .unwrap();
     assert_eq!(signed.pubkey, bob.public_key());
-    let _publication = handle
-        .publish(EventBuilder::new(Kind::TextNote, "publish"))
-        .unwrap();
+    assert!(matches!(
+        handle.publish(EventBuilder::new(Kind::TextNote, "publish")),
+        Err(PublishError::NoDeliveryPath { .. })
+    ));
     assert!(
         handle
             .query(std::slice::from_ref(&filter))

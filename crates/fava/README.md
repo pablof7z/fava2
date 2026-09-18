@@ -65,7 +65,8 @@ snapshot; later `apply` calls cannot change admitted work.
 when `routing` is true. `exclusive_relays` constrains admitted event sources
 only; on its own it also supplies `on_relays`, but it never filters publication
 destinations. Supplying either URL set defaults `routing` to false unless that
-same scope explicitly sets it true. `relays: false` creates no relay work.
+same scope explicitly sets it true. `relays: false` opens no REQ, and a publish
+under it returns `PublishError::NoDeliveryPath`.
 `cache: false` skips stored history, while watches and subscriptions still see
 future matching admissions. A scoped account selects signing and required read
 AUTH without changing the current account.
@@ -92,9 +93,11 @@ again. Callers that want a particular reset explicitly supply the desired
 
 `Fava::new` declines every AUTH challenge.
 `with_transport_and_authentication` takes another transport and an AUTH
-policy; AUTH events are signed through Accounts. A publication whose resolved
-destination set is empty is valid and performs no delivery. Dropping a
-`Publication` handle does not cancel the publication.
+policy; AUTH events are signed through Accounts. A publish needs relay work
+and either an explicit relay or routing; otherwise it returns
+`PublishError::NoDeliveryPath` before admission. A routed publication may start
+with no destination. Dropping a `Publication` handle does not cancel the
+publication.
 
 `Fava` is cloneable. Awaiting `fava.shutdown()` stops all owners and proves
 their tasks have finished; a `Fava` that is never shut down keeps its store and

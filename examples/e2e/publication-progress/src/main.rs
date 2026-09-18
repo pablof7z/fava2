@@ -391,18 +391,14 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
         silent_event_id
     );
 
-    let empty =
-        on(&app, Vec::<RelayUrl>::new())?.publish(signed(&keys, "valid empty destination set")?)?;
-    assert!(empty.route().is_none());
-    let empty_state = wait_for_memory_state(
-        &empty,
-        |state| state.is_terminal(),
-        "empty fixed publication",
-    )
-    .await?;
-    assert!(empty_state.destinations().next().is_none());
-    assert!(empty_state.answers().next().is_none());
-    println!("fixed empty destinations=none answers=none route=none terminal=true");
+    let before = app.publications().current().publications().count();
+    let refusal = on(&app, Vec::<RelayUrl>::new())?
+        .publish(signed(&keys, "refused fixed publish without relays")?);
+    if !matches!(refusal, Err(PublishError::NoDeliveryPath { .. })) {
+        return Err(io::Error::other("empty fixed publication was not refused").into());
+    }
+    assert_eq!(app.publications().current().publications().count(), before);
+    println!("fixed empty destinations=refused-before-admission");
     Ok(())
 }
 
@@ -715,7 +711,7 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
         }
         match publications.publish(
             signed(&Keys::generate(), "after the refused commit")?,
-            fixed([]),
+            fixed([options.store_failure.clone()]),
         ) {
             Err(PublishError::Failed { error, .. }) => Ok(error),
             Err(error) => Err(error.into()),
@@ -767,7 +763,7 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
         rebuilt
             .publish(
                 signed(&Keys::generate(), "reconstructed owner takes writes")?,
-                fixed([])
+                fixed([options.store_failure.clone()])
             )
             .is_ok(),
         "the reconstructed owner takes writes"
