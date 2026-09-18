@@ -12,7 +12,7 @@ struct State {
     relays: BTreeMap<(RelayUrl, Option<PublicKey>), Relay>,
 }
 
-/// The app's stable set of relays.
+/// The app's stable set of `(URL, required account)` relay identities.
 #[derive(Clone)]
 pub struct RelayPool {
     create: Arc<dyn Fn(RelayUrl) -> Relay + Send + Sync>,
@@ -32,7 +32,7 @@ impl RelayPool {
         }
     }
 
-    /// Returns the stable relay for `url`.
+    /// Returns the stable relay for `url` without a required account.
     ///
     /// Panics after shutdown; use [`Self::try_relay`] when acquisition races
     /// with owner teardown.
@@ -48,7 +48,8 @@ impl RelayPool {
             .expect("relay acquisition after pool shutdown")
     }
 
-    /// Returns the stable relay for `url`, or `None` after pool shutdown.
+    /// Returns the stable relay for `url` without a required account, or
+    /// `None` after pool shutdown.
     pub fn try_relay(&self, url: RelayUrl) -> Option<Relay> {
         self.try_relay_for(url, None)
     }

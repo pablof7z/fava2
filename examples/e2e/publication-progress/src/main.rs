@@ -305,7 +305,8 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
     let dropped_event = signed(&keys, "fixed transport ending")?;
     let dropped_event_id = dropped_event.id;
     let dropped = on(&app, [options.failure.clone()])?.publish(dropped_event)?;
-    // The pool shares one relay per URL, so this is the relay the send uses.
+    // The pool shares one relay per `(URL, required account)` pair; this
+    // unscoped lookup retrieves the relay the send uses.
     let failure_relay = app.relays().relay(options.failure.clone());
     let connected = failure_relay.connected();
     // Each connection sets `connected` true, then false when it ends:

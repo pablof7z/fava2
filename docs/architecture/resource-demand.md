@@ -1,10 +1,17 @@
 # Resource demand and ownership
 
 A consumer holds what it needs. The owner of that thing decides how to provide
-it. Holding a relay, or a REQ or send made from it, is the demand for that
-relay's connection. A subscription holds one REQ per routed relay and filter;
-it never opens or closes a socket. A publication holds a send; it does not own
-a connection.
+it. Holding or observing a relay is not connection demand; an explicit
+connection or a REQ, notice stream, unsettled COUNT, or send made from it is.
+A subscription holds one REQ per routed relay and filter; it never opens or
+closes a socket. A publication holds a send; it does not own a connection.
+
+The pool identifies read relays by `(URL, required account)`: equal pairs
+share one connection, while different accounts and `None` versus an account
+do not. Its construction closure receives only the URL, and the pool applies
+the required account afterward. A required-account relay authenticates Main
+only as that account; without one, a pending sender still provides ordinary
+send-only AUTH.
 
 This extends the [owner rules](README.md) to relays and connections.
 
@@ -15,7 +22,7 @@ This extends the [owner rules](README.md) to relays and connections.
 | Relay choice | `fava-routing` and the app's routers | The relays, and for reads the filters, picked for each request |
 | Subscriptions | `fava-subscriptions` | Each subscription's request, results, cache watch, route and REQs |
 | Publications | `fava-publications` | Durable intentions, event ids, deliveries, and the sends it holds |
-| Relay pool | `fava-relay-pools` | One relay per URL, alive while anything holds it |
+| Relay pool | `fava-relay-pools` | One retained relay per `(URL, required account)` pair |
 | One relay | `fava-relay` | Its connection, shared REQs, sends, counts, AUTH and NIP-11 document |
 | Accepted events | `fava-events` and its store | Accepted event truth and the watches on it |
 | Transport | `fava-transport-websocket` | Socket I/O and the NIP-11 HTTP fetch |
@@ -25,9 +32,9 @@ This extends the [owner rules](README.md) to relays and connections.
 fava-subscriptions        fava-publications        Outbox router
 REQ per (relay, filter)   send per destination     REQ per indexer
           \                      |                      /
-           +--------- fava-relay-pools: relay(url) ----+
+           +---- fava-relay-pools: relay(url, read account) ----+
                                  |
-               fava-relay: one Relay per URL, connected while held
+             fava-relay: one Relay per pair, connected while demanded
                                  |
                      fava-transport-websocket
 ```
@@ -38,10 +45,12 @@ it.
 
 ## What holding means
 
-- A `Relay`, a `Req`, a `Notices` stream, or a `count` or `send` future that
-  has not settled holds the relay.
-- The pool keeps only a weak handle per URL. When the last holder is dropped,
-  the relay's connection closes. There is no idle timer.
+- A `Relay` handle or observation creates no connection demand. A
+  `RelayConnection`, `Req`, `Notices` stream, or a `count` or `send` future
+  that has not settled does.
+- The pool keeps a strong stable relay per `(URL, required account)` pair.
+  When the last connection demand ends, that relay's connection closes while
+  its identity and observations remain. There is no idle timer.
 - Dropping a `Req` removes its reader. The REQ on the wire is closed when it
   has no readers left.
 - Dropping a send's future stops the send.
@@ -153,9 +162,10 @@ shutdown.
 
 ## What the tests show
 
-1. Holding a relay, or a REQ made from it, keeps it connected. Dropping the
-   last holder closes the connection. Every handle for a URL shares one
-   connection.
+1. Holding a relay alone does not connect it. A REQ made from it does; ending
+   the last connection demand closes the connection. Every request for the
+   same `(URL, required account)` pair shares one connection, while different
+   accounts do not.
 2. REQs with the same filters share one REQ on the wire. A late joiner gets
    what the relay already sent, then `EOSE`.
 3. A growing REQ asks only for the added values. Fifty one-author additions

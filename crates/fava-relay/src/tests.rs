@@ -16,6 +16,7 @@ use nostr::prelude::{
     Timestamp,
 };
 use serde_json::json;
+use tokio::sync::oneshot;
 
 use crate::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use crate::{
@@ -212,6 +213,21 @@ impl AuthenticationPolicy for Policy {
     }
 }
 
+/// Holds one authentication decision until its test releases it.
+struct PendingPolicy(Mutex<Option<oneshot::Receiver<AuthenticationDecision>>>);
+
+impl AuthenticationPolicy for PendingPolicy {
+    fn decide(&self, _: AuthenticationChallenge) -> AuthenticationDecisionFuture {
+        let decision = self
+            .0
+            .lock()
+            .expect("pending policy poisoned")
+            .take()
+            .expect("pending policy asked more than once");
+        Box::pin(async move { decision.await.expect("pending policy result dropped") })
+    }
+}
+
 /// Signs AUTH for any key it holds; fails for others.
 struct Signer(Vec<Keys>);
 
@@ -235,6 +251,21 @@ impl AuthenticationSigner for Signer {
                 .finalize(&keys)
                 .map_err(|error| error.to_string())
         })
+    }
+}
+
+/// Holds one signing result until its test releases it.
+struct PendingSigner(Mutex<Option<oneshot::Receiver<Result<Event, String>>>>);
+
+impl AuthenticationSigner for PendingSigner {
+    fn sign(&self, _: PublicKey, _: RelayUrl, _: String) -> BoxFuture<Result<Event, String>> {
+        let result = self
+            .0
+            .lock()
+            .expect("pending signer poisoned")
+            .take()
+            .expect("pending signer asked more than once");
+        Box::pin(async move { result.await.expect("pending signer result dropped") })
     }
 }
 
@@ -1827,7 +1858,7 @@ async fn an_unauthenticated_connection_authenticates_as_the_first_sends_author()
     )
     .await;
     assert_eq!(
-        sending.await.unwrap(),
+        tokio::time::timeout(BOUND, sending).await.unwrap().unwrap(),
         Some(Sent::Accepted {
             message: String::new()
         })
@@ -2100,6 +2131,375 @@ async fn required_read_account_is_passed_to_policy_and_signer() {
     )
     .await;
     assert_eq!(next(&mut req).await, Some(ReqItem::Eose));
+}
+
+#[tokio::test]
+async fn required_account_relay_does_not_let_a_pending_send_win_main_auth() {
+    let (bob, carol) = (Keys::generate(), Keys::generate());
+    let (transport, mut control) = ChannelTransport::new();
+    let relay = Relay::with_authentication(
+        url(),
+        transport,
+        accepting_events(),
+        Arc::new(Policy(None)),
+        Arc::new(Signer(vec![bob.clone(), carol.clone()])),
+    )
+    .requiring_account(bob.public_key());
+    let _req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let mut main = connect(&mut control).await;
+    let resumed = req_of(written(&mut main).await);
+
+    let carol_event = note(&carol, "carol's pending send");
+    let sending = tokio::spawn(relay.send(carol_event.clone()));
+    assert_eq!(event_frame(written(&mut main).await).id, carol_event.id);
+
+    send(
+        &main,
+        InboundFrame::Auth {
+            challenge: "required-bob".into(),
+        },
+    )
+    .await;
+    let OutboundFrame::Auth { event: auth } = written(&mut main).await else {
+        panic!("expected Bob's AUTH on Main");
+    };
+    assert_eq!(auth.pubkey, bob.public_key());
+    send(
+        &main,
+        InboundFrame::Ok {
+            event_id: auth.id,
+            accepted: true,
+            message: None,
+        },
+    )
+    .await;
+    assert_eq!(req_of(written(&mut main).await), resumed);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), control.connects.recv())
+            .await
+            .is_err(),
+        "a merely pending send must not request an author connection"
+    );
+
+    send(
+        &main,
+        InboundFrame::Ok {
+            event_id: carol_event.id,
+            accepted: false,
+            message: Some("auth-required: members only".into()),
+        },
+    )
+    .await;
+    let mut authored = connect(&mut control).await;
+    assert_eq!(event_frame(written(&mut authored).await).id, carol_event.id);
+    nothing_written(&mut main).await;
+    send(
+        &authored,
+        InboundFrame::Ok {
+            event_id: carol_event.id,
+            accepted: true,
+            message: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        tokio::time::timeout(BOUND, sending).await.unwrap().unwrap(),
+        Some(Sent::Accepted {
+            message: String::new()
+        })
+    );
+}
+
+#[tokio::test]
+async fn required_account_policy_naming_another_account() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let (decision_tx, decision_rx) = oneshot::channel();
+    let (transport, mut control) = ChannelTransport::new();
+    let (store, event_path) = event_store();
+    let events = Events::new(store);
+    let relay = Relay::with_authentication(
+        url(),
+        transport,
+        events.clone(),
+        Arc::new(PendingPolicy(Mutex::new(Some(decision_rx)))),
+        Arc::new(Signer(vec![alice.clone(), bob.clone()])),
+    )
+    .requiring_account(bob.public_key());
+    let mut refused = relay.req([Filter::new()
+        .kind(Kind::TextNote)
+        .author(alice.public_key())]);
+    let mut connection = connect(&mut control).await;
+    let (refused_id, _) = req_of(written(&mut connection).await);
+    let mut open = relay.req([Filter::new().kind(Kind::Metadata).author(bob.public_key())]);
+    let (open_id, _) = req_of(written(&mut connection).await);
+
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "required-bob-not-alice".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: refused_id,
+            message: "auth-required: members only".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: open_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(next(&mut open).await, Some(ReqItem::Eose));
+
+    assert!(
+        decision_tx
+            .send(AuthenticationDecision::Authenticate {
+                account: alice.public_key(),
+            })
+            .is_ok()
+    );
+    assert_eq!(
+        next(&mut refused).await,
+        Some(ReqItem::Closed("auth-required: members only".into()))
+    );
+    nothing_written(&mut connection).await;
+
+    let response = EventBuilder::new(Kind::Metadata, "{}")
+        .finalize(&bob)
+        .unwrap();
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: open_id,
+            event: response.clone(),
+        },
+    )
+    .await;
+    wait_for(|| stored(&events, response.id).is_some()).await;
+    relay.shutdown().await;
+    cleanup(&event_path);
+}
+
+#[tokio::test]
+async fn required_account_unsignable_closes_the_waiting_req() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let (signing_tx, signing_rx) = oneshot::channel();
+    let (transport, mut control) = ChannelTransport::new();
+    let (store, event_path) = event_store();
+    let events = Events::new(store);
+    let relay = Relay::with_authentication(
+        url(),
+        transport,
+        events.clone(),
+        Arc::new(Policy(None)),
+        Arc::new(PendingSigner(Mutex::new(Some(signing_rx)))),
+    )
+    .requiring_account(bob.public_key());
+    let mut refused = relay.req([Filter::new()
+        .kind(Kind::TextNote)
+        .author(alice.public_key())]);
+    let mut connection = connect(&mut control).await;
+    let (refused_id, _) = req_of(written(&mut connection).await);
+    let mut open = relay.req([Filter::new().kind(Kind::Metadata).author(bob.public_key())]);
+    let (open_id, _) = req_of(written(&mut connection).await);
+
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "unsignable-required-bob".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: refused_id,
+            message: "auth-required: members only".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: open_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(next(&mut open).await, Some(ReqItem::Eose));
+
+    assert!(signing_tx.send(Err("no key for Bob".into())).is_ok());
+    assert_eq!(
+        next(&mut refused).await,
+        Some(ReqItem::Closed("auth-required: members only".into()))
+    );
+    nothing_written(&mut connection).await;
+
+    let response = EventBuilder::new(Kind::Metadata, "{}")
+        .finalize(&bob)
+        .unwrap();
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: open_id,
+            event: response.clone(),
+        },
+    )
+    .await;
+    wait_for(|| stored(&events, response.id).is_some()).await;
+    relay.shutdown().await;
+    cleanup(&event_path);
+}
+
+#[tokio::test]
+async fn declined_required_read_auth_closes_the_waiting_count() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let (decision_tx, decision_rx) = oneshot::channel();
+    let (transport, mut control) = ChannelTransport::new();
+    let (store, event_path) = event_store();
+    let events = Events::new(store);
+    let relay = Relay::with_authentication(
+        url(),
+        transport,
+        events.clone(),
+        Arc::new(PendingPolicy(Mutex::new(Some(decision_rx)))),
+        Arc::new(Signer(vec![bob.clone()])),
+    )
+    .requiring_account(bob.public_key());
+    let counting = tokio::spawn(relay.count([Filter::new().kind(Kind::Reaction)]));
+    let mut connection = connect(&mut control).await;
+    let count_id = match written(&mut connection).await {
+        OutboundFrame::Count {
+            subscription_id, ..
+        } => subscription_id,
+        other => panic!("expected COUNT, got {other:?}"),
+    };
+    let mut open = relay.req([Filter::new()
+        .kind(Kind::Metadata)
+        .author(alice.public_key())]);
+    let (open_id, _) = req_of(written(&mut connection).await);
+
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "declined-count-bob".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: count_id,
+            message: "auth-required: members only".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: open_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(next(&mut open).await, Some(ReqItem::Eose));
+
+    assert!(decision_tx.send(AuthenticationDecision::Decline).is_ok());
+    assert_eq!(
+        tokio::time::timeout(BOUND, counting)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err("auth-required: members only".into())
+    );
+
+    let response = EventBuilder::new(Kind::Metadata, "{}")
+        .finalize(&alice)
+        .unwrap();
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: open_id,
+            event: response.clone(),
+        },
+    )
+    .await;
+    wait_for(|| stored(&events, response.id).is_some()).await;
+    relay.shutdown().await;
+    cleanup(&event_path);
+}
+
+#[tokio::test]
+async fn unrefused_req_stays_open_after_declined_required_auth() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let (decision_tx, decision_rx) = oneshot::channel();
+    let (transport, mut control) = ChannelTransport::new();
+    let (store, event_path) = event_store();
+    let events = Events::new(store);
+    let relay = Relay::with_authentication(
+        url(),
+        transport,
+        events.clone(),
+        Arc::new(PendingPolicy(Mutex::new(Some(decision_rx)))),
+        Arc::new(Signer(vec![bob.clone()])),
+    )
+    .requiring_account(bob.public_key());
+    let mut refused = relay.req([Filter::new()
+        .kind(Kind::TextNote)
+        .author(alice.public_key())]);
+    let mut connection = connect(&mut control).await;
+    let (refused_id, _) = req_of(written(&mut connection).await);
+    let mut open = relay.req([Filter::new().kind(Kind::Metadata).author(bob.public_key())]);
+    let (open_id, _) = req_of(written(&mut connection).await);
+
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "declined-required-bob".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Closed {
+            subscription_id: refused_id,
+            message: "auth-required: members only".into(),
+        },
+    )
+    .await;
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: open_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(next(&mut open).await, Some(ReqItem::Eose));
+
+    assert!(decision_tx.send(AuthenticationDecision::Decline).is_ok());
+    assert_eq!(
+        next(&mut refused).await,
+        Some(ReqItem::Closed("auth-required: members only".into()))
+    );
+
+    let response = EventBuilder::new(Kind::Metadata, "{}")
+        .finalize(&bob)
+        .unwrap();
+    send(
+        &connection,
+        InboundFrame::Event {
+            subscription_id: open_id,
+            event: response.clone(),
+        },
+    )
+    .await;
+    wait_for(|| stored(&events, response.id).is_some()).await;
+    relay.shutdown().await;
+    cleanup(&event_path);
 }
 
 #[tokio::test]

@@ -145,8 +145,13 @@ open, and the acting account fills it in.
 
 ## Relay connections
 
-A connection is a socket to a relay as somebody. Publishing as bob never uses a connection
-authenticated as alice; that connection does not exist for bob, and another is opened.
+A pooled read connection is identified before it authenticates by its relay URL and required
+account. The same `(URL, required account)` pair shares one relay and connection. Different
+accounts, including no required account versus an account, never share that connection. The pool
+constructs a missing relay through a URL-only operation, then applies its required account.
+
+Sends are initially written on Main. Only after an `auth-required:` refusal does an eligible
+send move to an author connection.
 
 Two things change independently. Where the connection is:
 
@@ -164,10 +169,14 @@ none -> requested -> authenticating -> authenticated(bob)
 `connected` means connected and unauthenticated. Not "public".
 
 ```
+the app reads relay1 as alice and as bob at the same time
+    -> (relay1, alice) and (relay1, bob) are different pooled identities
+    -> two independent connections are opened
+
 the app publishes as bob, and relay1 has a connection authenticated as alice
-    -> that connection cannot serve bob
-    -> a second connection to relay1 is opened
-    -> which one is used is never ambiguous
+    -> Bob's send is initially written on Main
+    -> an auth-required refusal moves the eligible send to Bob's author connection
+    -> which connection carries the retry is never ambiguous
 
 a connection is reset
     -> the app can see that it was
@@ -186,7 +195,9 @@ connections are made.
 
 ### What this requires
 
-- A connection is identified by the relay and by who it is authenticated as. Both, always.
+- A pooled read connection is identified by the relay URL and required account, including `None`.
+- Equal `(URL, required account)` pairs share; unequal pairs do not.
+- The relay construction operation receives only the URL; the pool applies the account afterward.
 - Connection state is readable at any moment. A reset is visible to the app.
 - Nothing polls a connection to learn its state.
 - The unauthenticated state is called unauthenticated.
@@ -203,7 +214,8 @@ Answering a challenge is publishing an event to that relay. Nothing more.
 ```
 a relay demands authentication, for a read or for a write
     -> the app's chosen policy is asked, for that relay, that time
-    -> the policy also says which account authenticates
+    -> a required-account connection accepts only that account
+    -> otherwise the policy also says which account authenticates
     -> yes: the challenge is answered, and whatever was waiting carries on
     -> no: that one read or write ends, saying it ended on authentication
 ```
@@ -224,6 +236,9 @@ connection reaches authenticated.
 - One policy answers for reads and writes. Not one each.
 - The policy is asked per relay and per occasion, not once and cached forever.
 - The policy chooses which account authenticates, not just whether to.
+- A required-account connection never authenticates as another policy choice, signer, or pending
+  sender. A mismatch or signing failure is treated like a decline, with no substitute AUTH.
+- Without a required account, a pending sender can still provide ordinary send-only AUTH.
 - A refusal ends the read or write that provoked it, and says that is why it ended.
 - Nothing guards against answering a challenge from the wrong relay. Not worth the machinery.
 

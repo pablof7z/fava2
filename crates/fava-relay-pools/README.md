@@ -1,6 +1,8 @@
 # fava-relay-pools
 
-Owns stable URL membership: exactly one retained `Relay` per URL. Connection
+Owns stable `(URL, required read-authentication account)` membership: exactly
+one retained `Relay` per pair. Equal pairs share a relay and connection;
+different accounts, including `None` versus an account, do not. Connection
 demand and protocol execution remain inside each relay.
 
 ```rust,ignore
@@ -15,10 +17,12 @@ let demand = first.connect();
 drop(demand);                 // only this relay's connection can close
 ```
 
-The pool keeps a strong handle per URL and knows none of the relay's transport,
-events, authentication, timeout, document, or protocol dependencies. `Fava`
-captures those in the URL-to-relay construction closure and gives the pool out
-as `fava.relays()`.
+The pool keeps a strong handle per `(URL, required account)` pair and knows
+none of the relay's transport, events, authentication, timeout, document, or
+protocol dependencies. Its construction closure still receives only the URL;
+the pool applies the required account, if any, to the constructed relay before
+retaining it. `Fava` captures assembly dependencies in that URL-only closure
+and gives the pool out as `fava.relays()`.
 
 `pool.shutdown()` closes every relay made from it. Awaiting the future proves
 their tasks finished.

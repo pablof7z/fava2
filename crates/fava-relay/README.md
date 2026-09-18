@@ -2,7 +2,7 @@
 
 One Nostr relay: its connection while something needs it, and the NIP-01 verbs
 on it. Apps get relays from `fava.relays()` (see `fava-relay-pools`), which
-keeps one per URL.
+keeps one per `(URL, required read-authentication account)` pair.
 
 ```rust,ignore
 use fava_relay::{ReqItem, Sent};
@@ -43,16 +43,16 @@ let connected = relay.connected();        // Live<bool>
   combine into one.
 - A send settles only on `OK`. It writes the event again after a dropped
   connection or when no answer comes in time.
-- AUTH goes through the app's `AuthenticationPolicy`. A challenge is answered
-  as soon as the policy agrees, as the author of a send on the connection if
-  there is one. After a successful AUTH every open REQ is sent again, since
-  some relays leave events out for unauthenticated connections. A send by a
-  second author gets its own connection. A new challenge replaces the one being
-  answered. A connection with only sends asks the policy only as a send's
-  author. What cannot be authenticated ends with the relay's message; an
-  author the policy declined has its sends refused until the relay
-  reconnects, while the connection can still authenticate for reads or as
-  another author.
+- AUTH goes through the app's `AuthenticationPolicy`. A required-account
+  relay answers its main connection only as that account; a pending sender
+  cannot substitute another identity. Without a required account, a pending
+  sender still supplies ordinary send-only AUTH, and only otherwise do open
+  REQs or COUNTs ask the policy to choose an account. A policy choice or
+  signed AUTH for a different required account fails like a decline: no AUTH
+  is written, and only REQs, COUNTs, or sends actually refused for AUTH end
+  with the relay's message. After successful AUTH every open REQ is sent
+  again. A send by another author gets its own connection. A new challenge
+  replaces the one being answered.
 - The NIP-11 document is fetched when first asked for, and again on every
   later connection to that URL.
 - A `NOTICE`, or a message of a type fava does not handle, leaves the
@@ -60,8 +60,8 @@ let connected = relay.connected();        // Live<bool>
 
 The crate also owns the wire frames (`InboundFrame`, `OutboundFrame`), their
 codec (`encode`, `decode`), and the `Transport` contract. Each stable `Relay`
-owns the URL-specific transport execution, event ingress, AUTH policy/signer,
-NIP-11 state, deadlines, and shutdown. `channel_transport` is a transport for
-tests.
+owns the transport execution, event ingress, AUTH policy/signer, NIP-11 state,
+deadlines, and shutdown for its `(URL, required account)` identity.
+`channel_transport` is a transport for tests.
 
 See [relays](../../docs/architecture/relays.md).

@@ -223,7 +223,9 @@ storage rules and records every source; `has_event_id`, `query`, and
 impl RelayPool {
     pub fn new(create: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static) -> Self;
     pub fn relay(&self, url: RelayUrl) -> Relay;
+    pub fn relay_for(&self, url: RelayUrl, account: Option<PublicKey>) -> Relay;
     pub fn try_relay(&self, url: RelayUrl) -> Option<Relay>;
+    pub fn try_relay_for(&self, url: RelayUrl, account: Option<PublicKey>) -> Option<Relay>;
     pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static;
 }
 
@@ -246,9 +248,17 @@ pub struct RelayDocument { pub fields: JsonValue, pub self_key: Option<PublicKey
 ```
 Holding or observing a `Relay` is non-demanding. `RelayConnection`, REQ, count,
 send, and notice operations retain their own demand. A REQ yields `Eose` and
-`Closed`; events go directly to `Events`. Each stable Relay owns its URL's
-execution and observations. RelayPool owns only the strong URL map, shutdown,
-and URL closure. See [relays](relays.md).
+`Closed`; events go directly to `Events`. Each stable Relay owns execution and
+observations for one `(URL, required read-authentication account)` identity.
+Equal pairs share; different accounts and `None` versus an account do not.
+RelayPool owns only that strong pair map, shutdown, and a URL-only construction
+closure; it applies the required account after construction.
+
+A required-account relay's Main connection sends AUTH only as that account.
+A different policy choice or signed account fails like a decline and ends only
+the REQs and COUNTs actually refused for AUTH. Without a required account, a
+pending sender still supplies ordinary send-only AUTH. See
+[relays](relays.md).
 
 
 ## `fava-publications`

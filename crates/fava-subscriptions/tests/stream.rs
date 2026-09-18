@@ -1090,6 +1090,119 @@ async fn equal_fixed_options_share_and_different_explicit_relays_do_not() {
 }
 
 #[tokio::test]
+async fn different_required_accounts_open_separate_connections() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let relay = relay_of("account-scoped");
+    let mut net = network(BTreeMap::new());
+    let request = Request::new([Filter::new().kind(Kind::TextNote)]);
+    let _alice = net
+        .subscriptions
+        .subscribe_with(
+            request.clone(),
+            SubscribeOptions {
+                on_relays: set([relay.clone()]),
+                account: Some(alice.public_key()),
+                routing: false,
+                ..SubscribeOptions::default()
+            },
+        )
+        .unwrap();
+    let _bob = net
+        .subscriptions
+        .subscribe_with(
+            request,
+            SubscribeOptions {
+                on_relays: set([relay.clone()]),
+                account: Some(bob.public_key()),
+                routing: false,
+                ..SubscribeOptions::default()
+            },
+        )
+        .unwrap();
+
+    let (first_relay, mut first) = connect(&mut net.control).await;
+    req(written(&mut first).await);
+    let (second_relay, mut second) = connect(&mut net.control).await;
+    req(written(&mut second).await);
+    assert_eq!(first_relay, relay);
+    assert_eq!(second_relay, relay);
+}
+
+#[tokio::test]
+async fn no_required_account_and_required_account_open_separate_connections() {
+    let alice = Keys::generate();
+    let relay = relay_of("public-and-account-scoped");
+    let mut net = network(BTreeMap::new());
+    let request = Request::new([Filter::new().kind(Kind::TextNote)]);
+    let _public = net
+        .subscriptions
+        .subscribe_with(
+            request.clone(),
+            SubscribeOptions {
+                on_relays: set([relay.clone()]),
+                account: None,
+                routing: false,
+                ..SubscribeOptions::default()
+            },
+        )
+        .unwrap();
+    let _alice = net
+        .subscriptions
+        .subscribe_with(
+            request,
+            SubscribeOptions {
+                on_relays: set([relay.clone()]),
+                account: Some(alice.public_key()),
+                routing: false,
+                ..SubscribeOptions::default()
+            },
+        )
+        .unwrap();
+
+    let (first_relay, mut first) = connect(&mut net.control).await;
+    req(written(&mut first).await);
+    let (second_relay, mut second) = connect(&mut net.control).await;
+    req(written(&mut second).await);
+    assert_eq!(first_relay, relay);
+    assert_eq!(second_relay, relay);
+}
+
+#[tokio::test]
+async fn same_required_account_shares_one_connection_with_distinct_reqs() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let relay = relay_of("shared-account-scoped");
+    let mut net = network(BTreeMap::new());
+    let text_notes = Filter::new()
+        .kind(Kind::TextNote)
+        .author(alice.public_key());
+    let metadata = Filter::new().kind(Kind::Metadata).author(bob.public_key());
+    let options = SubscribeOptions {
+        on_relays: set([relay.clone()]),
+        account: Some(alice.public_key()),
+        routing: false,
+        ..SubscribeOptions::default()
+    };
+    let _notes = net
+        .subscriptions
+        .subscribe_with(Request::new([text_notes.clone()]), options.clone())
+        .unwrap();
+    let _profiles = net
+        .subscriptions
+        .subscribe_with(Request::new([metadata.clone()]), options)
+        .unwrap();
+
+    let (connected_relay, mut connection) = connect(&mut net.control).await;
+    assert_eq!(connected_relay, relay);
+    let (_, first) = req(written(&mut connection).await);
+    let (_, second) = req(written(&mut connection).await);
+    assert!(
+        (first == vec![text_notes.clone()] && second == vec![metadata.clone()])
+            || (first == vec![metadata] && second == vec![text_notes]),
+        "both non-mergeable REQs must be written on the shared connection"
+    );
+}
+
+#[tokio::test]
 async fn router_route_changes_add_beside_retained_router_and_explicit_relays() {
     let filter = Filter::new().kind(Kind::TextNote);
     let destination = |relay| Destination {

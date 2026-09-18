@@ -46,14 +46,16 @@ owner serializes only its own transitions.
 | Events | Verified events, the relays that sent them, replaceable winners, deletions, expiry, and watches | [events](events.md) |
 | Publications | Durable app intentions, each one's event id, its destinations and each relay's answer | [publications](publications.md) |
 | Routing | The installed routers, and each request's route | [routing](routing.md) |
-| Relays | One relay per URL: its connection while held, shared REQs, sends, counts, AUTH, NIP-11 | [relays](relays.md) |
+| Relays | One relay per `(URL, required read account)`: connection demand, shared REQs, sends, counts, AUTH, NIP-11 | [relays](relays.md) |
 | Subscriptions | Each subscription's request, results, cache watch, route and REQs | [subscriptions](subscriptions.md) |
 
 [Authentication](authentication.md) covers NIP-42: the relay runs it, and one
-app policy decides each challenge. Storage sits behind its owner: Events needs
+app policy decides each challenge. A required-account relay answers only as
+that account; otherwise a pending sender still provides ordinary send-only
+AUTH. Storage sits behind its owner: Events needs
 one `EventStore`, Publications one `PublicationStore`
 ([persistence](persistence.md)). [Resource demand](resource-demand.md) explains
-how holding a relay, a REQ or a send keeps a connection open.
+how connection-using operations such as a REQ or send keep a connection open.
 [NIP-29 simple groups](nip29.md) builds groups from these parts without adding
 state of its own. [Local-first operation](local-first.md) describes how local
 work shows at once and later reaches relays. The [provisional API](API.md)
@@ -163,7 +165,7 @@ fava-router-hints            relay hints and where referenced events were seen
 fava-router-outbox           NIP-65 relay lists and indexer lookups
 fava-router-fallback         relays for pubkeys no earlier router covers
 fava-relay                   one relay: connection, REQ, COUNT, EVENT, NOTICE, AUTH, NIP-11
-fava-relay-pools             one relay per URL
+fava-relay-pools             one relay per (URL, required read account)
 fava-subscriptions           subscriptions over the cache and relays
 fava-transport-websocket     WebSocket and NIP-11 HTTP adapter
 fava-signer-local            local-key signer

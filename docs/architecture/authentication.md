@@ -32,16 +32,19 @@ is no second answer registry and no polling.
 
 ## Connections
 
-A relay has one connection. It carries every REQ and COUNT, and every send.
-When the relay refuses a send with `auth-required:` and that connection cannot
-authenticate as the send's author (it already uses, or is becoming, another
-identity, or has no challenge to answer), the author's sends move to a
-connection of their own, which authenticates as that author. It closes when it
-has no sends left.
+The relay pool identifies a read relay by `(URL, required account)`. Requests
+for the same pair share one relay and its main connection. Different accounts,
+including `None` versus an account, receive different relays and connections.
+The pool's construction closure still receives only the URL; the pool applies
+the required account to the resulting relay.
 
-So a relay has one connection, plus one for each additional author a send must
-authenticate as. Every app policy shares these connections; policies are not
-kept apart per connection.
+A relay's main connection carries every REQ and COUNT, and every send until a
+send needs another identity. A required-account main connection authenticates
+only as that account. Without a required account, a pending send's author can
+still supply ordinary send-only AUTH. When the relay refuses a send with
+`auth-required:` and Main cannot authenticate as its author, the author's
+sends move to a connection of their own, which authenticates as that author
+and closes when it has no sends left.
 
 ## When a challenge is answered
 
@@ -50,13 +53,14 @@ the relay refuses something. Some relays (Verse, for private groups) quietly
 leave events out for a connection that has not authenticated, without saying
 `auth-required:`.
 
-- **As whom.** On the relay's connection, fava answers as the author of a send
-  on it, if there is one and that author was not declined; that author is
-  `required_account`. Otherwise, if the connection has REQs or COUNTs open,
-  `required_account` is `None` and the policy chooses the account. A
-  connection that carries only sends never asks without an account. On an
-  author's own connection, `required_account` is that author. The policy may
-  not choose anyone else: that fails as if it had declined.
+- **As whom.** On Main, a relay configured with a required account answers as
+  that account, even while a send from another author is pending. Without a
+  required account, an undeclined pending sender supplies its author; this is
+  ordinary send-only AUTH. Only when neither supplies an identity and REQs or
+  COUNTs are open does the policy choose freely. An author's own connection
+  requires that author. A policy choice for another required account, or a
+  signed AUTH whose author differs from the requested account, fails as if the
+  policy had declined; no AUTH frame from that attempt is written.
 - **A declined choice.** If the policy declines with no required account, it
   is not asked that again on this connection. A later send can still
   authenticate the connection as its author.
@@ -68,6 +72,12 @@ leave events out for a connection that has not authenticated, without saying
   connection stays unauthenticated and can still authenticate for its REQs or
   as another author. On an author's own connection, a decline leaves that
   connection failed until it reconnects.
+- **A declined or unsigned required read account.** If policy declines, names
+  another account, or signing cannot produce the required account's AUTH,
+  only REQs and COUNTs actually refused with `auth-required:` end with the
+  relay's message. An open REQ that was not refused stays open. Fava never
+  substitutes a pending sender or another policy account to keep the refused
+  read work alive.
 - **A new challenge.** A new challenge from the relay replaces the one being
   answered. An AUTH being prepared or already sent for the old challenge is
   dropped, and the new challenge is answered. An `OK` for the old AUTH event
@@ -103,10 +113,11 @@ to Events.
 
 - A REQ closed with `auth-required:` waits if the connection can still
   authenticate. Then it is sent again and does not yield `Closed`. Otherwise
-  it yields `Closed` with the relay's message. A decline for a send's author
-  does not end it: it keeps waiting and authenticates on the next pass, as the
-  account the policy picks for reads. A decline to choose an account for reads
-  ends it.
+  it yields `Closed` with the relay's message. Failure to authenticate a
+  required read account ends only the REQs actually waiting on that failure;
+  an unrefused REQ remains open. On a relay without a required account, a
+  decline for a send's author does not end a waiting REQ: it can authenticate
+  on the next pass as the account the policy picks for reads.
 - A COUNT closed with `auth-required:` waits the same way, and ends the same
   way with `Err(message)`.
 - A send refused with `auth-required:` waits on the relay's connection if that
@@ -122,8 +133,9 @@ relay's `OK`.
 
 ## Examples
 
-Alice's app holds a REQ for her private group on relay V. V sends a
-challenge. The policy picks Alice. Fava authenticates as Alice, sends the REQ
+Alice's app holds a REQ on V's connection requiring Alice. V sends a
+challenge. The policy and signer must produce Alice's AUTH; Bob or a pending
+send from Carol cannot substitute. Fava authenticates as Alice, sends the REQ
 again, and V now sends the group's events.
 
 Bob publishes to V while the connection is authenticated as Alice. V refuses

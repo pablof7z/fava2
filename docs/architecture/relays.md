@@ -1,8 +1,9 @@
 # Relays
 
 `fava-relay` is one relay: its connection while something needs it, and the
-NIP-01 verbs on it. `fava-relay-pools` keeps one `Relay` per URL. Apps get it
-from `fava.relays()`.
+NIP-01 verbs on it. `fava-relay-pools` keeps one `Relay` per
+`(URL, required read-authentication account)` pair. Apps get it from
+`fava.relays()`.
 
 ## Stable relay identity and explicit demand
 
@@ -17,7 +18,10 @@ let connection = relay.connect();
   little longer after each failed attempt, up to a few seconds.
 - Things made from a relay: a REQ, a notice stream, and a count or send that
   has not settled.
-- Every handle for one URL shares one relay and one connection.
+- Every request for the same `(URL, required account)` pair shares one relay
+  and one connection. Different accounts, including `None` versus an account,
+  have distinct relays and connections. The pool's construction closure still
+  receives only the URL; the pool applies the required account afterward.
 - When the final demand is dropped, only that relay's connection closes. Its
   stable identity, connected observation, and NIP-11 observation remain.
 
@@ -150,7 +154,7 @@ new connection made by retained demand. There is no timer. If a later
 fetch cannot reach the relay, the document already fetched stays. If the relay
 now serves no document, the document is replaced with that reason. Holding the
 document does not keep the relay connected. The stable `Relay` keeps one
-document observation for its URL.
+document observation for its `(URL, required account)` identity.
 
 Say a relay's document names key A. The relay changes its `self` key to B, and
 the connection drops and comes back. The document now shows B.
@@ -174,12 +178,12 @@ the relay refuses something. Some relays (Verse, for private groups) quietly
 leave events out for a connection that has not authenticated, without saying
 `auth-required:`.
 
-- **As whom.** On the shared connection, fava answers as the author of a send
-  on it, if there is one and that author was not declined. Otherwise, if the
-  connection has REQs or COUNTs open, the policy chooses the account. A
-  connection that carries only sends never asks without an account. If the
-  policy declines to choose, it is not asked that again on this connection; a
-  later send can still authenticate the connection as its author.
+- **As whom.** A required-account Main answers only as that account; a
+  pending send from another author cannot substitute. Without a required
+  account, an undeclined pending sender still supplies ordinary send-only
+  AUTH. Only when neither supplies an identity and REQs or COUNTs are open
+  does the policy choose freely. A policy or signed AUTH naming a different
+  required account fails like a decline and writes no AUTH frame.
 - **Waiting for `OK`.** Fava writes `AUTH` and waits for the relay's `OK` for
   that AUTH event. Writing it is not success.
 - **After success.** Every open REQ on the connection is sent again, because
@@ -210,14 +214,17 @@ leave events out for a connection that has not authenticated, without saying
   - The policy declines an author, or signing as that author fails: only that
     author's waiting sends end. Waiting REQs and COUNTs keep waiting and
     authenticate on the next pass, as the account the policy picks for reads.
-  - The policy declines to choose an account for reads: the waiting REQs and
-    COUNTs end.
+  - Required-account policy decline, substitution, or signing failure: only
+    REQs and COUNTs actually refused with `auth-required:` end. Unrefused open
+    REQs stay open; another account is never substituted.
+  - Without a required account, the policy declining to choose an account for
+    reads ends the waiting REQs and COUNTs.
   - The relay answers `OK` false: everything waiting on that connection ends,
     and the connection answers no further challenge until it reconnects.
 
-Say Alice's app holds a REQ for her private group on relay V, and V sends a
-challenge. The policy picks Alice. Fava authenticates as Alice, then sends the
-REQ again, and V now sends the group's events.
+Say Alice's app holds a REQ on V's connection requiring Alice, and V sends a
+challenge. The policy and signer must produce Alice's AUTH. Fava authenticates
+as Alice, then sends the REQ again, and V now sends the group's events.
 
 ## Frames and transport
 

@@ -1,7 +1,7 @@
 # relay-access Specification
 
 ## Purpose
-Give apps and fava's own crates one handle per relay, where holding the handle is the demand for that relay's connection, and every NIP-01 verb on it reports what the relay actually said.
+Give apps and fava's own crates stable relay handles whose connection-using operations create demand, while every NIP-01 verb reports what the relay actually said.
 
 ## Requirements
 

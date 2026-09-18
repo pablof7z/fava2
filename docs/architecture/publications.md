@@ -127,12 +127,19 @@ never sent again. Holding the send keeps that
 relay connected; dropping it after the answer lets the connection close if
 nothing else holds the relay.
 
+`relay(url)` selects the pool's `(URL, None)` identity. The pool's construction
+closure receives only the URL; required read accounts, when another caller has
+one, are applied afterward and produce distinct retained relays. Publications'
+ordinary send-only AUTH remains author-driven: on a relay without a required
+account, a pending sender may supply its author as the AUTH identity.
+
 The send settles only on the relay's `OK`. After a dropped connection, or when
 no answer comes within the reply timeout, the relay writes the same event
-again. The destination stays unanswered until the relay answers. A relay that asks
-for AUTH is answered through the app's policy; if AUTH cannot be done, the send
-is refused with the relay's message and that answer is recorded. See
-[relays](relays.md#send).
+again. The destination stays unanswered until the relay answers. A relay that
+asks for AUTH is answered through the app's policy; if AUTH cannot be done as
+the identity that connection requires, including a different policy choice or
+signed account, no substitute AUTH is sent. The waiting send is refused with
+the relay's message and that answer is recorded. See [relays](relays.md#send).
 
 If recording the relay's answer fails in the store, the owner stops: every
 later call that needs a write returns the store's failure, as
@@ -170,5 +177,5 @@ legacy decoder. Old-binary compatibility is not promised.
 | Events | validate and store accepted events |
 | Routing | stream selected relay/filter assignments |
 | Publications | durable intent, acquired relays, the sends it holds, each relay's recorded answer |
-| Relays | stable per-URL execution, demand, EVENT writes and resends, AUTH, the relay's `OK` |
+| Relays | stable per-`(URL, required account)` execution, demand, EVENT writes and resends, AUTH, the relay's `OK` |
 | Fava | construction, API delegation, composed shutdown only |
