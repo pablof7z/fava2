@@ -1,5 +1,5 @@
 //! Outbox routing: each pubkey's relays from its NIP-65 kind-10002 relay list.
-use fava::{EventRecord, Fava, Watch};
+use fava::{EventRecord, Fava, Request, Scope, Sources, Subscription, Update};
 use fava_live::Changes;
 use fava_publications::PublicationStore;
 use fava_relay::Req;
@@ -25,7 +25,7 @@ struct Shared {
     relays: RelayPool,
     indexers: BTreeSet<RelayUrl>,
     /// Every kind-10002 in the local cache. This watch asks no relay.
-    cached: Watch,
+    cached: Subscription,
     lists: Mutex<Lists>,
 }
 impl Outbox {
@@ -33,9 +33,19 @@ impl Outbox {
         fava: &Fava<P>,
         indexers: impl IntoIterator<Item = RelayUrl>,
     ) -> Self {
-        let cached = fava
-            .watch(vec![Filter::new().kind(Kind::RelayList)])
-            .expect("the local relay-list watch is valid");
+        let local = fava
+            .scoped(Scope {
+                account: Update::set(None),
+                sources: Sources {
+                    exclusive_relays: Update::set(None),
+                    cache: Some(true),
+                    ..Sources::default()
+                },
+            })
+            .expect("the metadata router's local scope is valid");
+        let cached = local
+            .watch(Request::new([Filter::new().kind(Kind::RelayList)]))
+            .expect("the local relay-list observation is valid");
         Self {
             shared: Arc::new(Shared {
                 relays: fava.relays().clone(),
@@ -52,9 +62,9 @@ impl Outbox {
 impl Shared {
     /// Current author-to-list mapping, parsed once per current event id.
     fn lists(&self) -> BTreeMap<PublicKey, Arc<RelayList>> {
-        let current = self.cached.current();
+        let current = self.cached.live().snapshot();
         let mut lists = self.lists.lock().expect("outbox lists poisoned");
-        lists.current(current.iter())
+        lists.current(current.events.iter())
     }
 }
 impl Router for Outbox {

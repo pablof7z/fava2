@@ -40,7 +40,8 @@ do
   test -f "$workspace/$package/BUILD.bazel"
   test -f "$workspace/$package/src/lib.rs" || test -f "$workspace/$package/src/main.rs" || test -f "$workspace/$package/main.rs"
   grep -q 'srcs = ' "$workspace/$package/BUILD.bazel"
-  grep -q 'compile_data = \["Cargo.toml"\]' "$workspace/$package/BUILD.bazel"
+  grep -q 'compile_data = ' "$workspace/$package/BUILD.bazel"
+  grep -q '"Cargo.toml"' "$workspace/$package/BUILD.bazel"
 done
 
 test -f "$workspace/examples/crates/e2e-support/Cargo.toml"

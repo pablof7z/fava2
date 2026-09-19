@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fava::{
-    Fava, FavaHandle, Item, LiveFilter, Match, RelayReply, RelayStatus, Request, Results, Scope,
+    Fava, FavaHandle, Item, LiveFilter, RelayReply, RelayStatus, Request, Results, Scope,
     ScopeError, Sources,
 };
 use fava_accounts::Accounts;
@@ -194,7 +194,6 @@ async fn observe_document(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn Err
 
 async fn publish_owned(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<dyn Error>> {
     let publication = on(fava, [relay.clone()])?.publish(event)?;
-    let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             let state = publication
@@ -210,10 +209,9 @@ async fn publish_owned(fava: &App, relay: &RelayUrl, event: Event) -> Result<(),
                     }
                 }
             }
-            changes
-                .changed()
-                .await
-                .map_err(|_| io::Error::other("publication observation closed"))?;
+            if !publication.changed().await {
+                return Err(io::Error::other("publication observation closed"));
+            }
         }
     })
     .await
@@ -357,10 +355,7 @@ async fn relay_sent(
         .events
         .values()
         .filter(|event| event.sources().contains(&source))
-        .filter_map(|event| match event {
-            Match::Signed(event) => Some(event.event_arc()),
-            Match::Unsigned(_, _) => None,
-        })
+        .map(|record| record.event_arc())
         .collect())
 }
 
@@ -379,14 +374,14 @@ fn print_query_state(
     for event in results.events.values() {
         let role = roles
             .iter()
-            .find_map(|(id, role)| (*id == event.id()).then_some(*role))
+            .find_map(|(id, role)| (*id == event.event().id).then_some(*role))
             .unwrap_or("unknown");
         println!(
             "typed event role={} id={} created_at={} occurrences=[{}]",
             role,
-            event.id(),
-            event.created_at().as_secs(),
-            joined(&seen[&event.id()])
+            event.event().id,
+            event.event().created_at.as_secs(),
+            joined(&seen[&event.event().id])
         );
     }
     Ok(())
@@ -667,14 +662,14 @@ async fn routed_read_case(case: RoutedReadCase<'_>) -> Result<(), Box<dyn Error>
     let Some(event) = finished.events.values().next() else {
         return Err(io::Error::other("routed event is absent").into());
     };
-    let seen = occurrences(&fava, [event.id()])?;
+    let seen = occurrences(&fava, [event.event().id])?;
     println!(
         "routing event case={} role={} id={} created_at={} occurrences=[{}] cached_notes={}",
         name,
         case.role,
-        event.id(),
-        event.created_at().as_secs(),
-        joined(&seen[&event.id()]),
+        event.event().id,
+        event.event().created_at.as_secs(),
+        joined(&seen[&event.event().id]),
         cached_notes(&fava)?.len()
     );
     drop((live, subscription));

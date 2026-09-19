@@ -561,7 +561,6 @@ dependencies = [
 name = "fava-router-app"
 version = "0.1.0"
 dependencies = [
- "fava-events",
  "fava-live",
  "fava-routing",
  "nostr",
@@ -571,7 +570,6 @@ dependencies = [
 name = "fava-router-fallback"
 version = "0.1.0"
 dependencies = [
- "fava-events",
  "fava-live",
  "fava-router-app",
  "fava-routing",
@@ -657,7 +655,6 @@ dependencies = [
  "fava-live",
  "fava-publications",
  "fava-relay",
- "fava-subscriptions",
  "nostr",
  "serde_json",
  "tokio",

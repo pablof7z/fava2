@@ -10,18 +10,17 @@ local Events acceptance, route acquisition, relay sends, and each relay's answer
 ```text
 PublicationId
 author
-complete EventBuilder | exact signed Event
-the signed event, once it exists
+one complete Event from admission onward
 the error, if signing or the event failed
 monotonic set of destination relay URLs
 whether routing may add destinations
 map of relay URLs that answered to their exact `Sent` answer
-whether it still shows as unsigned
+whether work was explicitly stopped
 ```
 
-A caller reads three things from `PublicationState`: `event()`, the signed
-event once it exists; `error()`, a `PublicationError` if signing failed or
-Events refused or could not store the event; `destinations()`; and `answers()`.
+A caller reads the retained Event from `PublicationState::event()` from the
+moment admission succeeds. `error()` reports signing failure or an Events
+refusal/storage failure; `destinations()` and `answers()` report delivery.
 A destination absent from the answer map is unanswered. A present answer is
 `Accepted { message }` or `Refused { message }`, preserving the relay's exact
 message.
@@ -35,54 +34,48 @@ One store transaction admits the complete intent. `Committed` makes it visible;
 `Aborted` proves it absent; `Indeterminate` fails the owner until the store is
 reopened because the intent may or may not exist.
 
-Admission sets the builder's `created_at` from the Events clock when the app
-left it empty, before storing it. The event id is therefore known before
-signing, stays the same once signed, and survives a restart: a recovered
-builder signs to the same event.
+Admission resolves the author, sets `created_at` when the builder left it
+empty, calculates the final id, and stores one Event. A builder uses an
+all-zero Schnorr signature. An input Event with a nonzero signature is stored
+unchanged at this boundary; it is not called signed or verified merely because
+its bytes are nonzero. A builder or all-zero input Event requires a configured
+signer before admission.
 
 ```text
-EventBuilder                       event() = None, error() = None
+builder or all-zero Event          event() = final Event with zero signature
        |
-       | Accounts::wait_and_sign(exact builder, fixed author)
+       | Accounts signs a transient builder reconstructed from that Event
        +---- rejection/wrong result ------> error() = Signing(message)
        v
-signed event                       event() = Some
+same Event id and body, real signature
        |
-       | Events::accept(exact signed event)
+       | Events::accept(exact Event)
        +---- bad id/signature ------------> error() = Event(message)
        +---- storage failure -------------> error() = Event(message)
        v
 accepted: destinations retained; answers initially absent
 ```
 
-An already signed Event starts with `event()` set, waiting for Events. Where
-each publication is in these steps is stored privately, so a restart resumes
-signing or acceptance where it stopped. Publications retains the Accounts
-signing request; Accounts owns signer waiting, validation, blocking work,
-cancellation, and shutdown accounting. A recovered unsigned Publication starts
-another request for its stored author without an app nudge.
+The signer result replaces the all-zero form only when author, id, timestamp,
+kind, tags and content are unchanged. A nonzero input Event bypasses signing.
+Where a publication is in these steps is stored privately, so a restart resumes
+signing or acceptance where it stopped. Accounts owns signer waiting,
+validation, blocking work, cancellation and shutdown accounting.
 
-Events remains the sole accepted-event owner. After Events commits, Publications
-removes the publication from `unsigned()`. Its durable destinations already
-exist; no per-destination event id or waiting record is created.
+## Event contribution
 
-## Unsigned publications
+Every retained Publication contributes its Event to the common event level as
+one `EventRecord` with trusted `Source::Local`. The contribution begins before
+`publish` returns and lasts for the retained Publication's whole lifetime.
+Signing, Events acceptance, signing or acceptance failure, relay answers,
+terminal delivery and stop do not remove it.
 
-`Publications::unsigned()` is a live map from event id to `UnsignedEvent`. It
-holds each publication that Events has not accepted yet and whose signing or
-acceptance has not failed, with its final id. Subscriptions lay it over the
-event cache and show each entry as `Match::Unsigned(id, event)`.
-
-- Alice publishes a note while her signer is offline. A subscription to her
-  notes shows it at once, unsigned, with its event id.
-- Once it is signed and Events accepts it, the subscription shows the signed
-  note with the same id. Events accepts before Publications removes the entry,
-  so the subscription briefly holds both; the signed event wins on the same id.
-  The app sees no removal in between.
-- If signing fails, or Events refuses or cannot store the signed event, the
-  entry leaves `unsigned()` and the subscription yields its removal.
-- An unsigned replaceable event, such as a new contact list, hides the stored
-  version it would replace, in that subscription only.
+The level applies ordinary Nostr rules without an origin exception. A queued
+replacement can immediately displace an older coordinate winner, and a queued
+NIP-09 deletion applies immediately. Signing changes the same id's signature;
+it does not mint another result. If Events later retains a verified copy of the
+same id, that Event body wins and its sources unite with `Source::Local` in the
+same record.
 
 ## Routing and destinations
 
@@ -113,7 +106,7 @@ start with no destination.
 A send starts only when both are true:
 
 ```text
-Events has accepted the exact event
+Events has verified and accepted the exact real-signature event
              x
 a durably acquired destination absent from the answer map
              |
@@ -153,10 +146,23 @@ Restart resumes only unanswered destinations. Answered destinations are not sent
 again. A destination whose answer was not recorded before a crash sends the same
 event again.
 
+## Storage, send and repost boundaries
+
+The all-zero signature is an app-visible statement that signing remains, not a
+valid Nostr signature. Events storage verifies id and signature before retaining
+an accepted copy. Relay delivery starts only after that accepted result, so no
+all-zero or otherwise invalid Event reaches `Relay::send`.
+
+An `EventTarget` may reference any current `EventRecord`, including a local
+all-zero one, for replies and ordinary tags. A NIP-18 repost must first convert
+it to `RepostTarget`; that conversion verifies canonical id and signature.
+Repost content therefore never embeds an all-zero or invalid Event.
+
 ## Terminality
 
-For unrouted destinations, `is_terminal()` is true when `error()` is set or
-every exact destination has an answer.
+For unrouted destinations, `is_terminal()` is true when the publication is
+stopped, `error()` is set, or every exact destination has an answer after
+Events acceptance.
 `all_destinations_accepted()` is stricter and requires a non-empty set whose every
 answer is Accepted. A routed Publication is not terminal because its retained
 Route can still add a destination.
@@ -176,8 +182,8 @@ legacy decoder. Old-binary compatibility is not promised.
 
 | Owner | Responsibility |
 |---|---|
-| Accounts | wait for signer, sign exact unsigned event, validate result |
-| Events | validate and store accepted events |
+| Accounts | wait for signer, sign the transient builder, validate result |
+| Events | verify id/signature and store accepted events |
 | Routing | stream selected relay/filter assignments |
 | Publications | durable intent, acquired relays, the sends it holds, each relay's recorded answer |
 | Relays | stable per-`(URL, required account)` execution, demand, EVENT writes and resends, AUTH, the relay's `OK` |

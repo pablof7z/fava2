@@ -74,17 +74,16 @@ EOSE after its current event and seeded relay-status item.
   `Events<SqliteEventStore>`, created at a unique temporary path. SQLite is
   the only store in the landed tree. No benchmark needs a manual clock because
   timed inputs exclude expiration.
-- The removed `Fava::accept(event, source)` path became one
-  `Events::accept(Delivery { event, source })` call. The accept baseline uses
-  that same owner directly.
+- The removed source-bearing facade acceptance path became one direct
+  `Events::accept(events, source)` call. The accept baseline uses that owner.
 - Timed corpus inputs exclude replaceable, addressable, deletion, and expiring
-  events while watch-removal semantics remain pending.
+  Events so the accepted-ingest baseline measures delivery rather than the
+  combined-level reduction now owned by `one-event-level`.
 - Subscription tests retain their event/EOSE assertions and additionally assert
   the landed `RelayAdded` status item. Both still avoid `next()` until the
   task-prescribed read step.
-- The benchmark observer reads current `Item::Event(Match::Signed(...))`
-  values through `Match::id()`; frame timing is recorded per event so copies
-  use the first relay frame.
+- The benchmark observer reads current `Item::Event(EventRecord)` values by
+  Event id; frame timing is recorded per id so copies use the first relay frame.
 - The carry artifacts called the workload design decision 11; references were
   corrected to the current decision 9 numbering.
 - Task 1.4 remains owned by relay-subscription-sharing. Neither its old

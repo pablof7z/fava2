@@ -43,11 +43,11 @@ owner serializes only its own transitions.
 | Owner | Mutable state | Document |
 |---|---|---|
 | Accounts | Known accounts, the current account, signers and whether they are available | [accounts](accounts.md) |
-| Events | Verified events, the relays that sent them, replaceable winners, deletions, expiry, and watches | [events](events.md) |
-| Publications | Durable app intentions, each one's event id, its destinations and each relay's answer | [publications](publications.md) |
+| Events | Verified accepted events, the relays that sent them, replaceable winners, deletions, expiry, and accepted-owner watches | [events](events.md) |
+| Publications | Durable app intentions, each one's retained Event, its destinations and each relay's answer | [publications](publications.md) |
 | Routing | The installed routers, and each request's route | [routing](routing.md) |
 | Relays | One relay per `(URL, required read account)`: connection demand, shared REQs, sends, counts, AUTH, NIP-11 | [relays](relays.md) |
-| Subscriptions | Each subscription's request, results, cache watch, route and REQs | [subscriptions](subscriptions.md) |
+| Subscriptions | The one event level over Events and Publications; each retained request, results, route and REQs | [subscriptions](subscriptions.md) |
 
 [Authentication](authentication.md) covers NIP-42: the relay runs it, and one
 app policy decides each challenge. A required-account relay answers only as
@@ -75,24 +75,26 @@ Owners compose through:
 There is no global event bus and no shared mutable state. Internal code uses
 the same public operations an app could use; it gets no private door.
 
-- A subscription watches the event cache, lays the app's unsigned
-  publications over it, and holds REQs on the relays its route picks.
+- A subscription reduces accepted Events and every retained Publication Event
+  into one current event level, and holds REQs on the relays its route picks.
 - A publication holds an Accounts signing request, a route, and one send per
   destination.
-- A router holds what its lookups need, such as a cache watch or REQs on
+- A router holds what its lookups need, such as a relay-free Fava watch or REQs on
   indexers. Routing runs the routers and keeps each route.
 
 
 ## Local consistency
-Every invariant fits inside one owner. Accepting a publication, giving it an id
-and storing it is one Publications transition. Accepting an event, recording
-where it came from and choosing a replaceable winner is one Events transition.
+Every invariant fits inside one owner. Admitting a publication fixes and stores
+its Event, including its final id, in one Publications transition. Accepting an
+event, recording where it came from and choosing a replaceable winner is one
+Events transition.
 
 Owners never commit together. A subscription reads both Publications and
-Events: it shows an unsigned publication until Events accepts the signed
-event, and the signed event wins when both exist. Publications removes the
-unsigned entry only after Events has accepted the signed one, so a
-subscription never sees a gap.
+Events into one level of `EventRecord` values. Every retained Publication Event
+contributes `Source::Local` from admission onward. If Events also retains the
+same id, its verified Event body wins and the sources unite in that one record.
+Signing can change an all-zero signature to a real signature, but acceptance,
+failure, terminal delivery and stop never create or remove another event level.
 
 If correctness needs two owners to commit together, the boundary is wrong and
 the state moves to the owner that can keep the invariant alone.
@@ -153,10 +155,10 @@ root-level decision shows a missing primitive or a wrong boundary.
 fava                         assembly and app entry point
 fava-accounts                accounts and the current account
 fava-live                    shared values, change signals, derived values
-fava-event-model             shared event-cache values: VerifiedEvent, Retention, Source, EventRecord, Clock
+fava-event-model             shared event-level values: VerifiedEvent, Retention, Source, EventRecord, Clock
 fava-event-store             EventStore trait and conformance suite
 fava-event-store-sqlite      SQLite EventStore implementation
-fava-events                  accepted events over one EventStore; watches
+fava-events                  verified accepted events over one EventStore; owner watches
 fava-publications            durable intentions over one PublicationStore
 fava-publications-redb       durable PublicationStore
 fava-routing                 the router contract and the ordered pass
@@ -166,7 +168,7 @@ fava-router-outbox           NIP-65 relay lists and indexer lookups
 fava-router-fallback         relays for pubkeys no earlier router covers
 fava-relay                   one relay: connection, REQ, COUNT, EVENT, NOTICE, AUTH, NIP-11
 fava-relay-pools             one relay per (URL, required read account)
-fava-subscriptions           subscriptions over the cache and relays
+fava-subscriptions           one Event level over Events and Publications, plus relay execution
 fava-transport-websocket     WebSocket and NIP-11 HTTP adapter
 fava-signer-local            local-key signer
 fava-follows                 NIP-02 follow lists as live values

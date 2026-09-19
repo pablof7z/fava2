@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, FavaHandle, Match, Request, Scope, ScopeError, Sent, Sources};
+use fava::{Fava, FavaHandle, Request, Scope, ScopeError, Sent, Sources};
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
@@ -287,7 +287,7 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
             (options.refuse.clone(), REFUSED),
         ])
     );
-    assert_eq!(fixed_state.event().map(|event| event.id), Some(exact_id));
+    assert_eq!(fixed_state.event().id, exact_id);
     assert!(
         fixed_state.answers().any(|(_, answer)| answer
             == &Sent::Refused {
@@ -332,10 +332,7 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
         answer_states(&rewritten),
         BTreeMap::from([(options.failure.clone(), UNANSWERED)])
     );
-    assert_eq!(
-        rewritten.event().map(|event| event.id),
-        Some(dropped_event_id)
-    );
+    assert_eq!(rewritten.event().id, dropped_event_id);
     assert!(!rewritten.is_terminal());
     assert!(!rewritten.all_destinations_accepted());
     println!(
@@ -351,7 +348,7 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
     let waiting = wait_for_memory_state(
         &silent,
         |state| {
-            !state.pending_projection()
+            state.event().verify_signature()
                 && answer_states(state).get(&options.silence) == Some(&UNANSWERED)
         },
         "silent unanswered destination",
@@ -367,17 +364,16 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
         answer_states(&witnessed).get(&options.silence),
         Some(&UNANSWERED)
     );
-    assert_eq!(
-        witnessed.event().map(|event| event.id),
-        Some(silent_event_id)
-    );
+    assert_eq!(witnessed.event().id, silent_event_id);
     let before = answer_states(&witnessed);
-    let deadline = tokio::time::timeout(SILENCE_OBSERVATION_DEADLINE, silent.changed()).await;
+    let silence_observer = app.publications().publication(silent.id());
+    let deadline =
+        tokio::time::timeout(SILENCE_OBSERVATION_DEADLINE, silence_observer.changed()).await;
     assert!(
         deadline.is_err(),
         "silent fixture produced a publication wake"
     );
-    let after = silent
+    let after = silence_observer
         .current()
         .ok_or_else(|| io::Error::other("publication disappeared"))?;
     assert_eq!(answer_states(&after), before);
@@ -429,7 +425,7 @@ impl ExpandingRouter {
             .subscribe(Request::new([Filter::new()
                 .kind(ROUTE_CONTROL_KIND)
                 .author(controller)]))?
-            .flat_map(|control: &Match| control.content().parse::<RelayUrl>().ok());
+            .flat_map(|control| control.event().content.parse::<RelayUrl>().ok());
         Ok(Self {
             named: Some(named),
             initial,
@@ -557,7 +553,7 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
         "routed exact outcomes",
     )
     .await?;
-    assert_eq!(routed_exact.event().map(|event| event.id), Some(event_id));
+    assert_eq!(routed_exact.event().id, event_id);
     assert!(!routed_exact.is_terminal());
     assert!(!routed_exact.all_destinations_accepted());
     println!(
@@ -607,7 +603,7 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     let acquired = wait_for_memory_state(
         &publication,
         |state| {
-            state.event().map(|event| event.id) == Some(event_id)
+            state.event().id == event_id
                 && matches!(state.answer(&options.later), Some(Sent::Accepted { .. }))
         },
         "later routed delivery",
@@ -621,7 +617,7 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
             (options.later.clone(), ACCEPTED),
         ])
     );
-    assert_eq!(acquired.event().map(|event| event.id), Some(event_id));
+    assert_eq!(acquired.event().id, event_id);
     assert!(!acquired.is_terminal());
     assert!(!acquired.all_destinations_accepted());
     println!(
@@ -674,13 +670,13 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
     let waiting = wait_for_injected_state(
         &publication,
         |state| {
-            !state.pending_projection()
+            state.event().verify_signature()
                 && answer_states(state)
                     == BTreeMap::from([
                         (options.store_failure.clone(), UNANSWERED),
                         (options.refuse.clone(), UNANSWERED),
                     ])
-                && state.event().map(|event| event.id) == Some(event_id)
+                && state.event().id == event_id
         },
         "durable unanswered destinations",
     )
@@ -703,7 +699,7 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
     // then on, every call that needs a write returns the store's failure.
     let failure = tokio::time::timeout(OPERATION_DEADLINE, async {
         while refuse_next.load(Ordering::Acquire) {
-            if !publication.changed().await {
+            if !publication.changed().await && refuse_next.load(Ordering::Acquire) {
                 return Err::<_, Box<dyn Error>>(
                     io::Error::other("Publications observation closed").into(),
                 );
@@ -756,7 +752,7 @@ async fn store_failure_scenario(options: &Options) -> Result<(), Box<dyn Error>>
     let rebuilt_state = rebuilt_snapshot
         .publication(publication_id)
         .ok_or_else(|| io::Error::other("reconstructed owner lost durable publication"))?;
-    assert_eq!(rebuilt_state.event().map(|event| event.id), Some(event_id));
+    assert_eq!(rebuilt_state.event().id, event_id);
     assert_eq!(answer_states(rebuilt_state), unanswered);
     assert!(!rebuilt_state.is_terminal());
     assert!(

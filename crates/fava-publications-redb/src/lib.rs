@@ -129,13 +129,33 @@ mod tests {
     use fava_relay_pools::RelayPool;
     use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
     use fava_signer_local::LocalSigner;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Signature, Timestamp};
 
     use redb::{Database, ReadableDatabase};
 
     use super::{KEY, RedbPublicationStore, STATE};
 
     static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+    fn pre_one_event_level_state() -> Vec<u8> {
+        let encoded: Vec<_> = include_bytes!("../tests/fixtures/pre_one_event_level_state.hex")
+            .iter()
+            .copied()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect();
+        assert_eq!(
+            encoded.len() % 2,
+            0,
+            "legacy fixture must contain byte pairs"
+        );
+        encoded
+            .chunks_exact(2)
+            .map(|pair| {
+                let pair = std::str::from_utf8(pair).unwrap();
+                u8::from_str_radix(pair, 16).unwrap()
+            })
+            .collect()
+    }
 
     fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
         PublishOptions {
@@ -250,7 +270,7 @@ mod tests {
         let snapshot = recovered.current();
         let state = snapshot.publication(id).unwrap();
         assert_eq!(state.author(), event.pubkey);
-        assert_eq!(state.event().map(|event| event.id), Some(event.id));
+        assert_eq!(state.event(), &event);
         assert!(!state.routing());
         assert_eq!(state.destinations().next(), Some(&relay));
         drop(recovered);
@@ -258,7 +278,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reopen_preserves_unsigned_waiting_and_later_signed_identity() {
+    async fn reopen_preserves_placeholder_event_and_later_signed_identity() {
         let path = std::env::temp_dir().join(format!(
             "fava-publications-matrix-{}.redb",
             SystemTime::now()
@@ -269,7 +289,7 @@ mod tests {
         let keys = Keys::generate();
         let initial_path = path.clone();
         let initial_keys = keys.clone();
-        let id = std::thread::spawn(move || {
+        let (id, retained_before_restart) = std::thread::spawn(move || {
             let accounts = Accounts::new();
             accounts
                 .add_signer(std::sync::Arc::new(LocalSigner::new(initial_keys.clone())))
@@ -281,13 +301,18 @@ mod tests {
                 event_owner(),
             )
             .unwrap();
-            owner
+            let publication = owner
                 .publish(
-                    EventBuilder::new(Kind::TextNote, "restart"),
+                    EventBuilder::new(Kind::TextNote, "restart")
+                        .tag(nostr::prelude::Tag::parse(["t", "durable"]).unwrap())
+                        .custom_created_at(Timestamp::from_secs(7)),
                     PublishOptions::default(),
                 )
-                .unwrap()
-                .id()
+                .unwrap();
+            (
+                publication.id(),
+                publication.current().unwrap().event().clone(),
+            )
         })
         .join()
         .unwrap();
@@ -303,10 +328,13 @@ mod tests {
         )
         .unwrap();
         let waiting = owner.current().publication(id).unwrap().clone();
+        assert_eq!(waiting.event(), &retained_before_restart);
+        assert_eq!(waiting.event().sig, Signature::from_byte_array([0; 64]));
         assert!(
-            waiting.event().is_none() && waiting.error().is_none(),
+            waiting.error().is_none(),
             "the reopened publication waits for its signer"
         );
+        let waiting_event = waiting.event().clone();
         let mut changes = owner.subscribe_changes();
         owner.advance_signing();
         accounts
@@ -314,23 +342,21 @@ mod tests {
             .unwrap();
         let event_id = loop {
             let state = owner.current().publication(id).unwrap().clone();
-            if let Some(event) = state.event()
-                && !state.pending_projection()
-            {
-                break event.id;
+            if state.event().sig != Signature::from_byte_array([0; 64]) {
+                break state.event().id;
             }
             tokio::time::timeout(std::time::Duration::from_secs(2), changes.changed())
                 .await
                 .expect("Accounts signing did not reach Publications")
                 .unwrap();
         };
-        assert!(
-            !owner
-                .current()
-                .publication(id)
-                .unwrap()
-                .pending_projection()
-        );
+        let signed_event = owner.current().publication(id).unwrap().event().clone();
+        assert_eq!(signed_event.id, waiting_event.id);
+        assert_eq!(signed_event.pubkey, waiting_event.pubkey);
+        assert_eq!(signed_event.created_at, waiting_event.created_at);
+        assert_eq!(signed_event.kind, waiting_event.kind);
+        assert_eq!(signed_event.tags, waiting_event.tags);
+        assert_eq!(signed_event.content, waiting_event.content);
         drop(owner);
 
         let final_owner = Publications::new(
@@ -340,8 +366,8 @@ mod tests {
         )
         .unwrap();
         let recovered = final_owner.current().publication(id).unwrap().clone();
-        assert_eq!(recovered.event().map(|event| event.id), Some(event_id));
-        assert!(!recovered.pending_projection());
+        assert_eq!(recovered.event().id, event_id);
+        assert_eq!(recovered.event(), &signed_event);
         drop(final_owner);
         std::fs::remove_file(path).unwrap();
     }
@@ -378,7 +404,7 @@ mod tests {
             .next()
             .unwrap()
             .unwrap();
-        assert!(publication.current().unwrap().pending_projection());
+        assert_eq!(publication.current().unwrap().event(), &event);
         drop(publication);
         drop(owner);
 
@@ -393,8 +419,7 @@ mod tests {
         let snapshot = recovered.current();
         let state = snapshot.publication(id).unwrap();
         assert_eq!(state.author(), event.pubkey);
-        assert_eq!(state.event().map(|event| event.id), Some(event.id));
-        assert!(!state.pending_projection());
+        assert_eq!(state.event(), &event);
         drop(recovered);
         std::fs::remove_file(path).unwrap();
     }
@@ -469,6 +494,112 @@ mod tests {
         drop(owner);
         let current = String::from_utf8(raw_state(&store)).unwrap();
         let previous = current.replacen("\"answers\":[]", "\"deliveries\":[]", 1);
+        replace_raw_state(&store, previous.as_bytes());
+        let before = raw_state(&store);
+        drop(store);
+
+        let reopened = RedbPublicationStore::open(&path).unwrap();
+        assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
+        assert_eq!(raw_state(&reopened), before);
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn pre_one_event_level_layout_is_refused_without_modification() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-pre-one-event-level-{}.redb",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = RedbPublicationStore::create(&path).unwrap();
+        let legacy_state = pre_one_event_level_state();
+        replace_raw_state(&store, &legacy_state);
+        let before = raw_state(&store);
+        assert_eq!(before, legacy_state);
+        drop(store);
+
+        let reopened = RedbPublicationStore::open(&path).unwrap();
+        assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
+        assert_eq!(raw_state(&reopened), before);
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stopped_publication_reopens_terminal_with_its_event_and_destinations() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-stopped-{}.redb",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let relay = RelayUrl::parse("wss://stopped.example").unwrap();
+        let event = EventBuilder::new(Kind::TextNote, "stopped and retained")
+            .finalize(&Keys::generate())
+            .unwrap();
+        let owner = Publications::new(
+            RedbPublicationStore::create(&path).unwrap(),
+            Accounts::new(),
+            event_owner(),
+        )
+        .unwrap();
+        let publication = owner
+            .publish(event.clone(), fixed([relay.clone()]))
+            .unwrap();
+        let id = publication.id();
+        owner.advance_event_acceptance();
+        publication.stop().unwrap();
+        assert!(publication.current().unwrap().is_terminal());
+        drop(publication);
+        owner.shutdown().await;
+        drop(owner);
+
+        let recovered = Publications::new(
+            RedbPublicationStore::open(&path).unwrap(),
+            Accounts::new(),
+            event_owner(),
+        )
+        .unwrap();
+        let snapshot = recovered.current();
+        let state = snapshot.publication(id).unwrap();
+        assert!(state.is_terminal());
+        assert!(!state.all_destinations_accepted());
+        assert_eq!(state.event(), &event);
+        assert_eq!(state.destinations().collect::<Vec<_>>(), vec![&relay]);
+        assert!(state.answers().next().is_none());
+        drop(snapshot);
+        recovered.shutdown().await;
+        drop(recovered);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn layout_without_stopped_fact_is_refused_without_modification() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-pre-stop-layout-{}.redb",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = RedbPublicationStore::create(&path).unwrap();
+        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
+        owner
+            .publish(
+                EventBuilder::new(Kind::TextNote, "pre-stop layout")
+                    .finalize(&Keys::generate())
+                    .unwrap(),
+                PublishOptions::default(),
+            )
+            .unwrap();
+        drop(owner);
+        let current = String::from_utf8(raw_state(&store)).unwrap();
+        let previous = current.replacen("\"stopped\":false,", "", 1);
+        assert_ne!(previous, current);
         replace_raw_state(&store, previous.as_bytes());
         let before = raw_state(&store);
         drop(store);

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, ResolvedScope};
-use fava_accounts::Accounts;
+use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
@@ -20,7 +20,10 @@ use fava_simple_groups::{
     edit_metadata, join_request, leave_request, put_users, remove_users, saved_by,
     scope as group_scope, state_of, update_pin_list,
 };
-use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag};
+use nostr::prelude::{
+    Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Signature, Tag,
+    UnsignedEvent,
+};
 use serde_json::json;
 use tokio::sync::mpsc;
 
@@ -47,6 +50,22 @@ impl Hosts {
 }
 
 struct Accepting;
+
+struct Offline(Keys);
+
+impl Signer for Offline {
+    fn public_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Unavailable
+    }
+
+    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
+        Err(SignerError::new("offline"))
+    }
+}
 
 impl TransportWriter for Accepting {
     fn write(&self, _: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
@@ -264,6 +283,42 @@ async fn foreign_state_never_becomes_authoritative() {
     let states = state_of(&fava, BTreeSet::from([group("raw", host)])).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(states.snapshot().is_empty());
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn queued_local_state_is_authoritative_without_an_accepted_origin() {
+    let (fava, _events, hosts, me) = fixture();
+    fava.accounts()
+        .add_signer(Arc::new(Offline(me.clone())))
+        .unwrap();
+    let host = relay("wss://host.example");
+    hosts.set(&host, me.public_key());
+    let group = group("queued", host);
+    let states = state_of(&fava, BTreeSet::from([group.clone()])).unwrap();
+
+    let publication = fava
+        .scoped(group_scope([&group]))
+        .unwrap()
+        .publish(
+            EventBuilder::new(METADATA, "")
+                .tag(Tag::parse(["d", group.id.as_str()]).unwrap())
+                .tag(Tag::parse(["name", "queued locally"]).unwrap()),
+        )
+        .unwrap();
+
+    assert_eq!(
+        publication.current().unwrap().event().sig,
+        Signature::from_byte_array([0; 64])
+    );
+    until(&states, |states| {
+        states.first().and_then(name) == Some("queued locally")
+    })
+    .await;
+    assert_eq!(
+        states.snapshot()[0].metadata.as_ref().unwrap().event.sig,
+        Signature::from_byte_array([0; 64])
+    );
     fava.shutdown().await;
 }
 

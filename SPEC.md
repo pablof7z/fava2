@@ -14,10 +14,10 @@ spellings are not settled by anything written here.
 
 An app builds one fava, once, and keeps it for as long as it runs.
 
-"Where things are kept" is not one place. Events fava has seen, and signed events that have
-not yet reached every relay, are different problems with different answers — one is a cache
-that can be thrown away, the other is work that must survive a crash. They are chosen
-separately.
+"Where things are kept" is not one place. Verified events Fava has learned, and retained
+Publication Events that have not yet reached every relay, are different problems with different
+answers — one is a cache that can be thrown away, the other is work that must survive a crash.
+They are chosen separately. Both still appear through the same EventRecord result level.
 
 A third thing is kept, and fava does not keep it: which accounts are logged in and which is
 current. Storing a signer might need a keychain, a fingerprint, or nothing. Only the app knows
@@ -31,7 +31,7 @@ the app starts fava with nowhere to keep anything
 
 the app starts fava with a place on disk
     -> what it learned is still there next time
-    -> so is any signed event that had not yet reached every relay
+    -> so is every retained Publication Event, with the same id and signature state
 ```
 
 Nothing about protocols is named at startup. An app that wants to follow someone, or post into
@@ -343,6 +343,12 @@ the app asks for kind 1 from the pubkeys alice follows
 The app writes one filter, not one filter per relay. Which relays get asked, how many
 subscriptions that becomes on the wire, and which of them are still open is fava's business.
 
+Query, count, watch and subscribe all read the same event level. Every result
+has one shape: an `EventRecord` containing one Event and the sources that
+contribute it. The app's retained publications enter that level immediately
+with trusted `Source::Local`; verified relay input enriches the same record
+rather than creating another result kind.
+
 ```rust
 // Opening does not wait. It returns a thing to read.
 let feed = fava.observe(Query().kinds([1]).authors([alice, bob]));
@@ -507,6 +513,14 @@ sending.rejections()   // ("wss://…", "blocked: pubkey not admitted")
 ```
 
 There are no attempt limits, no timers, no retry budgets visible to the app.
+
+Publication admission and relay delivery have different trust boundaries. A
+builder enters local observation as a complete Event with its final id and an
+all-zero signature. That signature means signing remains; it is never stored as
+a verified accepted event or sent to a relay. Events verifies id and signature
+before accepted storage, and Publications sends only that verified
+real-signature Event. Replies and ordinary tags may reference the local Event,
+but a repost verifies the target before embedding it as NIP-18 content.
 
 A relay that answers is waited on. A relay that cannot be reached is not waited on forever.
 
@@ -853,8 +867,9 @@ the app publishes while its signer has not answered yet
     -> the publish is accepted and stored
     -> the event appears immediately in every observation that matches it
     -> it carries the real pubkey, because that is known
-    -> its signature is explicitly pending, and says so
-    -> it has no id yet; an id is what signing produces
+    -> its author, timestamp, body and id are final
+    -> its signature is all zero, which says signing remains
+    -> signing replaces only that signature; the id and result do not change
 ```
 
 An app never keeps its own copy of what it just wrote in order to show it. What it wrote arrives
@@ -863,7 +878,8 @@ the way everything else arrives.
 ```
 the app publishes, then the process dies
     -> on restart the app finds the same work again
-    -> if it was signed, it is found by the id signing gave it
+    -> it is found by the final id it had from admission
+    -> its Event appears through the same EventRecord result as before
     -> it learns which relays sent OK while it was gone, and which never answered
     -> relays that already accepted it are not sent it again
 ```

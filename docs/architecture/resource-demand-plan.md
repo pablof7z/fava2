@@ -1,9 +1,10 @@
 # Resource demand implementation plan
 
 > **Historical.** This plan records the design before streaming subscriptions.
-> The current design is in
-> [`openspec/changes/streaming-subscriptions`](../../openspec/changes/streaming-subscriptions/proposal.md)
-> and [resource demand and ownership](resource-demand.md).
+> That transition is archived in
+> [`2026-09-11-streaming-subscriptions`](../../openspec/changes/archive/2026-09-11-streaming-subscriptions/proposal.md).
+> The current event-level design is in [subscriptions](subscriptions.md), with
+> resource lifetime in [resource demand and ownership](resource-demand.md).
 
 Status: milestones 1–6 and direct resource composition implemented. OWN-04–OWN-11
 are closed on ownership criteria. [OWN-11](issues/publication-uncertainty-authority.md)
@@ -137,8 +138,8 @@ pooling flag.
 Independent delivery episodes for the same event cannot share a connection's
 ambiguous event-ID-only OK correlation, including sequential reuse after an old
 episode. Isolate those sessions unless a separate shared-delivery contract is
-explicitly designed. Timer-based zero-demand retention and pending-only lookup
-do not fulfill retained lifetime and active coverage.
+explicitly designed. Timer-based zero-demand retention and lookup restricted
+to pending connections do not fulfill retained lifetime and active coverage.
 Per-session send-ID history is finite. At capacity the session stops accepting
 new sends while its existing reads/work continue; later sends acquire another
 compatible session. Never evict a used ID or disconnect retained work merely to

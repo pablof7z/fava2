@@ -1,8 +1,9 @@
 # fava-subscriptions
 
-Subscriptions over the event cache. A subscription gives the matching events
-fava has, then each event that starts or stops matching, and keeps the right
-relays asked.
+Query, count, watch, and subscribe read one event level and return one
+`EventRecord` shape. A retained observation gives the current matching records,
+then each record that enters, changes, or leaves. Only subscribe asks relays;
+watch retains the same observation with relay work and routing disabled.
 
 ```rust,ignore
 use fava_subscriptions::{Item, LiveFilter, Request};
@@ -12,7 +13,7 @@ let mut reactions = fava.subscribe(
 )?;
 while let Some(item) = reactions.next().await {
     match item {
-        Item::Event(reaction) => {}          // signed, or the app's unsigned publication
+        Item::Event(reaction) => {}          // one EventRecord from the shared level
         Item::Removed(id) => {}              // deleted, replaced, or no longer selected
         Item::RelayAdded { relay, filters } => {} // route addition and exact narrowed filters
         Item::RelayRemoved(relay) => {}      // route removal
@@ -23,16 +24,23 @@ while let Some(item) = reactions.next().await {
 let results = reactions.live().snapshot(); // events, per-relay filters/status, aggregate EOSE, cache error
 ```
 
-- Results come from a cache watch plus `Publications::unsigned()`. Relays only
-  bring events into the cache.
+- Query, count, watch, and subscribe reduce the same level from accepted
+  `Events` and every retained publication. Equal event ids coalesce, verified
+  accepted bodies win malformed local copies, and sources are united.
+- A publication contributes `Source::Local` immediately. Its Event may carry
+  the all-zero signature while signing is pending; deletion, replacement,
+  filtering, limits, and expiry apply through the same Nostr rules.
 - `ids`, `authors`, `kinds` and single-letter tags can be live sets. When one
   changes, the subscription yields the added matches and the removals. An
   empty live set matches nothing.
 - `Request` describes only filters and event references. Fava's `Scope`
   supplies relay demand, routing, accepted relay provenance, cache history,
   and required read-authentication account.
-- One task per subscription routes the request again when its filters change,
-  opens the new REQs, then closes the ones no longer needed.
+- Query and count read the current level without relay demand and then drop it.
+  Watch consults no router and opens no relay request. Only subscribe retains
+  the resolved route and relay demand.
+- A subscribing task routes the request again when its filters change, opens
+  the new REQs, then closes the ones no longer needed.
 - Each relay entry carries the route's exact narrowed filters and a derived
   `WaitingRelay`, `Asked`, `Eosed`, or `Closed(message)` status. The aggregate
   EOSE flag is true only after routing settles and every routed relay finishes.
@@ -40,6 +48,6 @@ let results = reactions.live().snapshot(); // events, per-relay filters/status, 
 - Dropping the subscription, and every value derived from it, closes its REQs
   and drops its route.
 
-`Subscriptions::new(events).with_relays(routing, pool).with_unsigned(unsigned)`
+`Subscriptions::new(events, publications).with_relays(routing, pool)`
 builds the owner; `Fava` does this. See
 [subscriptions](../../docs/architecture/subscriptions.md).

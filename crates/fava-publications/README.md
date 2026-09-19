@@ -1,15 +1,15 @@
 # fava-publications
 
-`fava-publications` owns durable local publication intent. A publication starts
-as an application-supplied builder or signed event, progresses through signing
-and Events acceptance, and retains the destinations and delivery outcomes that
-belong to that one intention.
+`fava-publications` owns durable local publication intent. Admission fixes one
+complete Event. Builders and all-zero input Events wait for signing with an
+all-zero placeholder signature; signing may replace only that signature.
+Publication progress never removes the retained Event.
 
 ## Responsibilities and owned state
 
-The owner retains stable `PublicationId` values, the exact input event,
-selected author, the signed event once it exists, an error if signing or the
-event failed, pending local projection, acquired destination URLs, relay
+The owner retains stable `PublicationId` values, one Event, selected author, an
+error if signing or the event failed, whether the publication was stopped,
+acquired destination URLs, relay
 answers with their exact messages, and a revisioned complete level. `PublicationStore`
 backends persist that level atomically. Explicit destinations are closed;
 routed destinations come from the shared `fava_routing::Routing` engine. Router
@@ -47,7 +47,7 @@ let publication = publications
 publications.advance_event_acceptance();
 
 let state = publication.current().unwrap();
-assert!(state.event().is_some() && state.error().is_none());
+assert!(state.event().verify_signature() && state.error().is_none());
 // A destination has no answer until the relay returns
 // Accepted { message } or Refused { message } with its exact message.
 ```
@@ -55,7 +55,7 @@ assert!(state.event().is_some() && state.error().is_none());
 The event input carries no relay selection; `PublishOptions` contains the
 resolved relay work and account. For an `EventBuilder`, attach and select an
 Accounts signer. Publications retains `Accounts::wait_and_sign` and progresses
-as the signer becomes available. An unsigned input for
+as the signer becomes available. A builder or all-zero Event for
 an account with no attached signer returns `PublishError::NoSigner` before any
 durable publication is admitted. An attached signer that is temporarily
 unavailable is instead admitted and remains waiting.
@@ -64,12 +64,30 @@ A publish needs relay work and either an explicit relay or routing. Otherwise
 it returns `PublishError::NoDeliveryPath` before admission. A routed publication
 may start with no destination and wait for router-selected relays.
 
-## Build a reply from an accepted Events record
+## Stop and observe one publication
+
+`Publication::stop()` first commits the publication's stopped fact, then ends
+its signing, route, and unanswered relay-send work. It is idempotent. Stopping
+does not remove or hide the retained event, destination URLs, or relay answers,
+and it never invents an answer for a silent relay. The stopped fact closes a
+routed destination set, so a stopped publication is terminal even when some
+destinations have no answer. `all_destinations_accepted()` keeps its stricter
+meaning: only a fixed, non-empty destination set with an accepted answer from
+every relay satisfies it.
+
+`Publication::changed()` is the publication-local wait. Each cloned handle
+reports retained revisions independently, changes to sibling publications do
+not wake it, and it returns `false` after the owner fails or shuts down once
+the handle has reported any final committed revision. Callers reread
+`current()` after every `true`; no raw change channel is exposed by a
+publication handle.
+
+## Build a reply from an event record
 
 ```rust,ignore
-use fava_publications::{reply, AcceptedEventReference};
+use fava_publications::{reply, EventTarget};
 
-let target = AcceptedEventReference::from_record(&accepted_record);
+let target = EventTarget::from_record(&event_record);
 let mut builder = reply(&target).expect("the target has a valid reply form");
 builder.content = "I agree".into();
 
@@ -79,9 +97,18 @@ builder.content = "I agree".into();
 The constructor carries the target's NIP-10 thread facts; it does not choose a
 relay or publish by itself.
 
+A repost embeds its target's complete Event in content, so construct a
+`RepostTarget` with `RepostTarget::try_from(target)` first. That conversion
+rejects a non-canonical id, an all-zero signature, or any other invalid
+signature; ordinary replies and tags continue to accept `EventTarget`.
+
 ## Boundary
 
 Publications does not own signer keys, accepted event truth, route policy, or
-connection state. For each destination absent from the answer map it holds one
+connection state. It first hands the retained Event to Events, whose acceptance
+verifies its id and signature and stores it; only after that acceptance succeeds
+may Publications start relay sends. An all-zero or otherwise invalid Event is
+never sent. For each destination absent from the answer map it holds one
 `relay.send` future, which keeps that relay connected; it records the first
-answer with its message and then drops the future, releasing the relay.
+answer with its message and then drops the future, releasing the relay. Stopping
+releases that work without turning absence into a delivery state.

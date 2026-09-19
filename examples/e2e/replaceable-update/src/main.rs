@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Match, Scope, Sources, Subscription};
+use fava::{Fava, Scope, Sources, Subscription};
 use fava_accounts::Accounts;
 use fava_event_model::EventRecord;
 use fava_event_store_sqlite::SqliteEventStore;
@@ -68,7 +68,7 @@ async fn wait_for_winner(
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             let results = live.snapshot();
-            if let Some(Match::Signed(event)) = results.events.get(&expected) {
+            if let Some(event) = results.events.get(&expected) {
                 if results.events.len() != 1 {
                     return Err(io::Error::other(
                         "follow-list subscription showed multiple winners",
@@ -90,17 +90,13 @@ async fn wait_for_acceptance(
     publication: &AppPublication,
     relay: &RelayUrl,
 ) -> Result<EventId, Box<dyn Error>> {
-    let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             let state = publication
                 .current()
                 .ok_or_else(|| io::Error::other("publication disappeared"))?;
             if state.all_destinations_accepted() {
-                let event_id = state
-                    .event()
-                    .map(|event| event.id)
-                    .ok_or_else(|| io::Error::other("accepted delivery has no event"))?;
+                let event_id = state.event().id;
                 if !matches!(state.answer(relay), Some(fava::Sent::Accepted { .. })) {
                     return Err(io::Error::other(
                         "delivery does not name the materialized event",
@@ -114,10 +110,9 @@ async fn wait_for_acceptance(
                     state.error()
                 )));
             }
-            changes
-                .changed()
-                .await
-                .map_err(|_| io::Error::other("publication observation closed"))?;
+            if !publication.changed().await {
+                return Err(io::Error::other("publication observation closed"));
+            }
         }
     })
     .await
@@ -179,7 +174,7 @@ async fn default_timestamp_scenario(relay: RelayUrl) -> Result<(), Box<dyn Error
 
     let lists = follow_list(&fava, author.public_key())?;
     publish_signed(&seeder, &relay, base.clone()).await?;
-    let selected = Match::Signed(wait_for_winner(&lists, base.id).await?);
+    let selected = wait_for_winner(&lists, base.id).await?;
 
     let update = follow(&selected, [kept, added]);
     if update.created_at.is_some() {
@@ -272,7 +267,7 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
 
     let lists = follow_list(&fava, author.public_key())?;
     publish_signed(&competitor, &relay, base.clone()).await?;
-    let selected = Match::Signed(wait_for_winner(&lists, base.id).await?);
+    let selected = wait_for_winner(&lists, base.id).await?;
 
     let update_at = Timestamp::from_secs(base_seconds + 1);
     let update = unfollow(&selected, [removed]).custom_created_at(update_at);
@@ -319,9 +314,7 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
     let publication_state = publication
         .current()
         .ok_or_else(|| io::Error::other("publication disappeared after acceptance"))?;
-    let update_event = publication_state
-        .event()
-        .ok_or_else(|| io::Error::other("materialized publication has no event"))?;
+    let update_event = publication_state.event();
     if update_event.created_at != update_at
         || update_event.content != base.content
         || tag_rows(update_event) != expected_update_rows
@@ -331,10 +324,14 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
 
     let current = lists.live().snapshot();
     let winners = current.events.keys().copied().collect::<Vec<_>>();
-    if winners != [competitor_event.id] || !current.events[&competitor_event.id].is_signed() {
+    if winners != [competitor_event.id]
+        || !current.events[&competitor_event.id]
+            .event()
+            .verify_signature()
+    {
         return Err(io::Error::other("controlled race reported the wrong actual winner").into());
     }
-    if publication_state.event().map(|event| event.id) != Some(update_id) {
+    if publication_state.event().id != update_id {
         return Err(io::Error::other("publication changed identity after losing the race").into());
     }
 

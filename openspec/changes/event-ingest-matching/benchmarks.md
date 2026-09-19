@@ -62,12 +62,13 @@ Current-world adaptations used for this run:
 
 - SQLite is the only landed event store, so every assembly creates
   `Events<SqliteEventStore>` at a unique temporary path.
-- The removed `Fava::accept(event, source)` direct path is measured as
-  `Events::accept(Delivery { event, source })`.
+- The removed source-bearing facade acceptance path is measured through direct
+  accepted-owner ingestion.
 - `Events::watch` opening matches and current `Subscription::next` status
   items are consumed by the landed subscription APIs.
 - Timed corpus loading excludes replaceable, addressable, deletion, and
-  expiring events while the removal decision remains pending.
+  expiring Events so this baseline isolates accepted delivery from the
+  combined-level reduction now owned by `one-event-level`.
 - The frame path records only the identical mix, as task 1.2 requires.
 
 The release command above passed: 3 passed, 0 failed, in 291.98 s.
@@ -168,7 +169,7 @@ tools/cargow test -p fava-subscriptions --release --lib \
   -- --ignored --exact --nocapture
 ```
 
-With 10,000 current results, the full `overlay_reference` rebuild used by the
+With 10,000 current results, the former full-rebuild oracle used by the
 pre-incremental implementation took **1.453750 ms p50**. This is the
 subscription "before" number. The incremental implementation's one-event
 update took **9.417 us p99**, below the fixed 50 us threshold, and a results

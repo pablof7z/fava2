@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{
-    Fava, Item, Match, RelayDocument, RelayStatus, Request, Results, Scope, Sources, Subscription,
+    Fava, Item, RelayDocument, RelayStatus, Request, Results, Scope, Sources, Subscription,
 };
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
@@ -292,7 +292,7 @@ async fn sent_by(
         .events
         .values()
         .filter(|event| event.sources().contains(&source))
-        .map(Match::id)
+        .map(|record| record.event().id)
         .collect())
 }
 
@@ -331,7 +331,6 @@ async fn wait_publication(
     expected_relays: &BTreeSet<RelayUrl>,
     description: &str,
 ) -> Result<EventId, Box<dyn Error>> {
-    let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             let state = publication.current().ok_or_else(|| {
@@ -339,11 +338,7 @@ async fn wait_publication(
             })?;
             let actual = state.destinations().cloned().collect::<BTreeSet<_>>();
             if &actual == expected_relays && state.all_destinations_accepted() {
-                return state.event().map(|event| event.id).ok_or_else(|| {
-                    io::Error::other(format!(
-                        "{description}: accepted publication has no event id"
-                    ))
-                });
+                return Ok(state.event().id);
             }
             if state.is_terminal()
                 || state
@@ -355,10 +350,11 @@ async fn wait_publication(
                     delivery_summary(&state)
                 )));
             }
-            changes
-                .changed()
-                .await
-                .map_err(|_| io::Error::other(format!("{description}: observation closed")))?;
+            if !publication.changed().await {
+                return Err(io::Error::other(format!(
+                    "{description}: observation closed"
+                )));
+            }
         }
     })
     .await
@@ -552,7 +548,10 @@ async fn multi_group_content_scenario(
             .get(relay)
             .is_some_and(|reply| reply.status == RelayStatus::Eosed)
             && results.events.len() == 1
-            && results.events.get(&event_id).is_some_and(Match::is_signed)
+            && results
+                .events
+                .get(&event_id)
+                .is_some_and(|record| record.event().verify_signature())
     };
     let a = wait_results(&content_a, "group A content", |results| {
         content_observed(results, &group_a.relay)
@@ -570,7 +569,8 @@ async fn multi_group_content_scenario(
                 .contains(&event_id)
         );
         let h = event
-            .tags()
+            .event()
+            .tags
             .iter()
             .filter(|tag| tag.as_slice().first().is_some_and(|name| name == "h"))
             .filter_map(|tag| tag.as_slice().get(1))

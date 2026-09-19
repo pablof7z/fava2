@@ -1,7 +1,10 @@
-## MODIFIED Requirements
+## ADDED Requirements
 
-### Requirement: Only an event that can change nothing skips verification
-Accepting a recently seen ephemeral event or an older or equal replaceable event SHALL skip cryptographic verification because it can change no retained fact or app-visible result. Every other event, including a copy of an event the store already holds that may add a source, SHALL verify its canonical id and signature first. An invalid event SHALL be refused without saving, source attribution, or delivery. An invalid event accepted together with others SHALL be refused alone.
+### Requirement: Every attributable accepted copy is verified independently
+Every accepted Event occurrence that may add a source SHALL verify its canonical
+id and signature before attribution, retention or delivery. An occurrence that
+can change no accepted-owner fact MAY skip verification. One invalid occurrence
+in a batch SHALL be refused without refusing independent valid occurrences.
 
 #### Scenario: The same note from five relays
 - **WHEN** note N is accepted from relays R1 through R5 in turn
@@ -19,10 +22,8 @@ Accepting a recently seen ephemeral event or an older or equal replaceable event
 - **WHEN** a relay's burst of six notes, one with a bad signature, is accepted together
 - **THEN** the five valid notes are saved and delivered, and only the forged one is refused
 
-## ADDED Requirements
-
 ### Requirement: Delivery reaches every holder once and waits on no observer
-`fava-events` SHALL deliver each held event to each watch whose filters match it exactly once, however many relays send it, with work that grows with the number of watches that receive it rather than with the number of open watches. Delivery SHALL NOT wait for any watch to be drained, and draining or reading a watch SHALL NOT wait for delivery to other watches. A watch's pending changes SHALL be the difference between what it held when last drained and what it holds now, so a watch that is not drained SHALL keep at most one pending change per event it held then or holds now.
+`fava-events` SHALL deliver each held event to each watch whose filters match it exactly once, however many relays send it, with work that grows with the number of watches that receive it rather than with the number of open watches. Delivery SHALL NOT wait for any watch to be drained, and draining or reading a watch SHALL NOT wait for delivery to other watches. A watch's queued changes SHALL be the difference between what it held when last drained and what it holds now, so a watch that is not drained SHALL keep at most one queued change per Event it held then or holds now.
 
 #### Scenario: Ten thousand holders
 - **WHEN** 10,000 watches share a filter, 10,000 other watches follow other authors' profiles, and one note matching the shared filter is accepted

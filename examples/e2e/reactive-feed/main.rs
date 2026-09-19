@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Item, Match, Request, Scope, Sent, Sources};
+use fava::{Fava, Item, Request, Scope, Sent, Sources};
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
@@ -119,7 +119,6 @@ async fn publish(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<d
             ..Default::default()
         })?
         .publish(event)?;
-    let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             let state = publication
@@ -135,10 +134,9 @@ async fn publish(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<d
                     }
                 }
             }
-            changes
-                .changed()
-                .await
-                .map_err(|_| io::Error::other("publication observation closed"))?;
+            if !publication.changed().await {
+                return Err(io::Error::other("publication observation closed"));
+            }
         }
     })
     .await
@@ -287,10 +285,7 @@ async fn sent_by(
         .events
         .values()
         .filter(|event| event.sources().contains(&source))
-        .filter_map(|event| match event {
-            Match::Signed(event) => Some(event.event_arc()),
-            Match::Unsigned(_, _) => None,
-        })
+        .map(|record| record.event_arc())
         .collect())
 }
 

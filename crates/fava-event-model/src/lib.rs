@@ -11,7 +11,7 @@ use tokio::sync::watch;
 /// Where an event was received from.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Source {
-    /// Accepted directly by the application.
+    /// Supplied through the publishing queue or accepted directly by the app.
     Local,
     /// Received from a relay.
     Relay(RelayUrl),
@@ -71,7 +71,7 @@ pub enum Retention {
     Dropped,
 }
 
-/// One stored event and every source it was received from.
+/// One current event and every source contributing it to the event level.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventRecord {
     event: Arc<Event>,
@@ -79,7 +79,7 @@ pub struct EventRecord {
 }
 
 impl EventRecord {
-    /// Creates a stored event record from its known sources.
+    /// Creates a current event record from its known sources.
     pub fn new(event: Arc<Event>, sources: impl IntoIterator<Item = Source>) -> Self {
         Self {
             event,
@@ -87,17 +87,17 @@ impl EventRecord {
         }
     }
 
-    /// Returns the stored event.
+    /// Returns the current event.
     pub fn event(&self) -> &Event {
         &self.event
     }
 
-    /// Clones the shared stored event handle.
+    /// Clones the shared current event handle.
     pub fn event_arc(&self) -> Arc<Event> {
         Arc::clone(&self.event)
     }
 
-    /// Returns every source the event was received from.
+    /// Returns every source contributing the event.
     pub fn sources(&self) -> &BTreeSet<Source> {
         &self.sources
     }
@@ -316,5 +316,23 @@ mod tests {
             VerifiedEvent::new(forged),
             Err(VerifyEventError::BadSignature)
         ));
+    }
+
+    #[test]
+    fn event_record_can_hold_a_zero_signature_local_event() {
+        let signed = event(&Keys::generate(), Kind::TextNote, 1, []);
+        let local = Event::new(
+            signed.id,
+            signed.pubkey,
+            signed.created_at,
+            signed.kind,
+            signed.tags,
+            signed.content,
+            Signature::from_byte_array([0; 64]),
+        );
+        let record = EventRecord::new(Arc::new(local), [Source::Local]);
+
+        assert_eq!(record.event().sig, Signature::from_byte_array([0; 64]));
+        assert_eq!(record.sources(), &BTreeSet::from([Source::Local]));
     }
 }

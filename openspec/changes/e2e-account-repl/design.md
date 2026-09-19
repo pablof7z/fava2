@@ -200,9 +200,9 @@ fn main() -> ExitCode { e2e_repl::run::<AccountApp>() }
 
 - **`/profile set`** builds a `nostr::Metadata` from the given fields and publishes `EventBuilder::new(Kind::Metadata, metadata.as_json())` through `PublishArgs`.
   - **Replace, not merge.** Merging with a relay's profile would need that profile read first, a second command's job. `set` publishes exactly what it is given.
-- **`/profile show`** subscribes to `Filter::new().kind(Kind::Metadata).author(key)` through `ReadArgs`. It decodes the newest `Match`'s content with `Metadata::from_json`.
+- **`/profile show`** subscribes to `Filter::new().kind(Kind::Metadata).author(key)` through `ReadArgs`. It decodes the newest `EventRecord`'s Event content with `Metadata::from_json`.
 - **`/relay-list set`** builds NIP-65 `r` tags with nostr's `nips::nip65` types. No marker when a URL is both read and write. No URLs publishes an empty list, which is a real NIP-65 meaning.
-- **`/relay-list show`** reads kind 10002 the same way, decodes each tag with `Nip65Tag`, and sorts by URL. A `Match` can be unsigned, so decoding reads tags, not an `Event`.
+- **`/relay-list show`** reads kind 10002 the same way, decodes the Event's tags with `Nip65Tag`, and sorts by URL. Accepted and publishing-queue records have the same `EventRecord` shape.
 
 **Why the relay proof is a cache-off read.** The user asked to "inspect relay events/state independently". Here that is `/profile show --relay R --no-cache`: a new subscription that neither reads nor writes the cache.
 - **What it can show.** Only events the relay returns to its REQ. Events this process accepted earlier reach only watches open at the time, and are not replayed into a new cache-off watch.
@@ -230,7 +230,7 @@ Every `/account` command reaches `Accounts` through `View::accounts()` and uses 
 | `/account sign` | e2e-repl | `View::scoped`, `Scope::account`, `View::sign` |
 | `/shutdown` | e2e-repl (built-in) | `Fava::shutdown` |
 | `/profile set`, `/relay-list set` | account | `View::scoped`, `Scope::{account, relay_set}`, `View::publish`, `Publication::{changed, current}`, `PublicationState::{is_terminal, all_destinations_accepted, destinations, answers, event}`, `Sent` |
-| `/profile show`, `/relay-list show` | account | `View::scoped`, `Scope::{relay_set, relays, cache}`, `View::subscribe`, `Subscription::live`, `Live::{snapshot, changed}`, `Results::{events, relays}`, `RelayReply::{eose, closed}`, `Match::{pubkey, created_at, content, tags}` |
+| `/profile show`, `/relay-list show` | account | `View::scoped`, `Scope::{relay_set, relays, cache}`, `View::subscribe`, `Subscription::live`, `Live::{snapshot, changed}`, `Results::{events, relays}`, `RelayReply::{eose, closed}`, `EventRecord::event` |
 
 - **Names.** Each `/account` command is its `Accounts` method's name without `_account`, in kebab case: `log-in` (`log_in`), `add-signer` (`add_signer`), `add` (`add_account`), `select` (`select_account`), `clear-current` (`clear_current_account`), `remove` (`remove_account`). One vocabulary from fava2 to the command line, so `switch` and `log-out` are not used.
 - **`watch` and `changed`** are the plain words for "keep watching" and "wait for the next change", matching `Live::changed`.
@@ -242,7 +242,7 @@ Every `/account` command reaches `Accounts` through `View::accounts()` and uses 
 Each finding carries the search that proves it.
 
 1. **Contacts: owed to the account app, after `nip51-lists`.**
-   - **Evidence.** `fava_follows::follow(base: &Match, keys)` and `unfollow` edit an existing list (`crates/fava-follows/src/lib.rs:50`, `:70`); nothing builds a list for an account that has none. `git grep -n '\(^\|[^_a-z]\)\(follow\|unfollow\)(&' -- examples crates ':!crates/fava-follows'` finds only `examples/e2e/replaceable-update/src/main.rs:173` and `:258`. That app first builds and publishes a kind 3 by hand (`:156-170`). A fresh REPL key has no list, so `/follows add` would have to build one in app code.
+   - **Evidence.** after `one-event-level`, `fava_follows::follow(base: &EventRecord, keys)` and `unfollow` still edit an existing list; nothing builds a list for an account that has none. `git grep -n '\(^\|[^_a-z]\)\(follow\|unfollow\)(&' -- examples crates ':!crates/fava-follows'` finds only `examples/e2e/replaceable-update/src/main.rs:173` and `:258`. That app first builds and publishes a kind 3 by hand (`:156-170`). A fresh REPL key has no list, so `/follows add` would have to build one in app code.
    - **Fix, queued.** `nip51-lists` replaces `follow-without-list` (capability notes). `fava_lists::own_list(view, coordinate)` always yields a `List`, with no base when none exists, and `fava_lists::add` starts the list from it. It is not built: `git grep -n "fava_lists\|fava-lists" -- crates examples` exits 1.
    - **Owed to the account app.** Contacts are in the user's scope for this vertical. `/follows add|remove|show` return as a follow-up change to the account app, landing after `nip51-lists`.
 2. **NIP-05: owed to the account app, after `http-requests`.**

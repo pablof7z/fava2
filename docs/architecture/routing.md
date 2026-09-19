@@ -87,8 +87,8 @@ engine runs another pass.
 | `RouteRequest::Read` | `filters()`: every filter, every author, unsplit; `event_references()`: `nevent` context from `Request::event_references` |
 | `RouteRequest::Publication` | `author()`, `kind()`, `tags()`, `content()` of the event; `recipients()` are its `p` tags |
 
-The publication request is built from the unsigned input, so a route exists
-before the event is signed.
+The publication request is built from the retained Event, so a route exists
+while its signature is still all zero.
 
 `covers` is how routers talk to each other. It names the pubkeys a destination
 serves: authors for reads, the author or `p`-tagged recipients for publications.
@@ -170,8 +170,8 @@ its earlier picks for this request stay.
 | Router | Picks | `covers` | Lookups | Changes |
 | --- | --- | --- | --- | --- |
 | `AppRelays::new(relays)` | its relays, with every read filter | none | none | never |
-| `RelayHints::new(fava, relays)` | its relays; `nevent` relay hints; `e`/`a` tag relay hints; relays where the local cache saw events named by read `ids` or publication `e` tags | none | a cache watch on those ids | when one of those events reaches the cache |
-| `Outbox::new(fava, indexers)` | reads: authors' write relays, two per author across all authors; publications: author's write relays and each recipient's read relays | the pubkeys each relay serves | a cache watch on kind 10002; a REQ on each indexer for pubkeys with no cached list | when the cache's kind-10002 lists change |
+| `RelayHints::new(fava, relays)` | its relays; `nevent` relay hints; `e`/`a` tag relay hints; relays where the common event level saw events named by read `ids` or publication `e` tags | none | a relay-free Fava watch on those ids | when one of those event records changes |
+| `Outbox::new(fava, indexers)` | reads: authors' write relays, two per author across all authors; publications: author's write relays and each recipient's read relays | the pubkeys each relay serves | a relay-free Fava watch on kind 10002; a REQ on each indexer for pubkeys with no current list | when the level's kind-10002 records change |
 | `Fallback::new(relays)` | its relays for pubkeys no earlier destination covers, and for an authorless read filter no earlier destination carries | the uncovered pubkeys | none | never (reruns with the others) |
 
 Order is the app's policy. `Fallback` belongs last: listed first, it would cover
@@ -180,9 +180,10 @@ everyone. `AppRelays` and `RelayHints` cover no one, so listing them before
 
 ### Outbox
 
-`Outbox::new` opens a local kind-10002 cache watch with `fava.watch`. It asks
-no relay. Any relay list stored later, whatever REQ brought it in, reaches the
-watch. Outbox keeps up to 1000 parsed lists (`read`, `write`) in a
+`Outbox::new` opens a local kind-10002 `fava.watch`. Watch disables both relay
+work and routing, so it asks no router, relay or connection. A retained local
+publication reaches it immediately, and any verified relay list accepted later
+reaches the same level. Outbox keeps up to 1000 parsed lists (`read`, `write`) in a
 least-recently-used map. A newer list replaces the held one; a deleted or
 expired list is dropped. So a warm start routes cached pubkeys in the first
 pass, and a newer list fetched by some other REQ is used on the next pass with
@@ -190,19 +191,19 @@ no indexer request.
 
 In `open`, pubkeys with no cached list get one REQ on each indexer
 (`relay.req([Filter::new().kind(Kind::RelayList).authors(unknown)])`). The
-lists they send are stored and reach the watch, which wakes every Outbox work.
+lists they send are accepted and reach the watch, which wakes every Outbox work.
 The REQs live as long as the request's work.
 
-`RelayHints` keeps one local watch created with `fava.watch(vec![])`. As open
-routes add or remove referenced event ids, it refilters that same watch once to
-the complete live id set and reads relay sources from `Watch::current()`; it
-does not replace the watch or open a subscription.
+`RelayHints` keeps one local watch created from a `Request` whose ids come from
+one live set. As open routes add or remove referenced event ids, it updates that
+set; the same relay-free `Subscription` follows it without reopening. Relay
+sources come from its current `EventRecord` values.
 
 ### Router lookups
 
-A router's own lookups name the relays they use (Outbox's indexers) or read
-only the local cache (the RelayHints and Outbox watches). They are never routed,
-so routing cannot recurse. This is a rule the built-in routers follow and their
+A router's own lookups name the relays they use (Outbox's indexers) or use
+relay-free public Fava watches (RelayHints and Outbox). Those watches disable
+both relay work and routing, so routing cannot recurse. This is a rule the built-in routers follow and their
 tests check, not an engine guard.
 
 ## What callers see
@@ -233,7 +234,7 @@ if let Some(route) = publication.route() {
 
 `Routing::route(RouteRequest)` returns a retained `Route`. Dropping its last
 handle drops every router's work for it, which releases the lookups that work
-opened (Outbox's indexer REQs, RelayHints' cache watch). A REQ that another
+opened (Outbox's indexer REQs, RelayHints' Fava watch). A REQ that another
 route or app still holds stays open.
 
 `Routing::shutdown` closes every route, drops its routers and awaits their

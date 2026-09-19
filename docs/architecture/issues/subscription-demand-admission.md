@@ -5,8 +5,8 @@ route-transition regressions, lost-wake correction and stable integrated gates
 pass. See [final evidence](../resource-demand-plan.md#final-integrated-acceptance).
 The baseline and candidate checkpoints below are historical, not current blockers.
 
-Contract: [query demand admission](../resource-demand.md#example-one-query-two-routed-fragments)
-and [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
+Contract: [query demand admission](../resource-demand.md#example-one-request-two-routed-fragments)
+and [signals and effects](../resource-demand.md#signals-and-effects).
 
 ## Baseline flow and evidence
 

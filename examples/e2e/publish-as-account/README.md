@@ -8,8 +8,8 @@ It proves that:
 - a scoped Bob account selects Bob for one handle without changing the current Alice account;
 - changing the current account after publication acceptance does not change that publication's author;
 - publishing without a current account is refused without adding a Publication;
-- an unsigned publication naming an account with no attached signer returns `PublishError::NoSigner` without changing Publications or Events;
-- an account with an attached temporarily unavailable signer is distinct: its Publication is accepted and waits for the signer (no `event()`, no `error()`) with zero deliveries, no Route, and no Events or relay work;
+- publishing an `EventBuilder` through an account with no attached signer returns `PublishError::NoSigner` without changing Publications or Events;
+- an account with an attached temporarily unavailable signer is distinct: its Publication is accepted with a retained all-zero-signature Event and waits for the signer with no error, zero deliveries, no Route, and no accepted Events or relay work;
 - `sign` returns a real signed `Event` without changing Events or Publications and without relay delivery;
 - publishing that signed `Event` preserves its author and id;
 - a real signed event whose author is absent from Accounts is accepted, delivered without NIP-42, and read back from the relay with a REQ on that relay;
@@ -47,7 +47,7 @@ A successful run prints nine scenario records and `result=passed` with `ordinary
 
 ## Public surface exercised
 
-The app uses `Fava::with_transport_and_authentication`, `Fava::log_in`, `Fava::switch_account`, `Fava::clear_current_account`, `Fava::current_account`, `Fava::account_state`, `Fava::scoped`, `FavaHandle::{sign,publish,subscribe}`, `Scope`, `Sources`, `Publication::{current,subscribe_changes}`, `PublicationState` inspection, `fava_relay::AuthenticationPolicy`, `WebSocketTransport`, `LocalSigner`, and ordinary Nostr `EventBuilder`/`Event` verification.
+The app uses `Fava::with_transport_and_authentication`, `Fava::log_in`, `Fava::switch_account`, `Fava::clear_current_account`, `Fava::current_account`, `Fava::account_state`, `Fava::scoped`, `FavaHandle::{sign,publish,subscribe}`, `Scope`, `Sources`, `Publication::{current,changed}`, `PublicationState` inspection, `fava_relay::AuthenticationPolicy`, `WebSocketTransport`, `LocalSigner`, and ordinary Nostr `EventBuilder`/`Event` verification.
 
 ## Deliberate deferral
 

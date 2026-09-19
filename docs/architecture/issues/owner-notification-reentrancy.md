@@ -22,7 +22,7 @@ the retained-route before proof is preserved in `83e41b8`; Events failure and
 closure tests are in `3d23594` and `446086e`. ordinary tests are the maintained
 verification path, not the historical private probes described below.
 
-Contract: [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
+Contract: [signals and effects](../resource-demand.md#signals-and-effects).
 
 ## Original flow and evidence
 

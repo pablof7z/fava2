@@ -12,7 +12,7 @@ let me = fava.accounts().live().map(|a| a.current().into_iter().collect::<BTreeS
 // The keys the current account follows, following every change.
 let following = follows(&fava, me.clone())?;
 
-// Alice's current list, signed or not, to edit it.
+// Alice's current list, including a local all-zero-signature Event, to edit it.
 let lists = follow_lists(&fava, me)?;
 if let Some(list) = lists.live().snapshot().events.values().next() {
     fava.publish(follow(list, [dave]))?;
@@ -20,11 +20,12 @@ if let Some(list) = lists.live().snapshot().events.values().next() {
 ```
 
 - `follows` changes when a list changes and when `authors` changes. An
-  unsigned list the app just published counts at once, so following Dave while
-  offline shows Dave in the set straight away.
+  all-zero-signature list from a retained publication contributes trusted
+  `Source::Local` immediately, so following Dave while offline shows Dave in
+  the set straight away. The all-zero signature means signing remains.
 - Malformed `p` rows are ignored. `followed_keys(event)` reads only kind-3
   events, so an ordinary `p` mention never becomes a follow.
-- `follow` and `unfollow` take the current list as a `Match` and keep its
+- `follow` and `unfollow` take the current list as an `EventRecord` and keep its
   content, unreadable rows and unrelated tags. They return a builder with no
   timestamp; publishing sets it.
 

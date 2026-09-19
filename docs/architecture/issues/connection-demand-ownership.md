@@ -7,8 +7,8 @@ Candidate checkpoints below are historical; their remaining work is now verified
 The baseline below confirms the former independent connection paths, not an
 accidental failure of the documented isolated-operation behavior.
 
-Contract: [ownership follows the resource](../resource-demand.md#ownership-follows-the-resource)
-and [sharing and lifetime constraints](../resource-demand.md#sharing-and-lifetime-constraints).
+Contract: [who owns what](../resource-demand.md#who-owns-what)
+and [what holding means](../resource-demand.md#what-holding-means).
 
 ## Reviewed baseline flow and evidence
 

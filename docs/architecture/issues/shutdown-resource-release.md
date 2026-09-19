@@ -5,7 +5,7 @@ held-job/destructor, admission and retained-view proof plus stable integrated
 gates. See [final evidence](../resource-demand-plan.md#final-integrated-acceptance).
 Baseline and candidate checkpoints below are historical.
 
-Contract: [sharing and lifetime constraints](../resource-demand.md#sharing-and-lifetime-constraints).
+Contract: [what holding means](../resource-demand.md#what-holding-means).
 
 ## Baseline flow and evidence
 
@@ -30,8 +30,8 @@ that establishes when the requested closure has actually released resources.
 
 ## Observed consequence and limits
 
-The [current app-construction report](../../../spikes/app-construction/REPORT.md#lifecycle-remains-separate-and-unproved)
-states that its final four-test result does not test reopening. It preserves
+The now-retired app-construction spike's final four-test result did not test
+reopening. Its report preserved
 the earlier immediate-reopen failure, `Database already open. Cannot acquire
 lock.`, and the earlier yield-based workaround. That workaround is expressly
 not evidence of a reopen-ready guarantee.
@@ -111,7 +111,7 @@ Clippy, docs and seven-target uncached Bazel evidence is in the
   promised release. Any stronger retained-handle behavior is explicit and tested.
 - In-flight signing, acceptance, routing, reads, and sends have defined shutdown
   behavior; late results cannot resurrect closed execution.
-- Pending publication intent survives shutdown/reopen according to its durable
+- Retained publication intent survives shutdown/reopen according to its durable
   contract; shutdown does not fabricate accepted delivery or abandonment.
 - Repeated shutdown is safe, and admission after closure has a defined result.
 - Final release during pending grouping, connect/backoff and admitted write is

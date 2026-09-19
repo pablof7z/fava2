@@ -5,16 +5,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_live::Value;
+use fava_publications::{MemoryPublicationStore, Publications};
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{InboundFrame, OutboundFrame, Relay, TransportError};
 use fava_relay_pools::RelayPool;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
 use fava_subscriptions::{
-    Item, LiveFilter, Match, RelayStatus, Request, SubscribeOptions, Subscription, Subscriptions,
+    Item, LiveFilter, RelayStatus, Request, SubscribeOptions, Subscription, Subscriptions,
 };
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
@@ -39,6 +41,16 @@ fn events() -> Events {
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
     Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap())
+}
+
+fn subscriptions(events: Events) -> Subscriptions {
+    let publications = Publications::new(
+        MemoryPublicationStore::new(),
+        Accounts::new(),
+        events.clone(),
+    )
+    .unwrap();
+    Subscriptions::new(events, publications)
 }
 
 fn accept(events: &Events, event: Event, source: Source) {
@@ -74,7 +86,7 @@ async fn quiet(subscription: &mut Subscription) {
 
 fn added(item: Item) -> EventId {
     match item {
-        Item::Event(event) => event.id(),
+        Item::Event(event) => event.event().id,
         other => panic!("expected an event, got {other:?}"),
     }
 }
@@ -143,7 +155,7 @@ async fn scenario_cached_first_then_the_network() {
 #[tokio::test]
 async fn scenario_two_relays_send_the_same_event() {
     let events = events();
-    let mut notes = Subscriptions::new(events.clone())
+    let mut notes = subscriptions(events.clone())
         .subscribe(Filter::new().kind(Kind::TextNote))
         .unwrap();
     let note = at(&Keys::generate(), Kind::TextNote, 1, "n", vec![]);
@@ -164,7 +176,7 @@ async fn scenario_a_result_is_replaced() {
     let bob = Keys::generate();
     let old = at(&bob, Kind::Metadata, 1, "{}", vec![]);
     accept(&events, old.clone(), Source::Local);
-    let mut profile = Subscriptions::new(events.clone())
+    let mut profile = subscriptions(events.clone())
         .subscribe(Filter::new().kind(Kind::Metadata).author(bob.public_key()))
         .unwrap();
     assert_eq!(added(next(&mut profile).await), old.id);
@@ -180,7 +192,7 @@ async fn two_versions_from_two_relays_end_with_newest(old_first: bool) {
     let alice = Keys::generate();
     let old = at(&alice, Kind::Metadata, 1, "old", vec![]);
     let new = at(&alice, Kind::Metadata, 2, "new", vec![]);
-    let profile = Subscriptions::new(events.clone())
+    let profile = subscriptions(events.clone())
         .subscribe(
             Filter::new()
                 .kind(Kind::Metadata)
@@ -231,7 +243,7 @@ async fn deleting_the_newest_version_leaves_the_subscription_empty() {
     let alice = Keys::generate();
     let profile = at(&alice, Kind::Metadata, 2, "profile", vec![]);
     accept(&events, profile.clone(), Source::Local);
-    let subscription = Subscriptions::new(events.clone())
+    let subscription = subscriptions(events.clone())
         .subscribe(
             Filter::new()
                 .kind(Kind::Metadata)
@@ -260,12 +272,12 @@ async fn deleting_the_newest_version_leaves_the_subscription_empty() {
 #[tokio::test]
 async fn an_ephemeral_event_reaches_next_but_not_flat_map() {
     let events = events();
-    let subscriptions = Subscriptions::new(events.clone());
+    let subscriptions = subscriptions(events.clone());
     let filter = Filter::new().kind(Kind::Custom(20_001));
     let mapped = subscriptions
         .subscribe(filter.clone())
         .unwrap()
-        .flat_map(|matched| [matched.id()]);
+        .flat_map(|matched| [matched.event().id]);
     let mut streamed = subscriptions.subscribe(filter).unwrap();
     let ephemeral = at(&Keys::generate(), Kind::Custom(20_001), 1, "typing", vec![]);
     let next = tokio::spawn(async move { streamed.next().await });
@@ -297,7 +309,7 @@ async fn live_authors_add_and_remove_matches() {
     accept(&events, from_alice.clone(), Source::Local);
     accept(&events, from_bob.clone(), Source::Local);
     let follows = Value::new(set([alice.public_key()]));
-    let mut notes = Subscriptions::new(events)
+    let mut notes = subscriptions(events)
         .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()))
         .unwrap();
     assert_eq!(added(next(&mut notes).await), from_alice.id);
@@ -325,18 +337,18 @@ async fn an_empty_live_set_matches_nothing() {
         Source::Local,
     );
     let liked = Value::new(BTreeSet::<EventId>::new());
-    let mut feed = Subscriptions::new(events)
+    let mut feed = subscriptions(events)
         .subscribe(LiveFilter::from(Filter::new()).ids(liked.live()))
         .unwrap();
     quiet(&mut feed).await;
     assert!(feed.live().snapshot().events.is_empty());
 }
 
-fn liked_id(reaction: &Match) -> Option<EventId> {
-    if reaction.content() == "-" {
+fn liked_id(reaction: &fava_event_model::EventRecord) -> Option<EventId> {
+    if reaction.event().content == "-" {
         return None;
     }
-    reaction.tags().event_ids().last()
+    reaction.event().tags.event_ids().last()
 }
 
 #[tokio::test]
@@ -352,7 +364,7 @@ async fn per_event_mappings_count_contributions() {
         );
     }
     let follows = Value::new(set([carol.public_key(), bob.public_key()]));
-    let liked = Subscriptions::new(events)
+    let liked = subscriptions(events)
         .subscribe(LiveFilter::from(Filter::new().kind(Kind::Reaction)).authors(follows.live()))
         .unwrap()
         .flat_map(liked_id);
@@ -366,7 +378,7 @@ async fn per_event_mappings_count_contributions() {
 
 #[tokio::test]
 async fn search_filter_is_stripped_and_subscription_succeeds() {
-    let subs = Subscriptions::new(events());
+    let subs = subscriptions(events());
     let result = subs.subscribe(Filter::new().kind(Kind::TextNote).search("nostr"));
     assert!(result.is_ok());
 }
@@ -485,7 +497,7 @@ fn network(relays: BTreeMap<PublicKey, RelayUrl>) -> Net {
     routing
         .install(Routers::new().with(router.clone()))
         .unwrap();
-    let subscriptions = Subscriptions::new(events.clone()).with_relays(Some(routing.clone()), pool);
+    let subscriptions = subscriptions(events.clone()).with_relays(Some(routing.clone()), pool);
     Net {
         events,
         subscriptions,
@@ -507,7 +519,7 @@ fn controlled_network(destinations: Vec<Destination>) -> (ControlledNet, Control
     routing
         .install(Routers::new().with(controlled.clone()))
         .unwrap();
-    let subscriptions = Subscriptions::new(events.clone()).with_relays(Some(routing.clone()), pool);
+    let subscriptions = subscriptions(events.clone()).with_relays(Some(routing.clone()), pool);
     (
         ControlledNet {
             subscriptions,
@@ -1430,180 +1442,4 @@ async fn a_reader_started_after_eose_yields_it() {
         .await
         .unwrap();
     assert_eq!(added(next(&mut notes).await), second.id);
-}
-
-// ---- Unsigned publications ----
-
-use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
-use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
-use fava_signer_local::LocalSigner;
-use nostr::prelude::UnsignedEvent;
-
-struct Offline(Keys);
-
-impl Signer for Offline {
-    fn public_key(&self) -> PublicKey {
-        self.0.public_key()
-    }
-    fn availability(&self) -> SignerAvailability {
-        SignerAvailability::Unavailable
-    }
-    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
-        Err(SignerError::new("offline"))
-    }
-}
-
-struct Refusing(Keys);
-
-impl Signer for Refusing {
-    fn public_key(&self) -> PublicKey {
-        self.0.public_key()
-    }
-    fn availability(&self) -> SignerAvailability {
-        SignerAvailability::Available
-    }
-    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
-        Err(SignerError::new("refused"))
-    }
-}
-
-struct Local {
-    events: Events,
-    accounts: Accounts,
-    publications: Publications<MemoryPublicationStore>,
-    subscriptions: Subscriptions,
-}
-
-fn offline(alice: &Keys) -> Local {
-    let events = events();
-    let accounts = Accounts::new();
-    accounts
-        .add_signer(Arc::new(Offline(alice.clone())))
-        .unwrap();
-    accounts.select_account(alice.public_key()).unwrap();
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )
-    .unwrap();
-    let subscriptions = Subscriptions::new(events.clone()).with_unsigned(publications.unsigned());
-    Local {
-        events,
-        accounts,
-        publications,
-        subscriptions,
-    }
-}
-
-fn draft(kind: Kind, content: &str, tags: Vec<Tag>) -> EventBuilder {
-    EventBuilder::new(kind, content).tags(tags)
-}
-
-fn no_network() -> PublishOptions {
-    PublishOptions::default()
-}
-
-fn unsigned_id(item: Item) -> EventId {
-    match item {
-        Item::Event(Match::Unsigned(id, _)) => id,
-        other => panic!("expected an unsigned event, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn an_offline_note_shows_unsigned_then_signed_with_the_same_id() {
-    let alice = Keys::generate();
-    let local = offline(&alice);
-    let mut notes = local
-        .subscriptions
-        .subscribe(
-            Filter::new()
-                .kind(Kind::TextNote)
-                .author(alice.public_key()),
-        )
-        .unwrap();
-    local
-        .publications
-        .publish(
-            draft(Kind::TextNote, "written offline", vec![]),
-            no_network(),
-        )
-        .unwrap();
-    let id = unsigned_id(next(&mut notes).await);
-
-    local
-        .accounts
-        .replace_signer(Arc::new(LocalSigner::new(alice.clone())))
-        .unwrap();
-    local.publications.advance_signing();
-    match next(&mut notes).await {
-        Item::Event(Match::Signed(record)) => assert_eq!(record.event().id, id),
-        other => panic!("expected the signed note, got {other:?}"),
-    }
-    quiet(&mut notes).await;
-    assert!(is_stored(&local.events, id));
-}
-
-async fn follow_list_offline(signer_after: impl FnOnce(&Keys) -> Option<Arc<dyn Signer>>) {
-    let alice = Keys::generate();
-    let local = offline(&alice);
-    let signer_after = signer_after(&alice);
-    let stored = at(&alice, Kind::ContactList, 10, "", vec![]);
-    accept(&local.events, stored.clone(), Source::Local);
-    let mut list = local
-        .subscriptions
-        .subscribe(
-            Filter::new()
-                .kind(Kind::ContactList)
-                .author(alice.public_key()),
-        )
-        .unwrap();
-    assert_eq!(added(next(&mut list).await), stored.id);
-
-    let dave = Keys::generate().public_key();
-    local
-        .publications
-        .publish(
-            draft(Kind::ContactList, "", vec![Tag::public_key(dave)]),
-            no_network(),
-        )
-        .unwrap();
-    let new = unsigned_id(next(&mut list).await);
-    assert_eq!(next(&mut list).await, Item::Removed(stored.id));
-    assert_eq!(
-        list.live()
-            .snapshot()
-            .events
-            .keys()
-            .copied()
-            .collect::<Vec<_>>(),
-        [new]
-    );
-
-    if let Some(signer) = signer_after {
-        local.accounts.replace_signer(signer).unwrap();
-        local.publications.advance_signing();
-        let mut restored = BTreeSet::new();
-        for _ in 0..2 {
-            match next(&mut list).await {
-                Item::Removed(id) => assert_eq!(id, new),
-                Item::Event(Match::Signed(record)) => {
-                    restored.insert(record.event().id);
-                }
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-        assert_eq!(restored, set([stored.id]), "the stored list shows again");
-    }
-}
-
-#[tokio::test]
-async fn an_offline_contact_list_hides_the_stored_one() {
-    follow_list_offline(|_| None).await;
-}
-
-#[tokio::test]
-async fn a_signing_failure_removes_the_unsigned_event_and_restores_what_it_hid() {
-    follow_list_offline(|alice| Some(Arc::new(Refusing(alice.clone())) as Arc<dyn Signer>)).await;
 }

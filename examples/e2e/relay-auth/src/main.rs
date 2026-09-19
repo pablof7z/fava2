@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Item, Match, Request, Scope, Sent, Sources, Subscription, Update};
+use fava::{Fava, Item, Request, Scope, Sent, Sources, Subscription, Update};
 use fava_accounts::{AccountError, Accounts};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
@@ -156,7 +156,6 @@ fn decline(prompt: PolicyPrompt, expected: PublicKey) {
 }
 
 async fn accepted_event_id(publication: &AppPublication) -> Result<EventId, Box<dyn Error>> {
-    let mut changes = publication.subscribe_changes();
     let event_id = tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             let state = publication
@@ -165,13 +164,12 @@ async fn accepted_event_id(publication: &AppPublication) -> Result<EventId, Box<
             if let Some(error) = state.error() {
                 return Err(io::Error::other(format!("publication failed: {error}")));
             }
-            if let Some(event) = state.event() {
-                return Ok(event.id);
+            if state.event().verify_signature() {
+                return Ok(state.event().id);
             }
-            changes
-                .changed()
-                .await
-                .map_err(|_| io::Error::other("publication observation closed"))?;
+            if !publication.changed().await {
+                return Err(io::Error::other("publication observation closed"));
+            }
         }
     })
     .await
@@ -183,7 +181,6 @@ async fn wait_publication_delivery(
     publication: &AppPublication,
     expected: fn(&Sent) -> bool,
 ) -> Result<(), Box<dyn Error>> {
-    let mut changes = publication.subscribe_changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             let state = publication
@@ -192,10 +189,9 @@ async fn wait_publication_delivery(
             if state.answers().any(|(_, answer)| expected(answer)) {
                 return Ok::<_, io::Error>(());
             }
-            changes
-                .changed()
-                .await
-                .map_err(|_| io::Error::other("publication observation closed"))?;
+            if !publication.changed().await {
+                return Err(io::Error::other("publication observation closed"));
+            }
         }
     })
     .await
@@ -264,7 +260,7 @@ fn cached_ids_from(
         .events
         .values()
         .filter(|event| event.sources().contains(&source))
-        .map(Match::id)
+        .map(|record| record.event().id)
         .collect())
 }
 

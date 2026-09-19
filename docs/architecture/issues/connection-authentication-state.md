@@ -7,8 +7,8 @@ The original concern was the duplicated
 lifecycle shape in [OWN-05](connection-demand-ownership.md), not two owners of one
 physical baseline connection.
 
-Contract: [resource ownership](../resource-demand.md#ownership-follows-the-resource)
-and [compatibility constraints](../resource-demand.md#sharing-and-lifetime-constraints).
+Contract: [resource ownership](../resource-demand.md#who-owns-what)
+and [compatibility constraints](../resource-demand.md#what-holding-means).
 
 ## Reviewed baseline flow and evidence
 

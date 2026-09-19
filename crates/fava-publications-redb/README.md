@@ -31,10 +31,12 @@ assert_eq!(publications.current().revision(), 0);
 
 After publishing through this owner, reopen the same path with
 `RedbPublicationStore::open` and construct `Publications` again to recover its
-durable publication identities and exact input state.
+durable publication identities and their exact retained Events.
 
 ## Boundary
 
 The backend stores complete owner state supplied by Publications. It does not
 turn an indeterminate redb write into an aborted publication, and it does not
-contact relays.
+contact relays. The opaque state includes the publication-level stopped fact,
+so a stopped publication reopens terminal with the same retained event,
+destinations, and relay answers and starts no delivery work.

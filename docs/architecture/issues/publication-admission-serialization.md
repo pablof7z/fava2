@@ -25,7 +25,7 @@ its large-payload scheduling limitation is not reclassified as deterministic
 entry proof. aborted admission, reentrant observation and failure freeze retain
 their existing ordinary coverage.
 
-Contract: [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
+Contract: [signals and effects](../resource-demand.md#signals-and-effects).
 
 ## Current flow and original evidence
 

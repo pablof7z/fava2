@@ -32,7 +32,8 @@ assert_eq!(notes.len(), 1);
 ```
 
 `Source::Relay(relay)` records a factual relay source. `Source::Local` records
-application-local acceptance.
+direct application acceptance; the shared model also uses it for an Event
+supplied through the publishing queue.
 
 ## Watch the cache
 

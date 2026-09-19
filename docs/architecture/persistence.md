@@ -12,7 +12,7 @@ an uninitialized database to make it fit the current layout.
 
 ## Owner storage
 Every Events instance requires an app-supplied `EventStore`, whether its contents survive restart or not. It stores:
-- accepted signed events;
+- verified real-signature events;
 - relay occurrences;
 - replaceable winners;
 - deletion records;
@@ -21,9 +21,9 @@ Every Events instance requires an app-supplied `EventStore`, whether its content
 Publications always persist:
 - accepted app intentions;
 - stable publication identities;
-- complete unsigned event builders, with the `created_at` set at publish, and exact already signed event bytes;
-- the one produced or supplied event, how far signing and Events acceptance got, and the error if either failed;
-- whether the publication still shows as unsigned;
+- one complete Event from admission, with final author, `created_at`, id and
+  either an all-zero or supplied/produced signature;
+- how far signing and Events acceptance got, and the error if either failed;
 - acquired relay destinations and each relay's answer for the exact event.
 Accounts is process-lifetime state and has no storage backend. The app persists
 its chosen account record, current selection, and signer restoration data, then
@@ -50,8 +50,13 @@ Accepting a publication atomically records:
 - enough state to resume it after a crash.
 Acquiring routed destinations is another Publications transaction. It atomically unions the Route's selected relays into the durable publication ledger before sending to them. A failed acquisition commit starts no work from unconfirmed memory.
 Each delivery answer or local stop is stored under both relay and the Publication's one event id. Events accepting a newer winner for the same replaceable coordinate does not rewrite this durable Publication, stop its sends or add another delivery. Its exact accepted event continues toward every acquired destination; the app may observe the newer winner and accept another complete Publication when it wants another update.
-Acquisition alone creates no wire work. Publications calls `relay.send(event)` only after it has recorded Events' acceptance and a committed destination's delivery for that exact event id is still `Waiting`. A crash cannot therefore leave a relay sending an event or destination known only to uncommitted Publications memory.
-`Publications::unsigned()` is derived directly from accepted publication state. Signing commits the signed event in Publications, and the publication keeps showing as unsigned. An already signed input starts at the same point without signing. Events then accepts the signed event in its own transaction. Nothing is copied between owners, so no transaction across Publications and Events is required.
+Acquisition alone creates no wire work. Publications calls `relay.send(event)` only after Events has verified and accepted that exact real-signature Event and a committed destination is still unanswered. A crash cannot therefore leave a relay sending an invalid Event or a destination known only to uncommitted Publications memory.
+The retained Publication Event contributes `Source::Local` to the common event
+level directly from committed admission. Signing may replace only its all-zero
+signature. Events acceptance adds a verified owner copy of the same id; the
+level chooses that body and unites sources in one `EventRecord`. Nothing is
+copied between owners, so no transaction across Publications and Events is
+required.
 Accepting a relay event atomically records:
 - the verified event;
 - its relay occurrence;
@@ -62,21 +67,26 @@ EventStore transaction failures distinguish `NotCommitted`, which proves no Even
 
 PublicationStore must distinguish three transaction results. `Committed` means the complete transition is durable. `Aborted` proves the transition absent and the store still usable. `Indeterminate` means atomicity preserved the complete transition or none of it but the caller cannot know which; the store must be closed and reopened. A backend that cannot prove both absence and usability may not return `Aborted`.
 
-An aborted initial Publication acceptance returns its attempted `PublicationId`, shows nothing, starts no effect and leaves Publications running. An indeterminate acceptance returns the attempted id, exposes no unconfirmed state and fails that Publications instance; after reopening, lookup by that id reveals whether the complete acceptance survived. Any store failure after acceptance, including `Aborted`, irreversibly fails the current Publications instance because the exact effect result may never produce another wake. The failed owner freezes its last committed publication facts, wakes readers after that failure is readable, keeps its unsigned publications as they were, rejects new acceptance, drops its sends and starts no further effects. It never polls, retries the commit, invents an outcome or calls the affected Publication terminal.
+An aborted initial Publication acceptance returns its attempted `PublicationId`, shows nothing, starts no effect and leaves Publications running. An indeterminate acceptance returns the attempted id, exposes no unconfirmed state and fails that Publications instance; after reopening, lookup by that id reveals whether the complete acceptance survived. Any store failure after acceptance, including `Aborted`, irreversibly fails the current Publications instance because the exact effect result may never produce another wake. The failed owner freezes its last committed publication facts and retained Publication Events, wakes readers after that failure is readable, rejects new acceptance, drops its sends and starts no further effects. It never polls, retries the commit, invents an outcome or calls the affected Publication terminal.
 
-After Events commits a locally signed event, a subscription may see both the stored event and the unsigned entry before Publications records the acceptance. They have the same event id, and the signed event wins. Publications removes the unsigned entry in its next transaction. This overlap is valid state, not partial failure.
+Signing and accepted storage may commit in separate owner transactions, but
+they update one event-id result. There is no second entry to add or remove and
+no observation gap to bridge.
 If an invariant appears to require transactions across owners, the ownership boundary must be revised. A distributed transaction is not the repair.
 
 ## Recovery
 Each durable owner reconstructs its own current state and emits its normal change signal. An Events owner's event cache is rebuildable from the network; relearning after restart is the same path as ordinary ingestion. Dependants reread current owner state and transition normally.
 There is no separate recovery path that mutates several domains:
-- Publications discovers that an unsigned intention still needs a signer;
+- Publications discovers that a retained all-zero Event still needs a signer;
 - Accounts later reports that its signer is attached;
 - Publications wakes and requests signing;
-- subscriptions read the recovered `unsigned()` set and show those publications at once, with their final event ids;
-- Publications records a newly signed event, or restores the exact bytes of an already signed input, and keeps it in `unsigned()` until Events accepts it;
+- subscriptions read every recovered Publication Event as a local
+  `EventRecord`, with its final id and current signature;
+- Publications records the signer's matching Event, or restores the exact
+  bytes of a nonzero input Event;
 - Events acceptance may be repeated after a crash, safely, only while the publication's signed event still awaits Events;
-- subscriptions show the stored event during the overlap, even before Publications removes the unsigned entry;
+- subscriptions coalesce an accepted copy with the retained local copy into
+  the same result;
 - Publications sends nothing until Events has committed the event and Publications has recorded that;
 - a relay reconnects only while something holds it, such as a subscription's REQ or a Publications send.
 For an implicit publication, Routing and its routers' lookups are rebuilt from the publication description. Publications does not need them to rediscover destinations already in its ledger: when Events acceptance has already been consumed it resumes unfinished delivery from durable state; when a signed candidate still awaits Events it resumes that acceptance handoff; when signing or the event failed it keeps its `error()` and does nothing more; otherwise it resumes signing. It sends nothing before acceptance. It then acquires any additional choices exposed by the rebuilt route.
@@ -93,4 +103,10 @@ For an unrouted Publication, `PublicationState::is_terminal()` is reconstructed 
 
 `fava-publications` defines `PublicationStore`; `fava-publications-redb` supplies the MVP's durable implementation. Publications depends only on that contract, never on redb. The store's atomic transition result is `Committed`, `Aborted` or `Indeterminate`; these are persistence facts, not publication policy. `Committed` requires the configured durability guarantee to have completed. `Aborted` requires proof that no part committed and that another transaction is safe. `Indeterminate` preserves atomicity but requires close and reopen to discover whether the whole transition is present. The redb implementation explicitly requests immediate durability and maps any commit failure whose rollback and continued usability are not both guaranteed to `Indeterminate`.
 A store owns physical transactions, indexes, crash safety when durable, and its one exact current encoding. It does not decide event validity, replacement semantics, publication progress, routing, retries or app notification. Publications alone decides that an initial `Aborted` acceptance leaves the owner running and every post-acceptance store failure ends that owner instance.
-Recovery needs no runtime protocol callback. Publications stores either one complete `EventBuilder` or one exact signed `Event`, and every transition after acceptance uses only that stored input and ordinary owner state. Protocol packages remain pure constructors and require no runtime registration. Automatic rebasing, if later required, is a separate capability with its own persistence and assembly contract; it cannot change this Publication shape silently.
+Recovery needs no runtime protocol callback. Publications stores one complete
+Event. An all-zero signature says signing remains; a real signature proceeds to
+verified Events acceptance. Every transition after admission uses only that
+stored Event and ordinary owner state. Protocol packages remain pure
+constructors and require no runtime registration. Automatic rebasing, if later
+required, is a separate capability with its own persistence and assembly
+contract; it cannot change this Publication shape silently.

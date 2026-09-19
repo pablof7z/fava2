@@ -15,7 +15,7 @@ true. Derived values come from `map`, `zip`, `all` and `fixed`; they are
 computed when read and never combine an old input with a new one. See
 [fava-live](../../crates/fava-live/README.md).
 
-Subscribing is synchronous and returns at once with what the cache holds.
+Subscribing is synchronous and returns at once with the current event level.
 Publishing is synchronous: it returns once Publications has stored the
 intention. Neither waits for the network. Dropping a `Subscription` releases
 its REQs. Dropping a `Publication` handle does not cancel the publication.
@@ -51,7 +51,7 @@ impl<P: PublicationStore> Fava<P> {
 
     fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError>;
     fn accept(&self, event: Event) -> Result<(), AcceptError>;
-    fn watch(&self, filters: Vec<Filter>) -> Result<Watch, EventStoreError>;
+    fn watch(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError>;
     fn query(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, EventStoreError>;
     fn count(&self, filters: &[Filter]) -> Result<u64, EventStoreError>;
     fn publish(&self, event: impl Into<EventInput>)
@@ -101,7 +101,8 @@ their prior snapshots. Both entry points reject a resolved
 or changing any default. Exclusivity with omitted routing resolves to false and
 remains valid, as does `on_relays` plus routing.
 
-`fava` re-exports `ScopeError`, `Subscription`, `Request`, `LiveFilter`, `Match`, `Item`,
+`fava` re-exports `EventRecord` and `Source` from `fava-events`;
+`ScopeError` from `fava-scope`; `Subscription`, `Request`, `LiveFilter`, `Item`,
 `Results`, `RelayReply`, `RelayStatus` and `SubscribeError` from `fava-subscriptions`;
 `Relay`, `Req`, `ReqItem`, `Count`, `Sent` and `RelayDocument` from
 `fava-relay`; and `RelayPool` from `fava-relay-pools`.
@@ -130,17 +131,12 @@ impl Subscription {
     pub fn live(&self) -> Live<Results>;
     pub fn flat_map<U: Ord + Clone + Send + Sync + 'static, I: IntoIterator<Item = U>>(
         self,
-        f: impl Fn(&Match) -> I + Send + Sync + 'static,
+        f: impl Fn(&EventRecord) -> I + Send + Sync + 'static,
     ) -> Live<BTreeSet<U>>;
 }
 
-pub enum Match {
-    Signed(EventRecord),
-    Unsigned(EventId, Arc<UnsignedEvent>),
-} // id(), pubkey(), kind(), created_at(), tags(), content(), is_signed(), sources()
-
 pub enum Item {
-    Event(Match),
+    Event(EventRecord),
     Removed(EventId),
     RelayAdded { relay: RelayUrl, filters: Vec<Filter> },
     RelayRemoved(RelayUrl),
@@ -149,7 +145,7 @@ pub enum Item {
 }
 
 pub struct Results {
-    pub events: imbl::OrdMap<EventId, Match>,
+    pub events: imbl::OrdMap<EventId, EventRecord>,
     pub relays: BTreeMap<RelayUrl, RelayReply>,
     pub eose: bool,
     pub error: Option<String>,
@@ -164,8 +160,9 @@ pub enum RelayStatus { WaitingRelay, Asked, Eosed, Closed(String) }
 
 pub enum SubscribeError { Store(String) }
 ```
-`Subscriptions` opens subscriptions; `Fava` builds it over Events, the relay
-pool, Routing and `Publications::unsigned()`. See
+`Subscriptions` opens the one event level; `Fava` builds it over Events,
+Publications, the relay pool and Routing. Query, count, watch and subscribe all
+use this owner, and watch forces both relay work and routing off. See
 [subscriptions](subscriptions.md).
 
 
@@ -198,6 +195,7 @@ pub struct Drained {
 pub enum Change { Added(EventRecord), Removed(EventId) }
 impl EventRecord {
     fn event(&self) -> &Event;
+    fn event_arc(&self) -> Arc<Event>;
     fn sources(&self) -> &BTreeSet<Source>;
 }
 ```
@@ -212,7 +210,11 @@ never saved.
 `watch` atomically registers filters and returns the opening matches. The watch
 owns a persistent current map and a net per-event queue; `refilter` reuses it
 and queries only newly admitted filter regions. See
-[events](events.md#watching-the-cache).
+[events](events.md#watching-accepted-owner-state).
+
+This accepted-owner `Watch` is an internal Subscriptions input; `fava` does not
+re-export it. Public `Fava::watch(Request)` returns the same `Subscription`
+shape as subscribe with both relay work and routing disabled.
 
 The SQLite event store is the current engine. Its `save` applies the Nostr
 storage rules and records every source; `has_event_id`, `query`, and
@@ -269,7 +271,6 @@ impl<P: PublicationStore> Publications<P> {
     fn new(store: P, accounts: Accounts, events: Events) -> Result<Self, StoreFailure>;
     fn publish(&self, event: impl Into<EventInput>, options: PublishOptions)
         -> Result<Publication<P>, PublishError>;
-    fn unsigned(&self) -> Live<BTreeMap<EventId, Arc<UnsignedEvent>>>;
     fn current(&self) -> PublicationsSnapshot;
     fn publication(&self, id: PublicationId) -> Publication<P>;
     fn install_relays(&self, relays: RelayPool);
@@ -278,10 +279,17 @@ impl<P: PublicationStore> Publications<P> {
 }
 pub enum EventInput {
     Builder(EventBuilder),
-    Signed(Event),
+    Event(Event),
 }
 impl From<EventBuilder> for EventInput;
 impl From<Event> for EventInput;
+pub struct EventTarget;  // any current EventRecord, for replies and tags
+pub struct RepostTarget; // EventTarget with verified canonical id and signature
+impl EventTarget {
+    fn from_record(record: &EventRecord) -> Self;
+}
+impl TryFrom<EventTarget> for RepostTarget;
+pub fn repost(target: &RepostTarget) -> Result<EventBuilder, ConstructionError>;
 pub struct PublishOptions {
     pub relay_work: bool,
     pub on_relays: BTreeSet<RelayUrl>,
@@ -292,7 +300,7 @@ pub struct PublishOptions {
 // publish returns PublishError::NoDeliveryPath when relay_work is false, or
 // when on_relays is empty and routing is false.
 impl PublicationState {
-    fn event(&self) -> Option<&Event>;             // the signed event, once it exists
+    fn event(&self) -> &Event;                     // present from admission
     fn error(&self) -> Option<&PublicationError>;  // signing or the event failed
     fn routing(&self) -> bool;
     fn destinations(&self) -> impl Iterator<Item = &RelayUrl>;
@@ -307,20 +315,23 @@ impl<P: PublicationStore> Publication<P> {
     async fn changed(&self) -> bool;
 }
 ```
-- Publishing sets `created_at` when the builder has none, before storing it.
-  The event id is therefore known before signing, stays the same when signed,
-  and survives a restart.
-- `unsigned()` holds each publication that Events has not accepted and that
-  has not failed, with its final id. An entry leaves once Events accepts the
-  signed event, or once signing or acceptance fails. Subscriptions lay these
-  over the cache.
-- After Events accepts the signed event, Publications calls
+- Publishing resolves author and `created_at`, calculates the final id, and
+  stores one Event before returning. A builder or all-zero input Event requires
+  a configured signer and uses the all-zero signature until signing succeeds.
+  A nonzero input Event is retained unchanged.
+- Every retained Publication Event contributes one `EventRecord` with
+  `Source::Local` to query, count, watch and subscribe. Signing, acceptance,
+  failure, terminal delivery and stop do not remove that contribution.
+- Accepted storage and relay sends require a verified real signature.
+  `EventTarget` still permits replies and ordinary tags to name a local
+  all-zero Event; `RepostTarget` prevents repost content from embedding one.
+- After Events verifies and accepts the real-signature Event, Publications calls
   `pool.relay(url).send(event)` for each destination absent from the answer map
   and records the first `Accepted` or `Refused` answer with the relay's exact
   message. No waiting record or per-destination event id is persisted.
 - A store failure stops the owner: every later call that needs a write
   returns it as `PublishError::Failed`.
-- When `routing` is true, Publications opens a route from the unsigned event;
+- When `routing` is true, Publications opens a route from the retained Event;
   the route can add destinations before signing and only grows the retained
   destination set. When `routing` is false, Publications retains exactly the
   destinations admitted with the publication and runs no router.
@@ -412,13 +423,13 @@ pub fn follow_lists(fava: &Fava, authors: Live<BTreeSet<PublicKey>>)
 pub fn follows(fava: &Fava, authors: Live<BTreeSet<PublicKey>>)
     -> Result<Live<BTreeSet<PublicKey>>, SubscribeError>;
 pub fn followed_keys(event: &Event) -> Vec<PublicKey>;
-pub fn follow(base: &Match, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder;
-pub fn unfollow(base: &Match, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder;
+pub fn follow(base: &EventRecord, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder;
+pub fn unfollow(base: &EventRecord, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder;
 ```
 `follows` gives the keys the authors follow and follows every change of their
-lists and of `authors`, including an unsigned list. `followed_keys` reads only
+lists and of `authors`, including a local all-zero-signature list. `followed_keys` reads only
 kind-3 events and ignores malformed `p` rows. `follow` and `unfollow` take the
-current list, signed or not, keep its content and every other tag, and return
+current record, keep its content and every other tag, and return
 a builder with no timestamp.
 
 

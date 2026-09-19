@@ -618,10 +618,10 @@ impl Bench {
                     delivered_task.fetch_add(1, Ordering::Relaxed);
                     let frame = frame_registry
                         .as_ref()
-                        .and_then(|registry| registry.get(event.id()))
+                        .and_then(|registry| registry.get(event.event().id))
                         .or_else(|| {
                             if expected_deliveries != 0 {
-                                fixture.frame_for(event.id())
+                                fixture.frame_for(event.event().id)
                             } else {
                                 None
                             }
@@ -803,7 +803,7 @@ async fn one_event_from_five_relays() {
             .await
             .expect("N was yielded")
             .expect("subscription remains open");
-        assert!(matches!(item, Item::Event(event) if event.id() == note_n.id));
+        assert!(matches!(item, Item::Event(event) if event.event().id == note_n.id));
         let mut answered = BTreeSet::new();
         for _ in 0..RELAYS {
             let item = tokio::time::timeout(BOUND, subscription.next())
@@ -831,11 +831,23 @@ async fn one_event_from_five_relays() {
         .await
         .unwrap();
     for subscription in &mut subscriptions {
-        let item = tokio::time::timeout(BOUND, subscription.next())
-            .await
-            .expect("M was yielded")
-            .expect("subscription remains open");
-        assert!(matches!(item, Item::Event(event) if event.id() == note_m.id));
+        tokio::time::timeout(BOUND, async {
+            loop {
+                match subscription.next().await {
+                    Some(Item::Event(event)) if event.event().id == note_m.id => break,
+                    Some(Item::Event(event)) if event.event().id == note_n.id => {
+                        assert!(
+                            event.sources().len() > 1,
+                            "a repeated N item only reports source-set enrichment"
+                        );
+                    }
+                    Some(item) => panic!("expected M or enriched N, got {item:?}"),
+                    None => panic!("subscription closed before M"),
+                }
+            }
+        })
+        .await
+        .expect("M was yielded");
     }
 
     fava.shutdown().await;
@@ -2015,7 +2027,7 @@ async fn run_slow_observer(
                     .unwrap()
                     .subscribe(Request::new([Filter::new().kind(Kind::TextNote)]))
                     .expect("flat-map observer opens")
-                    .flat_map(|matched| [matched.id()]),
+                    .flat_map(|matched| [matched.event().id]),
             );
         }
     }
@@ -2207,7 +2219,7 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
             handle
                 .subscribe(request.clone())
                 .unwrap()
-                .flat_map(|matched| [matched.id()])
+                .flat_map(|matched| [matched.event().id])
         })
         .collect();
     let delivered = Arc::new(AtomicU64::new(0));

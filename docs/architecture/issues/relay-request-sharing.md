@@ -5,7 +5,7 @@ cache/history, terminal/fresh behavior and cross-consumer replacement. See
 [final evidence](../resource-demand-plan.md#final-integrated-acceptance).
 Baseline and candidate checkpoints below are historical.
 
-Contract: [query demand and sharing](../resource-demand.md#example-one-query-two-routed-fragments).
+Contract: [query demand and sharing](../resource-demand.md#example-one-request-two-routed-fragments).
 
 ## Baseline flow and evidence
 

@@ -103,7 +103,7 @@ struct WatchShared {
     id: WatchId,
     state: Mutex<WatchState>,
     signal: Value<u64>,
-    query: Arc<Query>,
+    query: Mutex<Option<Arc<Query>>>,
     include_history: bool,
     sources: Option<BTreeSet<Source>>,
 }
@@ -132,16 +132,14 @@ impl WatchShared {
                 }
                 if state.current.contains_key(&id) {
                     state.current.insert(id, record.clone());
-                    if matches!(state.pending.get(&id), Some(Change::Added(_))) {
+                    state.pending.insert(id, Change::Added(record));
+                } else {
+                    state.current.insert(id, record.clone());
+                    if matches!(state.pending.get(&id), Some(Change::Removed(_))) {
+                        state.pending.remove(&id);
+                    } else {
                         state.pending.insert(id, Change::Added(record));
                     }
-                    return;
-                }
-                state.current.insert(id, record.clone());
-                if matches!(state.pending.get(&id), Some(Change::Removed(_))) {
-                    state.pending.remove(&id);
-                } else {
-                    state.pending.insert(id, Change::Added(record));
                 }
             }
             state.total = state.total.saturating_add(1);
@@ -295,6 +293,13 @@ impl Watch {
                 f
             })
             .collect();
+        let query = self
+            .shared
+            .query
+            .lock()
+            .expect("watch query lock poisoned")
+            .clone()
+            .ok_or_else(|| "watch is closed".to_owned())?;
         self.registry
             .matcher
             .lock()
@@ -310,7 +315,7 @@ impl Watch {
         let records = if queries.is_empty() {
             Vec::new()
         } else {
-            match (self.shared.query)(&queries) {
+            match query(&queries) {
                 Ok(records) => records,
                 Err(error) => {
                     drop(state);
@@ -377,11 +382,23 @@ impl Watch {
     pub fn live(&self) -> Live<u64> {
         self.shared.signal.live()
     }
+
+    /// Stops this watch and releases the store query it retained while
+    /// preserving the last current level for existing readers.
+    pub fn close(&self) {
+        self.registry.unregister(self.shared.id);
+        self.shared
+            .query
+            .lock()
+            .expect("watch query lock poisoned")
+            .take();
+        self.shared.signal.close();
+    }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        self.registry.unregister(self.shared.id);
+        self.close();
     }
 }
 
@@ -717,7 +734,7 @@ impl Events {
                 total: 0,
             }),
             signal: Value::new(0),
-            query,
+            query: Mutex::new(Some(query)),
             include_history: options.include_history,
             sources: options.sources.clone(),
         });
@@ -1197,6 +1214,47 @@ mod tests {
         }
     }
 
+    struct DropStore {
+        inner: TestStore,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for DropStore {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Release);
+        }
+    }
+
+    impl EventStore for DropStore {
+        fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
+            self.inner.has_event_id(id)
+        }
+
+        fn save(
+            &self,
+            events: &[VerifiedEvent],
+            source: &Source,
+        ) -> Result<Vec<Retention>, EventStoreError> {
+            self.inner.save(events, source)
+        }
+
+        fn query(
+            &self,
+            filters: &[Filter],
+            sources: Option<&BTreeSet<Source>>,
+        ) -> Result<Vec<EventRecord>, EventStoreError> {
+            self.inner.query(filters, sources)
+        }
+
+        fn count(
+            &self,
+            filters: &[Filter],
+            sources: Option<&BTreeSet<Source>>,
+        ) -> Result<u64, EventStoreError> {
+            self.inner.count(filters, sources)
+        }
+    }
+
     fn note(keys: &Keys, index: u64) -> Event {
         EventBuilder::new(Kind::TextNote, index.to_string())
             .custom_created_at(Timestamp::from_secs(index + 1))
@@ -1226,6 +1284,50 @@ mod tests {
                 Change::Removed(_) => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn closed_watch_releases_its_store_query_and_keeps_current_readable() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let events = Events::new(DropStore {
+            inner: TestStore::default(),
+            dropped: Arc::clone(&dropped),
+        });
+        let note = note(&Keys::generate(), 1);
+        accept_one(&events, &note, Source::Local).unwrap();
+        let (watch, _) = events.watch(vec![Filter::new()]).unwrap();
+
+        drop(events);
+        assert!(!dropped.load(Ordering::Acquire));
+        watch.close();
+        assert!(dropped.load(Ordering::Acquire));
+        assert_eq!(
+            watch.current().keys().copied().collect::<Vec<_>>(),
+            [note.id]
+        );
+    }
+
+    #[test]
+    fn equal_id_source_enrichment_signals_and_delivers_one_added_update() {
+        let store = TestStore::default();
+        let events = Events::new(store);
+        let note = note(&Keys::generate(), 1);
+        accept_one(&events, &note, Source::Local).unwrap();
+        let (watch, _) = events.watch(vec![Filter::new().id(note.id)]).unwrap();
+        let relay = RelayUrl::parse("wss://enrichment.example").unwrap();
+
+        accept_one(&events, &note, Source::Relay(relay.clone())).unwrap();
+
+        let drained = watch.drain();
+        assert_eq!(drained.changes.len(), 1);
+        let Change::Added(enriched) = &drained.changes[0] else {
+            panic!("source enrichment must be an added-record update");
+        };
+        assert_eq!(
+            enriched.sources(),
+            &BTreeSet::from([Source::Local, Source::Relay(relay)])
+        );
+        assert_eq!(drained.current.get(&note.id), Some(enriched));
     }
 
     #[test]
@@ -1439,7 +1541,7 @@ mod tests {
     }
 
     #[test]
-    fn k_holders_share_one_match_check_and_copies_queue_nothing() {
+    fn k_holders_share_one_match_check_and_one_source_enrichment_update() {
         for k in [1, 100, 10_000] {
             let events = Events::new(TestStore::default());
             let author = Keys::generate();
@@ -1480,7 +1582,13 @@ mod tests {
                     .all(|watch| watch.drain().changes.is_empty())
             );
             accept_one(&events, &event, relay(2)).unwrap();
-            assert!(holders.iter().all(|watch| watch.drain().changes.is_empty()));
+            assert!(holders.iter().all(|watch| {
+                let drained = watch.drain();
+                matches!(
+                    drained.changes.as_slice(),
+                    [Change::Added(record)] if record.sources().len() == 2
+                )
+            }));
         }
     }
 

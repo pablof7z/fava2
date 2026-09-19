@@ -59,7 +59,9 @@ let document = relay.nip11();
 ordinary calls. `Fava::scoped(scope)?` snapshots those defaults, applies the
 partial scope, and returns a cloneable `FavaHandle`. Its `sign`, `publish`,
 `query`, `count`, `watch`, and `subscribe` methods all use that immutable
-snapshot; later `apply` calls cannot change admitted work.
+snapshot; later `apply` calls cannot change admitted work. `watch` still forces
+both relay work and routing off: it consults no router and opens no relay
+request, regardless of that snapshot.
 
 `sources.on_relays` names relay URLs to ask or publish on. Routers may add URLs
 when `routing` is true. `exclusive_relays` constrains admitted event sources
@@ -67,9 +69,11 @@ only; on its own it also supplies `on_relays`, but it never filters publication
 destinations. Supplying either URL set defaults `routing` to false unless that
 same scope explicitly sets it true. `relays: false` opens no REQ, and a publish
 under it returns `PublishError::NoDeliveryPath`.
-`cache: false` skips stored history, while watches and subscriptions still see
-future matching admissions. A scoped account selects signing and required read
-AUTH without changing the current account.
+`cache: false` omits accepted history selected by the caller's filters. Query
+and count still include matching retained publication records; watch and
+subscribe open with those same records, retain the accepted support needed for
+replacement and deletion, and observe future level changes. A scoped account
+selects signing and required read AUTH without changing the current account.
 
 A resolved scope with `exclusive_relays` set and routing enabled is rejected at
 `scoped` or `apply`. `scoped` returns no handle, and `apply` leaves all shared
@@ -87,7 +91,7 @@ again. Callers that want a particular reset explicitly supply the desired
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`,
 `ResolvedScope`, `ScopeError`), the subscription types (`Subscription`, `Request`,
-`LiveFilter`, `Match`, `Item`, `Results`, `RelayReply`, `RelayStatus`,
+`LiveFilter`, `EventRecord`, `Item`, `Results`, `RelayReply`, `RelayStatus`,
 `SubscribeError`), the relay types (`Relay`, `Req`, `ReqItem`, `Count`, `Sent`,
 `RelayDocument`) and `RelayPool`.
 

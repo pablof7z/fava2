@@ -18,7 +18,7 @@ these mechanisms were found in the current working checkout, which contains unco
 | `encode_events_snapshot` / `decode_events_snapshot` | `fava-events` | JSON serde round-trip of the complete level |
 | `Subscriptions::consume_change` fan-out | `fava-subscriptions` | per-change: reads one snapshot, selects candidate subscriptions, re-evaluates each |
 | `evaluate` / `evaluate_closed` | `fava-subscriptions` | full filter evaluation per retained subscription |
-| `pending_level` + `pending_projection_matches_selection` | `fava-subscriptions` | linear scan of pending projections against each subscription's selections |
+| publication-level refresh + subscription evaluation | `fava-subscriptions` | maps retained publication Events to `EventRecord`, merges them into the one result level, and re-evaluates affected subscriptions |
 | `Registry::candidates` change-narrowing | `fava-subscriptions` | narrows which subscriptions re-evaluate after a change, via by_id / by_author / by_kind indexes |
 | `ClosedNode` reactive evaluation | `fava-subscriptions` | `evaluate_values` + `evaluate_family` tree walk, potentially recursive |
 | `sync_closed_demand` selection reconciliation | `fava-subscriptions` | diff wanted vs existing selections, open/replace routes |
@@ -138,32 +138,42 @@ enough to run without external tooling.
 
 ---
 
-### W4. Pending-item matching
+### W4. One-event-level publication matching
 
-**Target cost**: `pending_level` and `pending_projection_matches_selection` in
-fava-subscriptions do a linear scan of all pending projections against each
-subscription's selections. This is O(subscriptions * pending_items * selections).
+**Target cost**: a Publications revision is read as `EventRecord` values and
+merged with accepted Events into each subscription's single result level. The
+work includes refreshing the retained publication level, matching its Events
+against the affected requests, and publishing the resulting revisions.
 
 **Controlled inputs**:
-- pending projections: 0, 10, 50, 200, 1_000
-- subscriptions: 10, 50
-- each subscription has 1-3 selections
+- complete signed Events already retained in Publications: 0, 10, 50, 200,
+  1_000 (the largest size is opt-in)
+- shared wildcard handles: 10, 50
+- distinct matching requests: 5, 20, 50
+- one warmup Event followed by five measured Events per cell
 
 **Counters**:
-- wall time of `consume_pending_change` for all subscriptions
-- per-subscription time
+- wall time from `Publications::publish(Event)` until the shared request signals,
+  or until every distinct request signals
+- publication count before and after each cell
+- number of handles whose revision advanced
+- number of `EventRecord` values in the observed result level
 
 **Scaling expectation (proposed budget)**:
-- 200 pending × 50 subscriptions < 5ms
-- 1_000 pending × 50 subscriptions: discover the actual cost shape
+- 200 queued Events × 50 subscriptions < 5ms
+- 1_000 queued Events × 50 subscriptions: discover the actual cost shape
 
 **Reproducible command**:
 ```sh
-cargo test -p fava-api-perf-spike --test pending_matching -- --nocapture
+cargo test --release --manifest-path spikes/api-performance/Cargo.toml --test event_level_matching -- --nocapture --test-threads=1
 ```
 
 **Implementation notes**: use `fava-subscriptions` + `fava-publications` with
-memory stores. keep signing deliberately unavailable and verify the actual unsigned pending-projection count; no relay destinations alone does not keep an item unsigned. drive changes through public operations, not the private `consume_pending_change` method. distinguish total queued entries from unsigned pending projections. the scan's scaling is the hypothesis; timings and observable work counts test it without pretending to expose unavailable internal counters.
+their public operations and a real Event owner. Retain complete signed Events
+in Publications, publish the measured Event through the same operation, and
+assert that every relevant result exposes the exact Event as an `EventRecord`
+with `Source::Local`. Report end-to-end latency; do not claim private matching
+or refresh time from that measurement.
 
 ---
 
@@ -309,7 +319,7 @@ spikes/api-performance/
     snapshot_scaling.rs  (W1)
     subscription_fanout.rs (W2)
     query_construction.rs  (W3)
-    pending_matching.rs    (W4)
+    event_level_matching.rs (W4)
     kind10002_negative.rs  (W5)
     subscription_churn.rs  (W6)
     slow_consumer.rs       (W7)
@@ -330,7 +340,7 @@ sufficient for the order-of-magnitude discovery this spike requires.
 - keep deterministic smoke cases small. large grids are explicit opt-ins; record setup time separately and report skipped/timed-out cases honestly. no shell polling/sleep loops or timer-based settling. use change notifications and explicit completion conditions, with honest deadlines to detect stalled work.
 - split W2 into identical cloned queries, independently constructed equivalent queries, and genuinely distinct matching/nonmatching queries. report observer count separately from distinct query shapes and any observable retained-work count. do not assume 500 handles imply 500 retained evaluations.
 - W3 must distinguish existing real query construction from the candidate combined type-spike representation. a fast empty snapshot or placeholder `Live` is not proof of cheap reactive execution. same caveat applies to candidate queue-snapshot measurements.
-- private `decide_accept`, `rebuild_indexes`, `Registry::candidates`, `consume_change`, `consume_pending_change`, and `evaluate` cannot be called or timed directly by an external crate. use reachable end-to-end measurements and explicitly name what they include. public snapshot cloning and codecs can be measured separately.
+- private `decide_accept`, `rebuild_indexes`, `Registry::candidates`, `consume_change`, publication-level refresh, and `evaluate` cannot be called or timed directly by an external crate. use reachable end-to-end measurements and explicitly name what they include. public snapshot cloning and codecs can be measured separately.
 - memory reporting must distinguish allocations, allocated bytes, retained/live bytes, process RSS, and serialized bytes. peak RSS is neither allocation count nor proof of a leak. churn must account for intentionally retained caches and allocator high-water marks.
 - kind-10002 absence requires a completed initial read (EOSE or a valid remembered check), not merely an empty current result. actual repeated-network suppression and bounded check eviction are separate from whether unrelated events re-evaluate a support query. implement a bounded weighted-cache candidate only as an explicitly separate experiment if no real reuse path exists; never claim a type-only mock proves suppression.
 - W7's unpolled receiver case is not slow-callback isolation. add real callback isolation only where an actual public path is available; otherwise list the missing measurement. do not hold a raw watch borrow and call a resulting lock wait an API defect unless that borrow can escape the relevant Fava boundary.

@@ -63,7 +63,6 @@ async fn public_fava_api_round_trips_through_an_autonomous_relay() {
         .unwrap()
         .publish(event.clone())
         .unwrap();
-    let mut publication_changes = publication.subscribe_changes();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if publication
@@ -74,10 +73,10 @@ async fn public_fava_api_round_trips_through_an_autonomous_relay() {
             {
                 break;
             }
-            publication_changes
-                .changed()
-                .await
-                .expect("publication observation closed");
+            assert!(
+                publication.changed().await,
+                "publication observation closed"
+            );
         }
     })
     .await

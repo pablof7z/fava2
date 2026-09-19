@@ -14,7 +14,7 @@ parent ordinary workspace checks passed, including 35/35 uncached Bazel targets.
 the flow below records the original coupling. this does not add a publication
 cancellation API or the whole-owner shutdown guarantee tracked in OWN-08.
 
-Contract: [state, signals, and effects](../resource-demand.md#state-signals-and-effects).
+Contract: [signals and effects](../resource-demand.md#signals-and-effects).
 
 ## Original flow and evidence
 

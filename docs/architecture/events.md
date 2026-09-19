@@ -1,13 +1,19 @@
 # Events
-Events own the Nostr events Fava currently accepts as real and the lifecycle rules that determine which remain visible.
+Events owns the Nostr events that passed accepted-storage verification and the
+lifecycle rules for that accepted-owner state. Fava's app-facing event level is
+broader: Subscriptions reduces these accepted records together with every Event
+retained by Publications.
 
 
 ## Owned state
-- signed events whose id and signature were accepted;
+- events whose id and nonzero signature were verified before accepted storage;
 - which relays actually delivered each event;
 - the current winner for each replaceable or addressable coordinate;
 - same-author deletion records.
-An unsigned publication, or a signed one that Events has not accepted, is not an event. It remains publication state. Subscriptions show it as an unsigned match until Events accepts its signed event.
+A Publication Event remains Publications state whether its signature is all
+zero or real. It still enters the common event level immediately as one
+`EventRecord` with `Source::Local`; Events does not store it until id and
+signature verification succeeds.
 
 
 ## Event store
@@ -41,11 +47,15 @@ supplies a one-event sequence with `Source::Local` to the same path.
 A bad id or bad signature is the only refusal. Malformed protocol-specific fields remain accepted raw material. Local acceptance (kind 5 aside) creates no relay occurrence.
 
 
-## Watching the cache
-A watch follows the stored events that match some filters. It reads only the local store and asks no relay. An indexed matcher files each watch by ids, authors, kinds, and tag anchors, then runs the full filter predicate only for candidates; accepting an unrelated event does not scan every watch.
+## Watching accepted-owner state
+An Events watch follows accepted events that match some filters. It reads only
+the local store and asks no relay. It is an internal input to the common event
+level, not the app-facing `Fava::watch`. An indexed matcher files each watch by
+ids, authors, kinds, and tag anchors, then runs the full filter predicate only
+for candidates; accepting an unrelated event does not scan every watch.
 ```rust
-let lists = fava.watch(vec![Filter::new().kind(Kind::RelayList)])?;
-let current = lists.current(); // imbl::OrdMap<EventId, EventRecord>
+let (lists, opening) = events.watch(vec![Filter::new().kind(Kind::RelayList)])?;
+for record in opening { render(record.event()); }
 let mut wake = lists.changes();
 wake.changed().await?;
 let drained = lists.drain();
@@ -61,12 +71,14 @@ let current = drained.current; // coherent with the drained changes
 
 `Watch::current` and `drain` clone one persistent `OrdMap`; they do not copy all records. The pending queue is net per event since the previous drain. `Watch::refilter` atomically installs new filters, removes records that no longer match, and queries only newly admitted filter regions. Dropping a watch unregisters it. Change updates each candidate watch under its own short lock and waits on no observer.
 
-Subscriptions and the Outbox and RelayHints routers read the cache through watches.
+Subscriptions reads accepted-owner state through these watches. Public query,
+count, watch and subscribe all read the common level through Subscriptions;
+routers use the same public observation path.
 
 
-## Query reads
-`fava.watch(filters)` opens the watch. `fava.query(filters, sources)` and
-`fava.count(filters, sources)` answer NIP-01 filters over visible cached events.
+## Accepted-owner query reads
+`Events::query(filters, sources)` and `Events::count(filters, sources)` answer
+NIP-01 filters over visible accepted events.
 With `Some(sources)`, query keeps only events received from at least one of
 those sources; a relay uses this to replay what it already sent to a joining
 REQ. Events performs no acquisition. The raw event and every recorded relay
@@ -90,16 +102,18 @@ let store = SqliteEventStore::create("events.sqlite", Default::default())?;
 let events = Events::new(store);
 let fava = Fava::new(accounts, events, publications);
 let mut custom = fava.subscribe(Filter::new().kind(Kind::Custom(992)))?;
-while let Some(Item::Event(event)) = custom.next().await {
-    render(event.content());
+while let Some(Item::Event(record)) = custom.next().await {
+    render(&record.event().content);
 }
 ```
-Apps receive raw events through `fava.subscribe`. Unknown kinds and unrecognized tags are ordinary input. Routers read cached events through `fava.subscribe` snapshots, not a separate events door.
+Apps receive one `EventRecord` shape through query, watch and subscribe. Unknown
+kinds and unrecognized tags are ordinary input. Routers read those same Fava
+results, not a private verified-storage door.
 
-The cache facade is deliberately small: `fava.accept(event)` for a local
-event, `fava.watch(filters)` for a live local view, and `fava.query` /
-`fava.count` for point-in-time reads. Sources remain internal to direct relay
-batches and publication acceptance; both use the same `Events::accept` path.
+`fava.accept(event)` is the direct app-ingress door. It verifies and stores the
+event in Events with `Source::Local`. Publishing uses Publications instead:
+its retained Event contributes the same trusted local source to the common
+level before accepted storage. Relay input contributes only relay sources.
 
 
 ## Reading rules
@@ -108,7 +122,7 @@ Raw tags and content remain available exactly as accepted. A builder may derive 
 
 
 ## Does not own
-- pending publication work, whether unsigned or awaiting Events acceptance;
+- retained Publication Events or their signing/acceptance progress;
 - publication lifecycle;
 - the semantic meaning of protocol-specific fields;
 - open subscriptions;

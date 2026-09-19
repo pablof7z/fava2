@@ -2,9 +2,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
+use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
 use fava_subscriptions::Subscriptions;
 use nostr::prelude::*;
 
@@ -42,7 +44,29 @@ async fn sync_bench() {
                 .all(|result| result.is_ok())
         );
     }
-    let subscription = Subscriptions::new(events.clone())
+    let publications = Publications::new(
+        MemoryPublicationStore::new(),
+        Accounts::new(),
+        events.clone(),
+    )
+    .unwrap();
+    let local = EventBuilder::new(Kind::Metadata, "retained")
+        .custom_created_at(Timestamp::from_secs(20_000))
+        .finalize(&Keys::generate())
+        .unwrap();
+    let malformed = Event::new(
+        local.id,
+        local.pubkey,
+        local.created_at,
+        local.kind,
+        local.tags.clone(),
+        local.content.clone(),
+        Signature::from_byte_array([1; 64]),
+    );
+    let _retained = publications
+        .publish(malformed, PublishOptions::default())
+        .unwrap();
+    let subscription = Subscriptions::new(events.clone(), publications)
         .subscribe(Filter::new().kind(Kind::TextNote))
         .unwrap();
     assert_eq!(subscription.live().snapshot().events.len(), 10_000);

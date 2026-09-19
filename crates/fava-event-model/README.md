@@ -2,7 +2,9 @@
 
 Shared event-cache values and rules that the `nostr` crate does not provide.
 
-- `Source` and `EventRecord` retain where an event was received.
+- `EventRecord` carries one current Event and all of its sources.
+  `Source::Local` means the Event was supplied through the publishing queue or
+  accepted directly by the app; relay sources retain their exact URL.
 - `VerifiedEvent` is the only store input. Its constructor consumes an event
   and verifies its canonical id and signature before exposing it.
 - `Retention` reports whether each verified batch input remains held after the

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::Fava;
-use fava_accounts::Accounts;
+use fava::{Fava, Scope, Sources, Update};
+use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events as event_streams;
@@ -18,8 +18,8 @@ use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_routing::{Route, RouteRequest, RouteState, RoutedRead, Routers, Routing};
 use nostr::prelude::{
-    Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag, Tags,
-    Timestamp,
+    Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Signature, Tag,
+    Tags, Timestamp, UnsignedEvent,
 };
 
 type App = Fava<MemoryPublicationStore>;
@@ -46,7 +46,23 @@ fn accept(events: &event_streams::Events, event: Event) {
         .unwrap()
         .unwrap();
 }
-fn app(events: event_streams::Events) -> (App, Control) {
+struct Offline(Keys);
+
+impl Signer for Offline {
+    fn public_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+
+    fn availability(&self) -> SignerAvailability {
+        SignerAvailability::Unavailable
+    }
+
+    fn sign(&self, _: UnsignedEvent) -> Result<Event, SignerError> {
+        panic!("an unavailable signer must not be called")
+    }
+}
+
+fn app_with_accounts(events: event_streams::Events) -> (App, Control, Accounts) {
     let accounts = Accounts::new();
     let publications = Publications::new(
         MemoryPublicationStore::new(),
@@ -56,12 +72,16 @@ fn app(events: event_streams::Events) -> (App, Control) {
     .unwrap();
     let (transport, control) = ChannelTransport::new();
     let fava = Fava::with_transport_and_authentication(
-        accounts,
+        accounts.clone(),
         events,
         publications,
         transport,
         Arc::new(Decline),
     );
+    (fava, control, accounts)
+}
+fn app(events: event_streams::Events) -> (App, Control) {
+    let (fava, control, _) = app_with_accounts(events);
     (fava, control)
 }
 /// Routes through Outbox (and Fallback, when asked) without opening any REQ
@@ -76,6 +96,11 @@ fn engine(fava: &App, fallback: bool) -> Routing {
     routing
 }
 fn relay_list(keys: &Keys, time: u64, write: &[&str], read: &[&str]) -> Event {
+    relay_list_builder(time, write, read)
+        .finalize(keys)
+        .unwrap()
+}
+fn relay_list_builder(time: u64, write: &[&str], read: &[&str]) -> EventBuilder {
     let mut builder =
         EventBuilder::new(Kind::RelayList, "").custom_created_at(Timestamp::from_secs(time));
     for name in write {
@@ -84,7 +109,7 @@ fn relay_list(keys: &Keys, time: u64, write: &[&str], read: &[&str]) -> Event {
     for name in read {
         builder = builder.tag(Tag::parse(["r", relay(name).as_str(), "read"]).unwrap());
     }
-    builder.finalize(keys).unwrap()
+    builder
 }
 fn pubkeys(keys: &[&Keys]) -> BTreeSet<PublicKey> {
     keys.iter().map(|keys| keys.public_key()).collect()
@@ -252,6 +277,15 @@ async fn a_newer_list_from_anywhere_changes_the_next_picks_without_asking_the_in
     let events = event_owner();
     accept(&events, relay_list(&alice, 100, &["old"], &[]));
     let (fava, mut transport) = app(events.clone());
+    fava.apply(Scope {
+        account: Update::set(Some(alice.public_key())),
+        sources: Sources {
+            exclusive_relays: Update::set(Some(BTreeSet::from([relay("hidden")]))),
+            cache: Some(false),
+            ..Sources::default()
+        },
+    })
+    .unwrap();
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&alice]));
     assert_eq!(relays(&route.snapshot()), BTreeSet::from([relay("old")]));
@@ -263,6 +297,56 @@ async fn a_newer_list_from_anywhere_changes_the_next_picks_without_asking_the_in
         transport.connects.try_recv().is_err(),
         "a cached pubkey causes no indexer request and the cache subscription opens no connection"
     );
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_queued_relay_list_updates_routing_through_the_fava_event_level() {
+    let alice = Keys::generate();
+    let events = event_owner();
+    let (fava, mut transport, accounts) = app_with_accounts(events.clone());
+    accounts
+        .add_signer(Arc::new(Offline(alice.clone())))
+        .unwrap();
+    accounts.select_account(alice.public_key()).unwrap();
+    fava.apply(Scope {
+        account: Update::set(Some(alice.public_key())),
+        sources: Sources {
+            exclusive_relays: Update::set(Some(BTreeSet::from([relay("hidden")]))),
+            cache: Some(false),
+            ..Sources::default()
+        },
+    })
+    .unwrap();
+    let routing = engine(&fava, false);
+    let route = routing.route(read(&[&alice]));
+    assert!(relays(&route.snapshot()).is_empty());
+
+    let attempt = transport.connects.recv().await.unwrap();
+    assert_eq!(attempt.relay, relay("indexer"));
+    let publication = fava
+        .publish(relay_list_builder(100, &["queued"], &[]))
+        .unwrap();
+    let list = publication.current().unwrap().event().clone();
+    assert_eq!(list.sig, Signature::from_byte_array([0; 64]));
+    assert!(
+        events
+            .query(&[Filter::new().id(list.id)], None)
+            .unwrap()
+            .is_empty()
+    );
+
+    let state = wait_route(&route, |state| relays(state).contains(&relay("queued"))).await;
+    assert_eq!(relays(&state), BTreeSet::from([relay("queued")]));
+    assert!(
+        events
+            .query(&[Filter::new().id(list.id)], None)
+            .unwrap()
+            .is_empty()
+    );
+
+    drop(attempt);
     routing.shutdown().await;
     fava.shutdown().await;
 }

@@ -1,29 +1,32 @@
-//! Subscriptions as streams over the event cache.
+//! One event level over accepted events and retained publications.
 //!
-//! A subscription watches the cache for its filters and overlays the app's
-//! unsigned publications. Its results are computed when read, from the
-//! current value of every live filter field, so they never mix old and new
-//! inputs. A task per subscription keeps the network in step: it routes the
-//! current request, holds a REQ for each routed relay and filter, and reports
-//! each relay's EOSE and CLOSED. Relays only bring events into the cache.
+//! Results are computed from the current value of every live filter field, so
+//! they never mix old and new inputs. A task per subscription keeps the
+//! network in step: it routes the current request, holds a REQ for each routed
+//! relay and filter, and reports each relay's EOSE and CLOSED. Relays only
+//! bring events into the accepted Events owner.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
+use fava_event_model::{Clock, SystemClock, deletes};
+use fava_event_store::EventStoreError;
 use fava_events::{Change, EventRecord, Events, Source, Watch, WatchOptions};
 use fava_live::{Input, Live, Value};
+use fava_publications::{PublicationStore, Publications};
 use fava_relay::ReqItem;
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, RoutedRead, Routing};
 use imbl::OrdMap;
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::{
-    Event, EventId, Filter, Kind, PublicKey, RelayUrl, Signature, SingleLetterTag, Tags, Timestamp,
-    UnsignedEvent,
+    Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Timestamp,
 };
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::task::TaskTracker;
@@ -32,21 +35,6 @@ use tokio_util::task::TaskTracker;
 // debounced for 5 ms. Keep the old reader long enough for open-before-close
 // to hold at the wire without changing fava-relay's sharing API.
 const REQ_HANDOFF_GRACE: Duration = Duration::from_millis(20);
-
-#[cfg(test)]
-static WATCHES_OPENED: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-static SYNCS_WITH_CHANGES: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-static READER_PUSHES: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-static REQS_OPENED: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-static REQUEST_MATERIALIZATIONS: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-static RECOMPUTED_IDS: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-static DERIVED_WAKES: AtomicU64 = AtomicU64::new(0);
 
 static RECORD_SYNC_HOLDS: AtomicBool = AtomicBool::new(false);
 static LONGEST_SYNC_HOLD_NANOS: AtomicU64 = AtomicU64::new(0);
@@ -64,9 +52,6 @@ pub fn end_sync_hold_measurement() -> Duration {
     RECORD_SYNC_HOLDS.store(false, Ordering::Release);
     Duration::from_nanos(LONGEST_SYNC_HOLD_NANOS.load(Ordering::Acquire))
 }
-#[cfg(test)]
-static QUEUE_REBUILDS: AtomicU64 = AtomicU64::new(0);
-
 /// A filter whose set fields may follow live sets.
 ///
 /// A live field replaces the filter's own value for that field. A live set
@@ -215,8 +200,6 @@ impl Request {
     }
 
     fn current(&self) -> AppliedRequest {
-        #[cfg(test)]
-        REQUEST_MATERIALIZATIONS.fetch_add(1, Ordering::Relaxed);
         let filters = self
             .filters
             .iter()
@@ -340,99 +323,11 @@ impl<F: Into<LiveFilter>> From<Vec<F>> for Request {
     }
 }
 
-/// An event in a subscription: stored and signed, or one of the app's
-/// publications that is not signed yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Match {
-    Signed(EventRecord),
-    Unsigned(EventId, Arc<UnsignedEvent>),
-}
-
-impl Match {
-    pub fn id(&self) -> EventId {
-        match self {
-            Match::Signed(record) => record.event().id,
-            Match::Unsigned(id, _) => *id,
-        }
-    }
-
-    pub fn pubkey(&self) -> PublicKey {
-        match self {
-            Match::Signed(record) => record.event().pubkey,
-            Match::Unsigned(_, event) => event.pubkey,
-        }
-    }
-
-    pub fn kind(&self) -> Kind {
-        match self {
-            Match::Signed(record) => record.event().kind,
-            Match::Unsigned(_, event) => event.kind,
-        }
-    }
-
-    pub fn created_at(&self) -> Timestamp {
-        match self {
-            Match::Signed(record) => record.event().created_at,
-            Match::Unsigned(_, event) => event.created_at,
-        }
-    }
-
-    pub fn tags(&self) -> &Tags {
-        match self {
-            Match::Signed(record) => &record.event().tags,
-            Match::Unsigned(_, event) => &event.tags,
-        }
-    }
-
-    pub fn content(&self) -> &str {
-        match self {
-            Match::Signed(record) => &record.event().content,
-            Match::Unsigned(_, event) => &event.content,
-        }
-    }
-
-    pub fn is_signed(&self) -> bool {
-        matches!(self, Match::Signed(_))
-    }
-
-    /// Every source from which this signed match was received.
-    pub fn sources(&self) -> &BTreeSet<Source> {
-        match self {
-            Match::Signed(record) => record.sources(),
-            Match::Unsigned(_, _) => {
-                static EMPTY: std::sync::LazyLock<BTreeSet<Source>> =
-                    std::sync::LazyLock::new(BTreeSet::new);
-                &EMPTY
-            }
-        }
-    }
-
-    /// Replaceable (author, kind) or addressable (author, kind, `d`) identity.
-    fn coordinate(&self) -> Option<(PublicKey, Kind, String)> {
-        let kind = self.kind();
-        if kind.is_replaceable() {
-            Some((self.pubkey(), kind, String::new()))
-        } else if kind.is_addressable() {
-            let d = self.tags().identifier().unwrap_or_default().to_owned();
-            Some((self.pubkey(), kind, d))
-        } else {
-            None
-        }
-    }
-
-    /// Events' rule: newer wins; on a tie the lower id.
-    fn wins_over(&self, other: &Match) -> bool {
-        self.created_at() > other.created_at()
-            || (self.created_at() == other.created_at() && self.id() < other.id())
-    }
-}
-
 /// What a subscription yields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
-    /// An event starts matching, or a match changes (an unsigned event now
-    /// signed, with the same id).
-    Event(Match),
+    /// An event starts matching, or its Event or sources change.
+    Event(EventRecord),
     /// An event stopped matching: deleted, replaced, or no longer selected by
     /// the request.
     Removed(EventId),
@@ -483,7 +378,7 @@ pub struct RelayReply {
 /// A subscription's current results.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Results {
-    pub events: OrdMap<EventId, Match>,
+    pub events: OrdMap<EventId, EventRecord>,
     pub relays: BTreeMap<RelayUrl, RelayReply>,
     /// True when routing is settled and every routed relay is Eosed or Closed.
     pub eose: bool,
@@ -517,37 +412,700 @@ impl std::fmt::Display for SubscribeError {
 
 impl std::error::Error for SubscribeError {}
 
-/// The app's unsigned publications, by event id.
-pub type Unsigned = BTreeMap<EventId, Arc<UnsignedEvent>>;
-
 struct Network {
     routing: Option<Routing>,
     relays: RelayPool,
+}
+
+#[derive(Clone)]
+struct PublicationLevel {
+    revision: u64,
+    records: OrdMap<EventId, EventRecord>,
+}
+
+trait PublicationEvents: Send + Sync {
+    fn current(&self) -> PublicationLevel;
+    fn changes(&self) -> watch::Receiver<u64>;
+}
+
+struct PublicationOwner<P: PublicationStore>(Publications<P>);
+
+impl<P: PublicationStore> PublicationEvents for PublicationOwner<P> {
+    fn current(&self) -> PublicationLevel {
+        let snapshot = self.0.current();
+        let mut records = OrdMap::new();
+        for publication in snapshot.publications() {
+            let event = publication.event();
+            records
+                .entry(event.id)
+                .or_insert_with(|| EventRecord::new(Arc::new(event.clone()), [Source::Local]));
+        }
+        PublicationLevel {
+            revision: snapshot.revision(),
+            records,
+        }
+    }
+
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.0.subscribe_changes()
+    }
+}
+
+trait LevelClock: Send + Sync {
+    fn now(&self) -> Timestamp;
+    fn wait_until(&self, deadline: Timestamp)
+    -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+}
+
+struct ClockOwner<C: Clock>(C);
+
+impl<C: Clock> LevelClock for ClockOwner<C> {
+    fn now(&self) -> Timestamp {
+        self.0.now()
+    }
+
+    fn wait_until(
+        &self,
+        deadline: Timestamp,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        self.0.wait_until(deadline)
+    }
+}
+
+fn filters_without_limits(filters: &[Filter]) -> Vec<Filter> {
+    filters
+        .iter()
+        .cloned()
+        .map(|mut filter| {
+            filter.limit = None;
+            filter
+        })
+        .collect()
+}
+
+fn coordinate(event: &Event) -> Option<(PublicKey, Kind, String)> {
+    if event.kind.is_replaceable() {
+        Some((event.pubkey, event.kind, String::new()))
+    } else if event.kind.is_addressable() {
+        Some((
+            event.pubkey,
+            event.kind,
+            event.tags.identifier().unwrap_or_default().to_owned(),
+        ))
+    } else {
+        None
+    }
+}
+
+fn support_filters(publications: &OrdMap<EventId, EventRecord>) -> Vec<Filter> {
+    let mut filters = Vec::new();
+    for record in publications.values() {
+        let event = record.event();
+        filters.push(Filter::new().id(event.id));
+        if let Some(coordinate) = event.coordinate() {
+            filters.push(Filter::from(coordinate));
+        }
+        filters.push(Filter::new().author(event.pubkey).kind(Kind::EventDeletion));
+    }
+    filters
+}
+
+fn merge_sources(event: Arc<Event>, records: impl IntoIterator<Item = EventRecord>) -> EventRecord {
+    let mut sources = BTreeSet::new();
+    for record in records {
+        sources.extend(record.sources().iter().cloned());
+    }
+    EventRecord::new(event, sources)
+}
+
+type CoordinateKey = (PublicKey, Kind, String);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct EventRank {
+    created_at: Reverse<Timestamp>,
+    id: EventId,
+}
+
+impl EventRank {
+    fn of(event: &Event) -> Self {
+        Self {
+            created_at: Reverse(event.created_at),
+            id: event.id,
+        }
+    }
+}
+
+struct FilterSelection {
+    filter: Filter,
+    selected: BTreeSet<EventRank>,
+    waiting: BTreeSet<EventRank>,
+    ranks: BTreeMap<EventId, EventRank>,
+}
+
+impl FilterSelection {
+    fn new(filter: Filter) -> Self {
+        Self {
+            filter,
+            selected: BTreeSet::new(),
+            waiting: BTreeSet::new(),
+            ranks: BTreeMap::new(),
+        }
+    }
+
+    fn remove(&mut self, id: EventId) -> Vec<(EventId, bool)> {
+        let Some(rank) = self.ranks.remove(&id) else {
+            return Vec::new();
+        };
+        if self.waiting.remove(&rank) {
+            return Vec::new();
+        }
+        if !self.selected.remove(&rank) {
+            return Vec::new();
+        }
+        let mut changes = vec![(id, false)];
+        if let Some(next) = self.waiting.pop_first() {
+            self.selected.insert(next);
+            changes.push((next.id, true));
+        }
+        changes
+    }
+
+    fn insert(&mut self, record: &EventRecord) -> Vec<(EventId, bool)> {
+        if !self.filter.match_event(record.event(), Default::default()) {
+            return Vec::new();
+        }
+        let rank = EventRank::of(record.event());
+        self.ranks.insert(rank.id, rank);
+        let Some(limit) = self.filter.limit else {
+            self.selected.insert(rank);
+            return vec![(rank.id, true)];
+        };
+        if self.selected.len() < limit {
+            self.selected.insert(rank);
+            return vec![(rank.id, true)];
+        }
+        let Some(worst) = self.selected.last().copied() else {
+            self.waiting.insert(rank);
+            return Vec::new();
+        };
+        if rank < worst {
+            self.selected.remove(&worst);
+            self.waiting.insert(worst);
+            self.selected.insert(rank);
+            vec![(worst.id, false), (rank.id, true)]
+        } else {
+            self.waiting.insert(rank);
+            Vec::new()
+        }
+    }
+}
+
+struct LevelIndex {
+    sources: Option<BTreeSet<Source>>,
+    merged: BTreeMap<EventId, EventRecord>,
+    eligible: BTreeMap<EventId, EventRecord>,
+    output_ids: BTreeSet<EventId>,
+    coordinate_members: BTreeMap<CoordinateKey, BTreeSet<EventRank>>,
+    coordinate_winners: BTreeMap<CoordinateKey, EventId>,
+    deletions_by_id: BTreeMap<EventId, BTreeSet<EventId>>,
+    deletions_by_coordinate: BTreeMap<CoordinateKey, BTreeSet<EventId>>,
+    expiration_by_id: BTreeMap<EventId, Timestamp>,
+    expirations: BTreeMap<Timestamp, BTreeSet<EventId>>,
+    visible: BTreeMap<EventId, EventRecord>,
+    filters: Vec<FilterSelection>,
+    selection_counts: BTreeMap<EventId, usize>,
+    shown: OrdMap<EventId, EventRecord>,
+}
+
+impl LevelIndex {
+    fn new(
+        caller: &OrdMap<EventId, EventRecord>,
+        support: &OrdMap<EventId, EventRecord>,
+        publications: &OrdMap<EventId, EventRecord>,
+        filters: &[Filter],
+        sources: Option<&BTreeSet<Source>>,
+        now: Timestamp,
+    ) -> Self {
+        let mut level = Self {
+            sources: sources.cloned(),
+            merged: BTreeMap::new(),
+            eligible: BTreeMap::new(),
+            output_ids: caller.keys().chain(publications.keys()).copied().collect(),
+            coordinate_members: BTreeMap::new(),
+            coordinate_winners: BTreeMap::new(),
+            deletions_by_id: BTreeMap::new(),
+            deletions_by_coordinate: BTreeMap::new(),
+            expiration_by_id: BTreeMap::new(),
+            expirations: BTreeMap::new(),
+            visible: BTreeMap::new(),
+            filters: filters.iter().cloned().map(FilterSelection::new).collect(),
+            selection_counts: BTreeMap::new(),
+            shown: OrdMap::new(),
+        };
+        let ids: BTreeSet<_> = caller
+            .keys()
+            .chain(support.keys())
+            .chain(publications.keys())
+            .copied()
+            .collect();
+        for id in ids {
+            if let Some(record) = merged_record(id, caller, support, publications) {
+                level.install_merged(record, now);
+            }
+        }
+        let coordinates: Vec<_> = level.coordinate_members.keys().cloned().collect();
+        for coordinate in coordinates {
+            level.recompute_coordinate_winner(&coordinate);
+        }
+        for id in level.output_ids.clone() {
+            if let Some(record) = level.visible_record(id) {
+                level.visible.insert(id, record);
+            }
+        }
+        let visible: Vec<_> = level.visible.values().cloned().collect();
+        for record in visible {
+            for index in 0..level.filters.len() {
+                let changes = level.filters[index].insert(&record);
+                level.apply_selection_changes(changes);
+            }
+        }
+        for (id, count) in &level.selection_counts {
+            if *count != 0
+                && let Some(record) = level.visible.get(id)
+            {
+                level.shown.insert(*id, record.clone());
+            }
+        }
+        level
+    }
+
+    fn apply(
+        &mut self,
+        caller: &OrdMap<EventId, EventRecord>,
+        support: &OrdMap<EventId, EventRecord>,
+        publications: &OrdMap<EventId, EventRecord>,
+        changes: &[Change],
+        now: Timestamp,
+    ) -> (Vec<Item>, usize, usize, usize) {
+        let mut ids: BTreeSet<_> = changes
+            .iter()
+            .map(|change| match change {
+                Change::Added(record) => record.event().id,
+                Change::Removed(id) => *id,
+            })
+            .collect();
+        let expired = self.expired_ids(now);
+        let expired_count = expired.len();
+        ids.extend(expired);
+        if ids.is_empty() {
+            return (Vec::new(), 0, 0, 0);
+        }
+
+        let before = self.shown.clone();
+        let mut affected = BTreeSet::new();
+        let mut affected_coordinates = BTreeSet::new();
+        for id in &ids {
+            if let Some(record) = self.eligible.get(id).cloned() {
+                self.add_impacts(&record, &mut affected, &mut affected_coordinates);
+            } else {
+                affected.insert(*id);
+            }
+        }
+        for coordinate in &affected_coordinates {
+            if let Some(winner) = self.coordinate_winners.get(coordinate) {
+                affected.insert(*winner);
+            }
+        }
+
+        for id in &ids {
+            self.remove_record(*id);
+        }
+        for id in &ids {
+            self.output_ids.remove(id);
+            if caller.contains_key(id) || publications.contains_key(id) {
+                self.output_ids.insert(*id);
+            }
+            if let Some(record) = merged_record(*id, caller, support, publications) {
+                self.install_merged(record, now);
+            }
+        }
+
+        for id in &ids {
+            if let Some(record) = self.eligible.get(id).cloned() {
+                self.add_impacts(&record, &mut affected, &mut affected_coordinates);
+            } else {
+                affected.insert(*id);
+            }
+        }
+        for id in affected.clone() {
+            if let Some(record) = self.eligible.get(&id)
+                && let Some(key) = coordinate(record.event())
+            {
+                affected_coordinates.insert(key);
+            }
+        }
+        for coordinate in &affected_coordinates {
+            if let Some(members) = self.coordinate_members.get(coordinate) {
+                affected.extend(members.iter().map(|rank| rank.id));
+            }
+            if let Some(winner) = self.coordinate_winners.get(coordinate) {
+                affected.insert(*winner);
+            }
+            self.recompute_coordinate_winner(coordinate);
+            if let Some(winner) = self.coordinate_winners.get(coordinate) {
+                affected.insert(*winner);
+            }
+        }
+
+        let mut touched = affected.clone();
+        for id in affected {
+            let next = self.visible_record(id);
+            let previous = self.visible.remove(&id);
+            if previous == next {
+                if let Some(record) = next {
+                    self.visible.insert(id, record);
+                }
+                continue;
+            }
+            for index in 0..self.filters.len() {
+                let removed = self.filters[index].remove(id);
+                touched.extend(removed.iter().map(|(changed, _)| *changed));
+                self.apply_selection_changes(removed);
+                if let Some(record) = &next {
+                    let inserted = self.filters[index].insert(record);
+                    touched.extend(inserted.iter().map(|(changed, _)| *changed));
+                    self.apply_selection_changes(inserted);
+                }
+            }
+            if let Some(record) = next {
+                self.visible.insert(id, record);
+            }
+        }
+
+        for id in &touched {
+            if self.selection_counts.get(id).copied().unwrap_or(0) != 0 {
+                if let Some(record) = self.visible.get(id) {
+                    self.shown.insert(*id, record.clone());
+                } else {
+                    self.shown.remove(id);
+                }
+            } else {
+                self.shown.remove(id);
+            }
+        }
+        let record_visits = touched.len();
+        let changed: Vec<_> = touched
+            .into_iter()
+            .filter(|id| before.get(id) != self.shown.get(id))
+            .collect();
+        let mut items = Vec::with_capacity(changed.len());
+        for id in &changed {
+            if let Some(record) = self.shown.get(id) {
+                items.push(Item::Event(record.clone()));
+            }
+        }
+        for id in &changed {
+            if before.contains_key(id) && !self.shown.contains_key(id) {
+                items.push(Item::Removed(*id));
+            }
+        }
+        (items, changed.len(), record_visits, expired_count)
+    }
+
+    fn expiration(&self) -> Option<Timestamp> {
+        self.expirations.keys().next().copied()
+    }
+
+    fn expired_ids(&self, now: Timestamp) -> BTreeSet<EventId> {
+        self.expirations
+            .range(..=now)
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect()
+    }
+
+    fn install_merged(&mut self, record: EventRecord, now: Timestamp) {
+        let id = record.event().id;
+        let admitted = self.sources.as_ref().is_none_or(|allowed| {
+            record
+                .sources()
+                .iter()
+                .any(|source| allowed.contains(source))
+        });
+        self.merged.insert(id, record.clone());
+        if !admitted {
+            return;
+        }
+        if let Some(expiration) = record.event().tags.expiration()
+            && expiration >= now
+        {
+            let deadline = Timestamp::from_secs(expiration.as_secs().saturating_add(1));
+            self.expiration_by_id.insert(id, deadline);
+            self.expirations.entry(deadline).or_default().insert(id);
+        }
+        if !record.event().is_expired_at(now) {
+            self.add_eligible(record);
+        }
+    }
+
+    fn remove_record(&mut self, id: EventId) {
+        if let Some(deadline) = self.expiration_by_id.remove(&id)
+            && let Some(ids) = self.expirations.get_mut(&deadline)
+        {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.expirations.remove(&deadline);
+            }
+        }
+        if let Some(record) = self.eligible.remove(&id) {
+            if let Some(key) = coordinate(record.event())
+                && let Some(members) = self.coordinate_members.get_mut(&key)
+            {
+                members.remove(&EventRank::of(record.event()));
+                if members.is_empty() {
+                    self.coordinate_members.remove(&key);
+                }
+            }
+            if record.event().kind == Kind::EventDeletion {
+                for target in record.event().tags.event_ids() {
+                    remove_index_value(&mut self.deletions_by_id, &target, id);
+                }
+                for target in record.event().tags.coordinates() {
+                    remove_index_value(
+                        &mut self.deletions_by_coordinate,
+                        &(target.public_key, target.kind, target.identifier),
+                        id,
+                    );
+                }
+            }
+        }
+        self.merged.remove(&id);
+    }
+
+    fn add_eligible(&mut self, record: EventRecord) {
+        let id = record.event().id;
+        if let Some(key) = coordinate(record.event()) {
+            self.coordinate_members
+                .entry(key)
+                .or_default()
+                .insert(EventRank::of(record.event()));
+        }
+        if record.event().kind == Kind::EventDeletion {
+            for target in record.event().tags.event_ids() {
+                self.deletions_by_id.entry(target).or_default().insert(id);
+            }
+            for target in record.event().tags.coordinates() {
+                self.deletions_by_coordinate
+                    .entry((target.public_key, target.kind, target.identifier))
+                    .or_default()
+                    .insert(id);
+            }
+        }
+        self.eligible.insert(id, record);
+    }
+
+    fn add_impacts(
+        &self,
+        record: &EventRecord,
+        ids: &mut BTreeSet<EventId>,
+        coordinates: &mut BTreeSet<CoordinateKey>,
+    ) {
+        ids.insert(record.event().id);
+        if let Some(key) = coordinate(record.event()) {
+            self.add_coordinate_impact(&key, ids, coordinates);
+        }
+        if record.event().kind != Kind::EventDeletion {
+            return;
+        }
+        for target in record.event().tags.event_ids() {
+            ids.insert(target);
+            if let Some(target_record) = self.eligible.get(&target)
+                && deletes(record.event(), target_record.event())
+                && let Some(key) = coordinate(target_record.event())
+            {
+                self.add_coordinate_impact(&key, ids, coordinates);
+            }
+        }
+        for target in record.event().tags.coordinates() {
+            let key = (target.public_key, target.kind, target.identifier);
+            if let Some(members) = self.coordinate_members.get(&key) {
+                for member in members {
+                    if let Some(target_record) = self.eligible.get(&member.id)
+                        && deletes(record.event(), target_record.event())
+                    {
+                        ids.insert(member.id);
+                    }
+                }
+            }
+            self.add_coordinate_impact(&key, ids, coordinates);
+        }
+    }
+
+    fn add_coordinate_impact(
+        &self,
+        key: &CoordinateKey,
+        ids: &mut BTreeSet<EventId>,
+        coordinates: &mut BTreeSet<CoordinateKey>,
+    ) {
+        coordinates.insert(key.clone());
+        if let Some(members) = self.coordinate_members.get(key) {
+            ids.extend(members.iter().map(|rank| rank.id));
+        }
+        if let Some(winner) = self.coordinate_winners.get(key) {
+            ids.insert(*winner);
+        }
+    }
+
+    fn recompute_coordinate_winner(&mut self, key: &CoordinateKey) {
+        let winner = self.coordinate_members.get(key).and_then(|members| {
+            members
+                .iter()
+                .map(|rank| rank.id)
+                .find(|id| !self.is_deleted(*id))
+        });
+        if let Some(winner) = winner {
+            self.coordinate_winners.insert(key.clone(), winner);
+        } else {
+            self.coordinate_winners.remove(key);
+        }
+    }
+
+    fn visible_record(&self, id: EventId) -> Option<EventRecord> {
+        if !self.output_ids.contains(&id) || self.is_deleted(id) {
+            return None;
+        }
+        let record = self.eligible.get(&id)?;
+        if let Some(key) = coordinate(record.event())
+            && self.coordinate_winners.get(&key) != Some(&id)
+        {
+            return None;
+        }
+        Some(record.clone())
+    }
+
+    fn is_deleted(&self, id: EventId) -> bool {
+        let Some(target) = self.eligible.get(&id) else {
+            return false;
+        };
+        let mut candidates = BTreeSet::new();
+        if let Some(deletions) = self.deletions_by_id.get(&id) {
+            candidates.extend(deletions);
+        }
+        if let Some(key) = coordinate(target.event())
+            && let Some(deletions) = self.deletions_by_coordinate.get(&key)
+        {
+            candidates.extend(deletions);
+        }
+        candidates.into_iter().any(|deletion| {
+            self.eligible
+                .get(deletion)
+                .is_some_and(|deletion| deletes(deletion.event(), target.event()))
+        })
+    }
+
+    fn apply_selection_changes(&mut self, changes: Vec<(EventId, bool)>) {
+        for (id, selected) in changes {
+            if selected {
+                *self.selection_counts.entry(id).or_default() += 1;
+            } else if let Some(count) = self.selection_counts.get_mut(&id) {
+                *count -= 1;
+                if *count == 0 {
+                    self.selection_counts.remove(&id);
+                }
+            }
+        }
+    }
+}
+
+fn merged_record(
+    id: EventId,
+    caller: &OrdMap<EventId, EventRecord>,
+    support: &OrdMap<EventId, EventRecord>,
+    publications: &OrdMap<EventId, EventRecord>,
+) -> Option<EventRecord> {
+    let accepted = caller.get(&id).or_else(|| support.get(&id));
+    let event = accepted
+        .map(EventRecord::event_arc)
+        .or_else(|| publications.get(&id).map(EventRecord::event_arc))?;
+    Some(merge_sources(
+        event,
+        caller
+            .get(&id)
+            .into_iter()
+            .chain(support.get(&id))
+            .chain(publications.get(&id))
+            .cloned(),
+    ))
+}
+
+fn remove_index_value<K: Ord + Clone>(
+    index: &mut BTreeMap<K, BTreeSet<EventId>>,
+    key: &K,
+    id: EventId,
+) {
+    if let Some(ids) = index.get_mut(key) {
+        ids.remove(&id);
+        if ids.is_empty() {
+            index.remove(key);
+        }
+    }
 }
 
 /// Opens subscriptions.
 #[derive(Clone)]
 pub struct Subscriptions {
     store: Events,
+    publications: Arc<dyn PublicationEvents>,
+    clock: Arc<dyn LevelClock>,
     cores: Arc<Mutex<Vec<Weak<Core>>>>,
     holders: Arc<Mutex<HashMap<RequestKey, Vec<Weak<Holder>>>>>,
     network: Option<Arc<Network>>,
-    unsigned: Option<Live<Unsigned>>,
     tasks: TaskTracker,
     stop: watch::Sender<bool>,
+    #[cfg(test)]
+    test_metrics: Arc<TestOwnerMetrics>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestOwnerMetrics {
+    watches_opened: AtomicU64,
+    reqs_opened: AtomicU64,
 }
 
 impl Subscriptions {
-    /// Subscriptions over `events` only; nothing is asked of relays.
-    pub fn new(events: Events) -> Self {
+    /// Opens the one event level over the accepted Events and Publications owners.
+    pub fn new<P: PublicationStore>(events: Events, publications: Publications<P>) -> Self {
+        Self::with_clock(events, publications, SystemClock)
+    }
+
+    fn with_clock<P: PublicationStore, C: Clock>(
+        events: Events,
+        publications: Publications<P>,
+        clock: C,
+    ) -> Self {
+        Self::with_owners(
+            events,
+            Arc::new(PublicationOwner(publications)),
+            Arc::new(ClockOwner(clock)),
+        )
+    }
+
+    fn with_owners(
+        events: Events,
+        publications: Arc<dyn PublicationEvents>,
+        clock: Arc<dyn LevelClock>,
+    ) -> Self {
         Self {
             store: events,
+            publications,
+            clock,
             cores: Arc::new(Mutex::new(Vec::new())),
             holders: Arc::new(Mutex::new(HashMap::new())),
             network: None,
-            unsigned: None,
             tasks: TaskTracker::new(),
             stop: watch::channel(false).0,
+            #[cfg(test)]
+            test_metrics: Arc::new(TestOwnerMetrics::default()),
         }
     }
 
@@ -557,14 +1115,55 @@ impl Subscriptions {
         self
     }
 
-    /// Includes the app's unsigned publications in results.
-    pub fn with_unsigned(mut self, unsigned: Live<Unsigned>) -> Self {
-        self.unsigned = Some(unsigned);
-        self
-    }
-
     pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
         self.subscribe_with(request, SubscribeOptions::default())
+    }
+
+    /// Reads the current one event level without retaining relay work.
+    pub fn query(
+        &self,
+        filters: &[Filter],
+        mut options: SubscribeOptions,
+    ) -> Result<Vec<EventRecord>, EventStoreError> {
+        options.relay_work = false;
+        options.routing = false;
+        let subscription = self.open(Request::new(filters.iter().cloned()), options, false)?;
+        let mut records: Vec<_> = subscription
+            .core()
+            .results()
+            .events
+            .values()
+            .cloned()
+            .collect();
+        records.sort_unstable_by(|left, right| left.event().cmp(right.event()));
+        Ok(records)
+    }
+
+    /// Counts distinct current records without applying filter limits.
+    pub fn count(
+        &self,
+        filters: &[Filter],
+        options: SubscribeOptions,
+    ) -> Result<u64, EventStoreError> {
+        let filters = filters_without_limits(filters);
+        Ok(self.query(&filters, options)?.len() as u64)
+    }
+
+    /// Retains a relay-free observation of the same event level as subscribe.
+    pub fn watch(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
+        self.watch_with(request, SubscribeOptions::default())
+    }
+
+    /// Retains a relay-free observation with explicit cache and source policy.
+    pub fn watch_with(
+        &self,
+        request: impl Into<Request>,
+        mut options: SubscribeOptions,
+    ) -> Result<Subscription, SubscribeError> {
+        options.relay_work = false;
+        options.routing = false;
+        self.open(request.into(), options, true)
+            .map_err(|error| SubscribeError::Store(error.to_string()))
     }
 
     pub fn subscribe_with(
@@ -572,7 +1171,16 @@ impl Subscriptions {
         request: impl Into<Request>,
         options: SubscribeOptions,
     ) -> Result<Subscription, SubscribeError> {
-        let mut request = request.into();
+        self.open(request.into(), options, true)
+            .map_err(|error| SubscribeError::Store(error.to_string()))
+    }
+
+    fn open(
+        &self,
+        mut request: Request,
+        options: SubscribeOptions,
+        retained: bool,
+    ) -> Result<Subscription, EventStoreError> {
         for live_filter in &mut request.filters {
             live_filter.filter.search = None;
         }
@@ -584,7 +1192,7 @@ impl Subscriptions {
                 if let Some(holder) = bucket
                     .iter()
                     .filter_map(Weak::upgrade)
-                    .find(|holder| holder.matches(&request, self.unsigned.as_ref()))
+                    .find(|holder| holder.matches(&request))
                 {
                     return Ok(Subscription {
                         holder,
@@ -595,26 +1203,44 @@ impl Subscriptions {
         }
         let applied = request.current();
         #[cfg(test)]
-        WATCHES_OPENED.fetch_add(1, Ordering::Relaxed);
-        let (watch, opening) = self
-            .store
-            .watch_with_options(
-                applied.filters.clone(),
-                WatchOptions {
-                    include_history: options.include_history,
-                    sources: options.sources.clone(),
-                },
-            )
-            .map_err(|error| SubscribeError::Store(error.to_string()))?;
-        let initial_watch_changes = {
-            let changes = watch.live().changes();
+        self.test_metrics
+            .watches_opened
+            .fetch_add(1, Ordering::Relaxed);
+        let mut publication_changes = self.publications.changes();
+        let first_publications = self.publications.current();
+        let (caller_watch, caller_opening) = self.store.watch_with_options(
+            filters_without_limits(&applied.filters),
+            WatchOptions {
+                include_history: options.include_history,
+                sources: None,
+            },
+        )?;
+        let (support_watch, support_opening) = self.store.watch_with_options(
+            support_filters(&first_publications.records),
+            WatchOptions {
+                include_history: true,
+                sources: None,
+            },
+        )?;
+        let mut publications = first_publications;
+        if publication_changes.has_changed().unwrap_or(false) {
+            // Register the edge before the first owner read. Only an observed
+            // edge can require a second read during opening; later edges stay
+            // pending for the Core's first sync.
+            publication_changes.borrow_and_update();
+            publications = self.publications.current();
+            support_watch
+                .refilter(support_filters(&publications.records))
+                .map_err(|error| EventStoreError::new(std::io::Error::other(error)))?;
+        }
+        let initial_caller_changes = {
+            let changes = caller_watch.live().changes();
             (!changes.is_closed()).then_some(changes)
         };
-        let initial_unsigned_changes = self
-            .unsigned
-            .as_ref()
-            .map(Live::changes)
-            .filter(|changes| !changes.is_closed());
+        let initial_support_changes = {
+            let changes = support_watch.live().changes();
+            (!changes.is_closed()).then_some(changes)
+        };
         let initial_request_changes = Some(Live::derived(request.inputs(), || ()).changes())
             .filter(|changes| !changes.is_closed());
         let replies = Value::new(0_u64);
@@ -624,16 +1250,16 @@ impl Subscriptions {
         inputs.push(Input::from(watch_changes.live()));
         inputs.push(Input::from(replies.live()));
         inputs.push(Input::from(connected.live().all()));
-        if let Some(unsigned) = &self.unsigned {
-            inputs.push(Input::from(unsigned));
-        }
-        drop(opening);
+        drop(caller_opening);
+        drop(support_opening);
         let revisions = request.revisions();
         let core = Arc::new(Core {
             store: Mutex::new(Some(self.store.clone())),
+            publications: Mutex::new(Some(Arc::clone(&self.publications))),
+            publication_changes: Mutex::new(publication_changes.clone()),
+            clock: Arc::clone(&self.clock),
             request: request.clone(),
             options,
-            unsigned: self.unsigned.clone(),
             inputs,
             replies,
             watch_changes,
@@ -650,38 +1276,52 @@ impl Subscriptions {
                 revisions,
                 applied,
                 request_number: 1,
-                watch,
-                unsigned_snapshot: None,
-                unsigned: HashMap::new(),
-                groups: HashMap::new(),
-                coordinates: HashMap::new(),
+                caller_watch,
+                support_watch,
+                publications,
+                publications_dirty: true,
+                level: None,
+                expiration: None,
                 shown: OrdMap::new(),
                 readers: ReaderSlab::default(),
                 initialized: false,
                 error: None,
+                #[cfg(test)]
+                level_metrics: LevelMetrics {
+                    request_materializations: 1,
+                    ..LevelMetrics::default()
+                },
             }),
             released: Notify::new(),
+            #[cfg(test)]
+            test_owner_metrics: Arc::clone(&self.test_metrics),
         });
         core.sync();
         let holder = Arc::new(Holder {
             core: Arc::clone(&core),
-            holders: Arc::downgrade(&self.holders),
+            holders: if retained {
+                Arc::downgrade(&self.holders)
+            } else {
+                Weak::new()
+            },
             key: key.clone(),
         });
-        let holder = {
+        let holder = if retained {
             let mut holders = self.holders.lock().expect("subscription holders poisoned");
             let bucket = holders.entry(key).or_default();
             bucket.retain(|holder| holder.strong_count() != 0);
             if let Some(shared) = bucket
                 .iter()
                 .filter_map(Weak::upgrade)
-                .find(|shared| shared.matches(&request, self.unsigned.as_ref()))
+                .find(|shared| shared.matches(&request))
             {
                 shared
             } else {
                 bucket.push(Arc::downgrade(&holder));
                 Arc::clone(&holder)
             }
+        } else {
+            holder
         };
         if !Arc::ptr_eq(&holder.core, &core) {
             return Ok(Subscription {
@@ -689,22 +1329,24 @@ impl Subscriptions {
                 reader: None,
             });
         }
-        {
+        if retained {
             let mut cores = self.cores.lock().expect("subscriptions poisoned");
             cores.retain(|core| core.strong_count() != 0);
             cores.push(Arc::downgrade(&core));
         }
-        if !*self.stop.borrow() {
+        if retained && !*self.stop.borrow() {
             self.tasks.spawn(run_watch(
                 Arc::clone(&core),
                 Arc::downgrade(&holder),
                 self.stop.subscribe(),
-                initial_watch_changes,
-                initial_unsigned_changes,
+                initial_caller_changes,
+                initial_support_changes,
+                publication_changes,
                 initial_request_changes,
             ));
         }
-        if let Some(network) = &self.network
+        if retained
+            && let Some(network) = &self.network
             && !*self.stop.borrow()
         {
             self.tasks.spawn(run_network(
@@ -727,13 +1369,24 @@ impl Subscriptions {
         self.stop.send_replace(true);
         let cores = std::mem::take(&mut *self.cores.lock().expect("subscriptions poisoned"));
         for core in cores.iter().filter_map(Weak::upgrade) {
-            // Results stay readable; the cache is no longer held.
+            // Results stay readable; neither durable owner remains held.
+            {
+                let state = core.lock();
+                state.caller_watch.close();
+                state.support_watch.close();
+            }
             let store = core
                 .store
                 .lock()
                 .expect("subscription store poisoned")
                 .take();
+            let publications = core
+                .publications
+                .lock()
+                .expect("subscription publications poisoned")
+                .take();
             drop(store);
+            drop(publications);
         }
         self.tasks.close();
         let tasks = self.tasks.clone();
@@ -756,18 +1409,35 @@ struct CoreState {
     revisions: Vec<u64>,
     applied: AppliedRequest,
     request_number: u64,
-    watch: Watch,
-    unsigned_snapshot: Option<Arc<Unsigned>>,
-    unsigned: HashMap<EventId, Match>,
-    groups: HashMap<CoordinateKey, BTreeSet<EventId>>,
-    coordinates: HashMap<EventId, CoordinateKey>,
-    shown: OrdMap<EventId, Match>,
+    caller_watch: Watch,
+    support_watch: Watch,
+    publications: PublicationLevel,
+    publications_dirty: bool,
+    level: Option<LevelIndex>,
+    expiration: Option<Timestamp>,
+    shown: OrdMap<EventId, EventRecord>,
     readers: ReaderSlab,
     initialized: bool,
     error: Option<String>,
+    #[cfg(test)]
+    level_metrics: LevelMetrics,
 }
 
-type CoordinateKey = (PublicKey, Kind, String);
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LevelMetrics {
+    full_builds: u64,
+    full_record_visits: u64,
+    drained_added: u64,
+    drained_removed: u64,
+    incremental_record_visits: u64,
+    expired_records: u64,
+    support_refilters: u64,
+    syncs_with_changes: u64,
+    reader_pushes: u64,
+    request_materializations: u64,
+    derived_wakes: u64,
+}
 
 struct ReaderState {
     queue: ReaderQueue,
@@ -833,10 +1503,6 @@ impl std::ops::Index<&usize> for ReaderSlab {
 impl ReaderState {
     fn push(&mut self, item: Item, tracks_view: bool, advance_view: bool) -> Option<Waker> {
         if self.waker.is_some() && self.queue.len == 0 && self.direct.is_none() {
-            #[cfg(test)]
-            if tracks_view && matches!(&item, Item::Event(_) | Item::Removed(_)) {
-                READER_PUSHES.fetch_add(1, Ordering::Relaxed);
-            }
             if advance_view {
                 self.queue.apply_to_view(&item, tracks_view);
             }
@@ -871,7 +1537,7 @@ struct ReaderQueue {
     tail: Option<usize>,
     len: usize,
     unread: HashMap<EventId, usize>,
-    view: OrdMap<EventId, Match>,
+    view: OrdMap<EventId, EventRecord>,
     /// Core-owned queues advance `view` once after each sync batch. Standalone
     /// queue tests use the default lazy mode and advance it on each pop.
     eager_view: bool,
@@ -884,7 +1550,7 @@ impl ReaderQueue {
         }
         match item {
             Item::Event(event) => {
-                self.view.insert(event.id(), event.clone());
+                self.view.insert(event.event().id, event.clone());
             }
             Item::Removed(id) => {
                 self.view.remove(id);
@@ -894,12 +1560,8 @@ impl ReaderQueue {
     }
 
     fn push(&mut self, item: Item, tracks_view: bool) {
-        #[cfg(test)]
-        if tracks_view && matches!(&item, Item::Event(_) | Item::Removed(_)) {
-            READER_PUSHES.fetch_add(1, Ordering::Relaxed);
-        }
         let event_id = match &item {
-            Item::Event(event) => Some(event.id()),
+            Item::Event(event) => Some(event.event().id),
             Item::Removed(id) => Some(*id),
             _ => None,
         };
@@ -991,7 +1653,7 @@ impl ReaderQueue {
         if let Item::Event(event) = &entry.item
             && entry.tracks_view
         {
-            self.unread.remove(&event.id());
+            self.unread.remove(&event.event().id);
         }
         if let Item::Removed(id) = &entry.item
             && entry.tracks_view
@@ -1047,8 +1709,6 @@ impl ReaderQueue {
         if self.slots.capacity() <= self.len.saturating_mul(4) {
             return;
         }
-        #[cfg(test)]
-        QUEUE_REBUILDS.fetch_add(1, Ordering::Relaxed);
         let mut rebuilt = ReaderQueue {
             slots: Vec::with_capacity(self.len.saturating_mul(2)),
             view: self.view.clone(),
@@ -1064,7 +1724,7 @@ impl ReaderQueue {
             entry.previous = rebuilt.tail;
             entry.next = None;
             let event_id = match &entry.item {
-                Item::Event(event) => Some(event.id()),
+                Item::Event(event) => Some(event.event().id),
                 Item::Removed(id) => Some(*id),
                 _ => None,
             };
@@ -1093,17 +1753,20 @@ struct Core {
     /// Held so the cache can be read again when the request changes, until
     /// the owner shuts down.
     store: Mutex<Option<Events>>,
+    publications: Mutex<Option<Arc<dyn PublicationEvents>>>,
+    publication_changes: Mutex<watch::Receiver<u64>>,
+    clock: Arc<dyn LevelClock>,
     request: Request,
     options: SubscribeOptions,
-    unsigned: Option<Live<Unsigned>>,
-    /// Everything results depend on: live fields, the cache watch, relay
-    /// replies and unsigned publications.
+    /// Everything results depend on: live fields, owner watches, and relay replies.
     inputs: Vec<Input>,
     replies: Value<u64>,
     watch_changes: Value<u64>,
     connected: Value<Vec<Live<bool>>>,
     state: Mutex<CoreState>,
     released: Notify,
+    #[cfg(test)]
+    test_owner_metrics: Arc<TestOwnerMetrics>,
 }
 
 /// Keeps a subscription's work alive while held.
@@ -1114,13 +1777,8 @@ struct Holder {
 }
 
 impl Holder {
-    fn matches(&self, request: &Request, unsigned: Option<&Live<Unsigned>>) -> bool {
+    fn matches(&self, request: &Request) -> bool {
         self.core.request.same_live_inputs(request)
-            && match (&self.core.unsigned, unsigned) {
-                (None, None) => true,
-                (Some(left), Some(right)) => same_live(left, right),
-                _ => false,
-            }
     }
 }
 
@@ -1144,39 +1802,6 @@ impl Drop for Holder {
     }
 }
 
-/// A NIP-01 event with a placeholder signature, so filters match unsigned
-/// events exactly as they match signed ones.
-fn as_event(id: EventId, unsigned: &UnsignedEvent) -> Event {
-    Event::new(
-        id,
-        unsigned.pubkey,
-        unsigned.created_at,
-        unsigned.kind,
-        unsigned.tags.clone(),
-        unsigned.content.clone(),
-        Signature::from_byte_array([0; 64]),
-    )
-}
-
-fn candidate(
-    current: &OrdMap<EventId, EventRecord>,
-    unsigned: &HashMap<EventId, Match>,
-    id: EventId,
-) -> Option<Match> {
-    current
-        .get(&id)
-        .cloned()
-        .map(Match::Signed)
-        .or_else(|| unsigned.get(&id).cloned())
-}
-
-pub(crate) fn matches_unsigned(filters: &[Filter], id: EventId, unsigned: &UnsignedEvent) -> bool {
-    let event = as_event(id, unsigned);
-    filters
-        .iter()
-        .any(|filter| filter.match_event(&event, Default::default()))
-}
-
 impl Core {
     fn lock(&self) -> std::sync::MutexGuard<'_, CoreState> {
         self.state.lock().expect("subscription state poisoned")
@@ -1185,12 +1810,16 @@ impl Core {
     /// Brings results up to date with the current inputs, queueing an item
     /// for each change to every reader.
     fn sync(&self) {
+        self.refresh_publications_on_edge();
         // Read live inputs before taking the lock: a derived input may compute
         // from another subscription. Applying their materialized request is
         // still one operation under this Core's lock.
         let revisions = self.request.revisions();
         let applied = (self.lock().revisions != revisions).then(|| self.request.current());
-        let unsigned_snapshot = self.unsigned.as_ref().map(Live::snapshot);
+        #[cfg(test)]
+        if applied.is_some() {
+            self.lock().level_metrics.request_materializations += 1;
+        }
         let mut state = self.lock();
         let hold_started = RECORD_SYNC_HOLDS.load(Ordering::Acquire).then(Instant::now);
         let mut wakers = Vec::with_capacity(state.readers.len());
@@ -1198,7 +1827,10 @@ impl Core {
         if state.revisions != revisions
             && let Some(applied) = applied
         {
-            match state.watch.refilter(applied.filters.clone()) {
+            match state
+                .caller_watch
+                .refilter(filters_without_limits(&applied.filters))
+            {
                 Ok(()) => {
                     state.revisions = revisions;
                     if state.applied != applied {
@@ -1212,115 +1844,126 @@ impl Core {
                 Err(reason) => state.error = Some(reason),
             }
         }
-        let drained = state.watch.drain();
-        let current = drained.current;
-        let mut ephemeral = Vec::new();
-        let mut touched = BTreeSet::new();
-        if !state.initialized {
-            touched.extend(current.keys().copied());
-        }
-        for change in drained.changes {
-            match &change {
-                Change::Added(record) => {
-                    if record.event().kind.is_ephemeral() {
-                        ephemeral.push(Item::Event(Match::Signed(record.clone())));
-                    } else {
-                        touched.insert(record.event().id);
-                    }
-                }
-                Change::Removed(id) => {
-                    touched.insert(*id);
-                }
-            }
-        }
-
-        let unsigned_changed = match (&state.unsigned_snapshot, &unsigned_snapshot) {
-            (Some(left), Some(right)) => !Arc::ptr_eq(left, right),
-            (None, None) => false,
-            _ => true,
-        };
-        if unsigned_changed || request_applied || !state.initialized {
-            let next: HashMap<_, _> = unsigned_snapshot
-                .iter()
-                .flat_map(|unsigned| unsigned.iter())
-                .filter(|(id, event)| matches_unsigned(&state.applied.filters, **id, event))
-                .map(|(id, event)| (*id, Match::Unsigned(*id, Arc::clone(event))))
-                .collect();
-            touched.extend(state.unsigned.keys().copied());
-            touched.extend(next.keys().copied());
-            state.unsigned = next;
-            state.unsigned_snapshot = unsigned_snapshot;
-        }
-
-        let before = state.shown.clone();
-        let mut touched_groups = BTreeSet::new();
-        for id in &touched {
-            if let Some(old) = state.coordinates.remove(id) {
-                if let Some(group) = state.groups.get_mut(&old) {
-                    group.remove(id);
-                    if group.is_empty() {
-                        state.groups.remove(&old);
-                    }
-                }
-                touched_groups.insert(old);
-            }
-            let next = candidate(&current, &state.unsigned, *id);
-            if let Some(coordinate) = next.as_ref().and_then(Match::coordinate) {
-                state.coordinates.insert(*id, coordinate.clone());
-                state
-                    .groups
-                    .entry(coordinate.clone())
-                    .or_default()
-                    .insert(*id);
-                touched_groups.insert(coordinate);
-                state.shown.remove(id);
-            } else if let Some(next) = next {
-                state.shown.insert(*id, next);
-            } else {
-                state.shown.remove(id);
-            }
-        }
-
-        let mut affected = touched;
-        for coordinate in touched_groups {
-            let members = state.groups.get(&coordinate).cloned().unwrap_or_default();
-            affected.extend(members.iter().copied());
-            let winner = members
-                .iter()
-                .filter_map(|id| candidate(&current, &state.unsigned, *id))
-                .reduce(|winner, next| {
-                    if next.wins_over(&winner) {
-                        next
-                    } else {
-                        winner
-                    }
-                });
-            for id in members {
-                state.shown.remove(&id);
-            }
-            if let Some(winner) = winner {
-                state.shown.insert(winner.id(), winner);
-            }
-        }
+        let caller = state.caller_watch.drain();
+        let support = state.support_watch.drain();
         #[cfg(test)]
-        RECOMPUTED_IDS.fetch_add(affected.len() as u64, Ordering::Relaxed);
-
-        let mut items = Vec::new();
-        for id in &affected {
-            if let Some(current) = state.shown.get(id)
-                && before.get(id) != Some(current)
+        {
+            let mut added = 0_u64;
+            let mut removed = 0_u64;
+            for change in caller.changes.iter().chain(&support.changes) {
+                match change {
+                    Change::Added(_) => added += 1,
+                    Change::Removed(_) => removed += 1,
+                }
+            }
+            state.level_metrics.drained_added += added;
+            state.level_metrics.drained_removed += removed;
+        }
+        let mut ephemeral = Vec::new();
+        for change in &caller.changes {
+            if let Change::Added(record) = change
+                && record.event().kind.is_ephemeral()
+                && self.options.sources.as_ref().is_none_or(|allowed| {
+                    record
+                        .sources()
+                        .iter()
+                        .any(|source| allowed.contains(source))
+                })
             {
-                items.push(Item::Event(current.clone()));
+                ephemeral.push(Item::Event(record.clone()));
             }
         }
-        for id in &affected {
-            if before.contains_key(id) && !state.shown.contains_key(id) {
-                items.push(Item::Removed(*id));
+        let now = self.clock.now();
+        let deadline_elapsed = state.expiration.is_some_and(|deadline| deadline <= now);
+        let changed = !state.initialized
+            || request_applied
+            || state.publications_dirty
+            || !caller.changes.is_empty()
+            || !support.changes.is_empty()
+            || deadline_elapsed;
+        if !changed {
+            drop(state);
+            if let Some(started) = hold_started {
+                LONGEST_SYNC_HOLD_NANOS.fetch_max(
+                    started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+                    Ordering::Relaxed,
+                );
             }
+            return;
         }
+        let rebuild = !state.initialized || request_applied || state.publications_dirty;
+        let items = if rebuild {
+            let before = state.shown.clone();
+            #[cfg(test)]
+            {
+                let record_visits =
+                    caller.current.len() + support.current.len() + state.publications.records.len();
+                state.level_metrics.full_builds += 1;
+                state.level_metrics.full_record_visits += record_visits as u64;
+            }
+            let level = LevelIndex::new(
+                &caller.current,
+                &support.current,
+                &state.publications.records,
+                &state.applied.filters,
+                self.options.sources.as_ref(),
+                now,
+            );
+            state.shown = level.shown.clone();
+            state.expiration = level.expiration();
+            state.level = Some(level);
+            state.publications_dirty = false;
+            let affected: BTreeSet<_> = before
+                .keys()
+                .chain(state.shown.keys())
+                .filter(|id| before.get(*id) != state.shown.get(*id))
+                .copied()
+                .collect();
+            let mut items = Vec::with_capacity(affected.len());
+            for id in &affected {
+                if let Some(current) = state.shown.get(id)
+                    && before.get(id) != Some(current)
+                {
+                    items.push(Item::Event(current.clone()));
+                }
+            }
+            for id in &affected {
+                if before.contains_key(id) && !state.shown.contains_key(id) {
+                    items.push(Item::Removed(*id));
+                }
+            }
+            items
+        } else {
+            let mut changes = caller.changes;
+            changes.extend(support.changes);
+            let mut level = state
+                .level
+                .take()
+                .expect("initialized subscription has a level index");
+            let (items, _changed_count, _record_visits, _expired_count) = level.apply(
+                &caller.current,
+                &support.current,
+                &state.publications.records,
+                &changes,
+                now,
+            );
+            state.shown = level.shown.clone();
+            state.expiration = level.expiration();
+            state.level = Some(level);
+            #[cfg(test)]
+            {
+                state.level_metrics.incremental_record_visits += _record_visits as u64;
+                state.level_metrics.expired_records += _expired_count as u64;
+            }
+            items
+        };
         if !items.is_empty() {
             #[cfg(test)]
-            SYNCS_WITH_CHANGES.fetch_add(1, Ordering::Relaxed);
+            {
+                state.level_metrics.syncs_with_changes += 1;
+                state.level_metrics.reader_pushes +=
+                    (state.readers.len().saturating_mul(items.len())) as u64;
+            }
             let synced_view = state.shown.clone();
             let advance_view = items.len() != 1;
             for reader in state.readers.values_mut() {
@@ -1354,6 +1997,66 @@ impl Core {
             );
         }
         wake_all(wakers);
+    }
+
+    fn refresh_publications(&self) {
+        let owner = self
+            .publications
+            .lock()
+            .expect("subscription publications poisoned")
+            .as_ref()
+            .cloned();
+        let Some(owner) = owner else {
+            return;
+        };
+        let publications = owner.current();
+        self.apply_publications(publications);
+    }
+
+    fn apply_publications(&self, publications: PublicationLevel) {
+        let mut state = self.lock();
+        if publications.revision <= state.publications.revision {
+            return;
+        }
+        if publications.records == state.publications.records {
+            state.publications.revision = publications.revision;
+            return;
+        }
+        if let Err(reason) = state
+            .support_watch
+            .refilter(support_filters(&publications.records))
+        {
+            state.error = Some(reason);
+            return;
+        }
+        #[cfg(test)]
+        {
+            state.level_metrics.support_refilters += 1;
+        }
+        state.publications = publications;
+        state.publications_dirty = true;
+        state.error = None;
+    }
+
+    fn refresh_publications_on_edge(&self) {
+        let observed = *self
+            .publication_changes
+            .lock()
+            .expect("publication changes poisoned")
+            .borrow_and_update();
+        let applied = self.lock().publications.revision;
+        if observed > applied {
+            self.refresh_publications();
+        }
+    }
+
+    fn expiration(&self) -> Option<Timestamp> {
+        self.lock().expiration
+    }
+
+    #[cfg(test)]
+    fn level_metrics(&self) -> LevelMetrics {
+        self.lock().level_metrics
     }
 
     fn results(&self) -> Results {
@@ -1446,8 +2149,13 @@ impl Core {
         self.lock().readers.remove(reader);
     }
 
-    fn current_watch_changes(&self) -> Option<fava_live::Changes> {
-        let changes = self.lock().watch.live().changes();
+    fn current_caller_changes(&self) -> Option<fava_live::Changes> {
+        let changes = self.lock().caller_watch.live().changes();
+        (!changes.is_closed()).then_some(changes)
+    }
+
+    fn current_support_changes(&self) -> Option<fava_live::Changes> {
+        let changes = self.lock().support_watch.live().changes();
         (!changes.is_closed()).then_some(changes)
     }
 
@@ -1575,41 +2283,117 @@ fn whole_subscription_eose(
             .all(|status| matches!(status, RelayStatus::Eosed | RelayStatus::Closed(_)))
 }
 
-/// Stored matches with the unsigned ones laid over them: a signed event wins
-/// over an unsigned one with the same id, and within one replaceable or
-/// addressable identity only the winner by Events' rule shows.
 #[cfg(test)]
-fn overlay_reference(
-    current: &OrdMap<EventId, EventRecord>,
-    unsigned: &HashMap<EventId, Match>,
-) -> OrdMap<EventId, Match> {
-    let mut shown = OrdMap::new();
-    let mut winners: BTreeMap<CoordinateKey, Match> = BTreeMap::new();
-    let candidates = current
-        .iter()
-        .map(|(_, record)| Match::Signed(record.clone()))
-        .chain(
-            unsigned
+fn one_level_reference(
+    caller: &OrdMap<EventId, EventRecord>,
+    support: &OrdMap<EventId, EventRecord>,
+    publications: &OrdMap<EventId, EventRecord>,
+    filters: &[Filter],
+    sources: Option<&BTreeSet<Source>>,
+    now: Timestamp,
+) -> OrdMap<EventId, EventRecord> {
+    // Deliberately straightforward test oracle: do not call the production
+    // reducer or its source/coordinate helpers.
+    let mut accepted = BTreeMap::<EventId, Vec<EventRecord>>::new();
+    for record in caller.values().chain(support.values()) {
+        accepted
+            .entry(record.event().id)
+            .or_default()
+            .push(record.clone());
+    }
+    let mut level = BTreeMap::<EventId, EventRecord>::new();
+    for (id, copies) in accepted {
+        let mut all_sources = BTreeSet::new();
+        for copy in &copies {
+            all_sources.extend(copy.sources().iter().cloned());
+        }
+        if let Some(publication) = publications.get(&id) {
+            all_sources.extend(publication.sources().iter().cloned());
+        }
+        level.insert(id, EventRecord::new(copies[0].event_arc(), all_sources));
+    }
+    for (id, publication) in publications {
+        level.entry(*id).or_insert_with(|| publication.clone());
+    }
+    level.retain(|_, record| {
+        !record.event().is_expired_at(now)
+            && sources.is_none_or(|allowed| {
+                record
+                    .sources()
+                    .iter()
+                    .any(|source| allowed.contains(source))
+            })
+    });
+
+    let deletions: Vec<_> = level
+        .values()
+        .filter(|record| record.event().kind == Kind::EventDeletion)
+        .cloned()
+        .collect();
+    let deleted: BTreeSet<_> = level
+        .values()
+        .filter(|record| {
+            deletions
                 .iter()
-                .filter(|(id, _)| !current.contains_key(*id))
-                .map(|(_, event)| event.clone()),
-        );
-    for candidate in candidates {
-        if let Some(coordinate) = candidate.coordinate() {
-            match winners.get(&coordinate) {
-                Some(winner) if !candidate.wins_over(winner) => {}
-                _ => {
-                    winners.insert(coordinate, candidate);
-                }
-            }
+                .any(|deletion| deletes(deletion.event(), record.event()))
+        })
+        .map(|record| record.event().id)
+        .collect();
+    level.retain(|id, _| !deleted.contains(id));
+
+    let mut by_coordinate = BTreeMap::<(PublicKey, Kind, String), Vec<EventId>>::new();
+    for record in level.values() {
+        let event = record.event();
+        let key = if event.kind.is_replaceable() {
+            Some((event.pubkey, event.kind, String::new()))
+        } else if event.kind.is_addressable() {
+            Some((
+                event.pubkey,
+                event.kind,
+                event.tags.identifier().unwrap_or_default().to_owned(),
+            ))
         } else {
-            shown.insert(candidate.id(), candidate);
+            None
+        };
+        if let Some(key) = key {
+            by_coordinate.entry(key).or_default().push(event.id);
         }
     }
-    for winner in winners.into_values() {
-        shown.insert(winner.id(), winner);
+    for ids in by_coordinate.values() {
+        let winner = ids
+            .iter()
+            .filter_map(|id| level.get(id))
+            .min_by(|left, right| left.event().cmp(right.event()))
+            .map(|record| record.event().id);
+        for id in ids {
+            if Some(*id) != winner {
+                level.remove(id);
+            }
+        }
     }
-    shown
+
+    let output_ids: BTreeSet<_> = caller.keys().chain(publications.keys()).copied().collect();
+    let mut selected = BTreeSet::new();
+    for filter in filters {
+        let mut matches: Vec<_> = level
+            .values()
+            .filter(|record| {
+                output_ids.contains(&record.event().id)
+                    && filter.match_event(record.event(), Default::default())
+            })
+            .collect();
+        matches.sort_unstable_by(|left, right| left.event().cmp(right.event()));
+        selected.extend(
+            matches
+                .into_iter()
+                .take(filter.limit.unwrap_or(usize::MAX))
+                .map(|record| record.event().id),
+        );
+    }
+    level
+        .into_iter()
+        .filter(|(id, _)| selected.contains(id))
+        .collect()
 }
 
 /// A subscription: its results, and a stream of what changes.
@@ -1634,7 +2418,9 @@ impl Subscription {
         if self.reader.is_none() {
             let id = self.core().add_reader(true);
             #[cfg(test)]
-            DERIVED_WAKES.fetch_add(1, Ordering::Relaxed);
+            {
+                self.core().lock().level_metrics.derived_wakes += 1;
+            }
             self.reader = Some(SubscriptionReader { id });
         }
         let reader = self.reader.as_ref().expect("reader was created").id;
@@ -1655,7 +2441,7 @@ impl Subscription {
     /// stays while at least one current match gives it.
     pub fn flat_map<U, I>(
         self,
-        f: impl Fn(&Match) -> I + Send + Sync + 'static,
+        f: impl Fn(&EventRecord) -> I + Send + Sync + 'static,
     ) -> Live<BTreeSet<U>>
     where
         U: Ord + Clone + Send + Sync + 'static,
@@ -1676,7 +2462,7 @@ impl Subscription {
                 match item {
                     Item::Event(current) => {
                         let values: Vec<U> = f(&current).into_iter().collect();
-                        counted.replace(current.id(), values);
+                        counted.replace(current.event().id, values);
                     }
                     Item::Removed(id) => counted.replace(id, Vec::new()),
                     Item::RelayAdded { .. }
@@ -1903,14 +2689,16 @@ async fn run_watch(
     core: Arc<Core>,
     holder: Weak<Holder>,
     mut stop: watch::Receiver<bool>,
-    mut watch_changes: Option<fava_live::Changes>,
-    mut unsigned_changes: Option<fava_live::Changes>,
+    mut caller_changes: Option<fava_live::Changes>,
+    mut support_changes: Option<fava_live::Changes>,
+    mut publication_changes: watch::Receiver<u64>,
     mut request_changes: Option<fava_live::Changes>,
 ) {
     loop {
         if holder.strong_count() == 0 {
             break;
         }
+        let expiration = core.expiration();
         tokio::select! {
             biased;
             _ = stopped(&mut stop) => break,
@@ -1921,9 +2709,9 @@ async fn run_watch(
                 }
                 core.sync();
                 core.notify_watch_change();
-                watch_changes = core.current_watch_changes();
+                caller_changes = core.current_caller_changes();
             }
-            closed = changed(&mut watch_changes) => {
+            closed = changed(&mut caller_changes) => {
                 core.sync();
                 core.notify_watch_change();
                 // Keep the same cursor after an ordinary wake. Reattaching at
@@ -1932,16 +2720,36 @@ async fn run_watch(
                 // cursor. Request changes replace the watch and install a new
                 // cursor in their own branch above.
                 if closed {
-                    watch_changes = None;
+                    caller_changes = None;
                 }
             }
-            closed = changed(&mut unsigned_changes) => {
+            closed = changed(&mut support_changes) => {
                 core.sync();
+                core.notify_watch_change();
                 if closed {
-                    unsigned_changes = None;
+                    support_changes = None;
                 }
+            }
+            publication = publication_changes.changed() => {
+                if publication.is_ok() {
+                    publication_changes.borrow_and_update();
+                    core.sync();
+                    core.notify_watch_change();
+                    support_changes = core.current_support_changes();
+                }
+            }
+            _ = wait_for_expiration(Arc::clone(&core.clock), expiration) => {
+                core.sync();
+                core.notify_watch_change();
             }
         }
+    }
+}
+
+async fn wait_for_expiration(clock: Arc<dyn LevelClock>, expiration: Option<Timestamp>) {
+    match expiration {
+        Some(expiration) => clock.wait_until(expiration).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -2026,7 +2834,9 @@ async fn run_network(
         let mut opened = Vec::new();
         for (key, relay, filter) in to_open {
             #[cfg(test)]
-            REQS_OPENED.fetch_add(1, Ordering::Relaxed);
+            core.test_owner_metrics
+                .reqs_opened
+                .fetch_add(1, Ordering::Relaxed);
             next_token = next_token.wrapping_add(1);
             let token = next_token;
             let relay_handle = network
@@ -2212,11 +3022,13 @@ mod tests {
     use std::sync::{Barrier, Condvar, mpsc as std_mpsc};
     use std::time::Duration;
 
-    use fava_event_model::{Retention, VerifiedEvent};
+    use fava_accounts::Accounts;
+    use fava_event_model::{ManualClock, Retention, VerifiedEvent};
     use fava_event_store::{EventStore, EventStoreError};
     use fava_event_store_sqlite::SqliteEventStore;
+    use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
     use fava_relay::{Relay, channel_transport::ChannelTransport};
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Signature, Tag};
 
     use super::*;
 
@@ -2225,6 +3037,59 @@ mod tests {
     struct TestEvents {
         events: Events,
         path: PathBuf,
+    }
+
+    struct TestPublicationEvents {
+        level: Mutex<PublicationLevel>,
+        changes: watch::Sender<u64>,
+        reads: AtomicU64,
+        after_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl TestPublicationEvents {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                level: Mutex::new(PublicationLevel {
+                    revision: 0,
+                    records: OrdMap::new(),
+                }),
+                changes: watch::channel(0).0,
+                reads: AtomicU64::new(0),
+                after_read: Mutex::new(None),
+            })
+        }
+
+        fn after_next_read(&self, action: impl FnOnce() + Send + 'static) {
+            *self.after_read.lock().unwrap() = Some(Box::new(action));
+        }
+
+        fn replace(&self, records: OrdMap<EventId, EventRecord>, notify: bool) {
+            let revision = {
+                let mut level = self.level.lock().unwrap();
+                level.revision = level.revision.wrapping_add(1);
+                level.records = records;
+                level.revision
+            };
+            if notify {
+                self.changes.send_replace(revision);
+            }
+        }
+    }
+
+    impl PublicationEvents for TestPublicationEvents {
+        fn current(&self) -> PublicationLevel {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            let level = self.level.lock().unwrap().clone();
+            let action = self.after_read.lock().unwrap().take();
+            if let Some(action) = action {
+                action();
+            }
+            level
+        }
+
+        fn changes(&self) -> watch::Receiver<u64> {
+            self.changes.subscribe()
+        }
     }
 
     #[derive(Default)]
@@ -2343,6 +3208,39 @@ mod tests {
         }
     }
 
+    fn subscriptions(events: Events) -> Subscriptions {
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            events.clone(),
+        )
+        .unwrap();
+        Subscriptions::new(events, publications)
+    }
+
+    fn subscriptions_with_test_publications(
+        events: Events,
+        publications: Arc<TestPublicationEvents>,
+    ) -> Subscriptions {
+        Subscriptions::with_owners(events, publications, Arc::new(ClockOwner(SystemClock)))
+    }
+
+    fn subscriptions_with_clock(
+        events: Events,
+        clock: ManualClock,
+    ) -> (Subscriptions, Publications<MemoryPublicationStore>) {
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            events.clone(),
+        )
+        .unwrap();
+        (
+            Subscriptions::with_clock(events, publications.clone(), clock),
+            publications,
+        )
+    }
+
     fn event(keys: &Keys, kind: Kind, created_at: u64, content: &str) -> Event {
         EventBuilder::new(kind, content)
             .custom_created_at(Timestamp::from_secs(created_at))
@@ -2354,20 +3252,22 @@ mod tests {
         EventRecord::new(Arc::new(event), [Source::Local])
     }
 
+    fn invalid_signature(event: &Event) -> Event {
+        Event::new(
+            event.id,
+            event.pubkey,
+            event.created_at,
+            event.kind,
+            event.tags.clone(),
+            event.content.clone(),
+            Signature::from_byte_array([1; 64]),
+        )
+    }
+
     fn id(index: u64) -> EventId {
         let mut bytes = [0_u8; 32];
         bytes[24..].copy_from_slice(&index.to_be_bytes());
         EventId::from_byte_array(bytes)
-    }
-
-    fn unsigned(keys: &Keys, index: u64) -> Arc<UnsignedEvent> {
-        Arc::new(UnsignedEvent::new(
-            keys.public_key(),
-            Timestamp::from_secs(index),
-            Kind::TextNote,
-            Vec::<Tag>::new(),
-            format!("unsigned {index}"),
-        ))
     }
 
     fn accept(events: &Events, event: Event) {
@@ -2380,8 +3280,8 @@ mod tests {
     #[test]
     fn reader_queue_replaces_drops_and_reuses_entries() {
         let relay = RelayUrl::parse("wss://queue.example").unwrap();
-        let signed = Match::Signed(record(event(&Keys::generate(), Kind::TextNote, 1, "one")));
-        let id = signed.id();
+        let signed = record(event(&Keys::generate(), Kind::TextNote, 1, "one"));
+        let id = signed.event().id;
         let mut queue = ReaderQueue::default();
 
         queue.push(Item::Eose(relay.clone()), false);
@@ -2428,12 +3328,14 @@ mod tests {
 
     #[test]
     fn reader_queue_tracks_a_randomly_popped_view() {
-        let matches: Vec<_> = (0..50)
+        let records: Vec<_> = (0_u64..50)
             .map(|index| {
-                Match::Unsigned(
-                    id(index),
-                    unsigned(&Keys::generate(), index.saturating_add(1)),
-                )
+                record(event(
+                    &Keys::generate(),
+                    Kind::TextNote,
+                    index.saturating_add(1),
+                    "queued",
+                ))
             })
             .collect();
         let mut queue = ReaderQueue::default();
@@ -2441,12 +3343,13 @@ mod tests {
         let mut seed = 0x9e37_79b9_u64;
         for step in 0..1_000 {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            let matched = matches[(seed as usize) % matches.len()].clone();
+            let matched = records[(seed as usize) % records.len()].clone();
+            let id = matched.event().id;
             if step % 3 == 0 {
-                current.remove(&matched.id());
-                queue.push(Item::Removed(matched.id()), true);
+                current.remove(&id);
+                queue.push(Item::Removed(id), true);
             } else {
-                current.insert(matched.id(), matched.clone());
+                current.insert(id, matched.clone());
                 queue.push(Item::Event(matched), true);
             }
             if seed & 3 == 0 {
@@ -2462,23 +3365,23 @@ mod tests {
 
     #[test]
     fn stalled_readers_are_never_rebuilt_by_pushes() {
-        QUEUE_REBUILDS.store(0, Ordering::Relaxed);
-        let matches: Vec<_> = (0..100)
+        let records: Vec<_> = (0_u64..100)
             .map(|index| {
-                Match::Unsigned(
-                    id(index),
-                    unsigned(&Keys::generate(), index.saturating_add(1)),
-                )
+                record(event(
+                    &Keys::generate(),
+                    Kind::TextNote,
+                    index.saturating_add(1),
+                    "queued",
+                ))
             })
             .collect();
         let mut readers: Vec<_> = (0..1_000).map(|_| ReaderQueue::default()).collect();
         for step in 0..5_000 {
-            let matched = matches[step % matches.len()].clone();
+            let matched = records[step % records.len()].clone();
             for reader in &mut readers {
                 reader.push(Item::Event(matched.clone()), true);
             }
         }
-        assert_eq!(QUEUE_REBUILDS.load(Ordering::Relaxed), 0);
         assert!(
             readers
                 .iter()
@@ -2487,7 +3390,9 @@ mod tests {
     }
 
     #[test]
-    fn overlay_ties_use_the_same_order_as_nostr_events() {
+    fn production_level_uses_nostr_tie_order_for_replacements_and_limits() {
+        let owner = test_events();
+        let publications = TestPublicationEvents::new();
         let keys = Keys::generate();
         let first = event(&keys, Kind::Metadata, 7, "a");
         let second = event(&keys, Kind::Metadata, 7, "b");
@@ -2496,78 +3401,1394 @@ mod tests {
         } else {
             (second, first)
         };
-        let winner_match = Match::Signed(record(winner.clone()));
-        let loser_match = Match::Signed(record(loser.clone()));
-        assert_eq!(winner_match.wins_over(&loser_match), winner < loser);
-
-        let current = [
-            (loser.id, record(loser.clone())),
-            (winner.id, record(winner.clone())),
-        ]
-        .into_iter()
-        .collect();
-        let shown = overlay_reference(&current, &HashMap::new());
-        assert_eq!(
-            shown.keys().copied().collect::<Vec<_>>(),
-            [winner_match.id()]
+        accept(&owner.events, loser);
+        publications.replace(
+            [(winner.id, record(winner.clone()))].into_iter().collect(),
+            false,
         );
-
-        let reversed = [
-            (winner.id, record(winner.clone())),
-            (loser.id, record(loser.clone())),
-        ]
-        .into_iter()
-        .collect();
-        assert_eq!(overlay_reference(&reversed, &HashMap::new()), shown);
-
-        let cached_loser = [(loser.id, record(loser.clone()))].into_iter().collect();
-        let live_winner = HashMap::from([(
-            winner.id,
-            Match::Unsigned(winner.id, Arc::new(UnsignedEvent::from(winner.clone()))),
-        )]);
+        let subscriptions =
+            subscriptions_with_test_publications(owner.events.clone(), publications.clone());
         assert_eq!(
-            overlay_reference(&cached_loser, &live_winner)
-                .keys()
-                .copied()
+            subscriptions
+                .query(
+                    &[Filter::new().kind(Kind::Metadata)],
+                    SubscribeOptions::default(),
+                )
+                .unwrap()
+                .iter()
+                .map(|record| record.event().id)
                 .collect::<Vec<_>>(),
             [winner.id]
         );
 
-        let cached_winner = [(winner.id, record(winner.clone()))].into_iter().collect();
-        let live_loser = HashMap::from([(
-            loser.id,
-            Match::Unsigned(loser.id, Arc::new(UnsignedEvent::from(loser))),
-        )]);
+        let first = event(&Keys::generate(), Kind::TextNote, 8, "a");
+        let second = event(&Keys::generate(), Kind::TextNote, 8, "b");
+        let (winner, loser) = if EventRank::of(&first) < EventRank::of(&second) {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        accept(&owner.events, loser);
+        publications.replace(
+            [(winner.id, record(winner.clone()))].into_iter().collect(),
+            true,
+        );
         assert_eq!(
-            overlay_reference(&cached_winner, &live_loser)
-                .keys()
-                .copied()
+            subscriptions
+                .query(
+                    &[Filter::new().kind(Kind::TextNote).limit(1)],
+                    SubscribeOptions::default(),
+                )
+                .unwrap()
+                .iter()
+                .map(|record| record.event().id)
                 .collect::<Vec<_>>(),
             [winner.id]
         );
     }
 
     #[tokio::test]
-    async fn ten_thousand_results_recompute_one_id_and_clone_in_constant_time() {
+    async fn query_count_watch_and_subscribe_observe_the_same_level() {
+        let owner = test_events();
+        let note = event(&Keys::generate(), Kind::TextNote, 1, "accepted");
+        accept(&owner.events, note.clone());
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let queued = event(&Keys::generate(), Kind::TextNote, 2, "queued");
+        let _queued = publications
+            .publish(invalid_signature(&queued), PublishOptions::default())
+            .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications);
+        let filters = [Filter::new().kind(Kind::TextNote)];
+
+        let query = subscriptions
+            .query(&filters, SubscribeOptions::default())
+            .unwrap();
+        assert_eq!(
+            query
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([note.id, queued.id])
+        );
+        assert_eq!(
+            subscriptions
+                .count(&filters, SubscribeOptions::default())
+                .unwrap(),
+            2
+        );
+        let watch = subscriptions.watch(filters.to_vec()).unwrap();
+        let subscribe = subscriptions.subscribe(filters.to_vec()).unwrap();
+        assert_eq!(
+            watch
+                .live()
+                .snapshot()
+                .events
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([note.id, queued.id])
+        );
+        assert_eq!(
+            subscribe
+                .live()
+                .snapshot()
+                .events
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([note.id, queued.id])
+        );
+        assert!(watch.live().snapshot().eose);
+        assert!(subscribe.live().snapshot().eose);
+    }
+
+    #[tokio::test]
+    async fn relay_list_replacement_and_older_late_events_agree_across_all_operations() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        let alice_old = event(&alice, Kind::RelayList, 1, "accepted old");
+        let alice_new = event(&alice, Kind::RelayList, 3, "queued new");
+        let bob_old = event(&bob, Kind::RelayList, 1, "queued old");
+        let bob_new = event(&bob, Kind::RelayList, 3, "accepted new");
+        accept(&owner.events, alice_old.clone());
+        let bob_old_handle = publications
+            .publish(invalid_signature(&bob_old), PublishOptions::default())
+            .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
+        let filters = [Filter::new().kind(Kind::RelayList)];
+        let watch = subscriptions.watch(filters.to_vec()).unwrap();
+        let mut subscribe = subscriptions.subscribe(filters.to_vec()).unwrap();
+        let mut initial = BTreeSet::new();
+        for _ in 0..2 {
+            let Some(Item::Event(record)) = subscribe.next().await else {
+                panic!("opening relay-list entries must be events");
+            };
+            initial.insert(record.event().id);
+        }
+        assert_eq!(initial, BTreeSet::from([alice_old.id, bob_old.id]));
+
+        let alice_new_handle = publications
+            .publish(invalid_signature(&alice_new), PublishOptions::default())
+            .unwrap();
+        let Some(Item::Event(alice_current)) = subscribe.next().await else {
+            panic!("new queued relay list must enter the stream");
+        };
+        assert_eq!(alice_current.event().id, alice_new.id);
+        assert_eq!(alice_current.event().content, alice_new.content);
+        assert_eq!(alice_current.sources(), &BTreeSet::from([Source::Local]));
+        assert_eq!(subscribe.next().await, Some(Item::Removed(alice_old.id)));
+
+        accept(&owner.events, bob_new.clone());
+        assert_eq!(
+            subscribe.next().await,
+            Some(Item::Event(record(bob_new.clone())))
+        );
+        assert_eq!(subscribe.next().await, Some(Item::Removed(bob_old.id)));
+        let expected = BTreeSet::from([alice_new.id, bob_new.id]);
+
+        let assert_level = |expected: &BTreeSet<EventId>| {
+            assert_eq!(
+                subscriptions
+                    .query(&filters, SubscribeOptions::default())
+                    .unwrap()
+                    .iter()
+                    .map(|record| record.event().id)
+                    .collect::<BTreeSet<_>>(),
+                *expected
+            );
+            assert_eq!(
+                subscriptions
+                    .count(&filters, SubscribeOptions::default())
+                    .unwrap(),
+                2
+            );
+            assert_eq!(
+                watch
+                    .live()
+                    .snapshot()
+                    .events
+                    .keys()
+                    .copied()
+                    .collect::<BTreeSet<_>>(),
+                *expected
+            );
+            assert_eq!(
+                subscribe
+                    .live()
+                    .snapshot()
+                    .events
+                    .keys()
+                    .copied()
+                    .collect::<BTreeSet<_>>(),
+                *expected
+            );
+        };
+        assert_level(&expected);
+
+        accept(
+            &owner.events,
+            event(&alice, Kind::RelayList, 2, "accepted late older"),
+        );
+        let bob_late = event(&bob, Kind::RelayList, 2, "queued late older");
+        let bob_late_handle = publications
+            .publish(invalid_signature(&bob_late), PublishOptions::default())
+            .unwrap();
+        assert_level(&expected);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), subscribe.next())
+                .await
+                .is_err(),
+            "older late events must not displace either current winner"
+        );
+        assert_eq!([bob_old_handle, alice_new_handle, bob_late_handle].len(), 3);
+    }
+
+    #[tokio::test]
+    async fn live_filter_levels_match_query_count_watch_and_subscribe() {
+        let owner = test_events();
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        let alice_note = event(&alice, Kind::TextNote, 1, "alice");
+        let bob_note = event(&bob, Kind::TextNote, 2, "bob");
+        accept(&owner.events, alice_note.clone());
+        accept(&owner.events, bob_note.clone());
+        let subscriptions = subscriptions(owner.events.clone());
+        let authors = Value::new(BTreeSet::from([alice.public_key()]));
+        let request = LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live());
+        let watch = subscriptions.watch(request.clone()).unwrap();
+        let subscribe = subscriptions.subscribe(request).unwrap();
+
+        let assert_level = |author: PublicKey, expected: EventId| {
+            let fixed = [Filter::new().kind(Kind::TextNote).author(author)];
+            assert_eq!(
+                subscriptions
+                    .query(&fixed, SubscribeOptions::default())
+                    .unwrap()
+                    .iter()
+                    .map(|record| record.event().id)
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+            assert_eq!(
+                subscriptions
+                    .count(&fixed, SubscribeOptions::default())
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                watch
+                    .live()
+                    .snapshot()
+                    .events
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+            assert_eq!(
+                subscribe
+                    .live()
+                    .snapshot()
+                    .events
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+        };
+        assert_level(alice.public_key(), alice_note.id);
+
+        authors.set(BTreeSet::from([bob.public_key()])).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if watch.live().snapshot().events.contains_key(&bob_note.id)
+                    && subscribe
+                        .live()
+                        .snapshot()
+                        .events
+                        .contains_key(&bob_note.id)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_level(bob.public_key(), bob_note.id);
+    }
+
+    #[test]
+    fn cache_on_support_affects_a_publication_but_only_caller_matches_enter_output() {
         let owner = test_events();
         let keys = Keys::generate();
-        let pending: Unsigned = (0..10_000)
-            .map(|index| (id(index), unsigned(&keys, index.saturating_add(1))))
+        let old = event(&keys, Kind::Metadata, 1, "queued old");
+        let newer = event(&keys, Kind::Metadata, 2, "accepted newer");
+        accept(&owner.events, newer.clone());
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let _old = publications
+            .publish(invalid_signature(&old), PublishOptions::default())
+            .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications);
+
+        assert!(
+            subscriptions
+                .query(&[Filter::new().id(old.id)], SubscribeOptions::default())
+                .unwrap()
+                .is_empty(),
+            "support-only winner must hide the queued loser without entering output"
+        );
+        let broad = subscriptions
+            .query(
+                &[Filter::new().kind(Kind::Metadata)],
+                SubscribeOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(broad.len(), 1);
+        assert_eq!(broad[0].event().id, newer.id);
+    }
+
+    #[test]
+    fn accepted_equal_id_body_controls_public_filtering_and_unites_sources() {
+        let owner = test_events();
+        let publications = TestPublicationEvents::new();
+        let relay = RelayUrl::parse("wss://accepted-body.example").unwrap();
+        let accepted = event(&Keys::generate(), Kind::TextNote, 1, "accepted body");
+        let malformed = Event::new(
+            accepted.id,
+            accepted.pubkey,
+            accepted.created_at,
+            Kind::Metadata,
+            accepted.tags.clone(),
+            "queued body",
+            Signature::from_byte_array([1; 64]),
+        );
+        publications.replace(
+            [(accepted.id, record(malformed))].into_iter().collect(),
+            false,
+        );
+        owner
+            .events
+            .accept([accepted.clone()], Source::Relay(relay.clone()))
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        let subscriptions =
+            subscriptions_with_test_publications(owner.events.clone(), publications);
+
+        assert!(
+            subscriptions
+                .query(
+                    &[Filter::new().kind(Kind::Metadata)],
+                    SubscribeOptions::default(),
+                )
+                .unwrap()
+                .is_empty(),
+            "the accepted body, not a malformed retained copy, controls filtering"
+        );
+
+        let actual = subscriptions
+            .query(
+                &[Filter::new().kind(Kind::TextNote)],
+                SubscribeOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(actual.len(), 1);
+        assert_eq!(actual[0].event(), &accepted);
+        assert_eq!(actual[0].event().content, "accepted body");
+        assert_eq!(
+            actual[0].sources(),
+            &BTreeSet::from([Source::Local, Source::Relay(relay)])
+        );
+    }
+
+    #[tokio::test]
+    async fn one_stream_uses_event_record_for_accepted_and_queued_notes() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let relay = RelayUrl::parse("wss://stream-union.example").unwrap();
+        let accepted = event(&Keys::generate(), Kind::TextNote, 1, "accepted");
+        owner
+            .events
+            .accept([accepted.clone()], Source::Relay(relay))
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        let queued = event(&Keys::generate(), Kind::TextNote, 2, "queued");
+        let _queued = publications
+            .publish(invalid_signature(&queued), PublishOptions::default())
+            .unwrap();
+        let mut subscription = Subscriptions::new(owner.events.clone(), publications)
+            .subscribe(Filter::new().kind(Kind::TextNote))
+            .unwrap();
+
+        let mut ids = BTreeSet::new();
+        for _ in 0..2 {
+            let Some(Item::Event(record)) = subscription.next().await else {
+                panic!("both paths must yield Item::Event(EventRecord)");
+            };
+            ids.insert(record.event().id);
+        }
+        assert_eq!(ids, BTreeSet::from([accepted.id, queued.id]));
+    }
+
+    #[test]
+    fn query_and_count_do_not_require_a_tokio_runtime() {
+        let owner = test_events();
+        let note = event(&Keys::generate(), Kind::TextNote, 1, "synchronous");
+        accept(&owner.events, note.clone());
+        let subscriptions = subscriptions(owner.events.clone());
+        let filters = [Filter::new().kind(Kind::TextNote)];
+
+        assert_eq!(
+            subscriptions
+                .query(&filters, SubscribeOptions::default())
+                .unwrap()
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<Vec<_>>(),
+            [note.id]
+        );
+        assert_eq!(
+            subscriptions
+                .count(&filters, SubscribeOptions::default())
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn opening_reads_publications_once_when_no_owner_edge_is_raised() {
+        let owner = test_events();
+        let publications = TestPublicationEvents::new();
+        let local = event(&Keys::generate(), Kind::TextNote, 1, "delayed signal");
+        publications.replace(
+            [(local.id, record(local.clone()))].into_iter().collect(),
+            false,
+        );
+        let subscriptions =
+            subscriptions_with_test_publications(owner.events.clone(), publications.clone());
+
+        let actual = subscriptions
+            .query(&[Filter::new().id(local.id)], SubscribeOptions::default())
+            .unwrap();
+        assert_eq!(
+            actual
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<Vec<_>>(),
+            [local.id]
+        );
+        assert_eq!(publications.reads.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn opening_edges_reread_exact_coordinate_and_deletion_support() {
+        enum Case {
+            Exact,
+            Coordinate,
+            Deletion,
+        }
+
+        for case in [Case::Exact, Case::Coordinate, Case::Deletion] {
+            let owner = test_events();
+            let publications = TestPublicationEvents::new();
+            let keys = Keys::generate();
+            let relay = RelayUrl::parse("wss://opening-edge.example").unwrap();
+            let (local, support) = match case {
+                Case::Exact => {
+                    let accepted = event(&keys, Kind::TextNote, 1, "accepted body");
+                    let malformed = Event::new(
+                        accepted.id,
+                        accepted.pubkey,
+                        accepted.created_at,
+                        Kind::Metadata,
+                        accepted.tags.clone(),
+                        "retained body",
+                        Signature::from_byte_array([1; 64]),
+                    );
+                    (malformed, accepted)
+                }
+                Case::Coordinate => (
+                    event(&keys, Kind::Metadata, 1, "local old"),
+                    event(&keys, Kind::Metadata, 2, "accepted newer"),
+                ),
+                Case::Deletion => {
+                    let local = event(&keys, Kind::TextNote, 1, "local");
+                    let support = EventBuilder::new(Kind::EventDeletion, "")
+                        .tag(Tag::event(local.id))
+                        .custom_created_at(Timestamp::from_secs(2))
+                        .finalize(&keys)
+                        .unwrap();
+                    (local, support)
+                }
+            };
+            let edge_publications = Arc::clone(&publications);
+            let edge_events = owner.events.clone();
+            let edge_local = local.clone();
+            let edge_relay = relay.clone();
+            publications.after_next_read(move || {
+                edge_publications.replace(
+                    [(edge_local.id, record(edge_local))].into_iter().collect(),
+                    true,
+                );
+                assert!(matches!(
+                    edge_events.accept([support], Source::Relay(edge_relay))[..],
+                    [Ok(())]
+                ));
+            });
+            let subscriptions =
+                subscriptions_with_test_publications(owner.events.clone(), publications.clone());
+            let actual = subscriptions
+                .query(&[Filter::new().id(local.id)], SubscribeOptions::default())
+                .unwrap();
+
+            match case {
+                Case::Exact => {
+                    assert_eq!(actual.len(), 1);
+                    assert_eq!(actual[0].event().id, local.id);
+                    assert_eq!(actual[0].event().content, "accepted body");
+                    assert_eq!(
+                        actual[0].sources(),
+                        &BTreeSet::from([Source::Local, Source::Relay(relay)])
+                    );
+                }
+                Case::Coordinate | Case::Deletion => assert!(actual.is_empty()),
+            }
+            assert_eq!(publications.reads.load(Ordering::Relaxed), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_query_refreshes_one_publication_edge_and_never_polls_the_owner() {
+        let owner = test_events();
+        let publications = TestPublicationEvents::new();
+        let subscriptions =
+            subscriptions_with_test_publications(owner.events.clone(), publications.clone());
+        let filter = Filter::new().kind(Kind::TextNote);
+        let watch = subscriptions.watch(filter.clone()).unwrap();
+        let opening_reads = publications.reads.load(Ordering::Relaxed);
+
+        for _ in 0..20 {
+            assert!(watch.live().snapshot().events.is_empty());
+            assert!(
+                subscriptions
+                    .query(std::slice::from_ref(&filter), SubscribeOptions::default())
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(publications.reads.load(Ordering::Relaxed), opening_reads);
+
+        let local = event(&Keys::generate(), Kind::TextNote, 2, "edge");
+        publications.replace(
+            [(local.id, record(local.clone()))].into_iter().collect(),
+            true,
+        );
+        // No await occurs between the owner edge and this synchronous read, so
+        // the retained watch task cannot be what makes the query current.
+        let actual = subscriptions
+            .query(std::slice::from_ref(&filter), SubscribeOptions::default())
+            .unwrap();
+        assert_eq!(
+            actual
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<Vec<_>>(),
+            [local.id]
+        );
+        assert_eq!(
+            publications.reads.load(Ordering::Relaxed),
+            opening_reads + 1
+        );
+        assert_eq!(
+            watch
+                .live()
+                .snapshot()
+                .events
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [local.id]
+        );
+        assert_eq!(
+            publications.reads.load(Ordering::Relaxed),
+            opening_reads + 1
+        );
+    }
+
+    #[tokio::test]
+    async fn publication_progress_only_edge_skips_refilter_and_full_level_scan() {
+        let owner = test_events();
+        let publications = TestPublicationEvents::new();
+        let local = event(&Keys::generate(), Kind::TextNote, 1, "retained");
+        let records = [(local.id, record(local.clone()))].into_iter().collect();
+        publications.replace(records, false);
+        let subscriptions =
+            subscriptions_with_test_publications(owner.events.clone(), publications.clone());
+        let watch = subscriptions
+            .watch(Filter::new().kind(Kind::TextNote))
+            .unwrap();
+        let live = watch.live();
+        assert_eq!(
+            live.snapshot().events.keys().copied().collect::<Vec<_>>(),
+            [local.id]
+        );
+        let before = watch.core().level_metrics();
+        let reads = publications.reads.load(Ordering::Relaxed);
+
+        publications.replace(
+            [(local.id, record(local.clone()))].into_iter().collect(),
+            true,
+        );
+        watch.core().sync();
+        assert_eq!(
+            live.snapshot().events.keys().copied().collect::<Vec<_>>(),
+            [local.id]
+        );
+        let after = watch.core().level_metrics();
+
+        assert_eq!(publications.reads.load(Ordering::Relaxed), reads + 1);
+        assert_eq!(after.full_builds, before.full_builds);
+        assert_eq!(after.full_record_visits, before.full_record_visits);
+        assert_eq!(after.support_refilters, before.support_refilters);
+    }
+
+    #[tokio::test]
+    async fn an_older_publication_snapshot_cannot_overwrite_a_newer_revision() {
+        let owner = test_events();
+        let publications = TestPublicationEvents::new();
+        let subscriptions =
+            subscriptions_with_test_publications(owner.events.clone(), publications);
+        let watch = subscriptions.watch(Filter::new()).unwrap();
+        let current = event(&Keys::generate(), Kind::TextNote, 2, "newer");
+        let stale = event(&Keys::generate(), Kind::TextNote, 1, "older");
+
+        watch.core().apply_publications(PublicationLevel {
+            revision: 2,
+            records: [(current.id, record(current.clone()))]
+                .into_iter()
+                .collect(),
+        });
+        assert_eq!(
+            watch
+                .live()
+                .snapshot()
+                .events
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [current.id]
+        );
+
+        watch.core().apply_publications(PublicationLevel {
+            revision: 1,
+            records: [(stale.id, record(stale))].into_iter().collect(),
+        });
+        assert_eq!(
+            watch
+                .live()
+                .snapshot()
+                .events
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [current.id]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_query_only_core_is_never_reused_as_a_retained_watch() {
+        let owner = test_events();
+        let publications = TestPublicationEvents::new();
+        let subscriptions =
+            subscriptions_with_test_publications(owner.events.clone(), publications.clone());
+        let filter = Filter::new().kind(Kind::TextNote);
+
+        assert!(
+            subscriptions
+                .query(std::slice::from_ref(&filter), SubscribeOptions::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(subscriptions.holder_count(), 0);
+
+        let watch = subscriptions.watch(filter).unwrap();
+        assert_eq!(subscriptions.holder_count(), 1);
+        let local = event(&Keys::generate(), Kind::TextNote, 1, "live");
+        publications.replace(
+            [(local.id, record(local.clone()))].into_iter().collect(),
+            true,
+        );
+        let live = watch.live();
+        let mut changes = live.changes();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !live.snapshot().events.contains_key(&local.id) {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ephemeral_delivery_obeys_exclusive_sources() {
+        let owner = test_events();
+        let allowed = RelayUrl::parse("wss://allowed.example").unwrap();
+        let rejected = RelayUrl::parse("wss://rejected.example").unwrap();
+        let subscriptions = subscriptions(owner.events.clone());
+        let mut subscription = subscriptions
+            .watch_with(
+                Filter::new().kind(Kind::Custom(20_001)),
+                SubscribeOptions {
+                    include_history: false,
+                    sources: Some(BTreeSet::from([Source::Relay(allowed.clone())])),
+                    ..SubscribeOptions::default()
+                },
+            )
+            .unwrap();
+
+        let rejected_event = event(&Keys::generate(), Kind::Custom(20_001), 1, "rejected");
+        owner
+            .events
+            .accept([rejected_event], Source::Relay(rejected))
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), subscription.next())
+                .await
+                .is_err()
+        );
+
+        let allowed_event = event(&Keys::generate(), Kind::Custom(20_001), 2, "allowed");
+        owner
+            .events
+            .accept([allowed_event.clone()], Source::Relay(allowed))
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), subscription.next())
+                .await
+                .unwrap(),
+            Some(Item::Event(EventRecord::new(
+                Arc::new(allowed_event),
+                [Source::Relay(
+                    RelayUrl::parse("wss://allowed.example").unwrap()
+                )]
+            )))
+        );
+    }
+
+    #[tokio::test]
+    async fn cache_free_source_admission_is_uniform_across_operations() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
+        let relay = RelayUrl::parse("wss://exclusive.example").unwrap();
+        let accepted = event(&Keys::generate(), Kind::TextNote, 1, "both");
+        let malformed = Event::new(
+            accepted.id,
+            accepted.pubkey,
+            accepted.created_at,
+            accepted.kind,
+            accepted.tags.clone(),
+            accepted.content.clone(),
+            Signature::from_byte_array([1; 64]),
+        );
+        let _publication = publications
+            .publish(malformed, PublishOptions::default())
+            .unwrap();
+        let filters = [Filter::new().kind(Kind::TextNote)];
+        let options = SubscribeOptions {
+            include_history: false,
+            sources: Some(BTreeSet::from([Source::Relay(relay.clone())])),
+            ..SubscribeOptions::default()
+        };
+        let watch = subscriptions
+            .watch_with(filters.to_vec(), options.clone())
+            .unwrap();
+        let subscribe = subscriptions
+            .subscribe_with(filters.to_vec(), options.clone())
+            .unwrap();
+
+        assert!(
+            subscriptions
+                .query(&filters, options.clone())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(subscriptions.count(&filters, options.clone()).unwrap(), 0);
+        assert!(watch.live().snapshot().events.is_empty());
+        assert!(subscribe.live().snapshot().events.is_empty());
+        owner
+            .events
+            .accept([accepted.clone()], Source::Relay(relay.clone()))
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+
+        let query = subscriptions.query(&filters, options.clone()).unwrap();
+        assert_eq!(query.len(), 1);
+        assert_eq!(
+            query[0].sources(),
+            &BTreeSet::from([Source::Local, Source::Relay(relay)])
+        );
+        assert_eq!(subscriptions.count(&filters, options.clone()).unwrap(), 1);
+        assert_eq!(watch.live().snapshot().events.len(), 1);
+        assert_eq!(subscribe.live().snapshot().events.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn active_watch_delivers_equal_id_source_enrichment() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
+        let relay = RelayUrl::parse("wss://enrichment.example").unwrap();
+        let accepted = event(&Keys::generate(), Kind::TextNote, 1, "enriched");
+        let _publication = publications
+            .publish(invalid_signature(&accepted), PublishOptions::default())
+            .unwrap();
+        let mut watch = subscriptions.watch(Filter::new().id(accepted.id)).unwrap();
+        assert!(
+            matches!(watch.next().await, Some(Item::Event(record)) if record.sources() == &BTreeSet::from([Source::Local]))
+        );
+
+        owner
+            .events
+            .accept([accepted.clone()], Source::Relay(relay.clone()))
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+
+        let enriched = tokio::time::timeout(Duration::from_secs(1), watch.next())
+            .await
+            .unwrap();
+        assert!(
+            matches!(enriched, Some(Item::Event(record)) if record.event().id == accepted.id
+                && record.sources() == &BTreeSet::from([Source::Local, Source::Relay(relay)]))
+        );
+    }
+
+    #[tokio::test]
+    async fn retained_expiration_uses_one_deadline_and_emits_one_removal() {
+        let owner = test_events();
+        let clock = ManualClock::new(Timestamp::from_secs(100));
+        let (subscriptions, publications) =
+            subscriptions_with_clock(owner.events.clone(), clock.clone());
+        let expiring = EventBuilder::new(Kind::TextNote, "expires")
+            .tags([Tag::expiration(Timestamp::from_secs(101))])
+            .custom_created_at(Timestamp::from_secs(1))
+            .finalize(&Keys::generate())
+            .unwrap();
+        let _publication = publications
+            .publish(expiring.clone(), PublishOptions::default())
+            .unwrap();
+        let filter = Filter::new().id(expiring.id);
+        let mut watch = subscriptions.watch(filter.clone()).unwrap();
+        let mut subscribe = subscriptions.subscribe(filter.clone()).unwrap();
+        assert!(
+            matches!(watch.next().await, Some(Item::Event(record)) if record.event().id == expiring.id)
+        );
+        assert!(
+            matches!(subscribe.next().await, Some(Item::Event(record)) if record.event().id == expiring.id)
+        );
+
+        clock.set(Timestamp::from_secs(101));
+        tokio::task::yield_now().await;
+        assert_eq!(watch.live().snapshot().events.len(), 1);
+        clock.set(Timestamp::from_secs(102));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), watch.next())
+                .await
+                .unwrap(),
+            Some(Item::Removed(expiring.id))
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), subscribe.next())
+                .await
+                .unwrap(),
+            Some(Item::Removed(expiring.id))
+        );
+        assert!(
+            subscriptions
+                .query(std::slice::from_ref(&filter), SubscribeOptions::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            subscriptions
+                .count(std::slice::from_ref(&filter), SubscribeOptions::default())
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn cache_free_support_hides_deleted_and_replaced_publications() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
+        let alice = Keys::generate();
+
+        let note = event(&alice, Kind::TextNote, 1, "deleted");
+        accept(&owner.events, note.clone());
+        let unrelated = event(&Keys::generate(), Kind::TextNote, 1, "caller history");
+        accept(&owner.events, unrelated);
+        let deletion = EventBuilder::new(Kind::EventDeletion, "")
+            .tag(Tag::event(note.id))
+            .custom_created_at(Timestamp::from_secs(2))
+            .finalize(&alice)
+            .unwrap();
+        accept(&owner.events, deletion);
+        let _note_publication = publications
+            .publish(invalid_signature(&note), PublishOptions::default())
+            .unwrap();
+
+        let old = event(&alice, Kind::Metadata, 3, "old");
+        let winner = event(&alice, Kind::Metadata, 4, "winner");
+        accept(&owner.events, winner);
+        let _old_publication = publications
+            .publish(invalid_signature(&old), PublishOptions::default())
+            .unwrap();
+
+        let options = SubscribeOptions {
+            include_history: false,
+            ..SubscribeOptions::default()
+        };
+        assert!(
+            subscriptions
+                .query(
+                    &[
+                        Filter::new().kind(Kind::TextNote),
+                        Filter::new().kind(Kind::Metadata),
+                    ],
+                    options,
+                )
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn cache_free_query_still_reads_a_retained_publication() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let local = event(&Keys::generate(), Kind::TextNote, 1, "retained local");
+        let _local = publications
+            .publish(invalid_signature(&local), PublishOptions::default())
+            .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications);
+
+        let actual = subscriptions
+            .query(
+                &[Filter::new().id(local.id)],
+                SubscribeOptions {
+                    include_history: false,
+                    ..SubscribeOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(actual.len(), 1);
+        assert_eq!(actual[0].event().id, local.id);
+    }
+
+    #[tokio::test]
+    async fn cache_free_filter_expansion_skips_caller_history_while_publication_support_grows() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        let historical_note = event(&bob, Kind::TextNote, 1, "must not backfill");
+        let old_profile = event(&bob, Kind::Metadata, 2, "queued loser");
+        let winning_profile = event(&bob, Kind::Metadata, 3, "support winner");
+        accept(&owner.events, historical_note);
+        accept(&owner.events, winning_profile);
+        let authors = Value::new(BTreeSet::from([alice.public_key()]));
+        let request = Request::new([
+            LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()),
+            LiveFilter::from(Filter::new().kind(Kind::Metadata).author(bob.public_key())),
+        ]);
+        let watch = Subscriptions::new(owner.events.clone(), publications.clone())
+            .watch_with(
+                request,
+                SubscribeOptions {
+                    include_history: false,
+                    ..SubscribeOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(watch.live().snapshot().events.is_empty());
+
+        let _old_profile = publications
+            .publish(invalid_signature(&old_profile), PublishOptions::default())
+            .unwrap();
+        assert!(
+            watch.live().snapshot().events.is_empty(),
+            "accepted support must hide the queued coordinate loser"
+        );
+        authors.set(BTreeSet::from([bob.public_key()])).unwrap();
+        assert!(
+            watch.live().snapshot().events.is_empty(),
+            "expanding a cache-free caller filter must not backfill accepted history"
+        );
+        assert!(watch.live().snapshot().error.is_none());
+
+        let future_note = event(&bob, Kind::TextNote, 4, "future live note");
+        accept(&owner.events, future_note.clone());
+        let snapshot = watch.live().snapshot();
+        assert!(snapshot.error.is_none());
+        assert_eq!(
+            snapshot.events.keys().copied().collect::<Vec<_>>(),
+            [future_note.id],
+            "the expanded cache-free filter must admit future matches without backfilling history"
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_deletion_and_replacement_reduce_before_limits() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
+        let alice = Keys::generate();
+        let older = event(&alice, Kind::TextNote, 1, "older");
+        let newer = event(&alice, Kind::TextNote, 2, "newer");
+        accept(&owner.events, older.clone());
+        accept(&owner.events, newer.clone());
+        let deletion = EventBuilder::new(Kind::EventDeletion, "")
+            .tag(Tag::event(newer.id))
+            .custom_created_at(Timestamp::from_secs(3))
+            .finalize(&alice)
+            .unwrap();
+        let _deletion = publications
+            .publish(invalid_signature(&deletion), PublishOptions::default())
+            .unwrap();
+
+        let notes = subscriptions
+            .query(
+                &[Filter::new().kind(Kind::TextNote).limit(1)],
+                SubscribeOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            notes
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<Vec<_>>(),
+            [older.id]
+        );
+
+        let old_profile = event(&alice, Kind::Metadata, 4, "old profile");
+        let local_profile = event(&alice, Kind::Metadata, 5, "local profile");
+        accept(&owner.events, old_profile);
+        let _replacement = publications
+            .publish(invalid_signature(&local_profile), PublishOptions::default())
+            .unwrap();
+        let profiles = subscriptions
+            .query(
+                &[Filter::new().kind(Kind::Metadata).limit(1)],
+                SubscribeOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            profiles
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<Vec<_>>(),
+            [local_profile.id]
+        );
+    }
+
+    #[tokio::test]
+    async fn retained_ephemeral_publication_is_current() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
+        let ephemeral = event(&Keys::generate(), Kind::Custom(20_001), 1, "retained");
+        assert!(ephemeral.kind.is_ephemeral());
+        let _publication = publications
+            .publish(ephemeral.clone(), PublishOptions::default())
+            .unwrap();
+
+        let records = subscriptions
+            .query(
+                &[Filter::new().id(ephemeral.id)],
+                SubscribeOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<Vec<_>>(),
+            [ephemeral.id]
+        );
+        assert_eq!(
+            subscriptions
+                .count(
+                    &[Filter::new().id(ephemeral.id)],
+                    SubscribeOptions::default(),
+                )
+                .unwrap(),
+            1
+        );
+        assert!(
+            subscriptions
+                .watch(Filter::new().id(ephemeral.id))
+                .unwrap()
+                .live()
+                .snapshot()
+                .events
+                .contains_key(&ephemeral.id)
+        );
+        assert!(
+            subscriptions
+                .subscribe(Filter::new().id(ephemeral.id))
+                .unwrap()
+                .live()
+                .snapshot()
+                .events
+                .contains_key(&ephemeral.id)
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_failed_and_stopped_publications_keep_one_current_winner() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
+        let alice = Keys::generate();
+        let old = event(&alice, Kind::Metadata, 1, "old");
+        let local = event(&alice, Kind::Metadata, 2, "local");
+        accept(&owner.events, old);
+        let malformed = invalid_signature(&local);
+        let first = publications
+            .publish(malformed.clone(), PublishOptions::default())
+            .unwrap();
+        let second = publications
+            .publish(malformed, PublishOptions::default())
+            .unwrap();
+        first.stop().unwrap();
+        second.stop().unwrap();
+
+        let records = subscriptions
+            .query(
+                &[Filter::new().kind(Kind::Metadata)],
+                SubscribeOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].event().id, local.id);
+    }
+
+    #[tokio::test]
+    async fn sharing_is_scoped_to_the_events_and_publications_owner_pair() {
+        let owner = test_events();
+        let first_publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let first_owner = Subscriptions::new(owner.events.clone(), first_publications);
+        let first = first_owner.watch(Filter::new()).unwrap();
+        let shared = first_owner.watch(Filter::new()).unwrap();
+        assert!(Arc::ptr_eq(first.core(), shared.core()));
+
+        let second_publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let second_owner = Subscriptions::new(owner.events.clone(), second_publications);
+        let separate = second_owner.watch(Filter::new()).unwrap();
+        assert!(!Arc::ptr_eq(first.core(), separate.core()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn forty_gap_free_openings_cover_exact_coordinate_and_deletion_support_races() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
+        let cases: Vec<_> = (0_u64..80)
+            .map(|index| {
+                let keys = Keys::generate();
+                let base = index * 10 + 1;
+                let exact = event(&keys, Kind::TextNote, base, "exact collision");
+                let coordinate_old = event(&keys, Kind::Metadata, base + 1, "old coordinate");
+                let coordinate_new = event(&keys, Kind::Metadata, base + 2, "new coordinate");
+                let deleted = event(&keys, Kind::TextNote, base + 3, "deleted publication");
+                let deletion = EventBuilder::new(Kind::EventDeletion, "")
+                    .tag(Tag::event(deleted.id))
+                    .custom_created_at(Timestamp::from_secs(base + 4))
+                    .finalize(&keys)
+                    .unwrap();
+                (exact, coordinate_old, coordinate_new, deleted, deletion)
+            })
             .collect();
-        let pending = Value::new(pending);
-        let subscription = Subscriptions::new(owner.events.clone())
-            .with_unsigned(pending.live())
+        let expected: BTreeSet<_> = cases
+            .iter()
+            .flat_map(|(exact, _, coordinate_new, _, _)| [exact.id, coordinate_new.id])
+            .collect();
+        let writer_events = owner.events.clone();
+        let writer_publications = publications.clone();
+        let writer = std::thread::spawn(move || {
+            let mut retained = Vec::new();
+            for (index, (exact, old, new, deleted, deletion)) in cases.into_iter().enumerate() {
+                if index % 2 == 0 {
+                    retained.push(
+                        writer_publications
+                            .publish(invalid_signature(&exact), PublishOptions::default())
+                            .unwrap(),
+                    );
+                    accept(&writer_events, exact);
+                    retained.push(
+                        writer_publications
+                            .publish(invalid_signature(&old), PublishOptions::default())
+                            .unwrap(),
+                    );
+                    accept(&writer_events, new);
+                    retained.push(
+                        writer_publications
+                            .publish(invalid_signature(&deleted), PublishOptions::default())
+                            .unwrap(),
+                    );
+                    accept(&writer_events, deletion);
+                } else {
+                    accept(&writer_events, exact.clone());
+                    retained.push(
+                        writer_publications
+                            .publish(invalid_signature(&exact), PublishOptions::default())
+                            .unwrap(),
+                    );
+                    accept(&writer_events, new);
+                    retained.push(
+                        writer_publications
+                            .publish(invalid_signature(&old), PublishOptions::default())
+                            .unwrap(),
+                    );
+                    accept(&writer_events, deletion);
+                    retained.push(
+                        writer_publications
+                            .publish(invalid_signature(&deleted), PublishOptions::default())
+                            .unwrap(),
+                    );
+                }
+                std::thread::yield_now();
+            }
+            retained
+        });
+
+        let observations: Vec<_> = (0..40)
+            .map(|_| {
+                subscriptions
+                    .watch_with(
+                        vec![
+                            Filter::new().kind(Kind::TextNote),
+                            Filter::new().kind(Kind::Metadata),
+                        ],
+                        SubscribeOptions {
+                            account: Some(Keys::generate().public_key()),
+                            ..SubscribeOptions::default()
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let retained = writer.join().unwrap();
+
+        for observation in observations {
+            let live = observation.live();
+            let mut changes = live.changes();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let actual: BTreeSet<_> = live.snapshot().events.keys().copied().collect();
+                    if actual == expected {
+                        break;
+                    }
+                    changes.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(retained.len(), 240);
+    }
+
+    #[tokio::test]
+    async fn ten_thousand_results_recompute_one_id_and_clone_in_constant_time() {
+        let owner = test_events();
+        let publications = Publications::new(
+            MemoryPublicationStore::new(),
+            Accounts::new(),
+            owner.events.clone(),
+        )
+        .unwrap();
+        let keys = Keys::generate();
+        for base in (0_u64..10_000).step_by(30) {
+            for index in base..(base + 30).min(10_000) {
+                accept(
+                    &owner.events,
+                    event(&keys, Kind::TextNote, index.saturating_add(1), "seed"),
+                );
+            }
+        }
+        let retained = event(&Keys::generate(), Kind::Metadata, 20_000, "retained");
+        let _retained = publications
+            .publish(invalid_signature(&retained), PublishOptions::default())
+            .unwrap();
+        let subscription = Subscriptions::new(owner.events.clone(), publications)
             .subscribe(Filter::new().kind(Kind::TextNote))
             .unwrap();
         assert_eq!(subscription.live().snapshot().events.len(), 10_000);
+        let before = subscription.core().level_metrics();
 
-        RECOMPUTED_IDS.store(0, Ordering::Relaxed);
         accept(
             &owner.events,
             event(&Keys::generate(), Kind::TextNote, 20_000, "one change"),
         );
         assert_eq!(subscription.live().snapshot().events.len(), 10_001);
-        assert_eq!(RECOMPUTED_IDS.load(Ordering::Relaxed), 1);
+        let after = subscription.core().level_metrics();
+        assert_eq!(after.full_builds, before.full_builds);
+        assert_eq!(after.full_record_visits, before.full_record_visits);
+        assert_eq!(after.drained_added - before.drained_added, 1);
+        assert_eq!(after.drained_removed, before.drained_removed);
+        assert!(after.incremental_record_visits - before.incremental_record_visits <= 2);
 
         let first = subscription.live().snapshot();
         let second = subscription.live().snapshot();
@@ -2579,7 +4800,7 @@ mod tests {
         let owner = test_events();
         let note = event(&Keys::generate(), Kind::TextNote, 1, "cached");
         accept(&owner.events, note);
-        let subscription = Subscriptions::new(owner.events.clone())
+        let subscription = subscriptions(owner.events.clone())
             .subscribe(Filter::new().kind(Kind::TextNote))
             .unwrap();
         let first = subscription.live().snapshot();
@@ -2589,49 +4810,57 @@ mod tests {
 
     #[tokio::test]
     async fn unchanged_reads_skip_request_materialization() {
-        REQUEST_MATERIALIZATIONS.store(0, Ordering::Relaxed);
         let owner = test_events();
-        let subscription = Subscriptions::new(owner.events.clone())
+        let subscription = subscriptions(owner.events.clone())
             .subscribe(Filter::new().kind(Kind::TextNote))
             .unwrap();
-        assert_eq!(REQUEST_MATERIALIZATIONS.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            subscription.core().level_metrics().request_materializations,
+            1
+        );
         for _ in 0..100 {
             let _ = subscription.live().snapshot();
         }
-        assert_eq!(REQUEST_MATERIALIZATIONS.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            subscription.core().level_metrics().request_materializations,
+            1
+        );
     }
 
     #[tokio::test]
     async fn a_reader_reuses_one_changes_cursor_for_one_thousand_items() {
-        DERIVED_WAKES.store(0, Ordering::Relaxed);
         let owner = test_events();
         let keys = Keys::generate();
-        let pending: Unsigned = (0..1_000)
-            .map(|index| (id(index), unsigned(&keys, index.saturating_add(1))))
-            .collect();
-        let mut subscription = Subscriptions::new(owner.events.clone())
-            .with_unsigned(Live::fixed(pending))
+        for index in 0_u64..1_000 {
+            accept(
+                &owner.events,
+                event(&keys, Kind::TextNote, index.saturating_add(1), "seed"),
+            );
+        }
+        let mut subscription = subscriptions(owner.events.clone())
             .subscribe(Filter::new().kind(Kind::TextNote))
             .unwrap();
         for _ in 0..1_000 {
             assert!(matches!(subscription.next().await, Some(Item::Event(_))));
         }
-        assert_eq!(DERIVED_WAKES.load(Ordering::Relaxed), 1);
+        assert_eq!(subscription.core().level_metrics().derived_wakes, 1);
     }
 
     #[tokio::test]
     async fn flat_map_empties_its_unread_index() {
         let owner = test_events();
         let keys = Keys::generate();
-        let pending: Unsigned = (0..1_000)
-            .map(|index| (id(index), unsigned(&keys, index.saturating_add(1))))
-            .collect();
-        let subscription = Subscriptions::new(owner.events.clone())
-            .with_unsigned(Live::fixed(pending))
+        for index in 0_u64..1_000 {
+            accept(
+                &owner.events,
+                event(&keys, Kind::TextNote, index.saturating_add(1), "seed"),
+            );
+        }
+        let subscription = subscriptions(owner.events.clone())
             .subscribe(Filter::new().kind(Kind::TextNote))
             .unwrap();
         let core = Arc::clone(subscription.core());
-        let mapped = subscription.flat_map(|matched| [matched.id()]);
+        let mapped = subscription.flat_map(|matched| [matched.event().id]);
         assert_eq!(mapped.snapshot().len(), 1_000);
         let state = core.lock();
         let reader = state.readers.values().next().expect("flat-map reader");
@@ -2640,75 +4869,147 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn incremental_sync_matches_the_full_overlay_reference() {
+    async fn ongoing_production_index_matches_oracle_for_add_remove_limit_source_replace_and_expiry()
+     {
         let owner = test_events();
-        let alice = Keys::generate();
-        let bob = Keys::generate();
-        for index in 0..50 {
-            accept(
-                &owner.events,
-                event(
-                    if index % 2 == 0 { &alice } else { &bob },
-                    Kind::TextNote,
-                    index,
-                    &format!("note {index}"),
-                ),
+        let allowed = RelayUrl::parse("wss://allowed-index.example").unwrap();
+        let rejected = RelayUrl::parse("wss://rejected-index.example").unwrap();
+        let allowed_source = Source::Relay(allowed.clone());
+        let sources = BTreeSet::from([allowed_source.clone()]);
+        let keys = Keys::generate();
+        for index in 1..=50 {
+            let note = event(&Keys::generate(), Kind::TextNote, index, "seed");
+            assert!(matches!(
+                owner.events.accept([note], allowed_source.clone())[..],
+                [Ok(())]
+            ));
+        }
+
+        let expiration = Timestamp::now().as_secs().saturating_add(1_000);
+        let clock = ManualClock::new(Timestamp::from_secs(expiration - 1));
+        let (subscriptions, publications) =
+            subscriptions_with_clock(owner.events.clone(), clock.clone());
+        let target = event(&keys, Kind::TextNote, 1_000, "deleted after opening");
+        let deletion = EventBuilder::new(Kind::EventDeletion, "")
+            .tag(Tag::event(target.id))
+            .custom_created_at(Timestamp::from_secs(1_001))
+            .finalize(&keys)
+            .unwrap();
+        let old_profile = event(&keys, Kind::Metadata, 60, "retained old profile");
+        let expiring = EventBuilder::new(Kind::TextNote, "expiring")
+            .tag(Tag::expiration(Timestamp::from_secs(expiration)))
+            .custom_created_at(Timestamp::from_secs(expiration - 10))
+            .finalize(&Keys::generate())
+            .unwrap();
+        let mut retained = Vec::new();
+        for local in [&deletion, &old_profile, &expiring] {
+            retained.push(
+                publications
+                    .publish(invalid_signature(local), PublishOptions::default())
+                    .unwrap(),
             );
         }
-        let authors = Value::new(BTreeSet::from([alice.public_key()]));
-        let unsigned = Value::new(Unsigned::new());
-        let subscription = Subscriptions::new(owner.events.clone())
-            .with_unsigned(unsigned.live())
-            .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        for accepted in [&old_profile, &expiring] {
+            assert!(matches!(
+                owner
+                    .events
+                    .accept([accepted.clone()], allowed_source.clone())[..],
+                [Ok(())]
+            ));
+        }
+
+        let filters = [
+            Filter::new().kind(Kind::TextNote).limit(2),
+            Filter::new().kind(Kind::Metadata),
+        ];
+        let options = SubscribeOptions {
+            sources: Some(sources.clone()),
+            ..SubscribeOptions::default()
+        };
+        let subscription = subscriptions
+            .subscribe_with(filters.to_vec(), options)
             .unwrap();
         let core = subscription.core();
-
         let assert_reference = || {
             core.sync();
             let state = core.lock();
-            let current = state.watch.current();
             assert_eq!(
                 state.shown,
-                overlay_reference(&current, &state.unsigned),
-                "incremental results diverged from the full rebuild"
+                one_level_reference(
+                    &state.caller_watch.current(),
+                    &state.support_watch.current(),
+                    &state.publications.records,
+                    &state.applied.filters,
+                    Some(&sources),
+                    clock.now(),
+                ),
+                "production incremental state diverged from the independent oracle"
             );
         };
         assert_reference();
-        for index in 50..250 {
-            if index % 5 == 0 {
-                authors
-                    .set(BTreeSet::from([if index % 10 == 0 {
-                        bob.public_key()
-                    } else {
-                        alice.public_key()
-                    }]))
-                    .unwrap();
-            } else if index % 3 == 0 {
-                let signed = event(
-                    if index % 2 == 0 { &alice } else { &bob },
-                    Kind::TextNote,
-                    index,
-                    &format!("unsigned {index}"),
-                );
-                unsigned
-                    .set(BTreeMap::from([(
-                        signed.id,
-                        Arc::new(UnsignedEvent::from(signed)),
-                    )]))
-                    .unwrap();
-            } else {
-                accept(
-                    &owner.events,
-                    event(
-                        if index % 2 == 0 { &alice } else { &bob },
-                        Kind::TextNote,
-                        index,
-                        &format!("live {index}"),
-                    ),
-                );
-            }
+        let before = core.level_metrics();
+
+        assert!(matches!(
+            owner
+                .events
+                .accept([target.clone()], allowed_source.clone())[..],
+            [Ok(())]
+        ));
+        assert_reference();
+        assert!(matches!(
+            owner.events.accept([deletion], allowed_source.clone())[..],
+            [Ok(())]
+        ));
+        assert_reference();
+
+        let new_profile = event(&keys, Kind::Metadata, 70, "accepted new profile");
+        assert!(matches!(
+            owner
+                .events
+                .accept([new_profile.clone()], allowed_source.clone())[..],
+            [Ok(())]
+        ));
+        assert_reference();
+        let older_late = event(&keys, Kind::Metadata, 65, "accepted late old profile");
+        assert!(matches!(
+            owner.events.accept([older_late], allowed_source.clone())[..],
+            [Ok(())]
+        ));
+        assert_reference();
+
+        for timestamp in [1_002, 1_003] {
+            let note = event(
+                &Keys::generate(),
+                Kind::TextNote,
+                timestamp,
+                "limit displacement",
+            );
+            assert!(matches!(
+                owner.events.accept([note], allowed_source.clone())[..],
+                [Ok(())]
+            ));
             assert_reference();
         }
+        let wrong_source = event(&Keys::generate(), Kind::TextNote, 2_000, "wrong source");
+        assert!(matches!(
+            owner.events.accept([wrong_source], Source::Relay(rejected))[..],
+            [Ok(())]
+        ));
+        assert_reference();
+
+        clock.set(Timestamp::from_secs(expiration + 1));
+        assert_reference();
+        let after = core.level_metrics();
+        assert_eq!(after.full_builds, before.full_builds);
+        assert_eq!(after.full_record_visits, before.full_record_visits);
+        assert!(after.drained_added > before.drained_added);
+        assert!(after.drained_removed >= before.drained_removed + 2);
+        assert!(after.expired_records > before.expired_records);
+        assert!(
+            after.incremental_record_visits - before.incremental_record_visits < 40,
+            "incremental work must stay bounded by affected groups, not the 50-record corpus"
+        );
+        assert_eq!(retained.len(), 3);
     }
 
     #[tokio::test]
@@ -2721,24 +5022,42 @@ mod tests {
 
         let owner = test_events();
         let keys = Keys::generate();
-        let pending: Unsigned = (0..10_000)
-            .map(|index| (id(index), unsigned(&keys, index.saturating_add(1))))
-            .collect();
-        let subscription = Subscriptions::new(owner.events.clone())
-            .with_unsigned(Live::fixed(pending))
+        for index in 0_u64..10_000 {
+            accept(
+                &owner.events,
+                event(&keys, Kind::TextNote, index.saturating_add(1), "seed"),
+            );
+        }
+        let subscription = subscriptions(owner.events.clone())
             .subscribe(Filter::new().kind(Kind::TextNote))
             .unwrap();
         let core = subscription.core();
         assert_eq!(core.results().events.len(), 10_000);
 
-        let (current, unsigned) = {
+        let (caller, support, publications, filters) = {
             let state = core.lock();
-            (state.watch.current(), state.unsigned.clone())
+            (
+                state.caller_watch.current(),
+                state.support_watch.current(),
+                state.publications.records.clone(),
+                state.applied.filters.clone(),
+            )
         };
         let before: Vec<_> = (0..100)
             .map(|_| {
                 let started = std::time::Instant::now();
-                assert_eq!(overlay_reference(&current, &unsigned).len(), 10_000);
+                assert_eq!(
+                    one_level_reference(
+                        &caller,
+                        &support,
+                        &publications,
+                        &filters,
+                        None,
+                        SystemClock.now(),
+                    )
+                    .len(),
+                    10_000
+                );
                 started.elapsed()
             })
             .collect();
@@ -2765,7 +5084,7 @@ mod tests {
         let update_p99 = percentile(updates, 99);
         let read_p99 = percentile(reads, 99);
         eprintln!(
-            "subscription overlay_reference p50={before_p50:?}, incremental update p99={update_p99:?}, results read p99={read_p99:?}"
+            "subscription one_level_reference p50={before_p50:?}, incremental update p99={update_p99:?}, results read p99={read_p99:?}"
         );
         assert!(
             update_p99 <= Duration::from_micros(50),
@@ -2783,7 +5102,7 @@ mod tests {
         let alice = Keys::generate().public_key();
         let bob = Keys::generate().public_key();
         let authors = Value::new(BTreeSet::from([alice]));
-        let subscription = Subscriptions::new(owner.events.clone())
+        let subscription = subscriptions(owner.events.clone())
             .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
             .unwrap();
         let core = Arc::clone(subscription.core());
@@ -2848,6 +5167,60 @@ mod tests {
         task.abort();
     }
 
+    #[tokio::test]
+    async fn a_reader_attached_after_closed_gets_current_records_then_retained_closed() {
+        let owner = test_events();
+        let note = event(&Keys::generate(), Kind::TextNote, 1, "current");
+        accept(&owner.events, note.clone());
+        let subscriptions = subscriptions(owner.events.clone());
+        let filter = Filter::new().kind(Kind::TextNote);
+        let first = subscriptions.subscribe(filter.clone()).unwrap();
+        let core = Arc::clone(first.core());
+        let relay = RelayUrl::parse("wss://closed-replay.example").unwrap();
+        let key = (relay.clone(), filter_key(&filter));
+        let connected = Value::new(true);
+        let task = tokio::spawn(std::future::pending::<()>());
+        {
+            let mut state = core.lock();
+            state
+                .network
+                .wanted
+                .insert(key.clone(), (relay.clone(), filter.clone()));
+            state.network.open.insert(
+                key.clone(),
+                OpenReq {
+                    relay: relay.clone(),
+                    connected: connected.live(),
+                    abort: task.abort_handle(),
+                    eose_revision: None,
+                    token: 1,
+                },
+            );
+        }
+        let number = core.lock().request_number;
+        assert!(core.reply(&key, ReqItem::Closed("done".into()), number));
+
+        let mut late = subscriptions.subscribe(filter.clone()).unwrap();
+        assert!(
+            matches!(late.next().await, Some(Item::Event(record)) if record.event().id == note.id)
+        );
+        assert_eq!(
+            late.next().await,
+            Some(Item::RelayAdded {
+                relay: relay.clone(),
+                filters: vec![filter],
+            })
+        );
+        assert_eq!(
+            late.next().await,
+            Some(Item::Closed {
+                relay,
+                message: "done".into(),
+            })
+        );
+        task.abort();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn request_refilter_holds_only_its_core_lock() {
         let path = std::env::temp_dir().join(format!(
@@ -2864,7 +5237,7 @@ mod tests {
         let alice = Keys::generate();
         let bob = Keys::generate();
         let authors = Value::new(BTreeSet::from([alice.public_key()]));
-        let subscriptions = Subscriptions::new(events.clone());
+        let subscriptions = subscriptions(events.clone());
         let subscription = subscriptions
             .subscribe(LiveFilter::from(Filter::new()).authors(authors.live()))
             .unwrap();
@@ -2912,14 +5285,19 @@ mod tests {
 
     #[tokio::test]
     async fn identical_requests_share_and_open_live_inputs_do_not() {
-        WATCHES_OPENED.store(0, Ordering::Relaxed);
         let owner = test_events();
-        let subscriptions = Subscriptions::new(owner.events.clone());
+        let subscriptions = subscriptions(owner.events.clone());
         let fixed = Filter::new().kind(Kind::TextNote);
         let first = subscriptions.subscribe(fixed.clone()).unwrap();
         let second = subscriptions.subscribe(fixed).unwrap();
         assert!(Arc::ptr_eq(first.core(), second.core()));
-        assert_eq!(WATCHES_OPENED.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            subscriptions
+                .test_metrics
+                .watches_opened
+                .load(Ordering::Relaxed),
+            1
+        );
 
         let alice = Keys::generate().public_key();
         let left = Value::new(BTreeSet::from([alice]));
@@ -2931,7 +5309,13 @@ mod tests {
             .subscribe(LiveFilter::from(Filter::new()).authors(right.live()))
             .unwrap();
         assert!(!Arc::ptr_eq(left.core(), right.core()));
-        assert_eq!(WATCHES_OPENED.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            subscriptions
+                .test_metrics
+                .watches_opened
+                .load(Ordering::Relaxed),
+            3
+        );
     }
 
     #[tokio::test]
@@ -2945,7 +5329,7 @@ mod tests {
         accept(&owner.events, bob_note.clone());
         let left = Value::new(BTreeSet::from([alice.public_key()]));
         let right = Value::new(BTreeSet::from([alice.public_key()]));
-        let subscriptions = Subscriptions::new(owner.events.clone());
+        let subscriptions = subscriptions(owner.events.clone());
         let left_subscription = subscriptions
             .subscribe(LiveFilter::from(Filter::new()).authors(left.live()))
             .unwrap();
@@ -2983,7 +5367,7 @@ mod tests {
     #[tokio::test]
     async fn subscription_context_participates_in_sharing() {
         let owner = test_events();
-        let base = Subscriptions::new(owner.events.clone());
+        let base = subscriptions(owner.events.clone());
         let relay = RelayUrl::parse("wss://sharing.example").unwrap();
         let options = SubscribeOptions {
             on_relays: BTreeSet::from([relay.clone()]),
@@ -3021,20 +5405,6 @@ mod tests {
             .unwrap();
         let unreferenced = base.subscribe(Filter::new()).unwrap();
         assert!(!Arc::ptr_eq(referenced.core(), unreferenced.core()));
-
-        let left_unsigned = Value::new(Unsigned::new());
-        let right_unsigned = Value::new(Unsigned::new());
-        let left = base
-            .clone()
-            .with_unsigned(left_unsigned.live())
-            .subscribe(Filter::new())
-            .unwrap();
-        let right = base
-            .clone()
-            .with_unsigned(right_unsigned.live())
-            .subscribe(Filter::new())
-            .unwrap();
-        assert!(!Arc::ptr_eq(left.core(), right.core()));
     }
 
     #[tokio::test]
@@ -3042,7 +5412,7 @@ mod tests {
         let owner = test_events();
         let note = event(&Keys::generate(), Kind::TextNote, 1, "cached");
         accept(&owner.events, note.clone());
-        let subscriptions = Subscriptions::new(owner.events.clone());
+        let subscriptions = subscriptions(owner.events.clone());
         let mut first = subscriptions
             .subscribe(Filter::new().kind(Kind::TextNote))
             .unwrap();
@@ -3054,21 +5424,15 @@ mod tests {
             .subscribe(Filter::new().kind(Kind::TextNote))
             .unwrap();
         assert!(Arc::ptr_eq(first.core(), second.core()));
-        assert_eq!(
-            second.next().await,
-            Some(Item::Event(Match::Signed(record(note))))
-        );
+        assert_eq!(second.next().await, Some(Item::Event(record(note))));
         assert_eq!(first.core().lock().readers[&first_reader].queue.len, 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn k_identical_subscriptions_apply_one_change_once() {
         for count in [1_usize, 100, 10_000] {
-            WATCHES_OPENED.store(0, Ordering::Relaxed);
-            SYNCS_WITH_CHANGES.store(0, Ordering::Relaxed);
-            READER_PUSHES.store(0, Ordering::Relaxed);
             let owner = test_events();
-            let subscriptions = Subscriptions::new(owner.events.clone());
+            let subscriptions = subscriptions(owner.events.clone());
             let mut opened: Vec<_> = (0..count)
                 .map(|_| {
                     subscriptions
@@ -3084,8 +5448,7 @@ mod tests {
             while core.lock().readers.len() != count {
                 tokio::task::yield_now().await;
             }
-            SYNCS_WITH_CHANGES.store(0, Ordering::Relaxed);
-            READER_PUSHES.store(0, Ordering::Relaxed);
+            let before = core.level_metrics();
             let note = event(&Keys::generate(), Kind::TextNote, 1, "shared");
             let id = note.id;
             accept(&owner.events, note);
@@ -3095,10 +5458,22 @@ mod tests {
                     Some(Item::Event(core.results().events[&id].clone()))
                 );
             }
-            assert_eq!(WATCHES_OPENED.load(Ordering::Relaxed), 1, "k={count}");
-            assert_eq!(SYNCS_WITH_CHANGES.load(Ordering::Relaxed), 1, "k={count}");
+            let after = core.level_metrics();
             assert_eq!(
-                READER_PUSHES.load(Ordering::Relaxed),
+                subscriptions
+                    .test_metrics
+                    .watches_opened
+                    .load(Ordering::Relaxed),
+                1,
+                "k={count}"
+            );
+            assert_eq!(
+                after.syncs_with_changes - before.syncs_with_changes,
+                1,
+                "k={count}"
+            );
+            assert_eq!(
+                after.reader_pushes - before.reader_pushes,
                 count as u64,
                 "k={count}"
             );
@@ -3126,14 +5501,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn simultaneous_identical_subscribes_converge_on_one_core() {
-        WATCHES_OPENED.store(0, Ordering::Relaxed);
-        REQS_OPENED.store(0, Ordering::Relaxed);
         let owner = test_events();
         let relay = RelayUrl::parse("wss://race.example").unwrap();
         let (transport, _control) = ChannelTransport::new();
         let events = owner.events.clone();
         let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
-        let subscriptions = Subscriptions::new(owner.events.clone()).with_relays(None, pool);
+        let subscriptions = subscriptions(owner.events.clone()).with_relays(None, pool);
         let barrier = Arc::new(Barrier::new(3));
         let threads: Vec<_> = (0..2)
             .map(|_| {
@@ -3163,15 +5536,32 @@ mod tests {
             .map(|thread| thread.join().unwrap())
             .collect();
         assert!(Arc::ptr_eq(opened[0].core(), opened[1].core()));
-        assert!(WATCHES_OPENED.load(Ordering::Relaxed) <= 2);
+        assert!(
+            subscriptions
+                .test_metrics
+                .watches_opened
+                .load(Ordering::Relaxed)
+                <= 2
+        );
         tokio::time::timeout(Duration::from_secs(1), async {
-            while REQS_OPENED.load(Ordering::Relaxed) != 1 {
+            while subscriptions
+                .test_metrics
+                .reqs_opened
+                .load(Ordering::Relaxed)
+                != 1
+            {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .expect("the winning Core did not open its REQ");
-        assert_eq!(REQS_OPENED.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            subscriptions
+                .test_metrics
+                .reqs_opened
+                .load(Ordering::Relaxed),
+            1
+        );
         assert_eq!(subscriptions.holder_count(), 1);
         drop(opened.pop());
         assert_eq!(subscriptions.holder_count(), 1);
@@ -3183,7 +5573,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_many_distinct_requests_empties_holders() {
         let owner = test_events();
-        let subscriptions = Subscriptions::new(owner.events.clone());
+        let subscriptions = subscriptions(owner.events.clone());
         for kind in 1_000..11_000 {
             drop(
                 subscriptions
@@ -3249,7 +5639,7 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_events_match_filters_exactly_as_signed_ones() {
+    fn event_records_match_filters_through_their_event() {
         let alice = Keys::generate();
         let bob = Keys::generate().public_key();
         let signed = EventBuilder::new(Kind::TextNote, "Hello Nostr")
@@ -3257,7 +5647,7 @@ mod tests {
             .custom_created_at(Timestamp::from_secs(100))
             .finalize(&alice)
             .unwrap();
-        let unsigned = UnsignedEvent::from(signed.clone());
+        let record = record(signed.clone());
         let filters = [
             Filter::new(),
             Filter::new().id(signed.id),
@@ -3276,7 +5666,7 @@ mod tests {
         ];
         for filter in filters {
             assert_eq!(
-                matches_unsigned(std::slice::from_ref(&filter), signed.id, &unsigned),
+                filter.match_event(record.event(), Default::default()),
                 filter.match_event(&signed, Default::default()),
                 "{filter:?}"
             );

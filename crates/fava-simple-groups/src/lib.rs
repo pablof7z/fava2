@@ -10,10 +10,9 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use fava::{Fava, LiveFilter, Match, Request, Scope, Sources, SubscribeError, Subscription};
+use fava::{Fava, LiveFilter, Scope, Sources, SubscribeError, Subscription};
 use fava_live::{Input, Live};
 use fava_publications::{ConstructionError, EventBuilderExt, PublicationStore, TagValue};
-use fava_subscriptions::SubscribeOptions;
 use nostr::nips::nip01::Coordinate;
 use nostr::nips::nip19::{FromBech32, Nip19Coordinate, ToBech32};
 use nostr::prelude::{
@@ -232,7 +231,8 @@ pub fn saved_by<P: PublicationStore>(
     let lists =
         fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::Custom(10009))).authors(authors))?;
     Ok(lists.flat_map(|list| {
-        list.tags()
+        list.event()
+            .tags
             .iter()
             .filter_map(|tag| {
                 let row = tag.as_slice();
@@ -269,14 +269,16 @@ pub fn events_in<P: PublicationStore>(
 ) -> Result<Subscription, SubscribeError> {
     let group_ids = ids(&groups);
     let hosts = hosts(&groups);
-    fava.subscriptions().subscribe_with(
-        Request::new([LiveFilter::from(filter).tag(tag('h'), Live::fixed(group_ids))]),
-        SubscribeOptions {
-            on_relays: hosts,
-            routing: false,
-            ..SubscribeOptions::default()
+    fava.scoped(Scope {
+        sources: Sources {
+            on_relays: Some(hosts),
+            routing: Some(false),
+            ..Sources::default()
         },
-    )
+        ..Scope::default()
+    })
+    .expect("fixed group hosts with routing disabled form a valid scope")
+    .subscribe(LiveFilter::from(filter).tag(tag('h'), Live::fixed(group_ids)))
 }
 
 /// The relay-authored state of each captured group: its kinds 39000–39005
@@ -308,22 +310,27 @@ pub fn state_of<P: PublicationStore>(
     // Every author is asked for and authorship is checked here: the host is
     // asked even before its key is known, so its connection exists and a new
     // connection fetches its document again.
-    let events = fava.subscriptions().subscribe_with(
-        Request::new([LiveFilter::from(Filter::new().kinds([
-            METADATA,
-            ADMINS,
-            MEMBERS,
-            ROLES,
-            PARTICIPANTS,
-            PINS,
-        ]))
-        .tag(tag('d'), Live::fixed(group_ids))]),
-        SubscribeOptions {
-            on_relays: hosts,
-            routing: false,
-            ..SubscribeOptions::default()
-        },
-    )?;
+    let events = fava
+        .scoped(Scope {
+            sources: Sources {
+                on_relays: Some(hosts),
+                routing: Some(false),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        })
+        .expect("fixed group hosts with routing disabled form a valid scope")
+        .subscribe(
+            LiveFilter::from(Filter::new().kinds([
+                METADATA,
+                ADMINS,
+                MEMBERS,
+                ROLES,
+                PARTICIPANTS,
+                PINS,
+            ]))
+            .tag(tag('d'), Live::fixed(group_ids)),
+        )?;
     let results = events.live();
     let (read_keys, read_results) = (keys.clone(), results.clone());
     Ok(Live::derived(
@@ -336,15 +343,11 @@ pub fn state_of<P: PublicationStore>(
                 .iter()
                 .filter_map(|group| {
                     let key = keys.get(&group.relay)?;
-                    let authored = results.events.values().filter_map(|event| match event {
-                        Match::Signed(record)
-                            if record.event().pubkey == *key
-                                && record.event().tags.identifier().as_deref()
-                                    == Some(group.id.as_str()) =>
-                        {
-                            Some(record.event_arc())
-                        }
-                        _ => None,
+                    let authored = results.events.values().filter_map(|record| {
+                        let event = record.event();
+                        (event.pubkey == *key
+                            && event.tags.identifier().as_deref() == Some(group.id.as_str()))
+                        .then(|| record.event_arc())
                     });
                     project_state(group.clone(), authored)
                 })

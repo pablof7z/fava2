@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, FavaHandle, Item, Match, Request, Scope, ScopeError, Sources, Update};
+use fava::{Fava, FavaHandle, Item, Request, Scope, ScopeError, Sources, Update};
 use fava_accounts::{AccountError, Accounts, Signer, SignerAvailability, SignerError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_publications::{
-    EventInput, MemoryPublicationStore, Publication, PublicationState, Publications, PublishError,
+    MemoryPublicationStore, Publication, PublicationState, Publications, PublishError,
 };
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -125,7 +125,6 @@ async fn wait_for_publication(
     condition: impl Fn(&PublicationState) -> bool,
     description: &str,
 ) -> Result<PublicationState, Box<dyn Error>> {
-    let mut changes = publication.subscribe_changes();
     let state = tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             let state = publication
@@ -134,10 +133,9 @@ async fn wait_for_publication(
             if condition(&state) {
                 return Ok::<_, io::Error>(state);
             }
-            changes
-                .changed()
-                .await
-                .map_err(|_| io::Error::other("publication observation closed"))?;
+            if !publication.changed().await {
+                return Err(io::Error::other("publication observation closed"));
+            }
         }
     })
     .await
@@ -161,10 +159,7 @@ async fn wait_for_acceptance(
     assert!(publication.route().is_none());
     assert!(!state.routing());
     assert_eq!(state.destinations().collect::<Vec<_>>(), vec![relay]);
-    let event_id = state
-        .event()
-        .map(|event| event.id)
-        .ok_or_else(|| io::Error::other(format!("accepted publication has no event: {state:?}")))?;
+    let event_id = state.event().id;
     let answer = state
         .answer(relay)
         .ok_or_else(|| io::Error::other("exact relay answer is absent"))?;
@@ -217,10 +212,7 @@ async fn query_expect(
         .events
         .values()
         .filter(|event| event.sources().contains(&source))
-        .filter_map(|event| match event {
-            Match::Signed(event) => Some(Event::clone(event.event())),
-            Match::Unsigned(_, _) => None,
-        })
+        .map(|record| Event::clone(record.event()))
         .collect::<Vec<_>>();
     let ids = events.iter().map(|event| event.id).collect::<BTreeSet<_>>();
     if ids != expected || ids.len() != events.len() {
@@ -298,7 +290,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let unavailable_state = unavailable_publication.current().unwrap();
     assert_eq!(unavailable_state.author(), unavailable);
     assert!(
-        unavailable_state.event().is_none() && unavailable_state.error().is_none(),
+        !unavailable_state.event().verify_signature() && unavailable_state.error().is_none(),
         "the publication waits for its signer"
     );
     assert!(unavailable_state.answers().next().is_none());
@@ -348,10 +340,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let bob_signed_publication =
         scoped(&fava, None, [relay.clone()])?.publish(bob_signed.clone())?;
-    assert!(matches!(
-        bob_signed_publication.current().unwrap().input(),
-        EventInput::Signed(event) if event == &bob_signed
-    ));
+    assert_eq!(
+        bob_signed_publication.current().unwrap().event(),
+        &bob_signed
+    );
     let materialized_bob_signed_id =
         wait_for_acceptance(&bob_signed_publication, &relay, bob).await?;
     assert_eq!(materialized_bob_signed_id, bob_signed_id);
@@ -448,7 +440,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         no_signer
     );
     println!(
-        "scenario=temporarily-unavailable-signer author={} publication_accepted=true event=unsigned",
+        "scenario=temporarily-unavailable-signer author={} publication_accepted=true signature=zero",
         unavailable
     );
     println!(
