@@ -204,12 +204,16 @@ Alice payload allocations from 34 to 1. These are scenario counts, not a general
 allocation benchmark. Query membership, indexes and occurrence metadata still
 clone; the current canonical level grows with persisted event history.
 
-- `tools/cargow nextest run -p fava-event-store-redb -p fava-events -p fava-event-store-memory -p fava-subscriptions`:
+- `tools/cargow nextest run -p fava-events -p fava-subscriptions`, plus the two
+  Event-store crates that backed this historical slice and have since been
+  deleted in favor of `SqliteEventStore` (`event-ingest-matching` task 4.1):
   55/55, run `141abeda-0b7a-4af2-b5e4-816d67dcd890`.
-- `tools/cargow clippy -p fava-event-store-redb --all-targets --no-deps -- -D warnings`: passed.
-- `tools/cargow test -p fava-events -p fava-event-store-redb --doc`: passed.
-- `tools/bazelw test //crates/fava-event-store-redb:tests --nocache_test_results`:
-  8/8, invocation `61bc633f-4d16-4c1b-9770-1a5ab45953c5`.
+- Strict Clippy (`-D warnings`, `--all-targets --no-deps`) on the (now-deleted)
+  Redb-backed Event-store crate: passed.
+- `tools/cargow test -p fava-events --doc`, plus the doctests of that
+  now-deleted Redb-backed Event-store crate: passed.
+- Bazel test of that now-deleted Redb-backed Event-store crate's `:tests`
+  target: 8/8, invocation `61bc633f-4d16-4c1b-9770-1a5ab45953c5`.
 - Formatting, diff and build-parity checks passed. Peer rerun: Redb Nextest 8/8,
   run `2588b2a5-0008-45e0-9954-c84e76615c75`.
 

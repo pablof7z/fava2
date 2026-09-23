@@ -1,5 +1,11 @@
 # Benchmarks
 
+> **Historical, pre-reconciliation.** The Before/After data below was measured
+> before `one-event-level` landed; its "Task 6.1" is now task 3.1 in
+> `tasks.md`. The batch-head p99 regression recorded below (12.3-16.6 ms
+> against the 10 ms ceiling) was explicitly accepted by Pablo as a known
+> limit and is not to be chased.
+
 Machine core count: 14.
 
 The `Before` data is carried from the read-only `ef6e1f5` worktree. The

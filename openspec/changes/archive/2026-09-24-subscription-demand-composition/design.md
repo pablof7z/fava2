@@ -127,7 +127,7 @@ old state is never mixed with another's new state.
 shape and its exhaustive-branch test; `EoseState` and `relay_is_eosed` are
 deleted. While `Held::request_number` has not caught up with the applied
 request, an `Eosed` or `Closed` REQ state answers the previous request and
-folds as `Asked`, so a relay never reads settled for a request it has not run. `whole_subscription_eose` (`lib.rs:1568`) is unchanged.
+folds as `Asked` (preserves the old `replies_current` gate), so a relay never reads settled for a request it has not run. `whole_subscription_eose` (`lib.rs:1568`) is unchanged.
 
 Rationale: the aggregation rule is the subscription's own - it defines what a
 *relay* status means for a subscription with several REQs there - while the
@@ -159,7 +159,7 @@ per `ReqKey`, so two REQs closing on one relay give two items, matching
 `Core::reply` firing per reply today. `reported` is then replaced with the new
 view. `reported_closed`, the set of `ReqKey`s already reported closed and pruned
 to the held set each sync, is the only other state kept, so a reacquired REQ
-reports again. `add_reader` keeps backfilling from `Core::results` (`lib.rs:1372-1404`).
+reports again. While `Held::request_number != CoreState::request_number`, `Closed` items are suppressed (and not recorded as reported) so they report once routing catches up. `add_reader` keeps backfilling from `Core::results` (`lib.rs:1372-1404`).
 
 **Ordering**: `sync` SHALL read the `Req` levels before advancing the combined
 event opening, and queue relay items after every event item produced by that
