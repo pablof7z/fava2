@@ -506,6 +506,51 @@ mod tests {
     }
 
     #[test]
+    fn reason_bearing_destination_layout_is_refused_without_modification() {
+        // Old layout: a destination was `{"relay": "...", "reasons": [..]}`, not a URL string.
+        let path = std::env::temp_dir().join(format!(
+            "fava-publications-reason-bearing-{}.redb",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let relay = RelayUrl::parse("wss://reason-bearing.example").unwrap();
+        let store = RedbPublicationStore::create(&path).unwrap();
+        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
+        owner.install_routing(routing([relay.clone()]));
+        owner
+            .publish(
+                EventBuilder::new(Kind::TextNote, "reason-bearing layout")
+                    .finalize(&Keys::generate())
+                    .unwrap(),
+                PublishOptions::default(),
+            )
+            .unwrap();
+        owner.advance_event_acceptance();
+        drop(owner);
+        let current = String::from_utf8(raw_state(&store)).unwrap();
+        let previous = current.replacen(
+            &format!("\"destinations\":[\"{relay}\"]"),
+            &format!("\"destinations\":[{{\"relay\":\"{relay}\",\"reasons\":[1]}}]"),
+            1,
+        );
+        assert_ne!(
+            previous, current,
+            "fixture setup must actually contain the routed destination"
+        );
+        replace_raw_state(&store, previous.as_bytes());
+        let before = raw_state(&store);
+        drop(store);
+
+        let reopened = RedbPublicationStore::open(&path).unwrap();
+        assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
+        assert_eq!(raw_state(&reopened), before);
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn pre_one_event_level_layout_is_refused_without_modification() {
         let path = std::env::temp_dir().join(format!(
             "fava-publications-pre-one-event-level-{}.redb",

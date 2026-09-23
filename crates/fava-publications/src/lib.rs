@@ -4956,7 +4956,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn route_acquires_reasons_before_acceptance_and_keeps_one_delivery_per_relay() {
+    async fn route_acquires_destinations_before_acceptance_and_keeps_one_answer_per_relay() {
         let accounts = Accounts::new();
         let author = Keys::generate();
         accounts
@@ -5505,10 +5505,11 @@ mod tests {
 
         let encoded = encode_store_state(&store.read().unwrap()).unwrap();
         let wire: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
-        assert!(
-            wire["publications"][0]["destinations"][0]
-                .get("reasons")
-                .is_none()
+        let destination = &wire["publications"][0]["destinations"][0];
+        assert_eq!(
+            destination,
+            &serde_json::Value::String("wss://destination.example".to_string()),
+            "a destination is a plain relay URL, not a router-annotated object"
         );
     }
 }
