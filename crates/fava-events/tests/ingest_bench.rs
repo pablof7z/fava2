@@ -38,6 +38,11 @@ fn load(limit: usize) -> Vec<Event> {
         if events.len() == limit {
             return events;
         }
+        assert!(
+            std::env::var_os("FAVA_BENCH_EVENTS").is_none(),
+            "FAVA_BENCH_EVENTS names a corpus with {} usable events, below the required {limit}",
+            events.len()
+        );
     }
     workload::fallback_events(20_260_915, limit.saturating_mul(2))
         .into_iter()

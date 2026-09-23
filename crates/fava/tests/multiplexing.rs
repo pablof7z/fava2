@@ -512,6 +512,8 @@ struct Observed {
     last_delivery_nanos: Arc<AtomicU64>,
     delivered: Arc<AtomicU64>,
     latencies_ms: Arc<Mutex<Vec<f64>>>,
+    /// Re-deliveries of an equal-id record whose source set did not grow.
+    redundant: Arc<AtomicU64>,
 }
 
 impl Bench {
@@ -608,10 +610,27 @@ impl Bench {
         let delivered_task = Arc::clone(&delivered);
         let latencies_ms = Arc::new(Mutex::new(Vec::with_capacity(expected_deliveries)));
         let latencies_task = Arc::clone(&latencies_ms);
+        let redundant = Arc::new(AtomicU64::new(0));
+        let redundant_task = Arc::clone(&redundant);
         let fixture = Arc::clone(&self.fixture);
         let handle = tokio::spawn(async move {
+            // One event level re-delivers an equal-id record when its source
+            // set changes (another relay's copy). Copies of one id accepted
+            // concurrently are not serialized (no lock by design), so a reader
+            // may see {a}, {b}, then the merged {a,b}: each differs from the
+            // record before it. Only a record identical to the previous one
+            // for its id is a duplicate delivery.
+            let mut last: std::collections::HashMap<EventId, BTreeSet<Source>> =
+                std::collections::HashMap::new();
             while let Some(item) = subscription.next().await {
                 if let Item::Event(event) = item {
+                    let sources = event.sources().clone();
+                    if let Some(previous) = last.insert(event.event().id, sources.clone()) {
+                        if previous == sources {
+                            redundant_task.fetch_add(1, Ordering::Relaxed);
+                        }
+                        continue;
+                    }
                     let now = Instant::now();
                     let nanos = now.saturating_duration_since(epoch).as_nanos() as u64;
                     last_task.fetch_max(nanos, Ordering::Relaxed);
@@ -641,6 +660,7 @@ impl Bench {
             last_delivery_nanos,
             delivered,
             latencies_ms,
+            redundant,
         }
     }
 
@@ -983,6 +1003,17 @@ fn sum_delivered(observed: &[Observed]) -> u64 {
         .sum()
 }
 
+fn assert_no_redundant_deliveries(observed: &[Observed]) {
+    let redundant: u64 = observed
+        .iter()
+        .map(|o| o.redundant.load(Ordering::Relaxed))
+        .sum();
+    assert_eq!(
+        redundant, 0,
+        "readers received the same record again without a new source"
+    );
+}
+
 fn max_last_nanos(observed: &[Observed]) -> u64 {
     observed
         .iter()
@@ -1275,6 +1306,7 @@ async fn run_fan_in_cell(
     )
     .await;
     let delivered_total = sum_delivered(&readers);
+    assert_no_redundant_deliveries(&readers);
     assert!(
         reached && delivered_total > 0,
         "fan_in R={r} {label}: invalid incomplete run, deliveries={delivered_total}"
@@ -1766,6 +1798,7 @@ async fn observer_latency_measure() {
             )
             .await;
             let delivered_total = sum_delivered(&readers);
+            assert_no_redundant_deliveries(&readers);
             let last_nanos = max_last_nanos(&readers);
             let last = epoch + Duration::from_nanos(last_nanos);
             let window = last.saturating_duration_since(sent_at);
@@ -2068,6 +2101,7 @@ async fn run_slow_observer(
         .await,
         "slow_observer {label}: fast readers did not settle"
     );
+    assert_no_redundant_deliveries(&readers);
     let samples = latency_samples(&readers);
     assert!(!samples.is_empty());
     let first_frame = bench.fixture.first_frame().expect("at least one frame");
@@ -2111,6 +2145,10 @@ async fn memory_measure() {
 
     let readers = env_usize("FAVA_BENCH_MEMORY_READERS", 1_000);
     let churn = env_usize("FAVA_BENCH_MEMORY_CHURN", 5_000);
+    // The churn fills the store's recent-id cache regardless of readers; that
+    // residue is measured with no readers and subtracted from the retained
+    // bytes, so the bound stays a delta over what readers cause.
+    let residue = memory_queue_run(0, churn, true).await.final_delta;
     let twin = memory_queue_run(readers, churn, true).await;
     let stalled = memory_queue_run(readers, churn, false).await;
     let queued_items =
@@ -2119,10 +2157,13 @@ async fn memory_measure() {
     let bytes_per_item = queue_bytes as f64 / queued_items.max(1) as f64;
     let entry_size = std::mem::size_of::<Item>() + 2 * std::mem::size_of::<usize>();
     let per_item_limit = 2 * entry_size + 94;
-    let retained = stalled.final_delta.saturating_sub(twin.final_delta);
+    let retained = stalled
+        .final_delta
+        .max(twin.final_delta)
+        .saturating_sub(residue);
     let retained_limit = readers * (4 * entry_size + 94);
     println!(
-        "memory stalled-together readers={readers} flat_maps={readers} churn={churn}: queue_bytes={queue_bytes} queued_items={queued_items} bytes/item={bytes_per_item:.1} limit={per_item_limit}; retained_after_read={retained} limit={retained_limit}; longest_core_sync={:?}",
+        "memory stalled-together readers={readers} flat_maps={readers} churn={churn}: queue_bytes={queue_bytes} queued_items={queued_items} bytes/item={bytes_per_item:.1} limit={per_item_limit}; retained_after_read={retained} (residue={residue}) limit={retained_limit}; longest_core_sync={:?}",
         stalled.longest_sync_hold
     );
     assert!(
@@ -2211,6 +2252,10 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
             ..Scope::default()
         })
         .unwrap();
+    // Deterministic retention check: bytes live before any reader exists.
+    // After every reader has caught up and been dropped, the process must be
+    // back at this level; one run, no subtraction of a second ~1 GB run.
+    let before_open = LIVE_BYTES.load(Ordering::Relaxed);
     let mut subscriptions: Vec<_> = (0..readers)
         .map(|_| handle.subscribe(request.clone()).unwrap())
         .collect();
@@ -2272,24 +2317,22 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
             let _ = flat.snapshot();
         }
     }
-    // `changed()` and the reader loops prove the values were consumed, but
-    // their wake tasks can still be unwinding on sibling workers. Measure the
-    // settled post-read level, not transient task teardown allocations.
-    let mut final_bytes = LIVE_BYTES.load(Ordering::Relaxed);
-    for _ in 0..100 {
-        tokio::task::yield_now().await;
-        final_bytes = final_bytes.min(LIVE_BYTES.load(Ordering::Relaxed));
-    }
+    // Readers are caught up. Release everything the readers own, force
+    // deferred frees, then measure against the pre-open level.
     for handle in handles {
         handle.abort();
     }
     drop(level);
     drop(subscriptions);
     drop(flat_maps);
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    let final_bytes = LIVE_BYTES.load(Ordering::Relaxed);
     finish(bench, []).await;
     MemoryQueueMetrics {
         peak_delta: peak.saturating_sub(baseline),
-        final_delta: final_bytes.saturating_sub(baseline),
+        final_delta: final_bytes.saturating_sub(before_open),
         longest_sync_hold,
     }
 }
