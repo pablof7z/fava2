@@ -7,21 +7,31 @@ relays.
 ```rust,ignore
 let fava = Fava::new(accounts, events, publications).routers(|fava| {
     fava_routing::Routers::new()
-        .with(fava_router_outbox::Outbox::new(fava, [indexer]))
+        .with(fava_router_outbox::Outbox::new(fava, [indexer]).expect("outbox opens"))
         .with(fava_router_fallback::Fallback::new([fallback]))
 });
 ```
 
-- `Outbox::new` watches every current kind 10002 in the one event level with
-  `fava.watch(..)`. That level includes accepted Events and retained
-  Publications, so a queued local relay list participates immediately. The
-  watch asks no relay; a list retained by either owner reaches it.
-- It keeps up to 1000 parsed lists. A newer list replaces the held one; a
-  deleted or expired list is dropped.
-- For each request it opens one REQ on each indexer, only for pubkeys with no
-  current list. The lists they send enter the same level, reach the watch, and
-  trigger another pass.
-  The REQs live as long as the request's work.
+- `Outbox::new` is an ordinary fava user: it builds two `FavaHandle<P>` views
+  inside the `Fava::routers` closure and returns
+  `Result<Outbox<P>, SubscribeError>`, since opening its retained observation
+  can fail.
+- It keeps one bounded map, pubkey to its relay list or to "looked up, none
+  found", 10,000 entries, least recently used evicted. Once a pubkey has an
+  entry, routing reads only the map for it: no indexer request, no cache read.
+- A neutral, relay-free handle drives `held`, one long-lived kind-10002
+  subscription authored by every pubkey the map knows about or is looking up.
+  It observes the same public `EventRecord` level apps use, so a stored
+  accepted list or a queued all-zero-signature kind-10002 publication updates
+  the map immediately, with no relay work. The same handle does one in-hand
+  read before any indexer is asked.
+- A fixed-indexer handle, relay work enabled and routing disabled, drives each
+  lookup: one shared `subscribe`, kind 10002, authored by exactly the pubkeys
+  it still has no entry for, asked only of the configured indexers. Routes
+  naming an already-looked-up pubkey join that lookup instead of asking again;
+  the last route to drop it releases its REQs. An indexer's EOSE records
+  "none" for whichever of its pubkeys are still unfound; a list that arrives
+  from any source always replaces it.
 - For a read it considers all authors together. It keeps taking the relay that
   serves the most authors still short of two relays, and sends each relay the
   filter narrowed to the authors it serves. A filter with a `limit` stays

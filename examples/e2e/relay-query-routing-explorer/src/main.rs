@@ -146,13 +146,9 @@ fn routed_assembly(indexer: RelayUrl, fallback: RelayUrl) -> Result<App, Box<dyn
         accounts.clone(),
         events.clone(),
     )?;
-    Ok(
-        Fava::new(accounts, events, publications).routers(move |fava| {
-            Routers::new()
-                .with(Outbox::new(fava, [indexer]))
-                .with(Fallback::new([fallback]))
-        }),
-    )
+    let fava = Fava::new(accounts, events, publications);
+    let outbox = Outbox::new(&fava, [indexer])?;
+    Ok(fava.routers(move |_| Routers::new().with(outbox).with(Fallback::new([fallback]))))
 }
 
 async fn observe_document(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn Error>> {

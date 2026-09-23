@@ -1,6 +1,6 @@
 ## 1. The map
 
-- [ ] 1.1 In `crates/fava-router-outbox/src/lib.rs`, replace `Lists` with:
+- [x] 1.1 In `crates/fava-router-outbox/src/lib.rs`, replace `Lists` with:
   - the one LRU map `PublicKey → Known` (`Known::{List(Arc<RelayList>), NoList}`, 10,000 entries, least recently used evicted);
   - `by_event`;
   - `lookups: BTreeMap<PublicKey, Weak<Lookup>>`.
@@ -17,7 +17,7 @@
 
 ## 2. Views and `held`
 
-- [ ] 2.1 In `Outbox::new`, create and retain public `FavaHandle<P>` values from
+- [x] 2.1 In `Outbox::new`, create and retain public `FavaHandle<P>` values from
   the `Fava<P>` supplied by the `Fava::routers` closure, and make the router
   `Outbox<P>`. The neutral handle's explicit `Scope` sets
   `account: Update::set(None)`, `sources.cache: Some(true)`, and
@@ -50,7 +50,7 @@
 
 ## 3. `open` and lookups
 
-- [ ] 3.1 In `Outbox::open`, under the `lists` lock:
+- [x] 3.1 In `Outbox::open`, under the `lists` lock:
   1. skip pubkeys with an entry;
   2. join live lookups by cloning their `Arc`;
   3. read the rest in hand through the neutral `FavaHandle<P>::watch`, and
@@ -75,7 +75,7 @@
   Verify:
   - `tools/cargow nextest run -p fava-router-outbox --locked --offline` passes.
   - `git grep -nE "_lookups|\.req\(\[" -- crates/fava-router-outbox/src` is empty.
-- [ ] 3.2 Add tests for the lookup rules. Verify `tools/cargow nextest run -p fava-router-outbox --locked --offline` passes with:
+- [x] 3.2 Add tests for the lookup rules. Verify `tools/cargow nextest run -p fava-router-outbox --locked --offline` passes with:
   - **a dropped route keeps what its lookup found:** a later route asks no indexer;
   - **an indexer EOSE with nothing:** `NoList`, and a later route asks nothing;
   - **a slower indexer while the route is held:** the entry becomes the list;
@@ -95,18 +95,18 @@
     or accepted-event storage;
   - **store failure after construction:** a failed in-hand watch or lookup
     records neither `List` nor `NoList` and a later route retries.
-- [ ] 3.3 Add warm-start tests split by store behaviour:
+- [x] 3.3 Add warm-start tests split by store behaviour:
   - with the memory store, a cached pubkey is in the first answer, with no indexer REQ;
   - with a store that does not answer at once, the indexers are asked once, and the cached relays join when the cache answers.
 
   Also restate the ten-authors test in both forms. Verify `tools/cargow nextest run -p fava-router-outbox --locked --offline` passes.
-- [ ] 3.4 Add tests for re-reads, the bound and a new router:
+- [x] 3.4 Add tests for re-reads, the bound and a new router:
   - using an event store wrapper that counts queries, a second route naming a held pubkey sends no indexer REQ and adds no cache query;
   - past 10,000 entries, the least recently used pubkeys are looked up again and the most recently used are not;
   - a new `Outbox` with the same indexers looks up a pubkey the previous one had an entry for.
 
   Verify `tools/cargow nextest run -p fava-router-outbox --locked --offline` passes.
-- [ ] 3.5 Confirm the release guarantees, each within a bounded wait:
+- [x] 3.5 Confirm the release guarantees, each within a bounded wait:
   - a route dropped during discovery releases its indexer request, while a request shared with another route stays open;
   - with the real `Outbox<P>` installed through `Fava::routers`, `held` live and
     at least one lookup subscription live, awaiting `Fava::shutdown()` releases
@@ -118,7 +118,7 @@
 
 ## 4. Docs
 
-- [ ] 4.1 Rewrite every `Outbox::new` call site and the outbox row/section of
+- [x] 4.1 Rewrite every `Outbox::new` call site and the outbox row/section of
   `docs/architecture/routing.md` plus `crates/fava-router-outbox/README.md` to
   handle `Result<Self, SubscribeError>` and cover:
   - the map;
@@ -134,4 +134,4 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run the `docs/testing.md` gates on one unchanged tree: workspace nextest, doctests, fmt, clippy with `-D warnings`, build parity and `tools/bazelw test //:all`. Record the tree fingerprint and results in this change's `verification.md`.
+- [x] 5.1 Run the `docs/testing.md` gates on one unchanged tree: workspace nextest, doctests, fmt, clippy with `-D warnings`, build parity and `tools/bazelw test //:all`. Record the tree fingerprint and results in this change's `verification.md`.

@@ -109,7 +109,7 @@ async fn cached_results_and_exact_per_author_routes_precede_connectivity() {
     let (fava, mut transport) = app(events);
     let fava = fava.routers(|built| {
         Routers::new()
-            .with(Outbox::new(built, [relay("indexer")]))
+            .with(Outbox::new(built, [relay("indexer")]).unwrap())
             .with(Fallback::new([relay("fallback")]))
     });
     let subscription = fava
@@ -193,8 +193,8 @@ async fn releasing_a_route_keeps_the_req_it_shared_with_the_app() {
     for eose in [false, true] {
         let bob = Keys::generate();
         let (fava, mut transport) = app(event_owner());
-        let fava =
-            fava.routers(|built| Routers::new().with(Outbox::new(built, [relay("indexer")])));
+        let fava = fava
+            .routers(|built| Routers::new().with(Outbox::new(built, [relay("indexer")]).unwrap()));
         let lists = fava
             .scoped(Scope {
                 sources: Sources {

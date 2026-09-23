@@ -116,6 +116,7 @@ rust_test(
         "//crates/fava-relay:lib",
         "//crates/fava-relay-pools:lib",
         "//crates/fava-router-app:lib",
+        "//crates/fava-router-outbox:lib",
         "//crates/fava-routing:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),

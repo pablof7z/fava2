@@ -11,8 +11,6 @@ rust_library(
         "//crates/fava:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-live:lib",
-        "//crates/fava-relay:lib",
-        "//crates/fava-relay-pools:lib",
         "//crates/fava-routing:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),

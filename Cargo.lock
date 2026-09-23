@@ -605,16 +605,17 @@ dependencies = [
  "fava",
  "fava-accounts",
  "fava-event-model",
+ "fava-event-store",
  "fava-event-store-sqlite",
  "fava-events",
  "fava-live",
  "fava-publications",
  "fava-relay",
- "fava-relay-pools",
  "fava-router-fallback",
  "fava-routing",
  "nostr",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

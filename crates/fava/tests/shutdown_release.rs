@@ -1042,3 +1042,91 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
     .await
     .expect("held-job shutdown and real SQLite reopen did not finish");
 }
+
+#[tokio::test]
+async fn shutdown_releases_a_real_outbox_routers_held_watch_and_live_lookup() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let keys = Keys::generate();
+        let indexer: RelayUrl = "wss://indexer.example".parse().unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "fava-outbox-shutdown-{}-{}",
+            std::process::id(),
+            keys.public_key()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let event_path = directory.join("events.db");
+        let publication_path = directory.join("publications.redb");
+
+        let accounts = Accounts::new();
+        let events = Events::new(
+            SqliteEventStore::<fava_event_model::SystemClock>::create(
+                &event_path,
+                Default::default(),
+            )
+            .unwrap(),
+        );
+        let publications = Publications::new(
+            RedbPublicationStore::create(&publication_path).unwrap(),
+            accounts.clone(),
+            events.clone(),
+        )
+        .unwrap();
+        let (transport, mut fixture) = ChannelTransport::new();
+        let fava = Fava::with_transport_and_authentication(
+            accounts,
+            events,
+            publications,
+            transport,
+            Arc::new(fava_relay::Decline),
+        )
+        .routers(|fava| {
+            Routers::new().with(fava_router_outbox::Outbox::new(fava, [indexer.clone()]).unwrap())
+        });
+
+        // A publication for an unknown author routes through Outbox: `held`
+        // is already live (opens no REQ of its own), and this opens the one
+        // live lookup subscription on the indexer.
+        let publication = fava
+            .publish(
+                EventBuilder::new(Kind::TextNote, "routed")
+                    .finalize(&keys)
+                    .unwrap(),
+            )
+            .unwrap();
+        let attempt = fixture.connects.recv().await.unwrap();
+        assert_eq!(attempt.relay, indexer);
+        let mut connection = attempt.succeed();
+        let write = connection.writes.recv().await.unwrap();
+        write.complete();
+
+        let done = fava.shutdown();
+        drop(publication);
+        drop(fava);
+        tokio::time::timeout(Duration::from_secs(2), done)
+            .await
+            .expect("shutdown did not release the router within a bounded wait");
+
+        assert!(
+            connection.closed.try_recv().is_ok(),
+            "the lookup's indexer connection closed"
+        );
+        assert!(
+            RedbPublicationStore::open(&publication_path).is_ok(),
+            "shutdown released the publication store for reopening"
+        );
+        let reopened = SqliteEventStore::<fava_event_model::SystemClock>::open(
+            &event_path,
+            Default::default(),
+        );
+        assert!(
+            reopened.is_ok(),
+            "shutdown released the event store for reopening"
+        );
+        drop(reopened);
+        remove_sqlite(&event_path);
+        std::fs::remove_file(publication_path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    })
+    .await
+    .expect("outbox shutdown did not release held, its lookup and its handles");
+}

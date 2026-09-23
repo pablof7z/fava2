@@ -207,7 +207,7 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
         accept(&events, relay_list(&alice, 100, &r1.url));
         let fava = app(events, |fava| {
             Routers::new()
-                .with(Outbox::new(fava, [r1.url.clone()]))
+                .with(Outbox::new(fava, [r1.url.clone()]).unwrap())
                 .with(Fallback::new([fallback.url.clone()]))
         });
 

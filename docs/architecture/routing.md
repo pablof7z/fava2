@@ -29,7 +29,7 @@ let fallback: RelayUrl = "wss://nos.lol".parse()?;
 let fava = Fava::new(accounts, events, publications).routers(|fava| {
     Routers::new()
         .with(RelayHints::new(fava, []))
-        .with(Outbox::new(fava, [indexer]))
+        .with(Outbox::new(fava, [indexer]).expect("outbox opens"))
         .with(Fallback::new([fallback]))
 });
 ```
@@ -171,7 +171,7 @@ its earlier picks for this request stay.
 | --- | --- | --- | --- | --- |
 | `AppRelays::new(relays)` | its relays, with every read filter | none | none | never |
 | `RelayHints::new(fava, relays)` | its relays; `nevent` relay hints; `e`/`a` tag relay hints; relays where the common event level saw events named by read `ids` or publication `e` tags | none | a relay-free Fava watch on those ids | when one of those event records changes |
-| `Outbox::new(fava, indexers)` | reads: authors' write relays, two per author across all authors; publications: author's write relays and each recipient's read relays | the pubkeys each relay serves | a relay-free Fava watch on kind 10002; a REQ on each indexer for pubkeys with no current list | when the level's kind-10002 records change |
+| `Outbox::new(fava, indexers)` | reads: authors' write relays, two per author across all authors; publications: author's write relays and each recipient's read relays | the pubkeys each relay serves | a retained relay-free `watch` over the pubkeys it knows about or is looking up; one shared `subscribe` per still-unknown set, fixed to the indexer relays, routing disabled | when its bounded pubkey-to-relay-list map changes |
 | `Fallback::new(relays)` | its relays for pubkeys no earlier destination covers, and for an authorless read filter no earlier destination carries | the uncovered pubkeys | none | never (reruns with the others) |
 
 Order is the app's policy. `Fallback` belongs last: listed first, it would cover
@@ -180,19 +180,38 @@ everyone. `AppRelays` and `RelayHints` cover no one, so listing them before
 
 ### Outbox
 
-`Outbox::new` opens a local kind-10002 `fava.watch`. Watch disables both relay
-work and routing, so it asks no router, relay or connection. A retained local
-publication reaches it immediately, and any verified relay list accepted later
-reaches the same level. Outbox keeps up to 1000 parsed lists (`read`, `write`) in a
-least-recently-used map. A newer list replaces the held one; a deleted or
-expired list is dropped. So a warm start routes cached pubkeys in the first
-pass, and a newer list fetched by some other REQ is used on the next pass with
-no indexer request.
+`Outbox::new(fava, indexers)` returns `Result<Outbox<P>, SubscribeError>`: it is
+an ordinary fava user, built from `FavaHandle<P>` values taken inside the
+`Fava::routers` closure, and construction can fail opening its retained
+observation. It keeps one bounded map, `PublicKey -> Known::{List(relay list),
+NoList}`, 10,000 entries, least recently used evicted. A pubkey absent from the
+map has not been looked up. Once a pubkey has an entry, routing reads only the
+map for it: no indexer request, no cache read, ever again for that pubkey
+while it stays in the map.
 
-In `open`, pubkeys with no cached list get one REQ on each indexer
-(`relay.req([Filter::new().kind(Kind::RelayList).authors(unknown)])`). The
-lists they send are accepted and reach the watch, which wakes every Outbox work.
-The REQs live as long as the request's work.
+Two handles feed the map, both with account cleared and cache enabled so a
+hostile app default cannot hide stored or queued metadata or attach a route's
+account:
+
+- a neutral handle (`relays: false`) for `held`, the one long-lived
+  subscription: kind 10002, authored by every pubkey in the map or currently
+  being looked up. It observes the same public `EventRecord` level apps use, so
+  a stored accepted list or a queued all-zero-signature kind-10002 publication
+  updates the map with no relay work. It is also used for the one in-hand read
+  `open` takes before asking any indexer.
+- a fixed-indexer handle (`relays: true`, `on_relays` = the configured
+  indexers, `routing: false`) for each lookup: one shared `subscribe`, kind
+  10002, authored by exactly the pubkeys it covers, asked only of the
+  indexers. Routes naming an already-looked-up pubkey join that lookup instead
+  of asking again; the last route to drop it releases its REQs. An indexer's
+  EOSE records `NoList` for whichever of its pubkeys are still unfound; a list
+  that arrives, from any source, always wins.
+
+So a warm start (a store that answers `watch` synchronously) routes cached
+pubkeys in the first pass with no indexer request; with a store that does not,
+the first route per pubkey per process asks the indexers, and the cached list
+joins once the event level answers. A held list's replacement, deletion or
+expiry updates the map with no indexer request in any case.
 
 `RelayHints` keeps one local watch created from a `Request` whose ids come from
 one live set. As open routes add or remove referenced event ids, it updates that

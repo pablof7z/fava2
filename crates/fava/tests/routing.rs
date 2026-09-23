@@ -99,7 +99,7 @@ async fn a_routed_publication_reaches_fallback_at_once_and_keeps_it_after_the_au
     )
     .routers(|fava| {
         Routers::new()
-            .with(Outbox::new(fava, [indexer.clone()]))
+            .with(Outbox::new(fava, [indexer.clone()]).unwrap())
             .with(Fallback::new([fallback.clone()]))
     });
     let author = Keys::generate();
@@ -194,7 +194,7 @@ async fn shutting_down_fava_with_an_outbox_lookup_open_releases_every_owner_and_
         transport,
         Arc::new(Decline),
     )
-    .routers(|fava| Routers::new().with(Outbox::new(fava, [indexer.clone()])));
+    .routers(|fava| Routers::new().with(Outbox::new(fava, [indexer.clone()]).unwrap()));
     let author = Keys::generate().public_key();
     let subscription = fava
         .subscribe(Filter::new().kind(Kind::TextNote).author(author))
