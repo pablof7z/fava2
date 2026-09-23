@@ -559,6 +559,23 @@ fn req(frame: OutboundFrame) -> (String, Vec<Filter>) {
     }
 }
 
+/// The next REQ written, skipping over CLOSE frames for REQs an uncovered
+/// request change released. Without `REQ_HANDOFF_GRACE`, the wire may show
+/// that CLOSE before the replacement REQ (design.md - Risks, second item, of
+/// subscription-demand-composition).
+async fn written_req(connection: &mut ChannelConnection) -> (String, Vec<Filter>) {
+    loop {
+        match written(connection).await {
+            OutboundFrame::Req {
+                subscription_id,
+                filters,
+            } => return (subscription_id, filters),
+            OutboundFrame::Close { .. } => continue,
+            other => panic!("expected REQ, got {other:?}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn scenario_waiting_for_relay_r() {
     let alice = Keys::generate();
@@ -969,7 +986,10 @@ async fn scenario_connection_drops_after_eose() {
         .send(Err(TransportError::new("controlled disconnect")))
         .await
         .unwrap();
-    wait_for(|| results.snapshot().relays[&relay].status == RelayStatus::Asked).await;
+    // relay-req-current-state / subscription-demand-composition: the REQ is
+    // not written on the relay's current (no) connection, so it reads
+    // WaitingRelay, not Asked, until it is written again below.
+    wait_for(|| results.snapshot().relays[&relay].status == RelayStatus::WaitingRelay).await;
 
     let (_, mut second) = connect(&mut net.control).await;
     let (second_id, _) = req(written(&mut second).await);
@@ -1377,7 +1397,7 @@ async fn a_relays_eose_is_for_the_request_the_results_show() {
         "R must show no EOSE: its EOSE was for the request the results no longer reflect"
     );
 
-    let (bob_sub, filters) = req(written(&mut connection).await);
+    let (bob_sub, filters) = written_req(&mut connection).await;
     assert_eq!(filters[0].authors, Some(set([bob.public_key()])));
     connection
         .incoming
@@ -1442,4 +1462,360 @@ async fn a_reader_started_after_eose_yields_it() {
         .await
         .unwrap();
     assert_eq!(added(next(&mut notes).await), second.id);
+}
+
+async fn send(connection: &ChannelConnection, frame: InboundFrame) {
+    connection.incoming.send(Ok(frame)).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_kept_req_is_neither_released_nor_reported_again() {
+    let (alice, bob, carol) = (Keys::generate(), Keys::generate(), Keys::generate());
+    let mut net = network(
+        [
+            (alice.public_key(), relay_of("a")),
+            (bob.public_key(), relay_of("b")),
+            (carol.public_key(), relay_of("c")),
+        ]
+        .into(),
+    );
+    let authors = Value::new(set([alice.public_key(), bob.public_key()]));
+    let mut notes = net
+        .subscriptions
+        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .unwrap();
+    let (mut on_a, mut on_b) = (None, None);
+    for _ in 0..2 {
+        let (relay, mut connection) = connect(&mut net.control).await;
+        req(written(&mut connection).await);
+        if relay == relay_of("a") {
+            on_a = Some(connection);
+        } else {
+            on_b = Some(connection);
+        }
+    }
+    let (mut on_a, mut on_b) = (on_a.unwrap(), on_b.unwrap());
+    let mut initial = BTreeSet::new();
+    for _ in 0..2 {
+        match next(&mut notes).await {
+            Item::RelayAdded { relay, .. } => initial.insert(relay),
+            other => panic!("unexpected {other:?}"),
+        };
+    }
+    assert_eq!(initial, set([relay_of("a"), relay_of("b")]));
+
+    authors
+        .set(set([alice.public_key(), carol.public_key()]))
+        .unwrap();
+    let (relay, mut on_c) = connect(&mut net.control).await;
+    assert_eq!(relay, relay_of("c"));
+    let held_c_at = std::time::Instant::now();
+    req(written(&mut on_c).await);
+    assert!(
+        matches!(next(&mut notes).await, Item::RelayAdded { relay, .. } if relay == relay_of("c"))
+    );
+    assert_eq!(next(&mut notes).await, Item::RelayRemoved(relay_of("b")));
+    // No waiting period between holding c's REQ and releasing b's: the
+    // released REQ's connection closes at once, not after a handoff grace.
+    tokio::time::timeout(BOUND, &mut on_b.closed)
+        .await
+        .expect("the released relay stayed connected")
+        .ok();
+    assert!(
+        held_c_at.elapsed() < Duration::from_millis(15),
+        "released after {:?}",
+        held_c_at.elapsed()
+    );
+    quiet(&mut notes).await;
+    if let Ok(Some(write)) =
+        tokio::time::timeout(Duration::from_millis(200), on_a.writes.recv()).await
+    {
+        panic!("the kept REQ on a was touched: {:?}", write.frame);
+    }
+}
+
+#[tokio::test]
+async fn diff_items_match_what_changed_on_the_relays() {
+    let alice = Keys::generate();
+    let mut net = network([(alice.public_key(), relay_of("a"))].into());
+    let mut notes = net
+        .subscriptions
+        .subscribe(Request::new([
+            Filter::new()
+                .kind(Kind::TextNote)
+                .author(alice.public_key()),
+            Filter::new()
+                .kind(Kind::Metadata)
+                .author(alice.public_key())
+                .limit(20),
+        ]))
+        .unwrap();
+    let (_, mut connection) = connect(&mut net.control).await;
+    let mut subs = Vec::new();
+    for _ in 0..2 {
+        subs.push(req(written(&mut connection).await).0);
+    }
+    match next(&mut notes).await {
+        Item::RelayAdded { relay, filters } => {
+            assert_eq!(relay, relay_of("a"));
+            assert_eq!(filters.len(), 2, "one addition carries both filters");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    for sub in subs {
+        send(
+            &connection,
+            InboundFrame::Closed {
+                subscription_id: sub,
+                message: "restricted: no".into(),
+            },
+        )
+        .await;
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            next(&mut notes).await,
+            Item::Closed {
+                relay: relay_of("a"),
+                message: "restricted: no".into()
+            }
+        );
+    }
+    quiet(&mut notes).await;
+}
+
+#[tokio::test]
+async fn a_relay_reentering_eose_yields_it_again() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let mut net = network(
+        [
+            (alice.public_key(), relay_of("r")),
+            (bob.public_key(), relay_of("r")),
+        ]
+        .into(),
+    );
+    let authors = Value::new(set([alice.public_key()]));
+    let mut notes = net
+        .subscriptions
+        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .unwrap();
+    let (_, mut first) = connect(&mut net.control).await;
+    let (first_id, _) = req(written(&mut first).await);
+    relay_added(next(&mut notes).await, &relay_of("r"));
+    send(
+        &first,
+        InboundFrame::Eose {
+            subscription_id: first_id,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut notes).await, Item::Eose(relay_of("r")));
+
+    first
+        .incoming
+        .send(Err(TransportError::new("controlled disconnect")))
+        .await
+        .unwrap();
+    let (_, mut second) = connect(&mut net.control).await;
+    let (second_id, _) = req(written(&mut second).await);
+    send(
+        &second,
+        InboundFrame::Eose {
+            subscription_id: second_id,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut notes).await, Item::Eose(relay_of("r")));
+}
+
+#[tokio::test]
+async fn a_relay_whose_filters_change_yields_no_relay_item() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let mut net = network(
+        [
+            (alice.public_key(), relay_of("r")),
+            (bob.public_key(), relay_of("r")),
+        ]
+        .into(),
+    );
+    let authors = Value::new(set([alice.public_key()]));
+    let mut notes = net
+        .subscriptions
+        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .unwrap();
+    let (_, mut connection) = connect(&mut net.control).await;
+    let (first_id, _) = req(written(&mut connection).await);
+    relay_added(next(&mut notes).await, &relay_of("r"));
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: first_id,
+        },
+    )
+    .await;
+    assert_eq!(next(&mut notes).await, Item::Eose(relay_of("r")));
+
+    authors
+        .set(set([alice.public_key(), bob.public_key()]))
+        .unwrap();
+    // The route may settle in steps; answer every REQ written meanwhile.
+    let results = notes.live();
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let (id, _) = written_req(&mut connection).await;
+            send(
+                &connection,
+                InboundFrame::Eose {
+                    subscription_id: id,
+                },
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if results.snapshot().relays[&relay_of("r")].filters[0]
+                .authors
+                .as_ref()
+                .is_some_and(|authors| authors.contains(&bob.public_key()))
+                && results.snapshot().eose
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the changed request never settled");
+    while let Ok(item) = tokio::time::timeout(Duration::from_millis(100), notes.next()).await {
+        assert!(
+            !matches!(item, Some(Item::RelayAdded { .. } | Item::RelayRemoved(_))),
+            "r stayed asked: {item:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn eose_follows_every_event_the_relay_sent_before_it() {
+    let alice = Keys::generate();
+    let mut net = network([(alice.public_key(), relay_of("a"))].into());
+    let mut notes = net
+        .subscriptions
+        .subscribe(
+            Filter::new()
+                .kind(Kind::TextNote)
+                .author(alice.public_key()),
+        )
+        .unwrap();
+    // Concurrent reads run `sync` between the relay's events and its EOSE,
+    // so EOSE becomes readable while the event level is still advancing.
+    let results = notes.live();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hammer = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let _ = results.snapshot();
+                std::thread::yield_now();
+            }
+        })
+    };
+    let (_, mut connection) = connect(&mut net.control).await;
+    let (sub, _) = req(written(&mut connection).await);
+    relay_added(next(&mut notes).await, &relay_of("a"));
+    let mut ids = BTreeSet::new();
+    for time in 1..=300 {
+        let note = at(&alice, Kind::TextNote, time, "n", vec![]);
+        ids.insert(note.id);
+        send(
+            &connection,
+            InboundFrame::Event {
+                subscription_id: sub.clone(),
+                event: note,
+            },
+        )
+        .await;
+    }
+    send(
+        &connection,
+        InboundFrame::Eose {
+            subscription_id: sub,
+        },
+    )
+    .await;
+    let mut seen = BTreeSet::new();
+    loop {
+        match next(&mut notes).await {
+            Item::Event(record) => {
+                seen.insert(record.event().id);
+            }
+            Item::Eose(relay) => {
+                assert_eq!(relay, relay_of("a"));
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    hammer.join().unwrap();
+    assert_eq!(seen, ids, "every event precedes Eose");
+}
+
+#[tokio::test]
+async fn a_released_req_cannot_affect_results_when_its_relay_answers() {
+    let (alice, bob) = (Keys::generate(), Keys::generate());
+    let mut net = network(
+        [
+            (alice.public_key(), relay_of("a")),
+            (bob.public_key(), relay_of("b")),
+        ]
+        .into(),
+    );
+    // A second holder keeps relay a's connection open, so the relay can
+    // still answer the released REQ.
+    let _keep_a_connected = net
+        .subscriptions
+        .subscribe_with(
+            Request::new([Filter::new().kind(Kind::Metadata)]),
+            on_relays(set([relay_of("a")])),
+        )
+        .unwrap();
+    let authors = Value::new(set([alice.public_key()]));
+    let mut notes = net
+        .subscriptions
+        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .unwrap();
+    let results = notes.live();
+    let (_, mut on_a) = connect(&mut net.control).await;
+    let mut old_id = None;
+    for _ in 0..2 {
+        let (id, filters) = req(written(&mut on_a).await);
+        if filters[0].kinds == Some(set([Kind::TextNote])) {
+            old_id = Some(id);
+        }
+    }
+    let old_id = old_id.expect("the routed REQ was written");
+    relay_added(next(&mut notes).await, &relay_of("a"));
+    authors.set(set([bob.public_key()])).unwrap();
+    let (_, mut on_b) = connect(&mut net.control).await;
+    req(written(&mut on_b).await);
+    relay_added(next(&mut notes).await, &relay_of("b"));
+    assert_eq!(next(&mut notes).await, Item::RelayRemoved(relay_of("a")));
+    on_a.incoming
+        .send(Ok(InboundFrame::Eose {
+            subscription_id: old_id.clone(),
+        }))
+        .await
+        .unwrap();
+    on_a.incoming
+        .send(Ok(InboundFrame::Closed {
+            subscription_id: old_id,
+            message: "late".into(),
+        }))
+        .await
+        .unwrap();
+    quiet(&mut notes).await;
+    let current = results.snapshot();
+    assert_eq!(
+        current.relays.keys().cloned().collect::<Vec<_>>(),
+        vec![relay_of("b")]
+    );
+    assert_eq!(current.relays[&relay_of("b")].status, RelayStatus::Asked);
+    assert!(!current.eose);
 }

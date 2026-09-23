@@ -73,14 +73,19 @@ results.error;                        // the last cache read failure, until a re
 share its persistent structure; cloning results does not rebuild the event
 map.
 
-`results.relays` lists every relay the current request runs on. Its filters are
-the route's narrowed filters, not a reconstruction of the original request.
-Status is derived when read from the subscription's open, EOSE and CLOSED facts
-plus the relay handle's live connected value. A connection drop makes an old
-EOSE stop counting; after reconnect the relay is `Asked` until the re-sent REQ
-answers. `results.eose` is false while routing is pending or any listed relay is
-waiting or asked. The legacy `RelayReply::eose` and `closed` fields remain as
-projections for existing consumers.
+`results.relays` lists every relay the subscription currently holds a REQ on.
+Its filters are the route's narrowed filters, not a reconstruction of the
+original request. A relay's status is the fold of the states of the REQs the
+subscription holds there, read from each REQ itself: `Closed` when none of
+them is open, `Eosed` when every open one is, `WaitingRelay` when every open
+one has not been written on the relay's current connection, `Asked`
+otherwise. A connection drop makes the relay `WaitingRelay` until its REQs are
+written again on the reconnected relay, then `Asked` until they answer.
+While the held demand has not yet caught up with the current request, a
+relay's `Eosed` or `Closed` state answers the previous request and is not
+shown; `results.eose` is false for the same reason, and once any listed relay
+is `WaitingRelay` or `Asked`. The legacy `RelayReply::eose` and `closed`
+fields remain as projections for existing consumers.
 
 ## One result shape
 
@@ -165,23 +170,33 @@ may use.
 
 ## Keeping relays asked
 
-Each subscription has one task. It wakes when a live field, the route or a REQ
-changes. It then:
+A subscription's relay work is exactly the demand it holds: one route for its
+applied request, and one REQ per (relay, filter) pair that request wants.
+Holding the handle is the demand; dropping it releases it. Each subscription
+has one task that reconciles that demand. It wakes when a live field, the
+route or a held REQ's own state changes. Each pass:
 
-1. routes the request again if its filters changed;
+1. routes the request again if its filters changed, reusing the route when
+   they did not;
 2. works out the (relay, filter) pairs from scoped explicit URLs and, when
    enabled, the route's destinations;
-3. opens the REQs it needs;
-4. only then closes the REQs it no longer needs;
-5. records each relay's `EOSE` and `CLOSED`, and does not reopen a REQ the
-   relay closed while the request still wants it.
+3. holds every REQ that request wants - moving one already held, taking a new
+   one otherwise - before releasing one no longer wanted, with no window
+   between the two and no timer;
+4. a REQ both the old and new request want is kept, never released and
+   retaken.
 
-The stream yields `RelayAdded` with those exact narrowed filters when a relay
-joins the request, and `RelayRemoved` when it leaves. Connection-only changes
-update the live results without adding stream items.
+A relay's status and a REQ's `EOSE`/`CLOSED` are never mirrored: they are read
+from the REQ itself when results are read, and the stream's `RelayAdded`,
+`RelayRemoved`, `Eose` and `Closed` items are the changes between the relay
+results last reported and the current ones. The stream yields `RelayAdded`
+with those exact narrowed filters when a relay joins the request, and
+`RelayRemoved` when it leaves; a relay whose filters changed but is still
+asked yields neither. A REQ the relay closed is not reopened while the
+request still wants it.
 
 Say Dave is added to the authors, and the new route adds Dave's write relay D.
-The task opens a REQ on D. Then it closes the REQs on relays the new route no
+The task holds a REQ on D before releasing the REQs on relays the new route no
 longer uses. A relay whose REQs changed reads as not having sent EOSE until it
 sends EOSE for the new REQs.
 
@@ -198,13 +213,14 @@ Requests with equal closed values share one `Core` only when they use the same
 Events and Publications owners, even when their `Live::fixed` handles were
 built separately. Requests that share the same open live handles also share;
 distinct open live inputs do not. One Core owns accepted-owner watches, the
-Publications owner edge, one applied request, relay reply state, the persistent
-results map, and every reader queue.
+Publications owner edge, one applied request, the held relay demand, the
+persistent results map, and every reader queue.
 
 A request change is materialized, its watch is refiltered, and its request
-number and results are committed in one Core-lock hold. Relay EOSE/CLOSED
-replies carry that number and are ignored when they belong to an older applied
-request.
+number and results are committed in one Core-lock hold. Held demand carries
+the request number it was built for; a REQ released because the request
+changed is no longer read, so it cannot affect results even if its relay
+answers afterward.
 
 A newly created reader is seeded with every current record and current relay
 status. Thereafter its slab and unread-id index keep at most one unread change
@@ -233,9 +249,10 @@ See [fava-live](../../crates/fava-live/README.md).
 ## Dropping
 
 A subscription lives while the `Subscription`, or any value derived from it,
-is held. When the last one is dropped, its task stops, its REQs close and its
-route is dropped. A relay's connection closes when nothing else holds that
-relay.
+is held. Release is the held demand's own drop: when the last one is dropped,
+its REQs close and its route drops immediately, without waiting for the
+network task to notice and exit. A relay's connection closes when nothing else
+holds that relay.
 
 `fava.shutdown()` stops every subscription's task. Results stay readable.
 

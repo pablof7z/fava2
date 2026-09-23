@@ -125,7 +125,9 @@ old state is never mixed with another's new state.
 
 `relay_status` (`lib.rs:1545`) is rewritten to take `&[ReqState]`, keeping its
 shape and its exhaustive-branch test; `EoseState` and `relay_is_eosed` are
-deleted. `whole_subscription_eose` (`lib.rs:1568`) is unchanged.
+deleted. While `Held::request_number` has not caught up with the applied
+request, an `Eosed` or `Closed` REQ state answers the previous request and
+folds as `Asked`, so a relay never reads settled for a request it has not run. `whole_subscription_eose` (`lib.rs:1568`) is unchanged.
 
 Rationale: the aggregation rule is the subscription's own - it defines what a
 *relay* status means for a subscription with several REQs there - while the
@@ -155,7 +157,9 @@ Added and removed are per relay, so two filters on one relay give one
 matching `relay_filters`' per-relay diff today (`lib.rs:2094-2108`). Closed is
 per `ReqKey`, so two REQs closing on one relay give two items, matching
 `Core::reply` firing per reply today. `reported` is then replaced with the new
-view. `add_reader` keeps backfilling from `Core::results` (`lib.rs:1372-1404`).
+view. `reported_closed`, the set of `ReqKey`s already reported closed and pruned
+to the held set each sync, is the only other state kept, so a reacquired REQ
+reports again. `add_reader` keeps backfilling from `Core::results` (`lib.rs:1372-1404`).
 
 **Ordering**: `sync` SHALL read the `Req` levels before advancing the combined
 event opening, and queue relay items after every event item produced by that
@@ -224,12 +228,16 @@ moved, never released and taken again - so an unchanged relay yields no
 `REQ_HANDOFF_GRACE` and its 20 ms sleep are deleted. `REQS_OPENED`, the test
 counter, moves to the step-3 site where a new `Req` is taken.
 
-### Decision 6: Release is the drop of `Held`
+### Decision 6: Release is the drop of `Held`, done by the last `Holder`
 
-`Held` is in `CoreState`, which the `Holder` keeps alive. When the last
-`Holder` and every derived value are dropped, `Core` drops, `Held` drops, and
-with it the route and every `Req`. Nothing waits for the network task: it has
-nothing left to abort, and `core.released` only wakes it to stop looping.
+`Held` is in `CoreState`. The network task holds an `Arc<Core>` while it runs,
+so `Core` does not drop with the last `Holder`. `Holder::drop` therefore
+clears `held.route` and `held.reqs` itself, under the core lock, and drops them
+there: release happens with the last holder and waits for no task. A network
+pass that is mid-install sees `holder.strong_count() == 0` under that same lock
+and drops what it built instead of installing it. The task keeps no `Route`
+across its wait (a `Route`'s live view retains the routing registration), only
+non-retaining change cursors; `core.released` only wakes it to stop looping.
 
 ### Decision 7: Take the REQ's statuses rather than ask for an extra bit
 

@@ -7,7 +7,7 @@
 //! bring events into the accepted Events owner.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,7 +20,7 @@ use fava_event_store::EventStoreError;
 use fava_events::{Change, EventRecord, Events, Source, Watch, WatchOptions};
 use fava_live::{Input, Live, Value};
 use fava_publications::{PublicationStore, Publications};
-use fava_relay::ReqState;
+use fava_relay::{Req, ReqState};
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, RoutedRead, Routing};
 use imbl::OrdMap;
@@ -28,13 +28,8 @@ use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::{
     Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Timestamp,
 };
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, watch};
 use tokio_util::task::TaskTracker;
-
-// Relay readers attach synchronously, while their shared REQ frame is
-// debounced for 5 ms. Keep the old reader long enough for open-before-close
-// to hold at the wire without changing fava-relay's sharing API.
-const REQ_HANDOFF_GRACE: Duration = Duration::from_millis(20);
 
 static RECORD_SYNC_HOLDS: AtomicBool = AtomicBool::new(false);
 static LONGEST_SYNC_HOLD_NANOS: AtomicU64 = AtomicU64::new(0);
@@ -1243,16 +1238,19 @@ impl Subscriptions {
         };
         let initial_request_changes = Some(Live::derived(request.inputs(), || ()).changes())
             .filter(|changes| !changes.is_closed());
-        let replies = Value::new(0_u64);
+        let relay_view = Value::new(0_u64);
         let watch_changes = Value::new(0_u64);
-        let connected = Value::new(Vec::<Live<bool>>::new());
         let mut inputs = request.inputs();
         inputs.push(Input::from(watch_changes.live()));
-        inputs.push(Input::from(replies.live()));
-        inputs.push(Input::from(connected.live().all()));
+        inputs.push(Input::from(relay_view.live()));
         drop(caller_opening);
         drop(support_opening);
         let revisions = request.revisions();
+        // No relay network, or this subscription resolves no relay work:
+        // `Held::request_number` starts equal to `CoreState::request_number`
+        // (below), so results read `eose == true` from the first read and
+        // `run_network` is never spawned for it.
+        let relay_work_resolved = self.network.is_some() && options.relay_work;
         let core = Arc::new(Core {
             store: Mutex::new(Some(self.store.clone())),
             publications: Mutex::new(Some(Arc::clone(&self.publications))),
@@ -1261,18 +1259,16 @@ impl Subscriptions {
             request: request.clone(),
             options,
             inputs,
-            replies,
+            relay_view,
             watch_changes,
-            connected,
             state: Mutex::new(CoreState {
-                network: NetworkState {
-                    initialized: self.network.is_none(),
-                    number: if self.network.is_none() { 1 } else { 0 },
-                    wanted: BTreeMap::new(),
-                    open: BTreeMap::new(),
-                    closed: BTreeMap::new(),
-                    next_closed: 0,
+                held: Held {
+                    request_number: if relay_work_resolved { 0 } else { 1 },
+                    route: None,
+                    reqs: BTreeMap::new(),
                 },
+                reported: BTreeMap::new(),
+                reported_closed: BTreeSet::new(),
                 revisions,
                 applied,
                 request_number: 1,
@@ -1346,6 +1342,7 @@ impl Subscriptions {
             ));
         }
         if retained
+            && relay_work_resolved
             && let Some(network) = &self.network
             && !*self.stop.borrow()
         {
@@ -1354,7 +1351,6 @@ impl Subscriptions {
                 Arc::downgrade(&holder),
                 Arc::clone(network),
                 self.stop.subscribe(),
-                self.tasks.clone(),
             ));
         }
         Ok(Subscription {
@@ -1405,7 +1401,12 @@ impl Subscriptions {
 }
 
 struct CoreState {
-    network: NetworkState,
+    held: Held,
+    /// The relay view last handed to readers, for `Core::sync`'s diff.
+    reported: BTreeMap<RelayUrl, RelayReply>,
+    /// `ReqKey`s already reported `Closed`, pruned to the currently held set
+    /// each sync so a reacquired REQ is reported again.
+    reported_closed: BTreeSet<ReqKey>,
     revisions: Vec<u64>,
     applied: AppliedRequest,
     request_number: u64,
@@ -1758,11 +1759,11 @@ struct Core {
     clock: Arc<dyn LevelClock>,
     request: Request,
     options: SubscribeOptions,
-    /// Everything results depend on: live fields, owner watches, and relay replies.
+    /// Everything results depend on: live fields, owner watches, and the relay view.
     inputs: Vec<Input>,
-    replies: Value<u64>,
+    /// Bumped by `sync` whenever the relay view changed, waking `Live<Results>` holders.
+    relay_view: Value<u64>,
     watch_changes: Value<u64>,
-    connected: Value<Vec<Live<bool>>>,
     state: Mutex<CoreState>,
     released: Notify,
     #[cfg(test)]
@@ -1784,6 +1785,19 @@ impl Holder {
 
 impl Drop for Holder {
     fn drop(&mut self) {
+        // Release relay demand here, synchronously: dropping `route` and
+        // every held `Req` now, rather than depending on `run_network`
+        // noticing and exiting, is what makes release happen with the last
+        // holder and not wait on a background task (spec: "Dropping a
+        // subscription releases its work"). A network task pass mid-install
+        // sees `holder.strong_count() == 0` under this same lock and drops
+        // what it built instead of installing it.
+        let released = {
+            let mut state = self.core.lock();
+            state.held.route = None;
+            std::mem::take(&mut state.held.reqs)
+        };
+        drop(released);
         self.core.released.notify_waiters();
         let Some(holders) = self.holders.upgrade() else {
             return;
@@ -1823,6 +1837,11 @@ impl Core {
         let mut state = self.lock();
         let hold_started = RECORD_SYNC_HOLDS.load(Ordering::Acquire).then(Instant::now);
         let mut wakers = Vec::with_capacity(state.readers.len());
+        // Decision 3 (subscription-demand-composition): read the held REQs'
+        // levels before advancing the combined event opening below, so a REQ
+        // read as Eosed here is guaranteed to have its preceding Events
+        // already drained by this same pass.
+        let held_states = read_held_states(&state.held);
         let mut request_applied = false;
         if state.revisions != revisions
             && let Some(applied) = applied
@@ -1875,14 +1894,20 @@ impl Core {
         }
         let now = self.clock.now();
         let deadline_elapsed = state.expiration.is_some_and(|deadline| deadline <= now);
-        let changed = !state.initialized
+        let event_changed = !state.initialized
             || request_applied
             || state.publications_dirty
             || !caller.changes.is_empty()
             || !support.changes.is_empty()
             || deadline_elapsed;
-        if !changed {
+        if !event_changed {
+            let relay_changed = self.push_relay_items(&mut state, &held_states, &mut wakers);
             drop(state);
+            if relay_changed {
+                let next = *self.relay_view.snapshot() + 1;
+                let _ = self.relay_view.set(next);
+            }
+            wake_all(wakers);
             if let Some(started) = hold_started {
                 LONGEST_SYNC_HOLD_NANOS.fetch_max(
                     started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
@@ -1989,7 +2014,12 @@ impl Core {
             }
         }
         state.initialized = true;
+        let relay_changed = self.push_relay_items(&mut state, &held_states, &mut wakers);
         drop(state);
+        if relay_changed {
+            let next = *self.relay_view.snapshot() + 1;
+            let _ = self.relay_view.set(next);
+        }
         if let Some(started) = hold_started {
             LONGEST_SYNC_HOLD_NANOS.fetch_max(
                 started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
@@ -1997,6 +2027,83 @@ impl Core {
             );
         }
         wake_all(wakers);
+    }
+
+    /// Decision 3: queues `RelayAdded`/`RelayRemoved`/`Eose` per relay and
+    /// `Closed` per `ReqKey` from the difference between `state.reported`
+    /// and the fold of `held_states`, then replaces `state.reported`.
+    /// Returns whether the relay view changed.
+    fn push_relay_items(
+        &self,
+        state: &mut CoreState,
+        held_states: &BTreeMap<ReqKey, ReqState>,
+        wakers: &mut Vec<Waker>,
+    ) -> bool {
+        let routing_pending = state.held.request_number != state.request_number;
+        let current = fold_relays(&state.held, held_states, routing_pending);
+        let mut items = Vec::new();
+        // Added, then Removed, then Eose: a request change holds every
+        // wanted REQ before releasing the unwanted ones, so a relay the new
+        // request adds is reported before one it drops or one that settles
+        // again once routing has caught up.
+        for (relay, reply) in &current {
+            if !state.reported.contains_key(relay) {
+                items.push(Item::RelayAdded {
+                    relay: relay.clone(),
+                    filters: reply.filters.clone(),
+                });
+            }
+        }
+        for relay in state.reported.keys() {
+            if !current.contains_key(relay) {
+                items.push(Item::RelayRemoved(relay.clone()));
+            }
+        }
+        for (relay, reply) in &current {
+            let was_eosed = state
+                .reported
+                .get(relay)
+                .is_some_and(|reported| reported.status == RelayStatus::Eosed);
+            if reply.status == RelayStatus::Eosed && !was_eosed {
+                items.push(Item::Eose(relay.clone()));
+            }
+        }
+        // While routing is pending, a REQ reading Closed answers the
+        // previous request; folded as Asked above, and not reported here
+        // either, so it is reported once routing catches up.
+        let mut reported_closed: BTreeSet<ReqKey> = state
+            .reported_closed
+            .iter()
+            .filter(|key| state.held.reqs.contains_key(*key))
+            .cloned()
+            .collect();
+        if !routing_pending {
+            for (key, req_state) in held_states {
+                if let ReqState::Closed(message) = req_state
+                    && !reported_closed.contains(key)
+                    && let Some(held_req) = state.held.reqs.get(key)
+                {
+                    items.push(Item::Closed {
+                        relay: held_req.relay.clone(),
+                        message: message.clone(),
+                    });
+                    reported_closed.insert(key.clone());
+                }
+            }
+        }
+        let changed = !items.is_empty() || current != state.reported;
+        if !items.is_empty() {
+            for reader in state.readers.values_mut() {
+                for item in &items {
+                    if let Some(waker) = reader.push(item.clone(), false, false) {
+                        wakers.push(waker);
+                    }
+                }
+            }
+        }
+        state.reported = current;
+        state.reported_closed = reported_closed;
+        changed
     }
 
     fn refresh_publications(&self) {
@@ -2062,7 +2169,10 @@ impl Core {
     fn results(&self) -> Results {
         self.sync();
         let state = self.lock();
-        let (relays, eose) = state.network.results(state.request_number);
+        let held_states = read_held_states(&state.held);
+        let routing_pending = state.held.request_number != state.request_number;
+        let relays = fold_relays(&state.held, &held_states, routing_pending);
+        let eose = results_eose(routing_pending, &relays);
         Results {
             events: state.shown.clone(),
             relays,
@@ -2075,7 +2185,9 @@ impl Core {
     fn add_reader(&self, accepts_ephemeral: bool) -> usize {
         self.sync();
         let mut state = self.lock();
-        let relays = state.network.results(state.request_number).0;
+        let held_states = read_held_states(&state.held);
+        let routing_pending = state.held.request_number != state.request_number;
+        let relays = fold_relays(&state.held, &held_states, routing_pending);
         let mut queue = ReaderQueue {
             eager_view: true,
             ..ReaderQueue::default()
@@ -2129,13 +2241,6 @@ impl Core {
         }
     }
 
-    #[cfg(test)]
-    fn pop_or_wait(&self, reader: usize) -> Option<Item> {
-        let mut state = self.lock();
-        let reader = state.readers.get_mut(reader)?;
-        reader.direct.take().or_else(|| reader.queue.pop())
-    }
-
     fn take_all(&self, reader: usize) -> Vec<Item> {
         self.sync();
         self.lock()
@@ -2163,116 +2268,39 @@ impl Core {
         let next = *self.watch_changes.snapshot() + 1;
         let _ = self.watch_changes.set(next);
     }
-
-    /// Wakes readers after a network transition was committed and its stream
-    /// items were queued under the subscription lock.
-    fn network_changed(&self, connected: Option<Vec<Live<bool>>>) {
-        if let Some(connected) = connected {
-            let _ = self.connected.set(connected);
-        }
-        let next = *self.replies.snapshot() + 1;
-        let _ = self.replies.set(next);
-    }
-
-    fn reply(&self, key: &ReqKey, item: ReqState, number: u64) -> bool {
-        self.sync();
-        let mut connected = None;
-        let mut wakers = Vec::new();
-        {
-            let mut state = self.lock();
-            if state.request_number != number {
-                return false;
-            }
-            match item {
-                ReqState::Eosed => {
-                    let Some(relay) = state
-                        .network
-                        .open
-                        .get(key)
-                        .map(|request| request.relay.clone())
-                    else {
-                        return false;
-                    };
-                    let was_eosed = relay_is_eosed(&state.network, &relay);
-                    let request = state.network.open.get_mut(key).expect("open REQ");
-                    request.eose_revision = Some(request.connected.revision());
-                    if !was_eosed && relay_is_eosed(&state.network, &relay) {
-                        for reader in state.readers.values_mut() {
-                            if let Some(waker) =
-                                reader.push(Item::Eose(relay.clone()), false, false)
-                            {
-                                wakers.push(waker);
-                            }
-                        }
-                    }
-                }
-                ReqState::Closed(message) => {
-                    let Some(request) = state.network.open.remove(key) else {
-                        return false;
-                    };
-                    state.network.next_closed += 1;
-                    let sequence = state.network.next_closed;
-                    let relay = request.relay;
-                    state.network.closed.insert(
-                        key.clone(),
-                        ClosedReq {
-                            relay: relay.clone(),
-                            connected: request.connected,
-                            message: message.clone(),
-                            sequence,
-                        },
-                    );
-                    for reader in state.readers.values_mut() {
-                        if let Some(waker) = reader.push(
-                            Item::Closed {
-                                relay: relay.clone(),
-                                message: message.clone(),
-                            },
-                            false,
-                            false,
-                        ) {
-                            wakers.push(waker);
-                        }
-                    }
-                    connected = Some(state.network.connected());
-                }
-                // The forwarding task only ever sends `Eosed` and `Closed`.
-                ReqState::WaitingRelay | ReqState::Asked => return true,
-            }
-        }
-        wake_all(wakers);
-        self.network_changed(connected);
-        true
-    }
 }
 
-#[derive(Clone, Copy)]
-struct EoseState {
-    ever: bool,
-    current: bool,
-}
-
-fn relay_status(
-    routed: bool,
-    connected: bool,
-    open: &[EoseState],
-    closed: Option<&str>,
-) -> Option<RelayStatus> {
-    if !routed {
-        return None;
+/// design.md Decision 2, task 1.2's mapping: every held REQ on a relay
+/// `Closed` folds to `RelayStatus::Closed` (the last message, in `states`'
+/// order); of the rest (not `Closed`), all `Eosed` folds to `Eosed`, all
+/// `WaitingRelay` folds to `WaitingRelay`, any other mix folds to `Asked`.
+/// `states` is never empty: callers only fold a relay with at least one held REQ.
+fn relay_status(states: &[ReqState]) -> RelayStatus {
+    let open: Vec<&ReqState> = states
+        .iter()
+        .filter(|state| !matches!(state, ReqState::Closed(_)))
+        .collect();
+    if open.is_empty() {
+        let message = states
+            .iter()
+            .rev()
+            .find_map(|state| match state {
+                ReqState::Closed(message) => Some(message.clone()),
+                _ => None,
+            })
+            .expect("a relay with no open REQ has at least one closed REQ");
+        return RelayStatus::Closed(message);
     }
-    if open.is_empty()
-        && let Some(message) = closed
+    if open.iter().all(|state| matches!(state, ReqState::Eosed)) {
+        return RelayStatus::Eosed;
+    }
+    if open
+        .iter()
+        .all(|state| matches!(state, ReqState::WaitingRelay))
     {
-        return Some(RelayStatus::Closed(message.to_owned()));
+        return RelayStatus::WaitingRelay;
     }
-    if !open.is_empty() && connected && open.iter().all(|request| request.current) {
-        return Some(RelayStatus::Eosed);
-    }
-    if !connected && open.iter().all(|request| !request.ever) {
-        return Some(RelayStatus::WaitingRelay);
-    }
-    Some(RelayStatus::Asked)
+    RelayStatus::Asked
 }
 
 fn whole_subscription_eose(
@@ -2531,158 +2559,99 @@ impl<U: Ord + Clone> Contributions<U> {
     }
 }
 
+/// A relay and a filter's identity as a map key: the filter's fields are
+/// ordered sets, so equal filters print alike.
 type ReqKey = (RelayUrl, String);
 
-struct OpenReq {
+/// One relay-and-filter pair's demand: holding `req` is the demand, and its
+/// state is read from it, never mirrored.
+struct HeldReq {
     relay: RelayUrl,
-    connected: Live<bool>,
-    abort: tokio::task::AbortHandle,
-    eose_revision: Option<u64>,
-    token: u64,
+    /// The route's narrowed filters, reported as `RelayReply::filters`
+    /// without recomputation.
+    filters: Vec<Filter>,
+    req: Req,
 }
 
-struct ClosedReq {
-    relay: RelayUrl,
-    connected: Live<bool>,
-    message: String,
-    sequence: u64,
+/// A subscription's relay demand: one route for the applied request and one
+/// REQ per relay-and-filter pair that request wants. Release is this value's
+/// own drop (`Holder::drop`), not a background task's cleanup.
+struct Held {
+    /// The applied request this demand was built for.
+    request_number: u64,
+    route: Option<Route>,
+    reqs: BTreeMap<ReqKey, HeldReq>,
 }
 
-struct NetworkState {
-    initialized: bool,
-    number: u64,
-    wanted: BTreeMap<ReqKey, (RelayUrl, Filter)>,
-    open: BTreeMap<ReqKey, OpenReq>,
-    closed: BTreeMap<ReqKey, ClosedReq>,
-    next_closed: u64,
+/// Reads every held REQ's current state, once per fold (design.md Decision 3).
+fn read_held_states(held: &Held) -> BTreeMap<ReqKey, ReqState> {
+    held.reqs
+        .iter()
+        .map(|(key, held_req)| (key.clone(), (*held_req.req.state().snapshot()).clone()))
+        .collect()
 }
 
-impl NetworkState {
-    fn connected(&self) -> Vec<Live<bool>> {
-        self.open
-            .values()
-            .map(|request| request.connected.clone())
-            .chain(
-                self.closed
-                    .values()
-                    .map(|request| request.connected.clone()),
-            )
-            .collect()
-    }
-
-    fn results(&self, number: u64) -> (BTreeMap<RelayUrl, RelayReply>, bool) {
-        let routing_pending = !self.initialized || self.number != number;
-        let replies_current = !routing_pending;
-        let mut filters_by_relay: BTreeMap<RelayUrl, Vec<Filter>> = BTreeMap::new();
-        for (relay, filter) in self.wanted.values() {
-            filters_by_relay
-                .entry(relay.clone())
-                .or_default()
-                .push(filter.clone());
+/// design.md Decision 2: a relay's status and reply is the fold of the
+/// states of the REQs this subscription holds on it. `states` must hold
+/// every current state for every `ReqKey` in `held.reqs`.
+///
+/// While `held.request_number` has not caught up with the applied request
+/// (`routing_pending`), an `Eosed` or `Closed` state is a settled answer to
+/// the *previous* request, not the one results now show: it folds as `Asked`
+/// here, so a relay never reads settled for a request it has not yet run.
+fn fold_relays(
+    held: &Held,
+    states: &BTreeMap<ReqKey, ReqState>,
+    routing_pending: bool,
+) -> BTreeMap<RelayUrl, RelayReply> {
+    let mut by_relay: BTreeMap<RelayUrl, Vec<(&HeldReq, ReqState)>> = BTreeMap::new();
+    for (key, held_req) in &held.reqs {
+        let mut state = states
+            .get(key)
+            .expect("read_held_states covers every held REQ")
+            .clone();
+        if routing_pending && matches!(state, ReqState::Eosed | ReqState::Closed(_)) {
+            state = ReqState::Asked;
         }
-
-        let relays = filters_by_relay
-            .into_iter()
-            .filter_map(|(relay, filters)| {
-                let open: Vec<&OpenReq> = self
-                    .open
-                    .values()
-                    .filter(|request| request.relay == relay)
-                    .collect();
-                let closed: Vec<&ClosedReq> = self
-                    .closed
-                    .values()
-                    .filter(|request| request.relay == relay)
-                    .collect();
-                let connection = open
-                    .first()
-                    .map(|request| &request.connected)
-                    .or_else(|| closed.first().map(|request| &request.connected));
-                let level = connection.map(|connected| connected.level());
-                let connected = level.as_ref().is_some_and(|level| *level.value());
-                let revision = level.as_ref().map(|level| level.revision());
-                let eose: Vec<EoseState> = open
-                    .iter()
-                    .map(|request| EoseState {
-                        ever: request.eose_revision.is_some(),
-                        current: replies_current && connected && request.eose_revision == revision,
-                    })
-                    .collect();
-                let last_closed = replies_current
-                    .then(|| closed.iter().max_by_key(|request| request.sequence))
-                    .flatten();
-                let status = relay_status(
-                    true,
-                    connected,
-                    &eose,
-                    last_closed.map(|request| request.message.as_str()),
-                )?;
-                Some((
-                    relay,
-                    RelayReply {
-                        filters,
-                        eose: status == RelayStatus::Eosed,
-                        closed: last_closed.map(|request| request.message.clone()),
-                        status,
-                    },
-                ))
-            })
-            .collect::<BTreeMap<_, _>>();
-        let eose = whole_subscription_eose(
-            routing_pending,
-            relays.values().map(|relay| relay.status.clone()),
-        );
-        (relays, eose)
-    }
-}
-
-fn relay_filters(wanted: &BTreeMap<ReqKey, (RelayUrl, Filter)>) -> BTreeMap<RelayUrl, Vec<Filter>> {
-    let mut relays: BTreeMap<RelayUrl, Vec<Filter>> = BTreeMap::new();
-    for (relay, filter) in wanted.values() {
-        relays
-            .entry(relay.clone())
+        by_relay
+            .entry(held_req.relay.clone())
             .or_default()
-            .push(filter.clone());
+            .push((held_req, state));
     }
-    relays
+    by_relay
+        .into_iter()
+        .map(|(relay, entries)| {
+            let filters = entries
+                .iter()
+                .flat_map(|(held_req, _)| held_req.filters.iter().cloned())
+                .collect();
+            let states: Vec<ReqState> = entries.iter().map(|(_, state)| state.clone()).collect();
+            let status = relay_status(&states);
+            let closed = states.iter().rev().find_map(|state| match state {
+                ReqState::Closed(message) => Some(message.clone()),
+                _ => None,
+            });
+            let eose = status == RelayStatus::Eosed;
+            (
+                relay,
+                RelayReply {
+                    filters,
+                    status,
+                    eose,
+                    closed,
+                },
+            )
+        })
+        .collect()
 }
 
-fn relay_is_eosed(state: &NetworkState, relay: &RelayUrl) -> bool {
-    let open: Vec<_> = state
-        .open
-        .values()
-        .filter(|request| &request.relay == relay)
-        .collect();
-    let Some(first) = open.first() else {
-        return false;
-    };
-    let connected = first.connected.level();
-    *connected.value()
-        && open
-            .into_iter()
-            .all(|request| request.eose_revision == Some(connected.revision()))
-}
-
-fn reply_token_matches(core: &Core, key: &ReqKey, token: u64) -> bool {
-    core.lock()
-        .network
-        .open
-        .get(key)
-        .is_some_and(|request| request.token == token)
-}
-
-fn handle_replies(
-    core: &Core,
-    replies: &mut VecDeque<(ReqKey, u64, ReqState)>,
-    number: u64,
-) -> VecDeque<(ReqKey, u64, ReqState)> {
-    let mut refused = VecDeque::new();
-    while let Some((key, token, item)) = replies.pop_front() {
-        if reply_token_matches(core, &key, token) && !core.reply(&key, item.clone(), number) {
-            refused.push_back((key, token, item));
-        }
-    }
-    refused
+/// design.md Decision 1: `Results::eose` is settled routing (the held demand
+/// matches the applied request) with every relay Eosed or Closed.
+fn results_eose(routing_pending: bool, relays: &BTreeMap<RelayUrl, RelayReply>) -> bool {
+    whole_subscription_eose(
+        routing_pending,
+        relays.values().map(|reply| reply.status.clone()),
+    )
 }
 
 /// Bridges the currently installed Events watch into the stable subscription
@@ -2755,19 +2724,21 @@ async fn wait_for_expiration(clock: Arc<dyn LevelClock>, expiration: Option<Time
     }
 }
 
-/// Keeps the network in step with the subscription's request.
+/// design.md Decision 5: reconciles held demand with the applied request
+/// each pass - moving still-wanted REQs, taking a new one for each new
+/// `ReqKey`, reusing the route when the applied filters did not change - then
+/// waits for whatever would change that decision. Release is `Held`'s own
+/// drop, driven by `Holder::drop`; this loop never aborts or closes anything
+/// itself.
 async fn run_network(
     core: Arc<Core>,
     holder: Weak<Holder>,
     network: Arc<Network>,
     mut stop: watch::Receiver<bool>,
-    tasks: TaskTracker,
 ) {
-    let (items, mut received) = mpsc::unbounded_channel::<(ReqKey, u64, ReqState)>();
-    let mut route: Option<(Vec<Filter>, Route)> = None;
-    let mut next_token = 0_u64;
-    let mut retry: VecDeque<(ReqKey, u64, ReqState)> = VecDeque::new();
-    let mut deferred: VecDeque<(ReqKey, u64, ReqState)> = VecDeque::new();
+    // Filters the currently held route was built from, to decide whether to
+    // reuse it (Decision 5 step 3). Holds no demand of its own.
+    let mut applied_route_filters: Option<Vec<Filter>> = None;
     // A request with no live field never changes: its cursor is closed.
     let mut wanted_changes = Some(Live::derived(core.request.inputs(), || ()).changes())
         .filter(|changes| !changes.is_closed());
@@ -2776,8 +2747,8 @@ async fn run_network(
             break;
         }
         core.sync();
-        // The filters, relay selection and number come from one applied
-        // request level under the Core lock.
+        // The filters and number come from one applied request level under
+        // the Core lock.
         let (applied, number) = {
             let state = core.lock();
             (state.applied.clone(), state.request_number)
@@ -2789,24 +2760,35 @@ async fn run_network(
             wanted.insert(key, (relay.clone(), filter.clone()));
         };
         let routed = core.options.relay_work && core.options.routing;
-        if routed && !filters.is_empty() {
-            if let Some(routing) = &network.routing
-                && route
-                    .as_ref()
-                    .is_none_or(|(routed_filters, _)| *routed_filters != filters)
-            {
-                let references = RoutedRead::with_event_references(
-                    core.request.event_references.iter().cloned(),
-                );
-                route = Some((
-                    filters.clone(),
-                    routing.route(RouteRequest::read(filters.clone(), &references)),
-                ));
-            }
+        let mut previous_route = core.lock().held.route.clone();
+        let route: Option<Route> = if routed && !filters.is_empty() {
+            network.routing.as_ref().map(|routing| {
+                if applied_route_filters.as_ref() == Some(&filters)
+                    && let Some(reused) = previous_route.take()
+                {
+                    reused
+                } else {
+                    let references = RoutedRead::with_event_references(
+                        core.request.event_references.iter().cloned(),
+                    );
+                    applied_route_filters = Some(filters.clone());
+                    routing.route(RouteRequest::read(filters.clone(), &references))
+                }
+            })
         } else {
-            route = None;
-        }
-        if let Some((_, current)) = &route {
+            applied_route_filters = None;
+            None
+        };
+        // A clone of a route that was not reused would retain its registration
+        // while parked.
+        drop(previous_route);
+        // Created before the destinations are read, so a route change in
+        // between still wakes this pass.
+        let mut route_changes = route
+            .as_ref()
+            .map(|route| route.live().changes())
+            .filter(|changes| !changes.is_closed());
+        if let Some(current) = &route {
             for destination in current.snapshot().destinations() {
                 for filter in destination.filters() {
                     want(destination.relay(), filter);
@@ -2820,156 +2802,82 @@ async fn run_network(
                 }
             }
         }
-        let to_open: Vec<(ReqKey, RelayUrl, Filter)> = {
-            let state = core.lock();
-            wanted
-                .iter()
-                .filter(|(key, _)| {
-                    !state.network.open.contains_key(*key)
-                        && !state.network.closed.contains_key(*key)
-                })
-                .map(|(key, (relay, filter))| (key.clone(), relay.clone(), filter.clone()))
-                .collect()
-        };
 
-        // Open what is new before closing what is no longer wanted.
-        let mut opened = Vec::new();
-        for (key, relay, filter) in to_open {
-            #[cfg(test)]
-            core.test_owner_metrics
-                .reqs_opened
-                .fetch_add(1, Ordering::Relaxed);
-            next_token = next_token.wrapping_add(1);
-            let token = next_token;
-            let relay_handle = network
-                .relays
-                .relay_for(relay.clone(), core.options.account);
-            let connected = relay_handle.connected();
-            let req = relay_handle.req([filter]);
-            let sender = items.clone();
-            let forwarded = key.clone();
-            let handle = tasks.spawn(async move {
-                let mut live = req.state();
-                loop {
-                    let value = (*live.snapshot()).clone();
-                    let terminal = matches!(value, ReqState::Closed(_));
-                    if matches!(value, ReqState::Eosed | ReqState::Closed(_))
-                        && sender.send((forwarded.clone(), token, value)).is_err()
-                    {
-                        break;
-                    }
-                    if terminal || live.changed().await.is_err() {
-                        break;
-                    }
-                }
-            });
-            opened.push((
-                key.clone(),
-                OpenReq {
-                    relay,
-                    connected,
-                    abort: handle.abort_handle(),
-                    eose_revision: None,
-                    token,
-                },
-            ));
+        // Add-before-release, no window: every wanted REQ is held in the
+        // next `Held` before the previous one - holding what is no longer
+        // wanted - drops outside the lock.
+        enum Pass {
+            Installed,
+            Stale,
+            Released,
         }
-
-        let opened_any = !opened.is_empty();
-        core.sync();
-        if core.lock().request_number != number {
-            for (_, request) in opened {
-                request.abort.abort();
-            }
-            continue;
-        }
-        let (stale, connected, network_changed, wakers) = {
+        let outcome = {
             let mut state = core.lock();
-            let mut wakers = Vec::new();
-            let before_results = state.network.results(state.request_number).0;
-            let previous_relays = relay_filters(&state.network.wanted);
-            let was_initialized = state.network.initialized;
-            let previous_number = state.network.number;
-            let previous_wanted = state.network.wanted.clone();
-            let before_closed = state.network.closed.len();
-            state
-                .network
-                .closed
-                .retain(|key, _| wanted.contains_key(key));
-            for (key, request) in opened {
-                state.network.open.insert(key, request);
-            }
-            let stale_keys: Vec<_> = state
-                .network
-                .open
-                .keys()
-                .filter(|key| !wanted.contains_key(*key))
-                .cloned()
-                .collect();
-            let stale: Vec<tokio::task::AbortHandle> = stale_keys
-                .into_iter()
-                .filter_map(|key| state.network.open.remove(&key).map(|request| request.abort))
-                .collect();
-            let current_relays = relay_filters(&wanted);
-            let mut route_items = Vec::new();
-            for (relay, filters) in &current_relays {
-                if !previous_relays.contains_key(relay) {
-                    route_items.push(Item::RelayAdded {
-                        relay: relay.clone(),
-                        filters: filters.clone(),
-                    });
-                }
-            }
-            for relay in previous_relays.keys() {
-                if !current_relays.contains_key(relay) {
-                    route_items.push(Item::RelayRemoved(relay.clone()));
-                }
-            }
-            for reader in state.readers.values_mut() {
-                for item in &route_items {
-                    if let Some(waker) = reader.push(item.clone(), false, false) {
-                        wakers.push(waker);
+            if holder.strong_count() == 0 {
+                Pass::Released
+            } else if state.request_number != number {
+                Pass::Stale
+            } else {
+                let mut next_reqs: BTreeMap<ReqKey, HeldReq> = BTreeMap::new();
+                for (key, (relay, filter)) in &wanted {
+                    if let Some(existing) = state.held.reqs.remove(key) {
+                        next_reqs.insert(key.clone(), existing);
+                    } else {
+                        let relay_handle = network
+                            .relays
+                            .relay_for(relay.clone(), core.options.account);
+                        let req = relay_handle.req([filter.clone()]);
+                        #[cfg(test)]
+                        core.test_owner_metrics
+                            .reqs_opened
+                            .fetch_add(1, Ordering::Relaxed);
+                        next_reqs.insert(
+                            key.clone(),
+                            HeldReq {
+                                relay: relay.clone(),
+                                filters: vec![filter.clone()],
+                                req,
+                            },
+                        );
                     }
                 }
+                let previous_held = std::mem::replace(
+                    &mut state.held,
+                    Held {
+                        request_number: number,
+                        route: route.clone(),
+                        reqs: next_reqs,
+                    },
+                );
+                drop(state);
+                drop(previous_held);
+                Pass::Installed
             }
-            state.network.initialized = true;
-            state.network.number = number;
-            state.network.wanted = wanted;
-            let after_results = state.network.results(state.request_number).0;
-            for (relay, reply) in &after_results {
-                if reply.eose && !before_results.get(relay).is_some_and(|before| before.eose) {
-                    for reader in state.readers.values_mut() {
-                        if let Some(waker) = reader.push(Item::Eose(relay.clone()), false, false) {
-                            wakers.push(waker);
-                        }
-                    }
-                }
-            }
-            let changed = !was_initialized
-                || previous_number != state.network.number
-                || previous_wanted != state.network.wanted
-                || before_closed != state.network.closed.len();
-            let connected = changed.then(|| state.network.connected());
-            (stale, connected, changed, wakers)
         };
-        wake_all(wakers);
-        if opened_any && !stale.is_empty() {
-            tokio::time::sleep(REQ_HANDOFF_GRACE).await;
+        // Cursors are created before the post-install sync so a change after
+        // this point wakes them and a change before it is seen by the sync.
+        match outcome {
+            Pass::Released => break,
+            Pass::Stale => continue,
+            Pass::Installed => {}
         }
-        for abort in stale {
-            abort.abort();
-        }
-        if network_changed {
-            core.network_changed(connected);
-        }
-
-        let refused_again = handle_replies(&core, &mut retry, number);
-        deferred.extend(refused_again);
-
-        let mut route_changes = route
-            .as_ref()
-            .map(|(_, route)| route.live().changes())
-            .filter(|changes| !changes.is_closed());
+        // A wake here is the only thing a REQ state change needs (Decision 5).
+        let mut held_changes = {
+            let state = core.lock();
+            let states: Vec<Input> = state
+                .held
+                .reqs
+                .values()
+                .map(|held_req| Input::from(held_req.req.state()))
+                .collect();
+            (!states.is_empty())
+                .then(|| Live::derived(states, || ()).changes())
+                .filter(|changes| !changes.is_closed())
+        };
+        // The pass's own clone would keep the route registration alive past
+        // the last holder; only `Held` may hold it while parked.
+        drop(route);
+        core.sync();
         tokio::select! {
             biased;
             _ = stopped(&mut stop) => break,
@@ -2978,21 +2886,9 @@ async fn run_network(
             // A closed route cursor is not waited on again: the next pass
             // filters it out and keeps the relays already routed.
             _ = changed(&mut route_changes) => {}
-            received_item = received.recv() => {
-                let Some((key, token, item)) = received_item else { continue };
-                let token_matches = reply_token_matches(&core, &key, token);
-                if token_matches && !core.reply(&key, item.clone(), number) {
-                    retry.push_back((key, token, item));
-                }
-            }
+            _ = changed(&mut held_changes) => {}
         }
-        retry.append(&mut deferred);
     }
-    let open = std::mem::take(&mut core.lock().network.open);
-    for (_, req) in open {
-        req.abort.abort();
-    }
-    drop(route);
 }
 
 /// Resolves once `shutdown` is called. Dropping the owner does not stop a
@@ -5105,131 +5001,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn replies_follow_the_applied_request_number_and_seed_late_readers() {
-        let owner = test_events();
-        let alice = Keys::generate().public_key();
-        let bob = Keys::generate().public_key();
-        let authors = Value::new(BTreeSet::from([alice]));
-        let subscription = subscriptions(owner.events.clone())
-            .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
-            .unwrap();
-        let core = Arc::clone(subscription.core());
-        let reader = core.add_reader(true);
-        let relay = RelayUrl::parse("wss://reply.example").unwrap();
-        let filter = Filter::new().kind(Kind::TextNote).author(alice);
-        let key = (relay.clone(), filter_key(&filter));
-        let connected = Value::new(true);
-        let task = tokio::spawn(std::future::pending::<()>());
-        {
-            let mut state = core.lock();
-            state
-                .network
-                .wanted
-                .insert(key.clone(), (relay.clone(), filter));
-            state.network.open.insert(
-                key.clone(),
-                OpenReq {
-                    relay: relay.clone(),
-                    connected: connected.live(),
-                    abort: task.abort_handle(),
-                    eose_revision: None,
-                    token: 7,
-                },
-            );
-        }
-        let number = core.lock().request_number;
-        let mut retry = VecDeque::from([(key.clone(), 7, ReqState::Eosed)]);
-        let mut retry = handle_replies(&core, &mut retry, number.wrapping_sub(1));
-        assert_eq!(retry.len(), 1, "the stale-number reply remains queued");
-        assert!(core.lock().network.open[&key].eose_revision.is_none());
-        assert!(handle_replies(&core, &mut retry, number).is_empty());
-        assert_eq!(core.pop_or_wait(reader), Some(Item::Eose(relay.clone())));
-
-        let late = core.add_reader(true);
-        assert_eq!(
-            core.pop_or_wait(late),
-            Some(Item::RelayAdded {
-                relay: relay.clone(),
-                filters: vec![Filter::new().kind(Kind::TextNote).author(alice)]
-            })
-        );
-        assert_eq!(core.pop_or_wait(late), Some(Item::Eose(relay.clone())));
-
-        authors.set(BTreeSet::from([bob])).unwrap();
-        assert!(
-            !core.reply(&key, ReqState::Eosed, number),
-            "reply's own sync applied the new request and refused the stale number"
-        );
-        assert!(!core.results().relays[&relay].eose);
-        {
-            let mut state = core.lock();
-            let request = state.network.open.get_mut(&key).unwrap();
-            request.token = 8;
-            request.eose_revision = None;
-        }
-        assert!(!reply_token_matches(&core, &key, 7));
-        let mut late = VecDeque::from([(key.clone(), 7, ReqState::Eosed)]);
-        let current_number = core.lock().request_number;
-        assert!(handle_replies(&core, &mut late, current_number).is_empty());
-        assert!(core.lock().network.open[&key].eose_revision.is_none());
-        task.abort();
-    }
-
-    #[tokio::test]
-    async fn a_reader_attached_after_closed_gets_current_records_then_retained_closed() {
-        let owner = test_events();
-        let note = event(&Keys::generate(), Kind::TextNote, 1, "current");
-        accept(&owner.events, note.clone());
-        let subscriptions = subscriptions(owner.events.clone());
-        let filter = Filter::new().kind(Kind::TextNote);
-        let first = subscriptions.subscribe(filter.clone()).unwrap();
-        let core = Arc::clone(first.core());
-        let relay = RelayUrl::parse("wss://closed-replay.example").unwrap();
-        let key = (relay.clone(), filter_key(&filter));
-        let connected = Value::new(true);
-        let task = tokio::spawn(std::future::pending::<()>());
-        {
-            let mut state = core.lock();
-            state
-                .network
-                .wanted
-                .insert(key.clone(), (relay.clone(), filter.clone()));
-            state.network.open.insert(
-                key.clone(),
-                OpenReq {
-                    relay: relay.clone(),
-                    connected: connected.live(),
-                    abort: task.abort_handle(),
-                    eose_revision: None,
-                    token: 1,
-                },
-            );
-        }
-        let number = core.lock().request_number;
-        assert!(core.reply(&key, ReqState::Closed("done".into()), number));
-
-        let mut late = subscriptions.subscribe(filter.clone()).unwrap();
-        assert!(
-            matches!(late.next().await, Some(Item::Event(record)) if record.event().id == note.id)
-        );
-        assert_eq!(
-            late.next().await,
-            Some(Item::RelayAdded {
-                relay: relay.clone(),
-                filters: vec![filter],
-            })
-        );
-        assert_eq!(
-            late.next().await,
-            Some(Item::Closed {
-                relay,
-                message: "done".into(),
-            })
-        );
-        task.abort();
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn request_refilter_holds_only_its_core_lock() {
         let path = std::env::temp_dir().join(format!(
@@ -5508,6 +5279,228 @@ mod tests {
         assert_ne!(right.key(&options), referenced.key(&options));
     }
 
+    fn relay_backed(events: &Events) -> (Subscriptions, fava_relay::channel_transport::Control) {
+        let (transport, control) = ChannelTransport::new();
+        let relay_events = events.clone();
+        let pool =
+            RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
+        (
+            subscriptions(events.clone()).with_relays(None, pool),
+            control,
+        )
+    }
+
+    fn explicit(relay: &RelayUrl) -> SubscribeOptions {
+        SubscribeOptions {
+            on_relays: BTreeSet::from([relay.clone()]),
+            routing: false,
+            ..SubscribeOptions::default()
+        }
+    }
+
+    async fn wait_until(mut check: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !check() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("condition never held");
+    }
+
+    #[tokio::test]
+    async fn results_never_read_the_reported_view() {
+        let owner = test_events();
+        let relay = RelayUrl::parse("wss://stale.example").unwrap();
+        let (subscriptions, _control) = relay_backed(&owner.events);
+        let subscription = subscriptions
+            .subscribe_with(
+                Request::new([Filter::new().kind(Kind::TextNote)]),
+                explicit(&relay),
+            )
+            .unwrap();
+        let core = Arc::clone(subscription.core());
+        wait_until(|| core.results().relays.contains_key(&relay)).await;
+        let before = core.results();
+        {
+            let mut state = core.lock();
+            state.reported.clear();
+            state.reported.insert(
+                RelayUrl::parse("wss://never-asked.example").unwrap(),
+                RelayReply::default(),
+            );
+            state
+                .reported_closed
+                .insert((relay.clone(), "stale".into()));
+        }
+        assert_eq!(core.results().relays, before.relays);
+        assert_eq!(core.results().eose, before.eose);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_last_holder_releases_every_req_at_once() {
+        let owner = test_events();
+        let relay = RelayUrl::parse("wss://release.example").unwrap();
+        let (subscriptions, _control) = relay_backed(&owner.events);
+        let subscription = subscriptions
+            .subscribe_with(
+                Request::new([Filter::new().kind(Kind::TextNote)]),
+                explicit(&relay),
+            )
+            .unwrap();
+        let core = Arc::clone(subscription.core());
+        wait_until(|| !core.lock().held.reqs.is_empty()).await;
+        drop(subscription);
+        // No await: release must not depend on the network task running again.
+        let state = core.lock();
+        assert!(state.held.reqs.is_empty());
+        assert!(state.held.route.is_none());
+    }
+
+    struct FixedRouter(RelayUrl);
+
+    struct FixedWork(RelayUrl, RouteRequest);
+
+    impl fava_routing::Router for FixedRouter {
+        fn open(&self, request: &RouteRequest) -> Box<dyn fava_routing::RouterWork> {
+            Box::new(FixedWork(self.0.clone(), request.clone()))
+        }
+    }
+
+    impl fava_routing::RouterWork for FixedWork {
+        fn routes(&self, _: &[fava_routing::Destination]) -> Vec<fava_routing::Destination> {
+            let filters = self
+                .1
+                .as_read()
+                .map(|read| read.filters().to_vec())
+                .unwrap_or_default();
+            vec![fava_routing::Destination {
+                relay: self.0.clone(),
+                filters,
+                covers: BTreeSet::new(),
+            }]
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_the_last_holder_releases_the_route_registration_at_once() {
+        let owner = test_events();
+        let relay = RelayUrl::parse("wss://routed-release.example").unwrap();
+        let (transport, _control) = ChannelTransport::new();
+        let relay_events = owner.events.clone();
+        let pool =
+            RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
+        let routing = Routing::new();
+        routing
+            .install(fava_routing::Routers::new().with(FixedRouter(relay.clone())))
+            .unwrap();
+        let subscriptions = subscriptions(owner.events.clone()).with_relays(Some(routing), pool);
+        let subscription = subscriptions
+            .subscribe(
+                Filter::new()
+                    .kind(Kind::TextNote)
+                    .author(Keys::generate().public_key()),
+            )
+            .unwrap();
+        let core = Arc::clone(subscription.core());
+        wait_until(|| !core.lock().held.reqs.is_empty()).await;
+        let weak = core.lock().held.route.as_ref().expect("routed").downgrade();
+        assert!(weak.upgrade().is_some());
+        drop(subscription);
+        // No await: the network task must not be what releases the route.
+        assert!(
+            weak.upgrade().is_none(),
+            "the route registration outlived the last holder"
+        );
+        assert!(core.lock().held.reqs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_route_replaced_by_a_request_change_is_released_with_the_last_holder() {
+        let owner = test_events();
+        let relay = RelayUrl::parse("wss://routed-replace.example").unwrap();
+        let (transport, _control) = ChannelTransport::new();
+        let relay_events = owner.events.clone();
+        let pool =
+            RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
+        let routing = Routing::new();
+        routing
+            .install(fava_routing::Routers::new().with(FixedRouter(relay.clone())))
+            .unwrap();
+        let subscriptions = subscriptions(owner.events.clone()).with_relays(Some(routing), pool);
+        let (alice, bob) = (Keys::generate().public_key(), Keys::generate().public_key());
+        let authors = Value::new(BTreeSet::from([alice]));
+        let subscription = subscriptions
+            .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+            .unwrap();
+        let core = Arc::clone(subscription.core());
+        wait_until(|| core.lock().held.route.is_some()).await;
+        let old = core.lock().held.route.as_ref().unwrap().downgrade();
+        authors.set(BTreeSet::from([bob])).unwrap();
+        wait_until(|| {
+            let state = core.lock();
+            state.held.request_number == state.request_number && state.held.request_number > 1
+        })
+        .await;
+        let new = core.lock().held.route.as_ref().unwrap().downgrade();
+        drop(subscription);
+        assert!(
+            old.upgrade().is_none(),
+            "the replaced route outlived the last holder"
+        );
+        assert!(new.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn relayless_subscriptions_read_complete_and_start_no_relay_task() {
+        let owner = test_events();
+        let relay = RelayUrl::parse("wss://relayless.example").unwrap();
+        let filter = Request::new([Filter::new().kind(Kind::TextNote)]);
+
+        let plain = subscriptions(owner.events.clone());
+        let none = plain.subscribe(filter.clone()).unwrap();
+        let results = none.core().results();
+        assert!(results.relays.is_empty() && results.eose);
+
+        let (backed, _control) = relay_backed(&owner.events);
+        let disabled = backed
+            .subscribe_with(
+                filter.clone(),
+                SubscribeOptions {
+                    relay_work: false,
+                    ..explicit(&relay)
+                },
+            )
+            .unwrap();
+        let results = disabled.core().results();
+        assert!(results.relays.is_empty() && results.eose);
+        tokio::task::yield_now().await;
+        assert_eq!(backed.test_metrics.reqs_opened.load(Ordering::Relaxed), 0);
+
+        let enabled = backed
+            .subscribe_with(filter.clone(), explicit(&relay))
+            .unwrap();
+        assert!(
+            !enabled.core().results().eose,
+            "reads false until the first pass"
+        );
+        wait_until(|| enabled.core().results().relays.contains_key(&relay)).await;
+
+        let after_shutdown = backed.shutdown();
+        after_shutdown.await;
+        let late = backed
+            .subscribe_with(
+                filter,
+                SubscribeOptions {
+                    relay_work: false,
+                    ..explicit(&relay)
+                },
+            )
+            .unwrap();
+        let results = late.core().results();
+        assert!(results.relays.is_empty() && results.eose);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn simultaneous_identical_subscribes_converge_on_one_core() {
         let owner = test_events();
@@ -5595,39 +5588,30 @@ mod tests {
 
     #[test]
     fn relay_status_is_derived_for_every_request_branch() {
-        let unanswered = [EoseState {
-            ever: false,
-            current: false,
-        }];
-        let answered = [EoseState {
-            ever: true,
-            current: true,
-        }];
+        // Every held REQ WaitingRelay -> WaitingRelay.
         assert_eq!(
-            relay_status(true, false, &unanswered, None),
-            Some(RelayStatus::WaitingRelay)
+            relay_status(&[ReqState::WaitingRelay]),
+            RelayStatus::WaitingRelay
         );
+        // Every held REQ Asked -> Asked.
+        assert_eq!(relay_status(&[ReqState::Asked]), RelayStatus::Asked);
+        // Every held REQ Eosed -> Eosed.
+        assert_eq!(relay_status(&[ReqState::Eosed]), RelayStatus::Eosed);
+        // A mix of non-Closed states -> Asked.
         assert_eq!(
-            relay_status(true, true, &unanswered, None),
-            Some(RelayStatus::Asked)
+            relay_status(&[ReqState::Eosed, ReqState::WaitingRelay]),
+            RelayStatus::Asked
         );
+        // Every held REQ Closed -> Closed with the last message.
         assert_eq!(
-            relay_status(true, true, &answered, None),
-            Some(RelayStatus::Eosed)
+            relay_status(&[ReqState::Closed("restricted".into())]),
+            RelayStatus::Closed("restricted".into())
         );
-        let answered_on_an_older_connection = [EoseState {
-            ever: true,
-            current: false,
-        }];
+        // A Closed REQ beside an open one is ignored for the fold.
         assert_eq!(
-            relay_status(true, false, &answered_on_an_older_connection, None),
-            Some(RelayStatus::Asked)
+            relay_status(&[ReqState::Eosed, ReqState::Closed("restricted".into())]),
+            RelayStatus::Eosed
         );
-        assert_eq!(
-            relay_status(true, false, &[], Some("restricted")),
-            Some(RelayStatus::Closed("restricted".into()))
-        );
-        assert_eq!(relay_status(false, true, &answered, None), None);
     }
 
     #[test]
