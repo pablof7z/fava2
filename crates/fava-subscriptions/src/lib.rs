@@ -20,7 +20,7 @@ use fava_event_store::EventStoreError;
 use fava_events::{Change, EventRecord, Events, Source, Watch, WatchOptions};
 use fava_live::{Input, Live, Value};
 use fava_publications::{PublicationStore, Publications};
-use fava_relay::ReqItem;
+use fava_relay::ReqState;
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, RoutedRead, Routing};
 use imbl::OrdMap;
@@ -2174,7 +2174,7 @@ impl Core {
         let _ = self.replies.set(next);
     }
 
-    fn reply(&self, key: &ReqKey, item: ReqItem, number: u64) -> bool {
+    fn reply(&self, key: &ReqKey, item: ReqState, number: u64) -> bool {
         self.sync();
         let mut connected = None;
         let mut wakers = Vec::new();
@@ -2184,7 +2184,7 @@ impl Core {
                 return false;
             }
             match item {
-                ReqItem::Eose => {
+                ReqState::Eosed => {
                     let Some(relay) = state
                         .network
                         .open
@@ -2206,7 +2206,7 @@ impl Core {
                         }
                     }
                 }
-                ReqItem::Closed(message) => {
+                ReqState::Closed(message) => {
                     let Some(request) = state.network.open.remove(key) else {
                         return false;
                     };
@@ -2236,6 +2236,8 @@ impl Core {
                     }
                     connected = Some(state.network.connected());
                 }
+                // The forwarding task only ever sends `Eosed` and `Closed`.
+                ReqState::WaitingRelay | ReqState::Asked => return true,
             }
         }
         wake_all(wakers);
@@ -2671,9 +2673,9 @@ fn reply_token_matches(core: &Core, key: &ReqKey, token: u64) -> bool {
 
 fn handle_replies(
     core: &Core,
-    replies: &mut VecDeque<(ReqKey, u64, ReqItem)>,
+    replies: &mut VecDeque<(ReqKey, u64, ReqState)>,
     number: u64,
-) -> VecDeque<(ReqKey, u64, ReqItem)> {
+) -> VecDeque<(ReqKey, u64, ReqState)> {
     let mut refused = VecDeque::new();
     while let Some((key, token, item)) = replies.pop_front() {
         if reply_token_matches(core, &key, token) && !core.reply(&key, item.clone(), number) {
@@ -2761,11 +2763,11 @@ async fn run_network(
     mut stop: watch::Receiver<bool>,
     tasks: TaskTracker,
 ) {
-    let (items, mut received) = mpsc::unbounded_channel::<(ReqKey, u64, ReqItem)>();
+    let (items, mut received) = mpsc::unbounded_channel::<(ReqKey, u64, ReqState)>();
     let mut route: Option<(Vec<Filter>, Route)> = None;
     let mut next_token = 0_u64;
-    let mut retry: VecDeque<(ReqKey, u64, ReqItem)> = VecDeque::new();
-    let mut deferred: VecDeque<(ReqKey, u64, ReqItem)> = VecDeque::new();
+    let mut retry: VecDeque<(ReqKey, u64, ReqState)> = VecDeque::new();
+    let mut deferred: VecDeque<(ReqKey, u64, ReqState)> = VecDeque::new();
     // A request with no live field never changes: its cursor is closed.
     let mut wanted_changes = Some(Live::derived(core.request.inputs(), || ()).changes())
         .filter(|changes| !changes.is_closed());
@@ -2847,9 +2849,16 @@ async fn run_network(
             let sender = items.clone();
             let forwarded = key.clone();
             let handle = tasks.spawn(async move {
-                let mut req = req;
-                while let Some(item) = req.next().await {
-                    if sender.send((forwarded.clone(), token, item)).is_err() {
+                let mut live = req.state();
+                loop {
+                    let value = (*live.snapshot()).clone();
+                    let terminal = matches!(value, ReqState::Closed(_));
+                    if matches!(value, ReqState::Eosed | ReqState::Closed(_))
+                        && sender.send((forwarded.clone(), token, value)).is_err()
+                    {
+                        break;
+                    }
+                    if terminal || live.changed().await.is_err() {
                         break;
                     }
                 }
@@ -5130,7 +5139,7 @@ mod tests {
             );
         }
         let number = core.lock().request_number;
-        let mut retry = VecDeque::from([(key.clone(), 7, ReqItem::Eose)]);
+        let mut retry = VecDeque::from([(key.clone(), 7, ReqState::Eosed)]);
         let mut retry = handle_replies(&core, &mut retry, number.wrapping_sub(1));
         assert_eq!(retry.len(), 1, "the stale-number reply remains queued");
         assert!(core.lock().network.open[&key].eose_revision.is_none());
@@ -5149,7 +5158,7 @@ mod tests {
 
         authors.set(BTreeSet::from([bob])).unwrap();
         assert!(
-            !core.reply(&key, ReqItem::Eose, number),
+            !core.reply(&key, ReqState::Eosed, number),
             "reply's own sync applied the new request and refused the stale number"
         );
         assert!(!core.results().relays[&relay].eose);
@@ -5160,7 +5169,7 @@ mod tests {
             request.eose_revision = None;
         }
         assert!(!reply_token_matches(&core, &key, 7));
-        let mut late = VecDeque::from([(key.clone(), 7, ReqItem::Eose)]);
+        let mut late = VecDeque::from([(key.clone(), 7, ReqState::Eosed)]);
         let current_number = core.lock().request_number;
         assert!(handle_replies(&core, &mut late, current_number).is_empty());
         assert!(core.lock().network.open[&key].eose_revision.is_none());
@@ -5198,7 +5207,7 @@ mod tests {
             );
         }
         let number = core.lock().request_number;
-        assert!(core.reply(&key, ReqItem::Closed("done".into()), number));
+        assert!(core.reply(&key, ReqState::Closed("done".into()), number));
 
         let mut late = subscriptions.subscribe(filter.clone()).unwrap();
         assert!(

@@ -104,7 +104,7 @@ remains valid, as does `on_relays` plus routing.
 `fava` re-exports `EventRecord` and `Source` from `fava-events`;
 `ScopeError` from `fava-scope`; `Subscription`, `Request`, `LiveFilter`, `Item`,
 `Results`, `RelayReply`, `RelayStatus` and `SubscribeError` from `fava-subscriptions`;
-`Relay`, `Req`, `ReqItem`, `Count`, `Sent` and `RelayDocument` from
+`Relay`, `Req`, `ReqState`, `Count`, `Sent` and `RelayDocument` from
 `fava-relay`; and `RelayPool` from `fava-relay-pools`.
 
 
@@ -243,15 +243,18 @@ impl Relay {
     pub fn nip11(&self) -> Live<Option<Result<RelayDocument, String>>>;
     pub fn notices(&self) -> Notices; // yields String
 }
-pub enum ReqItem { Eose, Closed(String) } // Req::next().await; events reach the cache, not the REQ
+impl Req {
+    pub fn state(&self) -> Live<ReqState>; // readable at any moment, wakes on every change
+}
+pub enum ReqState { WaitingRelay, Asked, Eosed, Closed(String) } // Closed is terminal
 pub struct Count { pub count: u64, pub approximate: bool }
 pub enum Sent { Accepted { message: String }, Refused { message: String } }
 pub struct RelayDocument { pub fields: JsonValue, pub self_key: Option<PublicKey> }
 ```
 Holding or observing a `Relay` is non-demanding. `RelayConnection`, REQ, count,
-send, and notice operations retain their own demand. A REQ yields `Eose` and
-`Closed`; events go directly to `Events`. Each stable Relay owns execution and
-observations for one `(URL, required read-authentication account)` identity.
+send, and notice operations retain their own demand. A REQ's current execution
+state is `Req::state()`; events go directly to `Events`. Each stable Relay owns
+execution and observations for one `(URL, required read-authentication account)` identity.
 Equal pairs share; different accounts and `None` versus an account do not.
 RelayPool owns only that strong pair map, shutdown, and a URL-only construction
 closure; it applies the required account after construction.

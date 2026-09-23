@@ -50,7 +50,7 @@ fava.scoped(Scope {
 
 // One relay, for what only that relay says.
 let relay = fava.relays().relay(relay);
-let mut req = relay.req([Filter::new().kind(Kind::TextNote)]);
+let req = relay.req([Filter::new().kind(Kind::TextNote)]);
 let count = relay.count([Filter::new().kind(Kind::Reaction)]).await;
 let document = relay.nip11();
 ```
@@ -92,7 +92,7 @@ again. Callers that want a particular reset explicitly supply the desired
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`,
 `ResolvedScope`, `ScopeError`), the subscription types (`Subscription`, `Request`,
 `LiveFilter`, `EventRecord`, `Item`, `Results`, `RelayReply`, `RelayStatus`,
-`SubscribeError`), the relay types (`Relay`, `Req`, `ReqItem`, `Count`, `Sent`,
+`SubscribeError`), the relay types (`Relay`, `Req`, `ReqState`, `Count`, `Sent`,
 `RelayDocument`) and `RelayPool`.
 
 `Fava::new` declines every AUTH challenge.

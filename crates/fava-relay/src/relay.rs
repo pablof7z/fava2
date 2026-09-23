@@ -16,7 +16,7 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use fava_events::{Events, Source};
-use fava_live::{Live, Value};
+use fava_live::{Live, Notification, Value};
 use futures_util::Stream;
 use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
@@ -33,12 +33,24 @@ use crate::wire::{InboundFrame, OutboundFrame};
 const REQ_DEBOUNCE: Duration = Duration::from_millis(5);
 pub(crate) const MAX_BATCH: usize = 30;
 
-/// What a relay sent for a REQ.
+/// A REQ's current execution state, computed and owned by the relay from the
+/// relay subscriptions it holds and the connection they are written on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReqItem {
-    /// The relay has sent everything it had stored.
-    Eose,
-    /// The relay closed the REQ with this message; nothing follows.
+pub enum ReqState {
+    /// A held relay subscription is not written on the relay's current open
+    /// connection: the relay is not connected, the pending deadline has not
+    /// passed, or the connection dropped and the REQ has not been written
+    /// again.
+    WaitingRelay,
+    /// Every held relay subscription is written on the relay's current open
+    /// connection and not all of them have sent `EOSE` on it.
+    Asked,
+    /// Every held relay subscription has sent `EOSE` on the relay's current
+    /// open connection.
+    Eosed,
+    /// The relay closed a held relay subscription with this message.
+    /// Terminal: the state never changes again and the REQ holds nothing
+    /// further.
     Closed(String),
 }
 
@@ -140,8 +152,26 @@ struct Subscription {
 
 struct Reader {
     holds: BTreeSet<u64>,
-    items: mpsc::UnboundedSender<ReqItem>,
-    eose_sent: bool,
+    state: Value<ReqState>,
+}
+
+/// The state a reader holding these relay subscriptions is in now, from the
+/// weakest of its held relay subscriptions: `WaitingRelay` if any is not
+/// written on the relay's current connection, else `Eosed` only once every
+/// one of them has sent `EOSE`, else `Asked`.
+fn reader_state(
+    subscriptions: &BTreeMap<u64, Subscription>,
+    main_ready: bool,
+    holds: &BTreeSet<u64>,
+) -> ReqState {
+    if !main_ready || holds.iter().any(|id| subscriptions[id].pipeline.is_none()) {
+        return ReqState::WaitingRelay;
+    }
+    if holds.iter().all(|id| subscriptions[id].eosed) {
+        ReqState::Eosed
+    } else {
+        ReqState::Asked
+    }
 }
 
 struct SendOp {
@@ -371,18 +401,18 @@ impl Relay {
         self.shared().connected.live()
     }
 
-    /// Streams what the relay sends for these filters.
+    /// Makes a REQ for these filters. Its current execution state is
+    /// readable from [`Req::state`].
     pub fn req(&self, filters: impl IntoIterator<Item = Filter>) -> Req {
         let demand = Demand::new(Arc::clone(self.shared()));
         let filters: Vec<Filter> = filters.into_iter().collect();
-        let (items, receiver) = mpsc::unbounded_channel();
         let shared = self.shared();
-        let reader = shared.add_reader(filters, items);
+        let (reader, state) = shared.add_reader(filters);
         Req {
             shared: Arc::clone(self.shared()),
             demand: Some(demand),
             reader,
-            items: receiver,
+            state,
         }
     }
 
@@ -478,25 +508,21 @@ impl Drop for Operation {
     }
 }
 
-/// What a relay sends for one REQ. Ends after [`ReqItem::Closed`].
+/// One REQ: the relay's answer readable as [`Req::state`], events handed to
+/// the app's event owner directly.
 pub struct Req {
     shared: Arc<Shared>,
     demand: Option<Demand>,
     reader: u64,
-    items: mpsc::UnboundedReceiver<ReqItem>,
+    state: Value<ReqState>,
 }
 
 impl Req {
-    pub async fn next(&mut self) -> Option<ReqItem> {
-        self.items.recv().await
-    }
-}
-
-impl Stream for Req {
-    type Item = ReqItem;
-
-    fn poll_next(mut self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<Option<ReqItem>> {
-        self.items.poll_recv(context)
+    /// This REQ's current execution state: a live value, readable at any
+    /// moment, that wakes its readers on every change. Closes when the `Req`
+    /// is dropped or the relay shuts down.
+    pub fn state(&self) -> Live<ReqState> {
+        self.state.live()
     }
 }
 
@@ -882,16 +908,15 @@ impl Shared {
     }
 
     /// Attaches a reader to every relay subscription covering its filters and
-    /// leaves only the uncovered parts pending.
-    fn add_reader(
-        self: &Arc<Self>,
-        filters: Vec<Filter>,
-        items: mpsc::UnboundedSender<ReqItem>,
-    ) -> u64 {
+    /// leaves only the uncovered parts pending. Returns the reader's id and
+    /// its state value, already closed for a REQ made on a shut-down relay.
+    fn add_reader(self: &Arc<Self>, filters: Vec<Filter>) -> (u64, Value<ReqState>) {
         let mut state = self.lock();
         let id = state.id();
         if self.is_shutdown() {
-            return id;
+            let value = Value::new(ReqState::WaitingRelay);
+            value.close();
+            return (id, value);
         }
         let empty_req = filters.is_empty();
         let mut holds = BTreeSet::new();
@@ -964,24 +989,17 @@ impl Shared {
                 .readers
                 .insert(id);
         }
+        let main_ready = state.main().ready;
+        let computed = reader_state(&state.subscriptions, main_ready, &holds);
+        let value = Value::new(computed);
         state.readers.insert(
             id,
             Reader {
                 holds,
-                items,
-                eose_sent: false,
+                state: value.clone(),
             },
         );
-        if state.readers[&id]
-            .holds
-            .iter()
-            .all(|subscription| state.subscriptions[subscription].eosed)
-        {
-            let reader = state.readers.get_mut(&id).expect("inserted reader");
-            reader.eose_sent = true;
-            let _ = reader.items.send(ReqItem::Eose);
-        }
-        id
+        (id, value)
     }
 
     fn remove_reader(&self, reader: u64) {
@@ -989,6 +1007,7 @@ impl Shared {
         let Some(reader_state) = state.readers.remove(&reader) else {
             return;
         };
+        reader_state.state.close();
         for subscription in reader_state.holds {
             Self::detach(&mut state, subscription, reader);
         }
@@ -1031,45 +1050,65 @@ impl Shared {
         {
             return;
         }
-        let State {
-            subscriptions,
-            readers,
-            ..
-        } = &mut *state;
-        let Some(open) = subscriptions.get_mut(&subscription) else {
+        let Some(open) = state.subscriptions.get_mut(&subscription) else {
             return;
         };
         open.eosed = true;
-        for id in open.readers.clone() {
-            let reader = readers.get_mut(&id).expect("subscription reader");
-            if !reader.eose_sent
-                && reader
-                    .holds
-                    .iter()
-                    .all(|subscription| subscriptions[subscription].eosed)
-            {
-                reader.eose_sent = true;
-                let _ = reader.items.send(ReqItem::Eose);
-            }
+        let readers: Vec<u64> = open.readers.iter().copied().collect();
+        let dispatch: Vec<_> = readers
+            .into_iter()
+            .filter_map(|id| Self::recompute(&mut state, true, id))
+            .collect();
+        drop(state);
+        for notification in dispatch {
+            notification.notify();
         }
     }
 
-    /// The relay closed a subscription: its readers get the message and end.
-    fn close_subscription(state: &mut State, subscription: u64, message: String) {
+    /// Recomputes one reader's state against `main_ready`, publishing it
+    /// under the lock and returning the notification to dispatch once the
+    /// lock is released. `None` if the reader is gone or its state did not
+    /// change.
+    fn recompute(state: &mut State, main_ready: bool, id: u64) -> Option<Notification<ReqState>> {
+        let State {
+            readers,
+            subscriptions,
+            ..
+        } = state;
+        let reader = readers.get(&id)?;
+        let computed = reader_state(subscriptions, main_ready, &reader.holds);
+        if *reader.state.snapshot() == computed {
+            return None;
+        }
+        reader.state.replace(computed).ok()
+    }
+
+    /// The relay closed a subscription: its readers become terminal. Returns
+    /// each reader's value and its change notification so the caller can
+    /// publish `Closed`, notify, and close it after releasing the state lock.
+    fn close_subscription(
+        state: &mut State,
+        subscription: u64,
+        message: &str,
+    ) -> Vec<(Value<ReqState>, Notification<ReqState>)> {
         let Some(closed) = state.subscriptions.remove(&subscription) else {
-            return;
+            return Vec::new();
         };
+        let mut ended = Vec::new();
         for id in closed.readers {
             let Some(reader) = state.readers.remove(&id) else {
                 continue;
             };
-            let _ = reader.items.send(ReqItem::Closed(message.clone()));
+            if let Ok(notification) = reader.state.replace(ReqState::Closed(message.to_owned())) {
+                ended.push((reader.state.clone(), notification));
+            }
             for other in reader.holds {
                 if other != subscription {
                     Self::detach(state, other, id);
                 }
             }
         }
+        ended
     }
 
     fn closed(&self, subscription: u64, attempt: u64, message: String) {
@@ -1081,7 +1120,12 @@ impl Shared {
         {
             return;
         }
-        Self::close_subscription(&mut state, subscription, message);
+        let ended = Self::close_subscription(&mut state, subscription, &message);
+        drop(state);
+        for (value, notification) in ended {
+            notification.notify();
+            value.close();
+        }
     }
 
     fn add_count(
@@ -1256,8 +1300,26 @@ impl Shared {
             {
                 self.flush();
             }
+            self.republish_all();
             let _ = self.connected.set(true);
             self.document_connected();
+        }
+    }
+
+    /// Recomputes and republishes every reader's state against the main
+    /// connection's current readiness. Used where connecting or
+    /// disconnecting changes the fact every REQ's state depends on.
+    fn republish_all(&self) {
+        let mut state = self.lock();
+        let main_ready = state.main().ready;
+        let ids: Vec<u64> = state.readers.keys().copied().collect();
+        let dispatch: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| Self::recompute(&mut state, main_ready, id))
+            .collect();
+        drop(state);
+        for notification in dispatch {
+            notification.notify();
         }
     }
 
@@ -1273,22 +1335,32 @@ impl Shared {
             .filter(|(_, subscription)| subscription.pipeline.is_none())
             .map(|(id, subscription)| (*id, subscription.filters.clone()))
             .collect();
+        let mut readers = BTreeSet::new();
         for (id, filters) in pending {
             let (pipeline, items) = mpsc::unbounded_channel();
             if !self.is_shutdown() {
                 self.tasks.spawn(run_pipeline(Arc::clone(self), id, items));
             }
-            state
+            let subscription = state
                 .subscriptions
                 .get_mut(&id)
-                .expect("pending subscription")
-                .pipeline = Some(pipeline);
+                .expect("pending subscription");
+            subscription.pipeline = Some(pipeline);
+            readers.extend(subscription.readers.iter().copied());
             state.main().queue(OutboundFrame::Req {
                 subscription_id: sub_id(id),
                 filters,
             });
         }
         state.flush_at = None;
+        let dispatch: Vec<_> = readers
+            .into_iter()
+            .filter_map(|id| Self::recompute(&mut state, true, id))
+            .collect();
+        drop(state);
+        for notification in dispatch {
+            notification.notify();
+        }
     }
 
     fn disconnect(&self, conn: Conn) {
@@ -1296,7 +1368,6 @@ impl Shared {
             let mut state = self.lock();
             let State {
                 subscriptions,
-                readers,
                 sends,
                 counts,
                 conns,
@@ -1313,9 +1384,6 @@ impl Shared {
                 for subscription in subscriptions.values_mut() {
                     subscription.eosed = false;
                 }
-                for reader in readers.values_mut() {
-                    reader.eose_sent = false;
-                }
                 for count in counts.values_mut() {
                     count.deadline = None;
                 }
@@ -1325,6 +1393,7 @@ impl Shared {
             }
         }
         if conn == Conn::Main {
+            self.republish_all();
             let _ = self.connected.set(false);
         }
     }
@@ -1344,7 +1413,9 @@ impl Shared {
         }
         if stopping {
             state.subscriptions.clear();
-            state.readers.clear();
+            for (_, reader) in std::mem::take(&mut state.readers) {
+                reader.state.close();
+            }
             state
                 .sends
                 .retain(|_, send| send.conn != conn && conn != Conn::Main);
@@ -1580,7 +1651,13 @@ impl Shared {
             match item {
                 Waiting::Subscription(id, message) => {
                     let mut state = self.lock();
-                    Self::close_subscription(&mut state, id, refusal.clone().unwrap_or(message));
+                    let message = refusal.clone().unwrap_or(message);
+                    let ended = Self::close_subscription(&mut state, id, &message);
+                    drop(state);
+                    for (value, notification) in ended {
+                        notification.notify();
+                        value.close();
+                    }
                 }
                 Waiting::Count(id) => {
                     let count = self.lock().counts.remove(&id);

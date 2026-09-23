@@ -16,7 +16,7 @@ use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag
 
 pub use fava_events::{AcceptError, EventRecord, Source};
 pub use fava_publications::{EventInput, PublishOptions};
-pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqItem, Sent};
+pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqState, Sent};
 pub use fava_relay_pools::RelayPool;
 pub use fava_scope::{ResolvedScope, Scope, ScopeError, Sources, Update};
 pub use fava_subscriptions::{
@@ -2195,7 +2195,7 @@ mod tests {
         let store = MemoryPublicationStore::new();
         let (fava, mut control) = app_with(store.clone());
         let relay = fava.relays().relay(relay());
-        let mut req = relay.req([Filter::new().kind(Kind::Metadata)]);
+        let req = relay.req([Filter::new().kind(Kind::Metadata)]);
         let mut connection = connect(&mut control).await;
         let OutboundFrame::Req {
             subscription_id, ..
@@ -2251,9 +2251,23 @@ mod tests {
             .send(Ok(InboundFrame::Eose { subscription_id }))
             .await
             .unwrap();
+        let mut live = req.state();
+        let answer = tokio::time::timeout(BOUND, async {
+            loop {
+                let value = (*live.snapshot()).clone();
+                if !matches!(value, ReqState::WaitingRelay | ReqState::Asked) {
+                    return value;
+                }
+                if live.changed().await.is_err() {
+                    return (*live.snapshot()).clone();
+                }
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!(
-            tokio::time::timeout(BOUND, req.next()).await.unwrap(),
-            Some(ReqItem::Eose),
+            answer,
+            ReqState::Eosed,
             "publication withdrawal stopped an unrelated REQ"
         );
         let state = publications.current();

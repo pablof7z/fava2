@@ -18,7 +18,7 @@ pub use context::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, AuthenticationSigner, Decline, RelayDocument,
 };
-pub use relay::{Count, Notices, Relay, RelayConnection, Req, ReqItem, Sent};
+pub use relay::{Count, Notices, Relay, RelayConnection, Req, ReqState, Sent};
 pub use transport::{
     BoxFuture, DocumentResult, Transport, TransportError, TransportSession, TransportWriter,
     channel_transport,

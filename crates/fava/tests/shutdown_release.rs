@@ -731,7 +731,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
             transport,
             Arc::new(fava_relay::Decline),
         );
-        let mut read = fava
+        let read = fava
             .relays()
             .relay("wss://accept.example".parse().unwrap())
             .req([Filter::new()]);
@@ -781,7 +781,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
             SqliteEventStore::open(&event_path, Default::default()).unwrap();
         let publications = RedbPublicationStore::open(&publication_path).unwrap();
         shutdown_thread.join().unwrap();
-        assert_eq!(read.next().await, None);
+        assert!(read.state().is_closed());
         assert!(
             store
                 .query(&[Filter::new().id(event.id)], None)
@@ -888,7 +888,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         let result = results.snapshot();
         let payload = result.events.values().next().unwrap().clone();
         drop(subscription);
-        let mut read = fava
+        let read = fava
             .relays()
             .relay(relay.clone())
             .req([Filter::new().kind(Kind::TextNote)]);
@@ -995,7 +995,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         ));
         assert!(connection.closed.try_recv().is_ok());
         drop(held_connect);
-        assert_eq!(read.next().await, None, "shutdown ended the REQ");
+        assert!(read.state().is_closed(), "shutdown ended the REQ");
         let recovered = reopened.current();
         let recovered_publication = recovered.publication(publication_state.id()).unwrap();
         assert_eq!(recovered_publication.answer(&relay), None);

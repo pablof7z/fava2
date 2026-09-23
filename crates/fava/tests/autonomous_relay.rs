@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use fava::{Fava, ReqItem, Request, Scope, Sources};
+use fava::{Fava, ReqState, Request, Scope, Sources};
 use fava_accounts::Accounts;
 use fava_event_model::SystemClock;
 use fava_event_store_sqlite::SqliteEventStore;
@@ -124,24 +124,29 @@ async fn reading_a_relay_is_bounded_and_read_only() {
     .unwrap();
     let fava = Fava::new(accounts, events, publications);
     let since = Timestamp::from_secs(Timestamp::now().as_secs().saturating_sub(3_600));
-    let mut req = fava
+    let req = fava
         .relays()
         .relay(relay)
         .req([Filter::new().kind(Kind::TextNote).since(since).limit(20)]);
+    let mut live = req.state();
     tokio::time::timeout(Duration::from_secs(10), async {
-        match req.next().await {
-            Some(ReqItem::Eose) => {}
-            Some(ReqItem::Closed(message)) => panic!("relay closed the REQ: {message}"),
-            None => panic!("the REQ ended before EOSE"),
+        loop {
+            match (*live.snapshot()).clone() {
+                ReqState::Eosed => return,
+                ReqState::Closed(message) => panic!("relay closed the REQ: {message}"),
+                ReqState::WaitingRelay | ReqState::Asked => {}
+            }
+            let _ = live.changed().await;
         }
     })
     .await
     .expect("relay initial response exceeded ten seconds");
     fava.shutdown().await;
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), req.next())
-            .await
-            .expect("Fava shutdown did not end the REQ"),
-        None
-    );
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !live.is_closed() {
+            let _ = live.changed().await;
+        }
+    })
+    .await
+    .expect("Fava shutdown did not end the REQ");
 }

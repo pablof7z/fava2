@@ -33,23 +33,24 @@ connected while the REQ is held. Keeping only the handle does not reconnect it.
 ## REQ
 
 ```rust
-use fava::ReqItem;
+use fava::ReqState;
 
-let mut req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
-while let Some(item) = req.next().await {
-    match item {
-        ReqItem::Eose => {}            // the relay sent what it had stored
-        ReqItem::Closed(message) => {} // the relay closed the REQ; nothing follows
-    }
+let req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
+let mut state = req.state(); // Live<ReqState>, readable at any moment
+match *state.snapshot() {
+    ReqState::WaitingRelay => {} // not written on the relay's current connection
+    ReqState::Asked => {}        // written; not every held subscription has EOSEd
+    ReqState::Eosed => {}        // every held subscription has sent EOSE
+    ReqState::Closed(ref message) => {} // the relay closed it; terminal
 }
+state.changed().await?; // wakes whenever the state changes
 ```
-
-`Req` is also a `futures_util::Stream`.
 
 A REQ fava writes is a *relay subscription* under one id. Events arrive through
 the event cache, not through the REQ. Each event the relay sends on a relay
 subscription is offered to the event cache once, however many REQs hold that
-relay subscription. The REQ itself yields only `Eose` and `Closed`.
+relay subscription. The REQ itself reports what the relay answered only as its
+current [`Req::state()`](#req), never as events.
 
 Inbound events are offered directly through
 `Events::accept(events, Source::Relay(url))`. One relay pipeline preserves frame order,
@@ -57,18 +58,26 @@ collects up to `MAX_BATCH` currently queued events, and waits for that batch's
 acceptance before advancing to EOSE/CLOSED. `MAX_BATCH` is 30, derived from the
 recorded single-accept baseline; batching policy has no other relay-facing API.
 
-- `Eose` comes only after every event sent before it was offered to the cache.
-- `Closed` ends the REQ with the relay's message; nothing follows.
-- A REQ does not report connection steps.
+- `Eosed` reads true only after every event sent before it was offered to the
+  cache.
+- `Closed` is terminal: the state never changes again, and the REQ holds no
+  relay subscription after it.
+- The state does not report connection steps.
+
+The relay owns this state, deriving it from the relay subscriptions the REQ
+holds and the connection they are written on; learning it never requires
+having watched the transition, since a reader that arrives late reads the same
+truth.
 
 When the connection drops and comes back, the relay subscription is sent again
-exactly as it was written; it is never replaced or rewritten.
+exactly as it was written; it is never replaced or rewritten. Between the drop
+and the rewrite, the REQ's state reads `WaitingRelay`, not `Asked`.
 
 A relay may close a relay subscription with an `auth-required:` message. If
 fava can still authenticate that connection, it does, sends the relay
-subscription again, and the REQ does not yield `Closed`. Otherwise the REQ
-yields `Closed` with the relay's message. See [authentication](#authentication)
-below.
+subscription again, and the REQ's state does not read `Closed`. Otherwise the
+REQ's state reads `Closed` with the relay's message. See
+[authentication](#authentication) below.
 
 ## Sharing REQs
 
@@ -78,8 +87,8 @@ When a new REQ is made, fava compares its filters against the relay's open
 relay subscriptions. The comparison uses exactly one set field (`ids`,
 `authors`, `kinds`, or a single-letter tag), with every other field equal:
 
-- **Same filters.** The new REQ references the open relay subscription. It
-  yields `Eose` as soon as the relay subscription has sent `EOSE`.
+- **Same filters.** The new REQ references the open relay subscription. Its
+  state reads `Eosed` as soon as the relay subscription has sent `EOSE`.
 - **Open subscription covers a subset of values in one set field.** Fava
   references the open relay subscription and sends a new relay subscription
   only for the values not yet covered. Say open relay subscriptions for
@@ -209,8 +218,8 @@ leave events out for a connection that has not authenticated, without saying
   AUTH being prepared or already sent for the old challenge is dropped, and
   the new challenge is answered.
 - **When AUTH fails.** What ends depends on what failed. Each ending carries
-  the relay's message: a REQ yields `Closed`, a COUNT gives `Err`, and a send
-  is refused.
+  the relay's message: a REQ's state reads `Closed`, a COUNT gives `Err`, and
+  a send is refused.
   - The policy declines an author, or signing as that author fails: only that
     author's waiting sends end. Waiting REQs and COUNTs keep waiting and
     authenticate on the next pass, as the account the policy picks for reads.

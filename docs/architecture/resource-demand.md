@@ -125,9 +125,10 @@ REQ for `ids: [A, B]`.
 
 On R, the open relay subscription for `ids: [A, B]` covers A and B. The new
 REQ references it and asks only for C with a new relay subscription. R sends C
-and `EOSE`; the new REQ yields `Eose` only after the `ids: [A, B]` relay
-subscription has also sent `EOSE`. The relay subscription for `ids: [A, B]`
-stays open until the first REQ is dropped. See [relays](relays.md#sharing-reqs).
+and `EOSE`; the new REQ's state reads `Eosed` only after the `ids: [A, B]`
+relay subscription has also sent `EOSE`. The relay subscription for
+`ids: [A, B]` stays open until the first REQ is dropped. See
+[relays](relays.md#sharing-reqs).
 
 ## Example: a publication to relay A
 

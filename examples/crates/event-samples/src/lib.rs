@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fava_accounts::Signer;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Change, EventRecord, Events, Source};
-use fava_relay::{Relay, ReqItem, Transport};
+use fava_relay::{Relay, ReqState, Transport};
 use fava_relay_pools::RelayPool;
 use fava_signer_local::LocalSigner;
 use nostr::prelude::RelayUrl;
@@ -489,13 +489,19 @@ pub async fn fetch_events(
     let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
     let mut tasks = JoinSet::new();
     for url in &relays {
-        let mut req = pool.relay(url.clone()).req([filter.clone()]);
+        let req = pool.relay(url.clone()).req([filter.clone()]);
         let url = url.clone();
         tasks.spawn(async move {
-            let outcome = match req.next().await {
-                Some(ReqItem::Eose) => "eose".to_owned(),
-                Some(ReqItem::Closed(reason)) => format!("closed: {reason}"),
-                None => "connection ended".to_owned(),
+            let mut live = req.state();
+            let outcome = loop {
+                match (*live.snapshot()).clone() {
+                    ReqState::Eosed => break "eose".to_owned(),
+                    ReqState::Closed(reason) => break format!("closed: {reason}"),
+                    ReqState::WaitingRelay | ReqState::Asked => {}
+                }
+                if live.changed().await.is_err() {
+                    break "connection ended".to_owned();
+                }
             };
             (url, outcome)
         });

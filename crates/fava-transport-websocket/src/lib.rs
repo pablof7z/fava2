@@ -353,7 +353,7 @@ mod tests {
                 Arc::new(WebSocketTransport::new()),
                 events,
             );
-            let mut read = relay.req([nostr::prelude::Filter::new()]);
+            let read = relay.req([nostr::prelude::Filter::new()]);
             request_seen.await.unwrap();
             // The opaque completion must outlive the relay handle's lexical scope,
             // including when shutdown is called from another thread.
@@ -361,7 +361,7 @@ mod tests {
                 .await
                 .unwrap()
                 .await;
-            assert_eq!(read.next().await, None, "shutdown ended the retained REQ");
+            assert!(read.state().is_closed(), "shutdown ended the retained REQ");
             server.await.unwrap();
             let _ = std::fs::remove_file(path);
         })
