@@ -15,7 +15,7 @@ The REPL SHALL read one command per line: `/` followed by the command's words.
 - **THEN** the second line attaches a signer for the key the first line generated, exactly as when the two lines are typed
 
 #### Scenario: A quoted word keeps its spaces
-- **WHEN** a script runs `$e = /account sign "hello world"` after logging in
+- **WHEN** a script runs `$e = /account sign "hello world"` with an account added and selected
 - **THEN** `/expect $e.content "hello world"` succeeds
 
 #### Scenario: Comments and blank lines do nothing
@@ -59,7 +59,7 @@ In a script, the first line that fails SHALL end the run.
 - **THEN** `/expect $l.accounts.0.public_key $bob.public_key` succeeds, and a reference to `$l.accounts.1` fails the line
 
 #### Scenario: A quoted reference is literal text
-- **WHEN** a script runs `$e = /account sign "$bob"` after logging in
+- **WHEN** a script runs `$e = /account sign "$bob"` with an account added and selected
 - **THEN** the signed event's content is the text `$bob`
 
 #### Scenario: An unbound variable fails the line
@@ -174,8 +174,7 @@ A command that has not finished 30 seconds after it started SHALL fail with an e
 
 ### Requirement: `/shutdown` stops the app and the session keeps reading
 - **`/shutdown`** SHALL be a built-in command of every e2e REPL. It SHALL await the app's `Fava::shutdown` and return `null`.
-- **After it,** later lines SHALL still run, and account watches SHALL stay kept, so a command can read that an owner closed.
-- **Closed owners refuse.** After it, a line that asks a closed owner to change state or do work SHALL fail naming `Closed`, and an interactive session SHALL read the next line. A line that reads an owner's final state SHALL still succeed.
+- **After it,** later lines SHALL still run, and account watches SHALL stay kept, so a command can read that an owner closed. A line that reads an owner's final state SHALL still succeed.
 - **End of input** SHALL drop every account watch and then await `Fava::shutdown`, unless `/shutdown` already did.
 - **No app** SHALL define its own command to stop.
 
@@ -183,6 +182,6 @@ A command that has not finished 30 seconds after it started SHALL fail with an e
 - **WHEN** a script runs `$w = /account watch`, `/shutdown` and `$c = /account changed $w.watch`
 - **THEN** `/expect $c.closed true` succeeds, and the exit status is 0
 
-#### Scenario: A closed owner refuses and the script goes on
-- **WHEN** after `/shutdown` a script runs `$e = /expect-failure /account select $bob.public_key` for a known account that is not current, then `$l = /account list`
-- **THEN** `$e.message` names `Closed`, `/account list` returns the final accounts, and the exit status is 0
+#### Scenario: The final state is read after shutdown
+- **WHEN** after `/shutdown` a script runs `$l = /account list`
+- **THEN** the line returns the final accounts, and the exit status is 0

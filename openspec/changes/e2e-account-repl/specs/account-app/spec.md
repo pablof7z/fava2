@@ -1,6 +1,6 @@
 ## Purpose
 
-The account vertical's one REPL: generate keys, log in and manage accounts, watch accounts across lines, sign, and publish and read an account's profile and relay list on named relays, all through fava2's public API. It replaces `examples/e2e/live-identities`.
+The account vertical's one REPL: generate keys, add and manage accounts, watch accounts across lines, sign, and publish and read an account's profile and relay list on named relays, all through fava2's public API. It replaces `examples/e2e/live-identities`.
 
 ## ADDED Requirements
 
@@ -12,30 +12,21 @@ The account vertical's one REPL: generate keys, log in and manage accounts, watc
 - **THEN** `/expect-failure /expect $a.public_key $b.public_key` succeeds
 
 ### Requirement: Account commands are the Accounts transitions
-Every account transition and read SHALL act through `Accounts`, reached through the view's `accounts()`, and `/account sign` SHALL sign through the view's `sign`. No `/account` command SHALL use a `Fava` account forwarder. The account app SHALL offer:
-- `/account log-in <secret_key>`: attaches a local signer for the key and makes it the current account in one transition, and returns `{ public_key }`;
+Every account transition and read SHALL act through `Accounts`, reached through `Fava::accounts()`, and `/account sign` SHALL sign through a `FavaHandle` from `Fava::scoped`. No `/account` command SHALL use a `Fava` account passthrough. The account app SHALL offer:
 - `/account add-signer <secret_key>`: attaches a local signer for the key without changing the current account, and returns `{ public_key }`;
 - `/account add <public_key>`: makes the account known without a signer, and returns `{ public_key }`;
 - `/account select <public_key>`: makes a known account current, and returns `{ current }`;
 - `/account clear-current`: leaves no current account and keeps every account, and returns `{ current: null }`;
 - `/account remove <public_key>`: removes the account and its signer, and returns `{ public_key }`. When that account was current, none is current afterwards;
-- `/account list`: returns `{ revision, current, accounts }` read from one level of the accounts' live value, with accounts in public-key order. Each account SHALL carry `public_key` and one signer field, named by the call `signer-encryption` settles:
-  - under option A, `has_signer`, the value of `Account::has_signer()`;
-  - under option B, `can_sign`, the current value of `account.can(Operation::Sign)`.
+- `/account list`: returns `{ revision, current, accounts }` read from one level of the accounts' live value, with accounts in public-key order. Each account SHALL carry `public_key` and `can_sign`, the value of `Account::can_sign()`.
 
-The scenarios below write the option A field; under option B each `has_signer` reads `can_sign`.
-
-#### Scenario: Logging in two accounts and selecting
-- **WHEN** a script logs in `$alice` then `$bob`, runs `/account select $alice.public_key`, and binds `$l = /account list`
-- **THEN** `/expect $l.current $alice.public_key`, `/expect $l.accounts.0.has_signer true` and `/expect $l.accounts.1.has_signer true` succeed
-
-#### Scenario: Logging in is one transition
-- **WHEN** a fresh app runs `/account log-in $bob.secret_key` and binds `$l = /account list`
-- **THEN** `/expect $l.revision 1` and `/expect $l.current $bob.public_key` succeed
+#### Scenario: Adding two signers and selecting
+- **WHEN** a script runs `/account add-signer` for `$alice` then `$bob`, runs `/account select $alice.public_key`, and binds `$l = /account list`
+- **THEN** `/expect $l.current $alice.public_key`, `/expect $l.accounts.0.can_sign true` and `/expect $l.accounts.1.can_sign true` succeed
 
 #### Scenario: Adding a signer does not select it
 - **WHEN** a fresh app runs `/account add-signer $alice.secret_key` and binds `$l = /account list`
-- **THEN** `/expect $l.current null`, `/expect $l.accounts.0.public_key $alice.public_key` and `/expect $l.accounts.0.has_signer true` succeed
+- **THEN** `/expect $l.current null`, `/expect $l.accounts.0.public_key $alice.public_key` and `/expect $l.accounts.0.can_sign true` succeed
 
 #### Scenario: Selecting an unknown account fails
 - **WHEN** a script runs `/account select` with a generated key that was never added
@@ -46,12 +37,12 @@ The scenarios below write the option A field; under option B each `has_signer` r
 - **THEN** `/expect $after.revision $before.revision` succeeds
 
 #### Scenario: Removing the current account clears it
-- **WHEN** a script logs in `$bob`, runs `/account remove $bob.public_key`, and binds `$l = /account list`
+- **WHEN** a script adds a signer for `$bob`, selects it, runs `/account remove $bob.public_key`, and binds `$l = /account list`
 - **THEN** `/expect $l.current null` succeeds, and a reference to `$l.accounts.0` fails the line
 
 #### Scenario: An added account has no signer
 - **WHEN** a script runs `/account add $carol.public_key` with no other account, and binds `$l = /account list`
-- **THEN** `/expect $l.accounts.0.has_signer false` succeeds
+- **THEN** `/expect $l.accounts.0.can_sign false` succeeds
 
 ### Requirement: Accounts are watched across lines
 - **`/account watch`** SHALL keep a live view of the accounts in the session and return `{ watch, revision, current, accounts, closed }`, where `watch` is the number later lines name it by and the rest is one level, with accounts as in `/account list`.
@@ -70,10 +61,9 @@ The scenarios below write the option A field; under option B each `has_signer` r
 - **THEN** `/expect $c1.revision 7` and `/expect $c2.revision 7` succeed
 
 #### Scenario: Shutdown closes every watch once
-- **WHEN** after `/account remove $alice.public_key` and one `/account changed` on each watch, a script runs `/shutdown`, then binds `$f1 = /account changed $one.watch`, `$f2 = /account changed $two.watch`, `$l = /account list`, `$s = /expect-failure /account select $bob.public_key` and `$g = /expect-failure /account sign hi --as $bob.public_key`
+- **WHEN** after `/account remove $alice.public_key` and one `/account changed` on each watch, a script runs `/shutdown`, then binds `$f1 = /account changed $one.watch`, `$f2 = /account changed $two.watch` and `$l = /account list`
 - **THEN** `/expect $f1.closed true`, `/expect $f1.revision 8`, `/expect $f2.closed true`, `/expect $f2.revision 8` and `/expect $l.revision 8` succeed
 - **AND** `$f1` holds exactly two accounts: `/expect $f1.accounts.1.public_key $f1.accounts.1.public_key` succeeds and `/expect-failure /expect $f1.accounts.2.public_key none` succeeds
-- **AND** `$s.message` and `$g.message` name `Closed`: `$bob` is known, has a signer and is not current, so the select would otherwise commit
 - **AND** `/expect-failure /account changed $one.watch` succeeds
 
 ### Requirement: Signing uses the current account or the one named
@@ -81,10 +71,10 @@ The scenarios below write the option A field; under option B each `has_signer` r
 - **Kind.** Kind 1 when `--kind` is absent.
 - **Account.** It SHALL sign as the `--as` account, or the current account without `--as`, and SHALL NOT change which account is current.
 - **Nothing else.** It SHALL create no publication and no relay work.
-- **No signer.** Signing as an account with no signer SHALL fail naming the refusal `signer-encryption` defines: `NoSigner` under option A.
+- **No signer.** Signing as an account with no signer SHALL fail naming `SignerUnavailable`.
 
 #### Scenario: Signing as another account
-- **WHEN** `$alice` is current, `$bob` is logged in, and a script runs `$e = /account sign hi --as $bob.public_key` and `$l = /account list`
+- **WHEN** `$alice` is current, `$bob` has a signer added, and a script runs `$e = /account sign hi --as $bob.public_key` and `$l = /account list`
 - **THEN** `/expect $e.author $bob.public_key` and `/expect $l.current $alice.public_key` succeed
 
 #### Scenario: Signing with no current account fails
@@ -93,10 +83,10 @@ The scenarios below write the option A field; under option B each `has_signer` r
 
 #### Scenario: Signing as an account without a signer fails
 - **WHEN** a script runs `/account add $carol.public_key` and `/account sign hi --as $carol.public_key`
-- **THEN** the line fails naming the no-signer refusal (`NoSigner` under option A)
+- **THEN** the line fails naming `SignerUnavailable`
 
 #### Scenario: A signed event is not published
-- **WHEN** a script logged in as `$dave`, against the ordinary fixture, runs `$e = /account sign "{\"name\":\"Dave\"}" --kind 0`, then binds `$c = /profile show` and `$r = /profile show $dave.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache`
+- **WHEN** a script with `$dave` added and selected, against the ordinary fixture, runs `$e = /account sign "{\"name\":\"Dave\"}" --kind 0`, then binds `$c = /profile show` and `$r = /profile show $dave.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache`
 - **THEN** `/expect $e.author $dave.public_key`, `/expect $c null` and `/expect $r null` succeed
 
 ### Requirement: Publishing commands write to the named relays and return every answer
@@ -106,11 +96,11 @@ Every publishing command SHALL take one or more `--relay <url>` and an optional 
 - **No relay given.** Without `--relay`, the command SHALL be asked for one interactively, and fail in a script.
 
 #### Scenario: Publishing to the fixture relay
-- **WHEN** a logged-in script runs `$p = /profile set --name Bob --relay $env.FAVA_E2E_RELAY_URL` against the ordinary fixture
+- **WHEN** a script with `$bob` added and selected runs `$p = /profile set --name Bob --relay $env.FAVA_E2E_RELAY_URL` against the ordinary fixture
 - **THEN** `/expect $p.accepted true` and `/expect $p.answers.0.accepted true` succeed
 
 #### Scenario: A script that names no relay fails
-- **WHEN** a logged-in script runs `/profile set --name Bob`
+- **WHEN** a script with `$bob` added and selected runs `/profile set --name Bob`
 - **THEN** the line fails naming `relay`, and nothing is published
 
 ### Requirement: Reading commands ask only the named relays
@@ -128,7 +118,7 @@ Every reading command SHALL take zero or more `--relay <url>` and an optional `-
 - **`/profile show [<public_key>]`** SHALL be a reading command. It SHALL return the newest profile of that account, or of the current account without a public key, as `{ public_key, name, about, picture, created_at }`, or `null` when there is none. Without a public key and with no current account, it SHALL fail naming `NoCurrentAccount`.
 
 #### Scenario: A profile set is shown at once
-- **WHEN** a logged-in script runs `/profile set --name Bob --relay $env.FAVA_E2E_RELAY_URL` and then `$s = /profile show`
+- **WHEN** a script with `$bob` added and selected runs `/profile set --name Bob --relay $env.FAVA_E2E_RELAY_URL` and then `$s = /profile show`
 - **THEN** `/expect $s.name Bob` succeeds
 
 #### Scenario: The relay holds the profile
@@ -144,5 +134,5 @@ Every reading command SHALL take zero or more `--relay <url>` and an optional `-
 - **`/relay-list show [<public_key>]`** SHALL be a reading command. It SHALL return the newest relay list as `{ public_key, relays: [{ url, read, write }] }` with relays in URL order, or `null`, with the same account rule as `/profile show`.
 
 #### Scenario: A relay list round trip through the relay
-- **WHEN** a logged-in script runs `/relay-list set --read wss://r.example --write wss://r.example --read wss://s.example --relay $env.FAVA_E2E_RELAY_URL`, then `$l = /relay-list show $bob.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache`
+- **WHEN** a script with `$bob` added and selected runs `/relay-list set --read wss://r.example --write wss://r.example --read wss://s.example --relay $env.FAVA_E2E_RELAY_URL`, then `$l = /relay-list show $bob.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache`
 - **THEN** `/expect $l.relays.0.read true`, `/expect $l.relays.0.write true`, `/expect $l.relays.1.read true` and `/expect $l.relays.1.write false` succeed
