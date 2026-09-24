@@ -1,0 +1,865 @@
+# Scope
+
+What an operation runs with: which account, whether it asks relays, which relays, whether it reads
+stored history, whether routers add relays, and which relays its results may come from. One
+`Scope` shape sets Fava's shared defaults (`Fava::apply`) and makes independent snapshots
+(`Fava::scoped`, returning a `FavaHandle`). How `Fava` is assembled is in [Fava](fava.md); what
+the operations do is in [Subscriptions](subscriptions.md) and [Publications](publications.md);
+how routers pick relays is in [Routing](routing.md); how an account answers a relay's AUTH is in
+[Authentication](authentication.md).
+
+## Requested
+
+Messages marked *predecessor* were typed in sessions of the earlier repositories fava2 replaced;
+they are quoted where they are the first statement of a direction that still holds or that a later
+message changed.
+
+> obviously it needs to have the h tag before its signed; and ideally apps don't need to carry the h tag and the target relay where it needs to publish; ideally it's integrated into however apps read from the livequery for a groups's messages
+
+2026-07-28 15:37, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.*
+*Adjacent* (protocols): on master the app carries both, as the group crate's `Scope` and its
+event transform (A15).
+
+> nip29 shouldn't have a RelayScope -- we had already concluded that RelayScope was basically just an array so a simple array should be used -- didn't we agree on that? …
+
+2026-08-17 18:50, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. *Predecessor.* A set
+of relays is a plain collection, not a type of its own; restated for fava2 on 2026-09-17 (below).
+
+> … the app says groups = nip29::group.on(['relay1', 'relay2'] (or whatever the actual code is)
+> groups.publish(\<some-event-goes-here>)
+>
+> groups.publish is nip29 code, underlying the crate will add whatever h tag, and say "nmp, publish this event to relay1 and relay2" …
+
+2026-08-17 20:02, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. *Predecessor*,
+answering whether a group's destination is automatic or explicit. *Adjacent* (protocols): a
+protocol crate supplies the relays its events must reach. On master the group crate returns a
+`Scope` and an event transform that the app publishes with (A15).
+
+> why not just have Demand( \<filter here>, relays: [ relay1, relay2 ]) and that's it? if there's no `relay` attribute then it's Auto... isn't that a lot simpler?
+
+2026-08-17 20:13, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. *Predecessor.* The
+first statement of "explicit relays, otherwise routed", which `sources.on_relays` and
+`sources.routing` carry today.
+
+> … yes, good! they should! they seem very stupid
+
+2026-08-17 21:06, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.* An
+agent said that if "empty means route it" works, separate read-routing and write-routing types go
+away; the user agreed.
+
+> yeah, WriteIntent should be able to take the relay list to publish to like nmp.publish(eventBuilderOutput, ['relay1', 'relay2']) -- right?
+
+2026-08-17 21:11, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
+
+> publish(event, relays?, signer?) ?
+
+2026-08-17 21:16, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.* Relays
+and signer passed with the publish call; changed on 2026-09-10 and 2026-09-17 to one scoped call
+(below).
+
+> … apps DO need to say "sign with this fucking signer"!!!! jesus christ!
+>
+> capabilities (if by that you mean nip29, nip02) shouldn't be determining the author themselves, that's not DRY, nor SRP, it should be the underlying mechanism (event builder I guess?) that does that; not redoing the same fucking code in a million places. like on swift it could be nmp.follow(bob, as: alice) or nmp.follow(bob) (follow with the current account) …
+
+2026-08-17 21:24, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.* An app
+chooses the account per operation; without a choice the current account is used. Protocol crates
+do not pick the author themselves.
+
+> "Reacting inside a NIP-29 group breaks." => THAT'S TRUE -> WE NEED THESE EVENTS TO ALSO PROVIDE A NON-BATTERIES-INCLUDED-WE-WILL-PUBLISH-FOR-YOU. The publish function should be just a nice wrapper on the primitive that only constructs the event and returns it.
+
+2026-08-17 21:34, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor*,
+answering the agent finding the user quotes. *Adjacent*
+(protocols): a protocol crate's primitive only builds the event, which the app then publishes
+under a scope (A15).
+
+> app relays get read/published to when no explicit relay is provided
+
+2026-08-17 21:34, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
+*Adjacent* (routing): explicit relays replace routing.
+
+> ""NIP-42 visibility is connection-scoped" yeaht that makes sense
+
+2026-08-17 21:48, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.* The
+user agreed with an agent's finding that the user quotes; the agent's message is not in the archives,
+so what "connection-scoped" covered is unknown. *Adjacent* (authentication): it bears on whether
+events read over one account's connection are visible to other scopes; settled on 2026-09-11
+(A12).
+
+> … current account, if we can pass an optional signer on the Demand that would make sense too to have as an option …
+
+2026-08-17 21:56, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor*,
+answering which identity is used when a relay challenges a read. *Adjacent* (authentication): the
+scoped account is the read's AUTH account.
+
+> right, but isn't there a way for queries to say "I'm good with results that have been checked for freshness in the past x time"? so that if it has been checked in the past x time it wont hit the relay again?
+
+2026-08-23 20:02, Codex session `01a03005-91d8-7e22-9917-70b0990ed09c`. *Predecessor.* The first ask
+for reusing a recent relay check; dropped from the primitives on 2026-09-12 (below).
+
+> about with_relay_access => shouldn't that just be, default to querying from the context of the current account (if there is one), and simply overridable with something like .as(some-other-pubkey) -- equivalent to .by(\<pubkey).publish(some-eventbuilder) ? …
+
+2026-08-30 16:02, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Predecessor.*
+
+> how about we do .with_account(\<pubkey>) for both publishing and querying instead of .authenticated_as and .by()? or it creates implementation problems to use the same name for publishing and querying?
+
+2026-08-30 16:07, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Predecessor.* One
+account choice for reads and writes.
+
+> This shit is unnecessarily complicated. Eliminate ALL other ways of specifying an account other than fava.with_account(bob). Not specifying it means it uses the current logged in account. …
+
+2026-09-03 06:11, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. *Predecessor.* One
+way to name the account; without it, the current account. The one way became
+`fava.scoped({ account })` on 2026-09-10 and 2026-09-17 (below).
+
+> The goal is to simplify the design a lot. What’s the smallest surface that satisfies most if the cases. Less rigidity. Less surface. Less checks. A LOT LESS BULLSHIT MACHINERY TO Satisfy INSANE COMPLETELY UNREALISTIC CASES. KISS
+
+2026-09-03 06:17, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. *Predecessor*,
+about the account-selection change above. *Adjacent* (product): it applies to the whole scope
+surface.
+
+> what about freshness like "give em a kind 0 for pubkey 1, but if you already checked in the past day just give me what's cached"
+
+2026-09-03 11:29, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Predecessor.* Same
+idea; dropped on 2026-09-12.
+
+> … routing is always skipped if the read/write is done with an explicit list of relays
+
+2026-09-03 20:47, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (routing). Later
+refined: explicit relays turn routing off unless the same scope turns it on (2026-09-17 10:09,
+below).
+
+> … * how do we efficiently multiplex such that a subscription that executed in relay1.com for a certain filter ends up being matched if another subscription retrieves events that match from another relay (assuming the first subscription didn't say *exclusively* from relay1.com) …
+
+2026-09-03 21:22, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (events): the first
+mention of a subscription limiting its results to some relays, which `exclusive_relays` does.
+
+> … or
+>
+> fava.with_account(\<some-logged-in-pubkey>).publish(eventbuilder)
+>
+> or
+>
+> fava.with_account(\<my pubkey>).sign(eventBuilder)
+> …
+> * routing is always automatic *unless* the app specifies relays explicitly: fava.publish(builder.with_relays([relay1, relay2])) or fava.subscribe(Query(\<filter>....).with_relays([relay1, relay2]))
+> * separating "ReadRelay" and "WriteRelay" as a type is kinda strange; doesn't the context tell us if we're reading or writing already? why separate it? …
+
+2026-09-06 21:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The message calls these
+"pseudocode!". Relays named on the builder or query changed on 2026-09-10 and 2026-09-17 to one
+scoped call (below).
+
+> … 6. I like `let alice = fava.withSession('<alice>'); alice.sign(....) or alice.publish(....)` -- I think that's a very nice DSL.
+> …
+> 8. Are settings/reports of queries provided at the fava.subscribe() level or at the Query() level?
+>
+> I.e. if I have fava.subscribe(Query::new().kinds([9999]).authors([Query::new().kinds([3])])), can I specify that the inner Query (the one with kinds:3) uses the cache exclusively and query 2 (the one with kinds 9999) uses exclusively relay a, b and c?
+> …
+> or maybe more like fava.using({ relays: [a,b,c], exclusively: true }) or fava.using({ using_cache: true, using_relays: false }) which would allow for something like fava.using({ relays: [a,b,c], exclusively: true, using_cache: true, using_relays: false })
+> …
+> IMPORTANT: these are just wild ideas, and perhaps completely NON rust idiomatic, so don't try to humor me at the expense of creating something that feels unnatural, or that will have bad architectural consequences down the line in anyway or bad performance implications or anythig like that. …
+
+2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Notes on an agent's first API
+exploration. A handle that carries an account and performs operations (item 6) is what
+`FavaHandle` is.
+
+> … 8. that's why I was pointing towards something more explicit or fined-grained like .scope like `fava.scoped({ .... }).query(....)` because all combinations are valid, for eexample I might say "only from relays 1 and 2 but only load from cache, don't actually ask the relays, unless the last time we asked one of the relays was 1 day ago"
+>
+> other examples:
+>
+> scoped({ with_cache: false, with_relays: true, relays: [1,2] })
+> scoped({ with_cache: true, with_relays: LastChecked(3600), relays: [1,2], exclusively: true }).query({ kinds:[0], authors:[pubkey1]) -> "load from cache, but only from events that we know came from relay 1 or 2, and actually hit relays from that list if we haven't checked them for this in the past hour", so for example if in the last 30 minutes there was a REQ kinds:[0],authors:[pubkey1,pubkey2] on relay1 (regardless of whether it found something or not, just an EOSE) we'd skip the kinds:0], authors:[pubkey1] on relay1 but execute it on relay2.
+>
+>
+> I repeat that if the stuff I'm describing here is really complex or would have bad performance implications or insane complexity we need to evaluate it and consider if its worth it, not that what I ask for should be blindly followed. …
+
+2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The origin of
+`fava.scoped({ … })`. Reusing a recent relay check (`LastChecked`) was dropped from the primitives
+on 2026-09-12 (below); the rest holds.
+
+> The one problem I do see is that keeping the combination of relay plus effective filter, even disregarding the authentication conditions, plus EOSE time, might get pretty hairy from memory pressure point of view. Not sure how to think about it. Perhaps queries should opt in to having this kind of thing tracked or perhaps we only actual track it when the last time checked is part of the scopes query. …
+
+2026-09-07 09:21, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. About the recent-check idea;
+superseded on 2026-09-12.
+
+> 1. I dont like the term "freshness", any better naming? give me some proposals showing how they would look like used in the code.
+> 2. for the memory budget, yes, that sounds good -- we should probably use an actual lru crate instead of implementing our own?
+
+2026-09-07 09:26, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An agent proposed keeping
+recent-check records across queries under a memory budget; the user agreed to the budget and
+rejected the name. Superseded on 2026-09-12.
+
+> isn't that going to get super verbose?
+>
+> ```
+> let sub = fava.subscribe(
+>   fava.scoped(Scope::new()
+>      .network(Network::ReuseChecks { max_age: hour })
+>      .cache(....)
+>   ).query({ kinds: [1] })
+> ```
+>
+> can't we do something less verbose?
+>
+> fava.subscribe(
+>    fava.scoped({ relays: [1, 2], with_relays: LastCheckedOlderThan(3600), with_cache: true, only_those_relays: true })
+>      .query({ kinds: [1] })
+> )
+>
+> --
+>
+> before I forget to mention an aside we need to capture:
+>
+> * publish queue's store adapter should also serve as a cache, i.e. if I publish a kind:1 while offline and I have an active subscription, my unpublish kind:1 shouldn't be in the event cache because it might not even be signed yet (remote signer for example), but it should be in the unpublished store so that the store can also provide matching events for a subscription
+
+2026-09-07 09:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The aside is mainly
+[Publications](publications.md) and [Subscriptions](subscriptions.md); here it means reads see
+retained publications whatever the cache setting (A8).
+
+> is there a reason not to use fava.scoped().query() like I'm using in the examples instead of this fava.subscribe(Query::new()...)? I keep using `fava.subscribe(fava.query()) but I get the feeling you don't agree with it? is it a bad idea?
+>
+> maybe it is, I don't know.
+>
+> if we stick to Query::new() regardless, can't we do like Query::new().scoped( { relays: [1, 2] })
+>
+> so that we can do like
+>
+> fava.scoped({ relays: [1, 2] }).publish(builder) ?
+>
+> I'm just suggesting stuff, I'm not saying these are good ideas
+
+2026-09-07 09:41, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The same scope serves reads and
+publishing.
+
+> ok but you're still ignoring the arguments I'm putting in `.scoped({ ...})` your example keeps defaulting to `.reuse_checks(), .only_those_relays()...` is these because using `.scoped({ .... }) is a bad idea or wht?
+
+2026-09-07 09:45, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`.
+
+> ok, so we've converged on that -- update the file -- what else should we tackle before we make this an explicit agreed-on API contract?
+
+2026-09-07 09:53, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An agent said that
+`fava.scoped(Scope { … }).query()` applies its settings to the outer query while nested follow
+queries keep their own scopes; the user agreed. Changed by the 2026-09-10 08:57 message below,
+which applies one scope to both ([Requested, not met by master](#requested-not-met-by-master)).
+
+> … 2. "explicitly empty relay set" => error -- empty relay set and a use_relays: true or .publish() is a failure, right?
+>
+> 3. "check reuse" simply means "don't create a subscription for this item if check reuse is satisfied", but it doesn't mean that *another* part of the app can't have a live query that is retrieving data -- the "check reuse" query MUST receive whatever is coming in from the matching subscription. I.e. it should be possible to show a query that never initiates any subscription on a relay but that shows stuff coming in live from other subscriptions
+>
+> 4. we don't need to overengineer this, but, if it's easy to implement, we could say that if an event will be published to relay 1 and the query could include results from that relay, the unpublished/unsigned event should be shown (i.e. publish to r1, query is NOT explicitly events form r2). If the query is no cached items then the event doesn't match (i.e. the publish queue store is a store after all) -- perhaps the name shouldn't be scoped({ use_cache: bool }), maybe it should be `from_stores: bool` …
+
+2026-09-07 10:09, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Item 2's publish half is
+what the 2026-09-18 14:10 message below makes an error; its read half is not what master does
+(Open in A17). Item 3 is why a subscription
+with relay work off still receives what other operations bring in. Item 4 is a soft idea ("if
+it's easy to implement"); master differs on both halves (A7, A8). The name became `cache`
+(2026-09-17 10:09).
+
+> did I arrive at any way of saying "hit the relay for this REQ if we haven't checked the relay for newer results in the past x time"?
+
+2026-09-10 08:50, Pi session `01a08a81-b5ea-7208-b1a8-6c39627ad594`. Asked two days before the
+2026-09-12 decision above, which answers it.
+
+> $openspec-propose capture all these things we've defined. let's also $simplify and make things in a single $cohesive verb that fava-sign, fava-publications and all this shit receives for scoping things like:
+>
+> fava.scoped({ with_account: 'bobsPubkey' }).publish()
+>
+> fava.scoped({ with_account: bob, use_cache: true, use_relays: true, relays: [relay1, relay2] }).subscribe(fava.query({ kinds:[0], authors: [fava_nip02::follows_for(bob)] }) (this scope applies to the two fava.queries inside the subscribe (i.e. fava.query kinds:0 and fava_nip02::follows_for.
+>
+>
+>
+> if it's better to introduce the fava.scoped thing in a followup we can do that later; whatever is simpler
+
+2026-09-10 08:57, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. This changes the
+account-only `with_account` door and relays passed with each call: one scope carries account,
+cache, relays and relay set for every operation. The parenthesis changes the 2026-09-07 09:53
+agreement that nested queries keep their own scopes; the later statement holds
+([Requested, not met by master](#requested-not-met-by-master)).
+
+> … outbox could keep a use_cache true, use_relay false for kinds:[10002] -> that way any new 10002 that comes in for whatever reason matches it and it updates its LRU
+
+2026-09-10 11:26, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (routing): a
+router uses scopes like an app does.
+
+> how subscriptions work.
+>
+> A subs starts for filter kinds 1 use cache only and says to not hit any relay so whatever comes from other subscriptions should match it …
+
+2026-09-11 09:27, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317` (`/explain` argument).
+*Adjacent* (subscriptions): relay work off still observes.
+
+> I had talked to you many times about the concept of using fava.scoped(…) as a way to set stuff like
+>
+> Cache use true/false
+> Hit relays bool
+> Which relays to read/write
+> Exclusively get results from those relays or any
+> Account to be used (in case relays are/might need AUTH, or for publishing
+>
+> I think the store should use this same scope, as well as fava-events, fava-publish
+
+2026-09-11 14:10, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The five things a scope
+carries.
+
+> … No req_as. The use of the account is just in case a relay demands auth so we may auth with that account …
+
+2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Rejecting an agent's
+planned `req_as(account, ..)`: on reads the account only answers AUTH; it does not partition
+results. The user's 2026-09-18 10:14 "yes" to separate read connections per (relay URL, required account)
+(below) holds for reads; no `req_as` method was asked for again, and the account is named through
+the scope ([Authentication](authentication.md)).
+
+> … 9. Yes
+>
+> 10 no. Also, ephemeral events should never be written to the cache. …
+
+2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Same message, answering
+an agent's numbered list for the scope. Item 9 was "Events read over AUTH as Bob (for example a
+Verse private group) are visible to Alice's scopes: **yes, visible**, since every account in one
+Fava belongs to one local user"; the user agreed (A12). Item 10 was "`cache: false` affects reads
+only, and every event is still written to the cache: **yes**. One relay REQ serves several scopes,
+so \"don't store\" can't be per scope"; the user answered no. The user's words do not say which part the user
+rejected; master still writes every event ([Requested, not met by master](#requested-not-met-by-master)).
+The same message opens by rejecting keeping `Request::from` for a test (item 12). Items 11 and
+13 to 16 got no answer in it; the agent asked them again at 16:56, and the user answered at 18:11
+(below).
+
+> … 2 yes, if a relay issues some authentication requirement because of a req the auth policy is enacted (with the account on the scope as the one the auth policy receives) …
+
+2026-09-11 18:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent*
+(authentication).
+
+> … 3 y
+> 4 y
+> 5 y
+> 6 no
+> 7 y …
+
+2026-09-11 18:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Same message, answering
+the agent's 16:56 list, each item recommended "Yes":
+- "3. Exclusive scopes also show your own events?": yes. Firm, and no later message withdraws
+  it; master does not do it ([Requested, not met by master](#requested-not-met-by-master)).
+- "4. With relays off, a publication is accepted locally and sent nowhere?": yes. Changed on
+  2026-09-18 14:10 (below): such a publish is an error.
+- "5. One relay set for both reading and writing?": yes. Changed on 2026-09-17 10:09 (below):
+  `on_relays` names where to ask and publish, `exclusive_relays` separately limits what reads
+  accept.
+- "6. Replacements and deletions always reach the cache, even with cache off?": no. With the user's
+  15:42 "10 no", a cache-off scope does not write to the cache
+  ([Requested, not met by master](#requested-not-met-by-master)).
+- "7. The two odd scope combinations get meanings, not errors?": yes. The agent's two
+  combinations were exclusive relays with no relay set, and relays off with a relay set. Changed
+  on 2026-09-17 15:25 (below): an invalid combination fails at `scoped()`.
+
+> About:
+>
+> Reusing recent relay checks:
+>
+> KISS. No support for it at the primitive level. Only outbox router locally supports this in some in-memory state it tracks so it’s not constantly asking for 10002 of people. KISS. We might revisit this decision later but for now just build it in the outbox router. …
+
+2026-09-12 09:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. This changes the
+2026-09-07 recent-check scope field (`LastChecked`, memory budget): `Scope` has no recent-check
+field. The outbox router's memory is in [Routing](routing.md).
+
+> … 1. app registers a cache-only subscription (i.e. creates no subscriptions of its own on relays) for {kinds:[0]}
+> 2. another part of the app registers a normal subscription for {kinds:[0],authors:[alice,bob]} …
+
+2026-09-14 08:44, Pi session `01a09edb-a8d5-71b9-b0f9-9cc5c1604a5d`. *Adjacent* (events,
+subscriptions): the worked case the user asked to see documented.
+
+> so fava2 doesn't use the fava.scoped(...) things I've been talking about so much?
+
+2026-09-14 09:15, Codex session `01a09f23-212b-74e1-b5d4-0fc4f08007e0`.
+
+> so it still hasn't been applied????
+
+2026-09-14 09:20, Codex session `01a09f23-212b-74e1-b5d4-0fc4f08007e0`. An agent said the scoped API
+existed only in design documents and an unimplemented change.
+
+> $openspec-propose
+
+2026-09-14 20:01, Codex session `01a09f37-cf44-76f1-8504-9f8ecbf5a87b`. Having asked for "less verbose
+approaches for this DSL" (19:55), the user asked for a proposal of the agent's recommendation:
+fluent modifiers such as `fava.account(bob).only(hosts)` for common cases plus `scoped(Scope)` for
+composition. Changed on 2026-09-17 07:59 (below).
+
+> wht's this "View" thing you keep mentioning? does that exist? what is it?
+
+2026-09-14 20:05, Codex session `01a09f37-cf44-76f1-8504-9f8ecbf5a87b`.
+
+> and why "View"? it's such a generic name
+
+2026-09-14 20:06, Codex session `01a09f37-cf44-76f1-8504-9f8ecbf5a87b`.
+
+> FavaHnalde
+
+2026-09-14 20:10, Codex session `01a09f37-cf44-76f1-8504-9f8ecbf5a87b`. An agent offered `View`,
+`ScopedFava` or `FavaHandle` for the value that performs operations and carries a scope; the user
+chose `FavaHandle`.
+
+> … 1.
+>
+> fava.query/count having the "restricted to sources" -- isn't that what .scoped() is for? that sounds like a different way of expressing the same thing which is something we explicitly dont want
+>
+> 2.
+>
+> fava.watch being a different code path, and specifically having good justification for being a different code path is a bug; what fava.watch provides should be directly equivalent to fava.subscribe() when the scope says to not create any relay demands. The fact that it's different hides an underlying problem in subscribe()
+>
+> I', not opposed to having fava.watch() but it should literally just be syntactic sugar that just sets the scope to not demand anything from relays. …
+
+2026-09-15 07:36, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> but is there a cost in not making it optional and just having a Live\<Scope> that never actually changes? or a filter that never actually changes?
+>
+> like, what's the downside of making it omnipresent?
+
+2026-09-15 09:47, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. Idea, not settled; a live scope
+was dropped on 2026-09-17 15:01 (below).
+
+> explain in detail the shit the agent buried in those commas like "With no relay demand, it still builds the full apparatus: route computation, the network task, REQ bookkeeping, per-relay status tracking." --- all that shit sounds like terrible defects/coupling that need to be properly addressed
+
+2026-09-15 10:13, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. *Adjacent* (subscriptions): relay
+work off must cost no relay machinery.
+
+> … FavaHandle should not have a "NetworkPolicy" that's complete fucking bullshit; the scope is "use relays for this or not", there is no made up "network policy".... ffs! man, life would be so much better if you fucking chose simpler solutions... I told a fucking agent that an app should be able to say "don't register any REQs on relays, just passively observe what comes in" and a fucking agent rube goldberg-machined it that simple thing into a "NetworkPolicy".... very "official sounding", very "serious".. …
+
+2026-09-15 10:54, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> … fava-subscribe should literally just receive the damn favahandler, I dont know why you want to remove it.
+>
+> I dont know why you are referring to these tings as `via`, `only` and shit like that, aren't all these things just attributes of the FavaHandler struct? …
+
+2026-09-15 11:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> no, nothing special should be in FavaHandle methods! it should all just fucking call fava.subscribe() -- ideally FavaHandle::subscribe doesn't even exist and fava.scoped({ use_relays: false }) produces some thingy that carries that whatever is called next (ie.. fava.scoped.....{subscribe,publish,sign,...} executes with whatever options were choosen in the scoped() call.
+>
+> but if that's not possible because rust doesn't support something like that then favaHandle::subscribe() would need to just be a wrapper that ALL it does is call fava.subscribe(...., self) so that fava.subscribe receives the fava handle choices.
+>
+> but there CANNOT be ANY logic in FavaHandle::{subscribe,publish} that is NOT in fava.subscribe. i.e. fava.subscribe or .sign or .publish, etc is what carries the logic
+> …
+> and now you're asking about `only`... what the fuck, this is all shit that exists in fava.scoped({ only.... }) --- whatever fucking shorthands you invented to add to this shit is just syntax sugar on top but fava.only(['relay1']).account(bob) should be just equivalent to fava.scoped({ only: ['relay1'], account: bob })
+
+2026-09-15 11:43, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. The shorthands were dropped on
+2026-09-17 07:59 (below), which also changes which side carries the logic: the handle, with
+`fava.publish()` taking a default-valued handle. One path for both holds.
+
+> ok, fix it then
+
+2026-09-15 14:35, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. An agent reported that the
+planned design for scoped operations still kept `NetworkPolicy`, `VisibilityPolicy` and fetch-stage machinery;
+the user told it to fix that.
+
+> ok, for now I want .scoped() to be the only way of doing this kind of thing. no only, via, account, etc.... we might add the syntax sugar later
+>
+> Like the way I imagine this is that if I do fava.publish() (i.e. no .scoped()) then publish literally takes a FavaHandle with the default values, but .pbulish, sign, query, subscribe, etc, etc don't need to think about whether .scoped() or non-scoped() was used -- it's the same thing.
+
+2026-09-17 07:59, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. This changes the 2026-09-14
+fluent-modifier proposal and the 2026-09-15 shorthand equivalence: no shorthands now. Adding sugar
+later is an idea, not settled. It also changes the 2026-09-15 11:43 wording that `FavaHandle`
+methods only wrap `fava.subscribe`: the handle carries the logic and `Fava`'s methods use a
+default-valued handle.
+
+> regarding "policy" I don't want this to grow into some complex stupid shit, I want it to be simple; that doesn't mean it can't be typed, but it should invent a new type; we already have a type for relays
+
+2026-09-17 08:03, Codex session `01a0ae58-7d0a-7281-86ac-7a843a157888`. "it should invent a new type"
+reads, from the sentence around it, as "should not"; the design adds no relay type (A1).
+
+> perhaps the interesting approach is to treat "FavaHandle" as "current configuration", and maybe the app can change it easily like
+>
+> fava.default.use_relays = false
+>
+> which makes
+>
+> fava.subscribe() have the use relays = false
+>
+> and fava.scoped({ use_relays: true }).subscribe() uses relays?
+>
+> Scope::account shouldn't be `Current`, I don't know what that `Current` class is but it's wrong, it should be a signer or a session
+
+2026-09-17 08:07, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. The origin of changeable
+defaults. The `Current` account marker is not on master.
+
+> let's focus on minimal changes, don't change anything just because I use the wrong name like "Signer" or "Account" -- stay focused on the minimal possible change we can ship related to this scoped() thing -- I want to land things, not eternally expand the scope of things
+
+2026-09-17 08:36, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. An agent asked whether a new
+`Session` should govern signing and relay AUTH; the user asked for the minimal change instead. The
+scoped account stays an account key (A1). This changes the 08:07 "it should be a signer or a
+session".
+
+> wouldn't it be easier to make the mutable default something like fava.scoped({ .... }).apply() such that the mutex change happens within apply() and it can be owned in some way by it? I don't know, maybe what I'm saying its totally stupid -- don't just agree with me reflexively, guide me
+
+2026-09-17 08:58, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`.
+
+> so something like fava.apply(fava.scoped({ .... })) ?
+
+2026-09-17 09:20, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. An agent had recommended
+`fava.apply(overrides)` to change future defaults and `fava.scoped(overrides)` for an independent
+handle, same override type.
+
+> ok, great -- should we make this a new openspec proposal or update the existing one? I want to execute this asap
+
+2026-09-17 09:22, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. The agent recommended
+`fava.apply(overrides)` over passing a handle to `apply`; the user agreed.
+
+> no backwards compat, right? no bullshit? $simplify $cohesive $karpathy-guidelines
+
+2026-09-17 09:35, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. About the change that
+introduced scoped defaults: the removed per-call selectors got no compatibility aliases.
+
+> "Explicit live relays: preserves behavior currently used across dozens of selector call sites." this sounds bad -- wdym? $explain
+
+2026-09-17 09:44, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`.
+
+> relays should just be relay urls always, not relays $openspec-update-change
+
+2026-09-17 09:45, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. An agent recommended
+dropping explicit relay selection from `Scope`; the user kept it, as plain URLs.
+
+> ok.... then the current proposal is wrong....
+
+2026-09-17 09:55, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. The agent had said the new
+proposal's `Scope` had only account, `use_relays` and relays, and dropped the older "admitted
+sources" (reading only from some relays).
+
+> ok, what I want is more like this:
+>
+> fava.scoped({ account: bob, sources: { [exclusive_]relays: [ relay1, relay2 ], cache: bool, routing: bool })
+>
+> I think that covers them all?
+>
+> sources.exclusive_relays = from what relays to accept events from or to publish to
+> sources.relays = from what relays to add a demand/publish to
+> sources.cache = query the cache?
+> sources.routing = use the router to add relays? (equivalent to what we've called in the past "auto" routing vs "explicit" routing)
+>
+> when setting relays or exclusive_relays routing defaults to false
+>
+> for example:
+>
+> fava.scoped({ account: bob, sources: { relays: [relay1] } }.publish(...) -> publish as bob in relay1
+> fava.scoped({ account: bob, sources: { relays: [relay1], routing: true } }.publish(...) -> publish as bob in relay1 and in whatever else the routers say to publish to
+> fava.scoped({ account: bob }.publish(...) -> publish as bob in whatever the router say to publish to
+>
+> fava.scoped({ account: bob, sources: { exclusive_relays: [relay1, relay2], relays: [ relay1 ] } }.subscribe(....) -> receive events (authing as bob if one of the relay requires auth) from either relay1 or relay2, but only create a REQ demand on relay1 (but, i.e. if there are events in the cache that match coming from relay2 send them over
+>
+> fava.scoped({ sources: { exclusive_relays: [relay1, relay2], relays: false, cache: false } }.subscribe(....) -> receive events without creating any REQ demands on any relay, without loading anything from the cache, exclusively from events coming from relay1 or relay2 (i.e. since this doesnt use the cache nor generate REQ demands, the only way events would come into this subscription is when another subscription is active and new events we didnt have before in the cache are sent by the relay)
+>
+>
+> thoughts on something like this?
+
+2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. The shape of `Scope` today.
+The relay array was renamed at 10:27 (below). "or to publish to" in the `exclusive_relays` line is
+not what master does (Open in A6). The separate relay sets change the user's 2026-09-11 18:11 "5 y" to one
+relay set for reading and writing.
+
+> ok
+>
+> also: exclusive_relays on its own is valid: i.e. scoped({ exclusive_relays:[relay1], relays:[relay1] }) is equivalent to scoped({ exclusive_relays:[relay1]})  --- i.e. the user doesn't need to specify both "only from these relays" and also "demand a req on this relay", they would only use both for the very very rare case where they are different.
+>
+> to avoid the relays bool vs array let's just name the array of relays "on_relays" or something like that
+
+2026-09-17 10:27, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. The "ok" answers an
+agent's explanation that `cache: false` skips historical store reads, at opening and when filters
+change, and still observes newly accepted events (A7). This renames the 10:09 `sources.relays`
+array to `on_relays`; `relays` stays the yes/no switch.
+
+> $openspec-update-change
+
+2026-09-17 10:31, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. The agent said `on_relays`
+reads well, explained `relays: false` / `on_relays` / `exclusive_relays`, and recommended that
+`on_relays` be a subset of `exclusive_relays` when both are present; the user told it to update the
+change. The subset rule was withdrawn at 10:38 (below).
+
+> oh so you are just asking for more confirmation and that's it but your proposal doesn't deviate at all from what I told you I wanted....?
+
+2026-09-17 10:36, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. The agent answered that the
+subset rule was the one thing the user had not asked for and dropped it; both relay sets stay
+independent, as the user's 10:27 "very very rare case where they are different" needs.
+
+### Live relays, then none
+
+> can't the scope have a live list of relays instead?
+
+2026-09-17 11:21, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. An agent's review had found that
+plain relay URLs in `Scope` break the group crate's live host-relay reads. Idea, not settled;
+changed at 15:01 (below).
+
+> What if, what if the entire Fava handle itself is live? Like, for example, when there's a change, couldn't it reconcile what has changed? I have no idea. Maybe it's a stupid idea.
+
+2026-09-17 11:40, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. Idea, not settled.
+
+> Simple groups crate would have to listen for changes on the list, on the on the handler or whatever. Couldn't just fava handle do that, and that's it?
+
+2026-09-17 11:41, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. Idea, not settled.
+
+> … NO!
+>
+> No exceptions; this is simpler, stop trying to be so fucking clever! if a thing is still running, it reacts to changes in the live relays, if its not live, it doesnt; stop trying to be so clever and adding exceptions to things
+
+2026-09-17 14:44, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`, rejecting an agent's rule that
+finite calls sample a live relay set while subscriptions follow it. Changed at 15:01.
+
+> ok, this is not fucking worth it; let's remove capability of live changing relays and simple groups should just not support that either
+
+2026-09-17 15:01, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. At 14:49 the agent had
+rewritten a separate live-relay proposal to the user's "no exceptions" rule; its last message before this
+one asked about a different item (04, below). This changes the 11:21–14:44 live-relay ideas:
+relay sets in a scope are fixed values.
+
+> I want the simple version; whatever is the simplest, no live relays can be specified, do you fucking understand?
+
+2026-09-17 15:06, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`.
+
+### Validation and normalization
+
+> for item 02, any mix of exclusive relays and demand for routing should simply faily at the scoped() call level -- any invalid combination should immediately fail:
+>
+> fava.scoped({ exclusive_relays: ...., use_router (or whatever is called): true }) // fails loudly or throws or whatever
+>
+> btw, I see your code sample has an WriteRelays -- if that symbol actually exists then we need to add another tracking item like the others and ensure that shit gets removed; there's no fucking reason for a fuckign symbol for "WriteRelays" vs "Readrelays" or something like that...
+
+2026-09-17 15:25, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. Item 02 was how a publication
+stores explicit relays plus routed relays limited by `exclusive_relays`. This changes the user's
+2026-09-11 18:11 "7 y" that odd combinations get meanings rather than errors.
+
+> 04 = who cares, just normalize, the "history" is completely irrelevant -- KISS!
+
+2026-09-17 15:30, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. Item 04: applying
+`exclusive_relays` also writes `on_relays` and routing false, and clearing it later does not undo
+them. At 14:54 an agent had recommended deleting that cross-field inference so that clearing
+`exclusive_relays` reverses it completely; the user kept normalization instead.
+
+> yes
+
+2026-09-18 10:14, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. *Adjacent* (authentication): an
+agent asked whether reads keep separate connections per (relay URL, required account); the user
+agreed. It is how two scoped accounts read from one relay.
+
+> publish with relays=false or empty on_relays and routing false should immediately error out for publication -- i.e. there's no point in saying .publish() when we have guarantee that the publication will never be sent anywhere -- there is "local-only" publication
+
+2026-09-18 14:10, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. An agent reported that both
+`relays = false` and `relays = true` with empty `on_relays` and routing off were already shipped as
+a local-only publication, recommended keeping that, and asked "keep or reject?"; the user made
+both an error. This changes that earlier design, and the user's own 2026-09-11 18:11 "4 y" that a
+publication with relays off is accepted locally and sent nowhere. The last clause is read as "there is no
+local-only publication" (A10). *Adjacent* (publications).
+
+> I don't know what's the right call this is an implementation detail and I dont know what any of this means -- what you do reocmmend?
+
+2026-09-24 09:13, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. An agent asked the user to
+choose whether `Fava` is one non-cloneable owner with separate views or stays cloneable next to
+`FavaHandle`; the user left it to the agent (A11).
+
+> ok
+
+2026-09-24 17:44, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. The agent reported that
+the non-cloneable-owner shape was an agent's design, not the user's, and recommended keeping master's
+shape (`Fava` cloneable, shutdown explicit); the user agreed ([Fava](fava.md)).
+
+### Requested, not met by master
+
+The user decided these; master does not do them.
+
+- A scope applies to the queries nested inside the operation it scopes: "this scope applies to the
+  two fava.queries inside the subscribe (i.e. fava.query kinds:0 and fava_nip02::follows_for"
+  (2026-09-10 08:57). This changes the user's 2026-09-07 09:53 agreement that nested queries keep their
+  own scopes, and no later words change it. Firm. Master follows the earlier agreement: a request's
+  live inputs come from observations opened elsewhere, and the protocol helpers that open them
+  (`fava_follows::follows`, `follow_lists`, the `fava-simple-groups` reads) take `&Fava` and run
+  under the shared defaults, not under the scope of the operation that uses them (A13).
+- An exclusive scope also shows the app's own events: the agent asked "Exclusive scopes also show
+  your own events?" and the user answered "3 y" (2026-09-11 18:11). Firm; no later message
+  withdraws it. Master does the opposite: a record whose only source is the local publishing queue
+  never passes `exclusive_relays` (A6), until a listed relay has accepted it.
+- `cache: false` does not only affect reads: an agent listed "`cache: false` affects reads only,
+  and every event is still written to the cache" and the user answered "10 no" (2026-09-11 15:42);
+  asked at 16:56 whether "Replacements and deletions always reach the cache, even with cache off",
+  the user answered "6 no" (18:11). Together: a scope with the cache off does not write what it brings
+  in to the cache, replacements and deletions included (agents' notes: "neither reads nor writes
+  the cache"). His later definition "sources.cache = query the cache?" (2026-09-17 10:09) speaks
+  only of reading and does not withdraw it. Firm. Master writes every accepted non-ephemeral event whatever the scope says;
+  `cache` controls only stored history on reads (A7).
+
+### Unsourced
+
+None. The two scope rules agents' working notes recorded as the user's both come from the user's 2026-09-11
+15:42 answers to a numbered list (quoted above): item 9 (visibility across accounts) and item 10
+("`cache: false` means that scope neither reads nor writes the cache", the notes' reading of the user's
+"no").
+
+## Assumptions
+
+- A1. `Scope` has two fields: `account`, an account key (`PublicKey`), and `sources` with
+  `relays` (yes/no), `on_relays` and `exclusive_relays` (sets of `RelayUrl`), `cache` and
+  `routing` (yes/no). There is no relay type, policy type, session, signer or recent-check field
+  in it.
+- A2. Every field is partial: `Option` means "not supplied, inherit". `account` and
+  `exclusive_relays` also need "clear", so they are `Update<Option<_>>`
+  (`Update::Inherit` or `Update::Set(value)`, where `Set(None)` clears).
+- A3. The root defaults are: no account override, `relays` true, empty `on_relays`, no
+  `exclusive_relays`, `cache` true, `routing` true. With no account override an operation uses the
+  current account.
+- A4. Normalization looks only at the Scope being applied: `exclusive_relays` supplied without
+  `on_relays` also supplies `on_relays`; supplying either relay set without `routing` supplies
+  routing false; a `routing` value in the same Scope wins. The result is applied as plain values
+  (the user's "just normalize"). Clearing `exclusive_relays` later leaves `on_relays` and
+  routing as they were.
+- A5. A resolved scope with `exclusive_relays` set (even to an empty set) and routing on is
+  invalid whatever `relays` says. `Fava::scoped` and `Fava::apply` both return
+  `ScopeError::ExclusiveRelaysWithRouting` ("exclusive_relays cannot be set when routing is
+  enabled"); a refused `apply` changes no field. It is the only `ScopeError`.
+- A6. `exclusive_relays` limits what reads admit: a record passes when at least one of its
+  sources is a listed relay, so a record whose only source is the local publishing queue never
+  passes; this is against the user's 2026-09-11 "3 y" ([Requested, not met by
+  master](#requested-not-met-by-master)). It does not limit publication destinations, and `on_relays` need not be inside it (the
+  agent's subset rule was withdrawn on 2026-09-17 10:38). Open: the user defined it as "from what
+  relays to accept events from or to publish to" (2026-09-17 10:09); master does not limit
+  publication, and no later words of the user's settle it.
+- A7. `cache` false omits stored history that the caller's filters select, for `query`, `count`,
+  `watch` and `subscribe`; matches accepted after the call opens still arrive. Stored records a
+  retained publication needs to be reduced correctly (its accepted copy, the current version of
+  its coordinate, a deletion that names it) are still read but not emitted for that reason. It
+  does not stop events from being saved, although the user rejected that (Requested, not met
+  by master).
+- A8. Retained publications appear in reads whatever `cache` says. Open: on 2026-09-07 the user
+  floated, "if it's easy to implement", that a no-cache query not match queued events because
+  the queue "is a store after all", and that a queued event show only when its destinations
+  could satisfy the read's relay limits; master does neither (a queued record's only source is
+  local).
+- A9. `relays` false means no relay work: reads open no REQ and consult no router, whatever
+  `on_relays` or routing say. Otherwise relay work is `on_relays` plus, when routing is on, what
+  routers add.
+- A10. A publish needs a delivery path: `relays` true and either a non-empty `on_relays` or
+  routing on. Otherwise it is refused with `PublishError::NoDeliveryPath` before anything else
+  happens. The scope itself stays valid; the refusal belongs to publishing
+  ([Publications](publications.md)). Protocol helpers never add a relay or turn routing on to
+  avoid it. The user's 2026-09-18 "there is "local-only" publication" is read as "there is no
+  local-only publication", from the rest of that sentence.
+- A11. `Fava` is cloneable; its clones share one set of defaults behind a mutex. `apply` merges
+  into them atomically. `scoped` copies them, applies the Scope, and returns a `FavaHandle` that
+  never changes afterwards; later `apply` calls change neither existing handles nor admitted work.
+  Each ordinary `Fava` operation copies the defaults when called. Keeping `Fava` cloneable is the
+  agent's recommendation, which the user accepted ("ok", 2026-09-24 17:44).
+- A12. The scoped account signs and publishes without changing the current account, and is the
+  required AUTH account of the relay connections a scoped read uses. It never filters results:
+  events read over one account's connection are visible to every scope. An already signed event
+  keeps its author. Visibility across accounts is the user's (2026-09-11 15:42, item 9); the user's
+  earlier-repository agreement that "NIP-42 visibility is connection-scoped" (2026-08-17) does not
+  change it.
+- A13. How a scope reaches a request's inner inputs (for example, whether protocol helpers take a
+  `FavaHandle` instead of `&Fava`) is not chosen; the user's requirement is only that the outer
+  scope applies to them ([Requested, not met by master](#requested-not-met-by-master)).
+- A14. `watch` is `subscribe` with relay work and routing forced off, through the same code path.
+  `query` and `count` read the current event level once and never open relay work.
+- A15. A protocol crate that needs relays expresses them as a `Scope` and its event content as a
+  transform of the unsigned event; the app publishes with both. A helper covering several groups
+  returns one `Scope` whose `on_relays` is their union, since merging two Scopes replaces
+  `on_relays`. The user's 2026-08-17 sketch had the group crate publish itself; how protocol
+  crates look is [Protocols](protocols.md)'.
+- A16. Relay sets in a scope are fixed values, never `Live`. A read over relays that change is
+  reopened by the app with a new scope.
+- A17. A read with `relays` true, empty `on_relays` and routing off is valid: it opens no REQ and
+  still observes. Open: on 2026-09-07 the user asked that "empty relay set and a use_relays: true
+  or .publish() is a failure, right?"; the user's 2026-09-18 words make only the publish case an error,
+  and none settle the read case.
+
+## Design
+
+### Scope
+
+`fava_scope::Scope` is a partial operation context (A1, A2):
+
+```rust
+pub struct Scope {
+    pub account: Update<Option<PublicKey>>,
+    pub sources: Sources,
+}
+
+pub struct Sources {
+    pub relays: Option<bool>,
+    pub on_relays: Option<BTreeSet<RelayUrl>>,
+    pub exclusive_relays: Update<Option<BTreeSet<RelayUrl>>>,
+    pub cache: Option<bool>,
+    pub routing: Option<bool>,
+}
+```
+
+- `account`: who signs, publishes, and answers relay AUTH for this operation (A12).
+- `relays`: whether the operation does relay work at all (A9).
+- `on_relays`: relay URLs to ask or publish on.
+- `exclusive_relays`: relays a read's results must come from (A6).
+- `cache`: whether reads include stored history (A7).
+- `routing`: whether routers may add relay URLs.
+
+`Scope::merge` composes one Scope over another and `Scope::resolve` resolves it against the root
+defaults (A3). A resolved value is a `ResolvedScope`, read through `account()`, `relays()`,
+`on_relays()`, `exclusive_relays()`, `cache()` and `routing()`, and changed only by
+`ResolvedScope::apply(&Scope)`. Each Scope is normalized before it is applied (A4) and the result
+is validated (A5); a refused apply leaves the value as it was. `fava-scope` depends only on
+`nostr` and owns no runtime.
+
+### Defaults and handles
+
+`Fava::apply(scope)` changes the shared defaults of `Fava` and all its clones.
+`Fava::scoped(scope)` returns a `FavaHandle` holding the defaults with `scope` applied (A11). Both
+return `ScopeError` for an invalid result (A5). `FavaHandle` is cloneable and has exactly six
+operations: `sign`, `publish`, `query`, `count`, `watch`, `subscribe`. It has no `apply`,
+`shutdown` or field shorthand. `Fava` has the same six; each builds a handle from the current
+defaults and calls it, so an ordinary call and a scoped call with the same resolved scope run the
+same code. `scoped` is the only way to vary the context of one operation: there is no
+`with_account`, `only`, `via` or `no_relays`, `Request` carries no relay selector, and a
+publication input (`EventInput`) carries only the event.
+
+```rust
+// Illustrative.
+fava.apply(Scope { sources: Sources { cache: Some(false), ..Default::default() }, ..Default::default() })?;
+
+let bob_on_relay1 = fava.scoped(Scope {
+    account: Update::set(Some(bob)),
+    sources: Sources { on_relays: Some(BTreeSet::from([relay1])), ..Default::default() },
+})?;
+bob_on_relay1.publish(EventBuilder::text_note("gm"))?; // Bob signs; relay1 only
+```
+
+### Reads
+
+The handle passes its resolved scope to [Subscriptions](subscriptions.md) as `SubscribeOptions`:
+`relay_work`, `on_relays`, `routing`, `include_history` (from `cache`), `sources` (the
+`exclusive_relays` URLs as relay `Source`s) and `account`. `subscribe` asks relays when relay work
+is on; with it off it opens no REQ and no route, and still receives every matching event other
+operations bring in (A9). `watch` is the same call with relay work and routing off (A14). `query`
+and `count` read the current event level under the same `cache` and `exclusive_relays` rules.
+Results are limited by `exclusive_relays` (A6); stored history follows `cache` (A7); retained
+publications are always part of the level (A8). A scoped account's reads use relay connections
+that require that account, one connection per (relay URL, required account)
+([Authentication](authentication.md)).
+
+A scope covers only the operation its handle performs. A request's live inputs, such as the
+follow list from `fava_follows::follows(&fava, …)`, come from observations their helper opened
+on `&Fava` under the shared defaults, so a scoped subscription does not pass its scope to them
+([Requested, not met by master](#requested-not-met-by-master)).
+
+### Publishing
+
+`FavaHandle::publish` passes `relay_work`, `on_relays`, `routing` and `account` to
+[Publications](publications.md) as `PublishOptions`. The publication's first destinations are
+exactly `on_relays`; with routing on, routers keep adding destinations; with routing off it gets
+no more. With no delivery path the publish returns `PublishError::NoDeliveryPath` (A10).
+`exclusive_relays` does not affect destinations (A6).
+
+### Protocol helpers and routers
+
+A protocol crate returns the `Scope` its events need and a transform for the unsigned event (A15):
+`fava_simple_groups::scope(groups)` gives the groups' host relays as `on_relays` (so routing is
+off), and `fava_simple_groups::apply(group, builder)` adds the group's `h` tag once:
+
+```rust
+// Illustrative.
+fava.scoped(fava_simple_groups::scope([&group]))?
+    .publish(fava_simple_groups::apply(&group, builder))?;
+```
+
+An empty group set gives an empty `on_relays` with routing off, so publishing under it is
+refused. Group reads capture their groups when opened (A16). Routers build their own handles with
+`scoped` like any app code: the outbox router watches cached relay lists with relay work off and
+asks its indexers through a handle with fixed `on_relays` and routing off
+([Routing](routing.md)).

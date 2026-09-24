@@ -1,0 +1,749 @@
+# Authentication
+
+NIP-42: how fava answers a relay that asks a connection to authenticate, who decides, and as
+whom. Connections, REQs, COUNTs and sends are in [Relays](relays.md); accounts and signing in
+[Accounts](accounts.md); the scope that names an account in [Scope](scope.md); what a publication
+records per relay in [Publications](publications.md); rules that hold everywhere, such as signals
+instead of polling, in [Product](product.md).
+
+## Requested
+
+Most of these words were typed in sessions of `~/Work/nmp` and `~/Work/fava`, the libraries fava2
+replaced; the user treats the three as one product. Names in those quotes (`nmp`, `fava-auth`,
+`observe`, `RelaySessionKey`, `Nip42Publisher`, `with_account`, `fava-wire`) belong to that older
+code. What each quote means for fava2 today is said after it.
+
+> … like say for example we want to add to nmpui:
+> …
+> * relay status [connected, authed, reconnecting, whatever]
+> …
+> should we have these primitives/components in nmpui?
+
+2026-07-13 06:26, Codex session `019f5a26-4e2d-77c2-b8dd-47cfdf6085ab`. In `~/Work/nmp`. Idea, not
+settled: an app-facing relay status that includes being authenticated. It bears on the open
+question in A18.
+
+> … this "app policy" how does that actually work? can the app support showing the user a questions "hey, do you want to authenticate to relay x?" and hand down that decision back to nmp with whatever the user said on a per-case basis?
+
+2026-08-11 11:30, Codex session `019ff095-8e04-7251-bde4-7198d79c2426`. In `~/Work/nmp`, after pasting an agent's explanation of its publish flow (agent text, not quoted): when a relay answers
+`auth-required:`, the app's policy either allows AUTH, denies it (that relay's delivery ends), or
+gives no answer (the delivery stays parked).
+
+> … 10. ok. The NIP46 support is WIP, but we want to architect considering that signatures are async and can take actual real time.
+
+2026-08-12 11:37, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. *Adjacent* (accounts): the signer that signs an AUTH event may take real time to answer.
+
+> perhaps "exception" is not a good word? because, for example, I could imagine an app automatically nip-42 authing into a relay that I have in my 10009 or 10050 instead of asking me to AUTH
+
+2026-08-12 20:48, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. An agent had proposed turning the user's own declared relays (kinds 10009, 10050) into
+exceptions to a local-network block. Idea, not settled here: auto-AUTH to the user's own relays
+without asking. It returns as a policy fava could ship on 2026-09-03 10:08 and 2026-09-07 08:34.
+
+> that's completely the wrong injection point -- nip42 should be (and I'm pretty sure already is) something the app gets called by when a relay says "I need you to auth" -- not something that a write intent says
+
+2026-08-17 21:45, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> regardless "AccessContext::Public" or "public" it's compeltely stupid concept anyway; it's either auth or not auth... "public" is retarded
+
+2026-08-17 21:45, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> that concept should just not exist in nmp at all
+
+2026-08-17 21:46, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. The same point for fava2: a connection is unauthenticated or authenticated; there is no
+"public" access. See the change of direction under 2026-08-24 21:23 and the 2026-09-01 15:05 quote.
+
+- An agent quoted its own finding "NIP-42 visibility is connection-scoped"; the user agreed
+  ("yeaht that makes sense", 2026-08-17 21:48, Claude Code session
+  `1a41c8d1-2303-4932-9eb3-76e98c9f111d`).
+
+> although when we're publishing we already know the pubkey we're publishing as so asking the code to also send us the pubkey through some other means it's kind of dumb
+
+2026-08-17 21:49, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. A publish authenticates as the account it publishes as.
+
+> >When a relay challenges a read, which identity does NMP
+>
+> current account, if we can pass an optional signer on the Demand that would make sense too to have as an option
+>
+> not sure what to do with the second thing, I leave that one up to you
+
+2026-08-17 21:56, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. The first line is the agent's question, which the user quoted. Who authenticates a read was
+later changed: by default the current account, overridable per call (2026-08-30 16:02); then the
+app's policy decides (2026-09-01 15:39); then the scope's account is the one the policy receives
+(2026-09-11 18:11).
+
+> … REQ-ID-009: if the relay asks for auth to publish, the app's logic of how to handle should be ran; if the app decides we dont auth then that publishing responsibility is terminated with the auth failure. …
+
+2026-08-19 19:10, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. Ruling on an agent's candidate requirement, in a list of rulings.
+
+- An agent asked for approval of `RELAY-ID-1`: neutral relay identities `RelayAccess::Public` and
+  `RelayAccess::Authenticated(alice)`, so public and Alice-authenticated use of one URL stay
+  distinct. The user agreed ("2. yeah, I think that makes sense", 2026-08-24 21:23, Pi session
+  `01a03010-045c-7aeb-b3c1-9c0876893281`). The distinct identities still hold (2026-09-18 10:14
+  below); the name "public" was rejected again on 2026-09-01 15:05.
+- In the same exchange an agent proposed `QUERY-ACCESS-1`: a query keeps how it accesses a relay,
+  and results from a public connection and an Alice-authenticated connection are never merged. The
+  user said "QUERY-ACCESS-1 sounds good a priori" and then "QUERY-ACCESS-1 approved" (2026-08-24
+  21:30 and 21:31, same session). This was changed on 2026-09-11 15:42: events read over AUTH as
+  one account are visible to every account's scopes.
+
+> what I'm saying is that nip42 support is not just for fucking publishing
+
+2026-08-30 15:08, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. An agent had recommended a crate named `fava-publisher-nip42` beside the publishers; the user
+first asked "why would it be fava-publisher-nip42 and not fava-nip42?" (15:08, same session).
+AUTH serves reads and writes alike.
+
+> … there aren't any other authentication mechanisms against a relay -- why split fava-auth and fava-auth-nip42?
+
+2026-08-30 15:25, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. Answering an agent's proposal of a contract crate and a NIP-42 implementation crate.
+
+> about with_relay_access => shouldn't that just be, default to querying from the context of the current account (if there is one), and simply overridable with something like .as(some-other-pubkey) -- equivalent to .by(\<pubkey).publish(some-eventbuilder) ?
+>
+> the execution of a policy at the query level is kinda weird; that means we'd have a separate policy for the publishing path -- I think the policy should be something at the fava engine level and the app decides when to say yes
+
+2026-08-30 16:02, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. Answering an agent's API that set relay access and a policy on each query. One policy, at the
+engine level, for reads and writes. The first paragraph changes the 2026-08-17 21:56 answer and
+is itself changed on 2026-09-01 15:39.
+
+> how about we do .with_account(\<pubkey>) for both publishing and querying instead of .authenticated_as and .by()? or it creates implementation problems to use the same name for publishing and querying?
+
+2026-08-30 16:07, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Adjacent* (scope): one way to name the acting account, for reads and writes. In fava2 that is
+the scope's account ([Scope](scope.md)).
+
+> yes => .with_account()
+>
+> the publish as x on a connection owned by y could just be let evt = EventBuilder::new().by(x); fava.with_account(x).publish(evt) -- right?
+
+2026-08-30 16:11, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. An agent asked whether to fold `.with_account()` into the design and drop `.by()` and
+`.authenticated_as()`; the user agreed.
+
+- An agent asked whether the authentication owner should watch for challenges itself, holding its
+  own lease per authenticated relay session and watching the shared inbound stream, or be invoked
+  by whoever saw a challenge; the user picked the option "Passive watcher (Recommended)"
+  (2026-08-30 17:58, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`). This is changed
+  on 2026-09-01 14:58: the authenticator connects to no relay.
+
+> where does "AuthenticationOutcome" live? I don't think enum for authentiation should be defined anywhere in fava_query, and for sure there shouldn't be two enums for the same thing
+
+2026-08-30 18:06, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`.
+
+> … yes, on not carrying two sources of truth for one fact.
+>
+> …
+>
+> no Query::with_relay_access at all; that was the whole point of fava.with_account, right? …
+
+2026-08-30 18:12, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. Answering an agent's list of fixes, among them keeping one source of truth for a fact and
+dropping a per-query relay-access setter.
+
+- In the same answer the user agreed to another of those fixes ("yes on storying RelayAccess
+  instead of author", 2026-08-30 18:12, same session): a write keeps the relay access it
+  authenticates under, rather than an account field beside its author, so a write parked across a
+  restart still authenticates as the account chosen for it. It followed the user's demand that a
+  write under `with_account` reach an authenticated connection ("RouteRequest::access() still
+  hardcodes RelayAccess::Public => must be fixed", 2026-08-30 16:15, same session). *Adjacent*
+  (publications). A12 authenticates a send as its event's author instead.
+
+> No, an app needs to be able to show the user a dialog and let the user answer and once the user answers something happens.
+>
+> For example if a user tries to send a message and it needs to be published and when we connect we see the relay says the user needs to auth before they can publish no auth should happen until the user ajswers and the moment the user answers it auths and publishes. (Obviously all as effects/signals, not by imperatively coupling everything together) …
+
+2026-08-30 18:34, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. An agent had shown a policy written as a closure and as a trait implementation, both deciding
+from a list of approved relays; the user asked whether they were two ways of doing the same thing
+(18:19, same session), then wrote this.
+
+- An agent proposed folding a `Defer` decision, a signal for pending authentication demands, and
+  holding the waiting publication into the design; the user agreed ("Yes, fold it in.",
+  2026-08-30 19:38, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`).
+
+> I mean of course we should always be listening for auth challenges and applying the auth policy the app wants for it -- I mean, yeah, obviously
+
+2026-08-31 10:29, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. An agent had counted the cost of watching unauthenticated connections for challenges.
+
+> 1. even if the app had no signers, we would still need to run the authentication policy of the app; maybe the app allows the user to sign in at that point....
+> 2. yeah, I guess the simpler solution would be that each connection to a relay is associated with the logged in account? that would certainly be the easiest? if the app is unauthed, the moment the app logs in all unauthed connections "belong" to that pubkey?
+
+2026-08-31 10:32, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. Item 2 is an idea; it is changed by the 2026-09-01 15:50 quote, where a connection is matched by
+who it is authenticated as.
+
+> this is all too complicated and a bit bikeshedding -- can't we delay the "bob has active subscriptions but it was unauthed on r1.com, alice had to auth on that same websocket so now bob is authed as alice on the connection to r1.com"? it's such an obscure bug that I would prefer not to stall on this, capture it as something to revisit in the future, but, pragmatically, this is so unimportant it shouldn't delay anything
+
+2026-08-31 10:39, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`.
+
+> I just literally don't understand why observe has to know fucking anything about auth? why is it in passing things around for some authentication? I don't get it -- /hash-out /high-level
+
+2026-08-31 11:49, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. An agent had described unmerged work in which the query side asked the authentication owner
+how far authentication had got. The user sent the same words again at 12:05.
+
+> yes, and also if an observe() starts, relay sends "you need to auth", the app chooses to auth, the data should start flowing in without the app having to do anything.
+>
+> and also, a bit more implementation specific, I would need a very strong justification to accept that observe/publish() need to handle this stuff imperatively.
+>
+> the way I imagine a clean architecture would be something like
+>
+> 1. observe or publish is called.
+> 2. relay says that the user needs to auth.
+> 3. observe/publish CAN see auth-required as a status, but this is completely independent from the functionality that causes #4
+> 4. fava-wire or fava-relay or whatever the fuck sees the frames from the relay sees something from the relay that implies authentication is desired (could be the relay sending "AUTH" at any point, could be an OK or CLOSED with "auth-required: " -> this triggers execution of auth policy, the relay would stay in state auth required
+> 5. the user can choose to reject or accept or ignore
+> 5a. if they accept the auth happens and the relay goes into authenticated state, which causes the existing observe/publish calls that were pending to continue
+> 5b. if they reject the relay goes into authentication rejected or something, which causes the existing observe/publish calls to represent that finalized state
+> 5c. if the app chooses not to do anything it just remains in pending and nothing happens
+>
+>
+> this is DIRECTIONALLY what I have in mind, not that it must be taken literally
+
+2026-08-31 12:36, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. The "yes" answers an agent's eleven-bullet restatement of
+what the user wanted from authentication, which the user had asked for at 12:22. The user agreed
+that: (1) fava handles the proof itself, once per connection, so reading and writing both benefit;
+(2) proving identity is a disclosure, so it never happens automatically, and the app decides per
+relay every time; (3) the app can hand the decision to the person, and nothing is signed until
+they answer; (4) it works when nobody is signed in, the app offering a sign-in and the new account
+answering; (5) a message being sent does not fail while the prompt is open, and goes out once the
+person approves; (6) after approval the query that got nothing resumes and delivers; (7) the app
+can see which relays are currently asking and answer any of them; (8) the app can tell apart not
+asked yet, declined, rejected by the relay, and accepted but still refused; (9) one account being
+refused does not disturb another account's reading or writing on the same relay; (10) one way says
+"do this as this account" for reading and publishing; (11) reconnecting, switching accounts and
+relays that ask endlessly are handled without leaking identity or spinning. Point 2 is changed on
+2026-09-03 10:08 (fava should ship policies that authenticate automatically); point 8 is changed on
+2026-09-01 14:39 ("just rejected with a different reason"). The numbered steps in the quote are
+directional, as its last line says; step 3 is narrowed on 2026-09-01 22:07.
+
+> why call it "generation" then if it means connection? why use such obscure meaningless words?
+>
+> and yes, obviously when a new connection comes in the authentication is told and that's it... fucking obviously, and obviously anything should be able to know "the connection to this relay was reseted" as a first class citizen... aren't these things like fucking mega obvious???
+
+2026-08-31 18:39, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent had asked how the authentication owner learns of a new connection, using the word
+"generation" for which connection. *Adjacent* (relays): a reset connection is visible to anything
+that cares.
+
+> … “The rename”? You mean not using meaningless words like “generation” yes I want that done
+>
+> …
+>
+> About author, yes, with_account and yeah, the removing author being required from event builder is wanted.
+>
+> …
+>
+> If I remember correctly we had an idea of allowing an app to say “publish this as bob, send it through Alice’s authed relay connection” though that kind of stuff is very very narrow and can be delayed if it’s hard to do
+
+2026-08-31 21:26, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent's list of pending items. The last paragraph is an idea, deferred.
+
+> Why not per relay?????!
+
+2026-09-01 06:12, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent said the authentication wake-up signal was one for all relays; it then agreed a
+per-relay signal is better and asked whether to do it, and the user answered with a proposal
+command whose argument was "fucking of course" (06:13, same session).
+
+> The retry must NOT complete until there is a finality on the decision; so the publish on that relay shouldn’t advance unti there’s either a reject or an accept. There’s no giving up because there’s no retry because there’s no decision.
+>
+> About rendering the prompt; that’s what the auth policy should do, isn’t it?
+>
+> Fava….auth_policy( some callback the app registers that gets called when a decision is made) isn’t that what we had decided?
+
+2026-09-01 13:24, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent's walkthrough in which a publish refused with `auth-required:` waited on a
+prompt and no retry would fire after the user answered.
+
+> Authentication denied is not a valid state of relay delivery outcome (which could just be called PublishingResult); authenticationdenied is about authentication status, not publishing …
+
+2026-09-01 13:49, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Adjacent* (publications): a publication's per-relay outcome carries no authentication state.
+
+> 1. auth-required = Rejected when the app policy says not to auth to the relay …
+
+2026-09-01 14:24, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent had asked whether an `auth-required:` answer makes that relay's delivery `Rejected`,
+noting that rejected is final.
+
+> 2. OH my fucking god!!! this should be SIGNALS! the connection moved from a state where the authentication was requested to a point where the authentication is either rejected by the policy or accepted by the policy, when it's accepted by the policy changes into authenticating and it either fails or succeeds, if it succeeds the connection is now authenticated as alice; the publishing resumes because the connection moved on to the state it wanted; if the connection had moved to state authentication rejected (by the policy) or authentication failed (by the relay) then the publishing goes into failed because authentication was requested to publish and the authentication didn't happen
+>
+> basically the publisher receives ok, failed, auth-required and goes into "I need to see a change in this connection's authentication state" and carries on from there.
+>
+> this is not so hard; it's a state machine with signals. …
+
+2026-09-01 14:30, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent had asked what wakes a publication destination parked on authentication.
+
+> that's just rejected with a different reason
+
+2026-09-01 14:39, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent had proposed a separate outcome, `AcceptedButStillRefused`, for a relay that accepts
+the AUTH and still answers `restricted:`. This changes the 2026-08-31 12:36 agreement that the app
+tells "accepted but still refused" apart from a rejection.
+
+> why is all this garbage so stupidly complicated!!! this is all insanely yagni!!!
+>
+> the authenticator shouldnt connect to any fucking relay!!!
+>
+> are you fucking insane?!??!?!?!
+
+2026-09-01 14:58, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent had explained that the authentication owner opened its own connection to each relay,
+with its own timeouts, polling to learn when to let go (the user had asked at 14:57 "why would the
+authenticator open a connection to a relay??!?!?!?!!??!?!"). This changes the 2026-08-30 17:58
+answer to an agent's question, in which the user picked the option "Passive watcher
+(Recommended)": an authentication owner holding its own lease per authenticated relay session.
+
+> send 5 opus agents to canvas everything related to all this garbage -- all this shit is INSANELY COMPLICATED FOR NO FUCKING REASON! THIS IS SO FUCKING SIMPLE AND YOU ARE MAKING IT SO COMPLEX FOR NO FUCKING REASON!!! /simplify /simplify /simplify /simplify you piece of fuckign motherfucer!!!
+>
+>
+> A relay has a fucking current connect state liek connecting, or disconnected or fucking authentication requested, and fucking garbage like that
+>
+> fava-auth is listening for changes to state connection of what it fucking cares about, like a relay saying "the relay is telling us it wants us to authenticate"
+> an app policy fucking code runs which allows the app to tell fava "yes authenticate", "no, don't authenticate" or to not say anything and the relay status remains in authentication requested
+>
+> fava-auth sends garbage into the fucking relay connection, not a fucking NEW connection
+>
+> if authenticated the relay connection transitions from "Unauthenticated" (NOT FUCKING "PUBLIC" Live you've been fucking using) to Authenticated(bob)
+>
+> If there were fucking REQs or fucking EVENTs waiting for a relay to go into state authenticated(bob) then fava-auth doesn't give two fucks, it doesn't know about that, the relay connection changing state is what fucking makes those things that were waiting to carry on.
+>
+> Again, fucking signals, state machines. Simple, known stuff. None of the insane stupid complexity, SRP violations, bullshit stupid shit you've been carrying.
+>
+>
+> AALL THIS FUCKING SHIT MUST BE WIDELY SIMPLIFIED!
+>
+>
+>
+> Oh, no, alice has REQs under the relay on state Unuathenticated but now the relay is on state Authenticated(bob) -- this is such a corner case I really don't care which way it solves, I sersiouly don't either just ignore it or fucking close alice's REQs because her relay went away (relay1.com:Unauthenticated no longer exists; it's as good as relay1.com:Disconnected from the perspective of that fucking subscription; alice's active REQs on relay1.com are saying "I need to execute on relay1.com:Connected < x < relay1.com:Authenticated(alice)" -- but seriously -- this is sooooooo rare that I don't care and this shit shouldn't hold any of this garbage implementation back -- this all needs to be simplified or I will lose my fucking mind
+
+2026-09-01 15:05, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. The unauthenticated state is named "Unauthenticated". AUTH goes into the existing connection.
+What waited carries on because the connection's state changed, without the authentication code
+knowing what waited.
+
+> yes, because even thogh I said like a million times that all this shit should just be state machines and signals you keep ignoring me and building stupid fucking garbage coupled everywhere
+
+2026-09-01 15:12, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent reported that a review proposed a connection state enum matching the user's state
+machine.
+
+> 1. let the app auth policy determine what pubkey is used to authenticate …
+
+2026-09-01 15:39, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent had asked which account authenticates one connection that carries Alice's query and
+Bob's queued publish when the relay sends AUTH. This changes the 2026-08-30 16:02 default (the
+current account).
+
+> if socket 1 is authenticated as alice, and the current account is bob -> fava.publish(bobsBuilder) would not find a relay1:unauthenticated nor a relay1:authenticated(bob), so from it's perspective there is no relay1 connection active -- it would, very roughly probably end up triggering a "I want a relay for relay1:unauthenticated" and the pool or whatever wouldn't find a relay1:connecting or anything with a state below relay1:authenticated(bob)
+>
+> so essentially fava.publish(bobsBuilder), when routed, for whatever reason, to relay1, would try to go and find a relay1.com with state equal or below authenticated(bob) and, because none is found (because the relay1:authenticated(alice) simply does not match, it would create a new connection (i.e. relay1.com:connecting -> relay1.com:connected)
+>
+> you can think of relays connection's status as something like
+>
+> DISCONNECTED = 1
+> CONNECTING = 2
+> CONNECTED = 3 (i.e. unauthenticated)
+> AUTHENTICATION_REQUESTED = 4
+> AUTHENTICATION_REJECTED = ...
+>
+>
+> actually perhaps this should just be two different states at the relay level:
+>
+> connectivity status:
+> DISCONNECTED = 1
+> CONNECTING = 2
+> CONNECTED = 3
+> ... (I don't know if there are more states actually)
+>
+> authentication status:
+> requested
+> rejected
+> authenticating
+> authenticated
+> ....
+>
+> sometjhing liek that?
+
+2026-09-01 15:50, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. This changes the 2026-08-31 10:32 idea that unauthenticated connections belong to whoever logs
+in: a publish as Bob never uses a connection authenticated as Alice. The two status lists are a
+sketch ("something like that").
+
+> why on fucking eatth is there a poll involved????!
+
+2026-09-01 19:52, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent's authentication loop woke every 250 ms to count holders. *Adjacent* (product): nothing
+polls.
+
+> why doesn't the transport just say "this connection just requested auth"?
+
+2026-09-01 20:17, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent had proposed announcing every new connection so the authentication owner could attend
+to each; the agent then took this instead.
+
+> "stop fava-auth exposing state/authenticated at all. Nothing outside it needs a second opinion about a connection." => yes, I agree; observe/publish shouldn't need to know anything about authentication, they just need to know i they tried to do something and it was stopped/limited by authentication, in which case they might listen for an authentication change in the relay status to retry in the same way that observe/publish need to know when a relay they wanted to req/publish to entered CONNECTED state.
+>
+> like a publish() might say, "I been told I need to publish to relay1.com, so I need to know when when relay1.com is in CONNECTED state", it just happen that it's already in connected state, but all publish() needs to know is "when relay1.com is in CONNECTED state transition state machine to send connection.event(\<payload>)" and the publish state machine has a thing that flips when it receives auth-required so that it goes back to "I been told I need to publish to relay1.com, so I need to know when when relay1.com is in CONNECTED state and in Authenticated(Bob)" and when/if relay1.com is in connected + authenticated(Bob) -> sends connection.event(\<payload>) again, if it goes into connected + authenticated_{failed,rejected} -> goes into terminal state "failed to publish because of xxx"
+
+2026-09-01 22:07, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. The first sentence is the agent's proposal, which the user quoted and agreed to. This narrows
+item 3 of 2026-08-31 12:36: what a read or a write needs to know is that authentication stopped it.
+
+> > the per-relay Vec is unbounded if an app authenticates as many accounts.
+>
+> Non-important. Don’t over-validate and artificially limit shit. Rather under validate than over validate. Always
+
+2026-09-02 05:12, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. The first line is the agent's warning, which the user quoted. *Adjacent* (product): no limit on
+how many accounts authenticate to one relay.
+
+> doesn't nip42 simply have to send an event into the relay? why does it need anything separate other than just publishing into that relay the signed event? this seems to be another way of just sending an event...
+
+2026-09-02 22:17, Claude Code session `897fd61f-1354-46bb-b87b-247d2a26e349`. Asked about a writer method whose only production caller was the authentication owner.
+
+> well but that's fucking stupid, the comparison with "is this for this socket connection" could be completely abstracted away, why does fava-auth need to know any of that? and plus, what if we send auth to a wrong relay? who cares? this should simply not have any protection whatsoever because who the fuck cares, seriously, all this machinery is unnecessary I'm pretty sure
+
+2026-09-02 22:21, Claude Code session `897fd61f-1354-46bb-b87b-247d2a26e349`. An agent had argued that answering a challenge needs a compare-and-swap so the AUTH reaches the
+connection that was challenged.
+
+> This shit is unnecessarily complicated. Eliminate ALL other ways of specifying an account other than fava.with_account(bob). Not specifying it means it uses the current logged in account.
+>
+> Logged in as Alice
+>
+> fava.publish(builder) signs builder’s event and publishes using relay1:authenticated(Alice) if one of exists, or relay1:unauth
+>
+> fava.with_account(bob).publish(builder) signs/publishes with bob’s account on relay1:auth(bob) or relay1:unauth
+>
+> Let evt = fava.with_account(bob).sign(builder)
+> Fava.publish(evt) signs builder’s event with bob and publishes on relay1:auth(Alice) or relay1:unauth
+>
+> …
+>
+> All this garbage is accruing insane complexity for absolutely no good reason when all this machinery should be insanely /simplify and /cohesive
+
+2026-09-03 06:11, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. *Adjacent* (scope, publications): which connection a publish uses follows the acting account.
+The third example sends an event signed by Bob over a connection authenticated as Alice, the case
+deferred on 2026-08-31 21:26.
+
+> I truly don't understand what the complication is. If I say publish an event using Bob's account, how is it so fucking difficult? The moment it gets to publish, whatever fucking crate says, here are the relays. Here is the relay pool. Oh, I see that you wanna publish as Bob in relay one dot com. Okay. I'm gonna fucking give you the relay one dot com that is authenticated as fucking Bob. Oh, I don't have one. Oh, but I have a relay one dot com that is un authenticated. Okay. I will fucking use that. …
+
+2026-09-03 06:23, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. Dictated. The rest of the message describes connecting when no connection exists
+([Relays](relays.md)). A minute later (06:24, same session) the user said this was a high-level
+description of a design that should work, to be checked against the code base, not followed
+literally.
+
+> well it shouldn't be there at all
+>
+> and it should just say that the app should be able to provide some way to decide to authenticate to a relay or not, but don't mandate a closure
+
+2026-09-03 10:07, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. An agent had proposed a paragraph counting the decisions an app makes at startup, one of them
+"Fava asks; the app answers" for AUTH.
+
+> "Whether to authenticate to a relay is a decision only the app can make" => this is not completely correct, fava could (and should) provide some primitives to help
+>
+> for example fava could provide a primitive of "always_accept_authing_to_the_users_relays" which means that if the relay is in the user's 10002 or something like that we auto auth
+>
+> or "never_auth_to_blocked_relays_from_follows()"
+
+2026-09-03 10:08, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. The quoted sentence is the agent's. The two names are examples.
+This changes the 2026-08-31 12:36 agreement that AUTH never happens automatically.
+
+> … it should be perfectly possible to be offline, publish a kind:1 p-tagging someone's pubkey
+>
+> …
+>
+> Once we go online the publishing continues. Which might include all kinds of things like retrieving the p-tagged pubkey kind:10002 to get their list of relays (but this kind:10002 is just triggered by the outbox relay, not that publishing does anything to get it), connecting to the relay to publish it, handling relay authentication via the app policy if that's necessary, or handling connectivity failures with the destination relay, etc, etc. Again, all these things are not determined by the publishing code, they just might be triggered in their different local points that end up producing these types of effects.
+
+2026-09-03 20:55, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (publications): authentication happens where the relay asks for it, through the app's
+policy, and the publishing code does not drive it.
+
+> more large things we are missing in the pad -- each of these demands it's own careful investigation and consideration via deep reasoning subagents
+>
+> authentication.md -- how does authentication work, what triggers it, how does it trigger whatever was interested in consuming authentication in a relay …
+
+2026-09-03 21:22, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. The questions this spec answers.
+
+> … The MVP should be able to satisfy the requirements of ~/Work/mosaico project
+>
+> * 1 relay
+> * nip-29 support
+> * multiple keys signing events
+> * no nip42 support needed
+> * reactive queries …
+
+2026-09-03 21:52, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. Scoped the first implementation plan only; the same message was sent again on 2026-09-04 07:07.
+NIP-42 was built later.
+
+> would it be better to have like a "Cancelled" state instead of GaveUp? it could be Cancelled + reason like "user cancelled" or "attempts exhausted" or "authentication user rejected" or "relay restricted" or something like that?
+
+2026-09-04 07:10, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (publications). Idea, not settled: an authentication refusal is one reason a delivery
+ends.
+
+> … if a publish fails because of X that should be of no concern to publish() [this is just ONE example of MANY], when whatever prevented the rest of the system from being in a state where a publish() can succeed, publish() should resume without it having to have ANY awareness of what was happening, all it knows is that it wants to publish eventX to relay1, anything outside that is completely irrelevant to it, but when eventX becomes publishable to relay1 then things proceed automatically (i.e. eventX gains a signature because the signer that was offline comes in and accepts signing it, or relay1 comes online, or we go online, or relay1 accepts our authentication, etc, etc)
+>
+> …
+>
+> in prior attemtps publish() had gained knowledge of "is the relay autheenticated?" "do we need authentication from the relay?" "is the relay connected", "is the signer present?" etc etc etc …
+
+2026-09-04 11:32, Codex session `01a06c15-d2ba-7101-8760-294407e415b6`. A goal objective. The same objective was injected again at 11:38.
+
+> … some relays requiring authentication, queries might be reactive, there are different accounts that the app can switch from. Etc.
+>
+> …
+>
+>  .auth_policies([
+>    AuthPolicy::AcceptUsersRelay.new(),
+>    AuthPolicy::RejectUsersBlockedRelays.new(),
+>    MyTUIApp::AuthPolicy.new()
+>  ]) …
+
+2026-09-07 07:46, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Asking for an API exploration; the startup sketch is illustrative. It lists shipped policies
+and the app's own policy together.
+
+> … 4. authentication policy as a constructable thing would be useful so that fava can ship some normal policies like "auto accept user's relays, etc. etc") and they are executed one by one, if a decision is returned by a policy that's the result, if no decision is made it continues to the next one, if none match it could have an explicit Fava::RelayAuthPolicy::Fallback({ always: 'reject' }) …
+
+2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Notes on an agent's first API exploration.
+
+> … 4. ok. "user's relay" is up to the policy implementation to define, of course, but what I meant by that was whatever is in the user's nip-65. …
+
+2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Answering the agent's revision of item 4.
+
+> … might change to AuthRequired -> we mark that route of publication as "auth-required" and adds a [on relay becomes authenticated by event.pubkey] -> relay.publish(signed_event) again
+>
+> …
+>
+> This is just a gross/coarse example, not to be taken literally. …
+
+2026-09-10 08:21, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent* (publications): a write refused for authentication is sent again once the relay is
+authenticated as the event's author. The same words were pasted into two other sessions minutes
+later.
+
+> … Connecting is not a state related to REQ! Writing is not a state related to REQ! receiving, authenticating, interrupted??!?!?! are you insane??!?!?!?! …
+
+2026-09-10 18:52, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (relays): authenticating is not a state of a REQ.
+
+> I had talked to you many times about the concept of using fava.scoped(…) as a way to set stuff like
+>
+> …
+>
+> Account to be used (in case relays are/might need AUTH, or for publishing …
+
+2026-09-11 14:10, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (scope).
+
+> … No req_as. The use of the account is just in case a relay demands auth so we may auth with that account
+>
+> …
+>
+> 9. Yes …
+
+2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. "No req_as" rejects
+the agent's plan that `fava-relay` gain `req_as(account, ..)` so that REQs are shared only between
+the same account. Item 9 answered an agent's question: "Events read over AUTH as Bob (for example a Verse private
+group) are visible to Alice's scopes: **yes, visible**, since every account in one Fava belongs to
+one local user." This changes the 2026-08-24 `QUERY-ACCESS-1` approval.
+
+> … 2 yes, if a relay issues some authentication requirement because of a req the auth policy is enacted (with the account on the scope as the one the auth policy receives) …
+
+2026-09-11 18:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. An agent asked whether the AUTH policy is asked before authenticating as a scope's account; it
+had read the 15:42 message as the scope's account being the answer with no prompt. The policy is
+asked, and receives the scope's account.
+
+> … Scope::account shouldn't be `Current`, I don't know what that `Current` class is but it's wrong, it should be a signer or a session
+
+2026-09-17 08:07, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. *Adjacent* (scope). Changed at 08:36 (the next entry): not to change anything for a wrong name; the scope names
+an account by its public key ([Accounts](accounts.md)).
+
+- An agent asked whether a scoped session should govern NIP-42 authentication as well as
+  signing, recommending yes, with connections kept apart per session. The user answered "let's
+  focus on minimal changes, don't change anything just because I use the wrong name like "Signer"
+  or "Account" -- stay focused on the minimal possible change we can ship related to this scoped()
+  thing -- I want to land things, not eternally expand the scope of things" (2026-09-17 08:36,
+  Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`). That did not answer the question; the next
+  quote does for reads.
+
+> ok, what I want is more like this:
+>
+> …
+>
+> fava.scoped({ account: bob, sources: { exclusive_relays: [relay1, relay2], relays: [ relay1 ] } }.subscribe(....) -> receive events (authing as bob if one of the relay requires auth) from either relay1 or relay2, but only create a REQ demand on relay1 …
+
+2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. *Adjacent* (scope).
+
+- The user pasted another agent's review of the scoped-defaults design, one of whose blockers was
+  that scoped read authentication had no connection-isolation model (2026-09-17 11:12, Pi session
+  `01a0af10-907f-765a-af35-b12fc1d4da15`; agent text). An agent then asked whether to keep separate
+  read connections per `(relay URL, required account)`, recommending yes; the user answered "yes"
+  (2026-09-18 10:14, same session). Reads under different accounts then share no REQ, which
+  changes, for reads, the 2026-09-11 15:42 "No req_as".
+
+## Assumptions
+
+- A1. One `AuthenticationPolicy` per `Fava`, given at assembly to
+  `Fava::with_transport_and_authentication`. Every relay in the app's pool asks that one policy,
+  for reads and writes alike. No query, subscription or publication carries a policy of its own.
+- A2. `Fava::new` installs `Decline`, a policy that declines every challenge: an app that gives no
+  policy never authenticates. The user did not say what happens without a policy.
+- A3. The policy is a trait with one method, `decide`, that takes an `AuthenticationChallenge` and
+  returns a future of an `AuthenticationDecision` (`AuthenticationDecisionFuture`). An app that
+  asks its user returns a future that completes when the user answers; the connection keeps
+  working meanwhile. Ignoring a challenge means returning a future that does not complete: what
+  waits keeps waiting. There is no `Defer` decision, no registry of pending challenges and no
+  signal announcing them, although the user agreed to a `Defer` decision and a pending-demand
+  signal on 2026-08-30 19:38, and on 2026-08-31 12:36 that the app can see which relays are
+  currently asking and answer any of them.
+  Open: whether the app must be able to list the relays currently asking and answer any of them
+  outside the policy call, as agreed on 2026-08-31 12:36; on master it cannot.
+- A4. `AuthenticationDecision` is `Decline` or `Authenticate { account }`. The policy names the
+  account.
+- A5. `AuthenticationChallenge` carries `relay` (the URL), `text` (the challenge), `attempt` (which
+  connection to that relay this is, counting from 1) and `required_account` (the account the
+  connection must authenticate as, if any).
+- A6. The policy is asked only when the connection holds a challenge and has a reason to
+  authenticate: a required account, a pending send, or an open REQ or COUNT. A challenge that
+  arrives with none of these is kept, and the policy is asked when one appears. The user said
+  "we should always be listening for auth challenges and applying the auth policy the app wants
+  for it" (2026-08-31 10:29) and "even if the app had no signers, we would still need to run the
+  authentication policy of the app" (2026-08-31 10:32). Master always listens: every challenge is
+  kept on its connection. It does not apply the policy to a challenge on a connection with no
+  required account, no pending send and no open REQ or COUNT.
+  Open: whether that satisfies "always … applying the auth policy" is the user's decision; the user's
+  words do not say whether a challenge nothing is waiting on must reach the policy.
+- A7. A challenge is answered as soon as the policy agrees, before any `auth-required:` refusal,
+  because some relays leave events out for an unauthenticated connection without saying so.
+- A8. The policy is asked once per challenge. When it declines with no required account, it is
+  not asked that again on the connection; a send can still authenticate the connection as its
+  author. When it declines an author, or the author's AUTH cannot be signed, it is not asked about
+  that author again, and that author's sends to the relay are refused. After an AUTH the relay
+  accepts or refuses, the connection answers no further challenge. All of this lasts until the
+  relay reconnects, which clears the challenge, the authentication and the declines.
+- A9. A new challenge replaces the one being answered: a policy call or signing in progress for
+  the old one is dropped, an `OK` for an AUTH already written for it settles nothing, and the
+  policy is asked about the new one. A private counter in `fava-relay` named `generation` does
+  this. Both the guard and its name go against the user's words ([Requested, not met by master](#requested-not-met-by-master)).
+- A10. Before writing an AUTH, fava checks the event the signer returned: kind 22242, signed by the
+  chosen account, a valid id and signature, and `relay` and `challenge` tags equal to the relay's
+  URL and the challenge. An event that fails, a signer error, or a policy answer naming an
+  account other than the required one counts as a decline, and nothing is written. The checks go
+  against the user's under-validate rule, which is firm as a rule and hedged as applied to them ([Requested, not met by master](#requested-not-met-by-master)).
+- A11. A read authenticates as the account its relay requires. The pool keeps one relay per
+  `(URL, required account)`. A subscription whose scope names an account reads through the relay
+  that requires that account; the policy receives that account and can only accept it or decline.
+  A subscription whose scope names no account reads through the relay with no required account,
+  where the policy chooses any account.
+  A scope's account makes a separate relay even if the relay never asks for AUTH; the user
+  agreed to separate read connections per `(relay URL, required account)` (2026-09-18 10:14),
+  after saying the account is used "just in case a relay demands auth" (2026-09-11 15:42).
+  Open: a read whose scope names no account does not use the current account, while the user said "Not
+  specifying it means it uses the current logged in account" (2026-09-03 06:11, said of
+  `with_account`, after the 2026-09-01 15:39 answer that the policy picks the pubkey).
+- A12. Every send goes through the relay with no required account for its URL, never through a
+  required-account read relay, even one authenticated as the send's author. The send is first
+  written on that relay's main connection, whoever that connection is authenticated as. If the
+  relay answers `auth-required:` and the connection has a challenge but no identity yet, or is
+  authenticating as the send's author, the connection authenticates as the author and the send
+  waits there. Otherwise the send moves to a connection of the author's own, which authenticates as
+  the author and closes when the author has no sends left.
+  Which account a send authenticates as, and the first write on a connection authenticated as
+  another account, go against the user's words ([Requested, not met by master](#requested-not-met-by-master)).
+- A13. Authenticating the main connection as a send's author also authenticates it for the REQs and
+  COUNTs it carries. The user called this case obscure and not worth stalling on (2026-08-31 10:39,
+  2026-09-01 15:05).
+- A14. When AUTH does not happen (the policy declines, signing fails, or the relay answers the AUTH
+  with `OK` false), what was refused on that connection ends with a message: a REQ reads
+  `ReqState::Closed(message)`, a COUNT fails with the message, and a send is answered
+  `Sent::Refused { message }`. The message is the relay's `auth-required:` text, or its refusal of
+  the AUTH. Nothing else marks the ending as authentication. A REQ the relay did not refuse stays
+  open. A decline for one author ends only that author's sends.
+- A15. When the relay accepts the AUTH, every open REQ on that connection is written again under its
+  id, not only the refused ones, and waiting COUNTs and sends are written again.
+- A16. A send or COUNT waiting for authentication has no reply deadline; it waits as long as the
+  decision and the AUTH take.
+- A17. The AUTH event is signed through Accounts' `wait_and_sign`, which waits for the account's
+  signer without a timer. It is written only as an `AUTH` frame on the connection: it is not
+  published, not a publication, and not given to Events.
+- A18. A connection's authentication state is private to `fava-relay`. No public API says that a
+  relay asked for authentication or whom a connection is authenticated as; the app learns of a
+  challenge when its policy is called. A REQ's state has no authentication value.
+  Open: whether an app, a read or a write can see authentication as a relay status. The user
+  floated an app-facing relay status with "authed" (2026-07-13), agreed that the app can see which
+  relays are currently asking (2026-08-31 12:36), wrote that reads and writes "CAN see
+  auth-required as a status" (2026-08-31 12:36) and described a relay status including
+  "authentication requested" (2026-09-01 15:05, 15:50), then agreed that they
+  "just need to know i they tried to do something and it was stopped/limited by authentication"
+  (2026-09-01 22:07).
+- A19. AUTH lives inside each relay's connection in `fava-relay`; no other crate or owner handles
+  it. `AuthenticationSigner` is the relay's seam to signing, and `fava` supplies the one that signs
+  through Accounts.
+- A20. Events read on an authenticated connection enter Events like any relay's events, with source
+  `Source::Relay(url)`; which account read them is not recorded.
+
+## Design
+
+### The policy
+
+An app decides AUTH through one `AuthenticationPolicy` for the whole `Fava` (A1). `Fava::new`
+declines every challenge (A2); an app that authenticates passes its policy to
+`Fava::with_transport_and_authentication`, the constructor that also takes the transport. The
+policy is a trait, not a required closure: `decide(AuthenticationChallenge)` returns a future of
+`AuthenticationDecision::{Decline, Authenticate { account }}` (A3, A4). The challenge says which
+relay, the challenge text, which connection to it this is, and the account the connection
+requires, if any (A5). A policy that asks the user completes its future when the user answers;
+nothing polls, and the connection keeps reading and writing meanwhile. A policy that never
+completes leaves what waits waiting (A3).
+
+### When a challenge is answered
+
+AUTH is handled inside the relay connection that received the challenge ([Relays](relays.md));
+REQs, COUNTs, sends and publications do not handle it (A19). A relay's `AUTH` frame stores the
+challenge on its connection. The policy is asked when the connection has a reason to
+authenticate (A6), without waiting for a refusal (A7). A `CLOSED` or `OK` false with an
+`auth-required:` message makes the refused REQ, COUNT or send wait for authentication when the
+connection can still authenticate; otherwise it ends with the relay's message (A14).
+
+When the policy agrees, the account's signer signs a kind 22242 event through Accounts (A17), fava
+checks it (A10) and writes it as an `AUTH` frame. The relay's `OK` for that event settles it:
+
+- `OK` true: the connection is authenticated as that account. Every open REQ on it is written
+  again, and the COUNTs and sends that waited are written again (A15).
+- `OK` false: what waited on the connection ends with the relay's message (A14).
+
+A decline, an unsignable account, or a check that fails ends what waited the same way (A14). The
+policy is asked once per challenge; a new challenge replaces the one being answered (A8, A9). A
+reconnect starts the connection over (A8).
+
+### As whom
+
+Reads authenticate as their relay's required account (A11). The pool keeps one relay per
+`(URL, required account)`, so reads under different accounts, or under an account and under none,
+never share a connection ([Relays](relays.md)). The scope's account decides which relay a
+subscription uses ([Scope](scope.md)); without one, the policy picks the account.
+
+Sends authenticate as the event's author (A12). A send is written on the main connection of the
+relay with no required account. If that connection has no identity yet it authenticates as the
+author; if it is authenticated as someone else and the relay refuses the send with
+`auth-required:`, the send moves to a connection of its author's own. That author connection
+exists while its author has sends to that relay. The number of accounts and connections per relay
+is not limited. Authenticating the main connection for a send also covers the REQs on it (A13).
+
+### What waits, and how it ends
+
+Nothing that waits for authentication knows about it: a REQ stays open, a COUNT or send stays
+unanswered, with no deadline (A16), until the connection authenticates and writes it again, or
+authentication does not happen and it ends with the relay's message (A14). A publication records
+that relay's answer as refused ([Publications](publications.md)). A REQ's state has no
+authentication value ([Subscriptions](subscriptions.md)).
+
+### What the app sees
+
+A relay reports whether it is connected; a reconnect is visible there ([Relays](relays.md)). How far
+a connection's authentication has got is not visible (A18). Events read over AUTH are visible to
+every scope, whatever account read them (A20).
+
+### Requested, not met by master
+
+The user decided these; master does not do them.
+
+- No word "generation": "You mean not using meaningless words like “generation” yes I want that
+  done" (2026-08-31 21:26), after "why use such obscure meaningless words?" (2026-08-31 18:39).
+  Firm. Master's connection state in `fava-relay` has a private counter named `generation` (A9).
+- No protection around AUTH, under-validate: "what if we send auth to a wrong relay? who cares?
+  this should simply not have any protection whatsoever … I'm pretty sure" (2026-09-02 22:21);
+  "Rather under validate than over validate. Always" (2026-09-02 05:12). Firm as a rule; hedged
+  as applied here, since the two messages were about a compare-and-swap guard and a cap on a
+  per-relay list, and neither names these checks. Master drops an answer to a replaced challenge
+  (A9) and checks the event the signer returns before writing it (A10). [Relays](relays.md) lists
+  the same rule with the same marks.
+- A send as Bob uses only a connection authenticated as Bob or an unauthenticated one; a
+  connection authenticated as Alice "simply does not match", and a new connection is made
+  (2026-09-01 15:50); the same in the first two examples of 2026-09-03 06:11 and in 06:23. Hedged:
+  06:24 calls it a high-level description to check against the code, and the third 06:11 example
+  sends Bob's signed event on Alice's connection. Master first writes Bob's send on the no-account
+  main connection whoever it is authenticated as, and moves it only after an `auth-required:`
+  refusal (A12).
+- A send authenticates under the acting account's access: the user agreed "yes on storying
+  RelayAccess instead of author" (2026-08-30 18:12) and "Eliminate ALL other ways of specifying an
+  account other than fava.with_account(bob)" (2026-09-03 06:11). Hedged: the coarse 2026-09-10
+  08:21 example resends "on relay becomes authenticated by event.pubkey", "not to be taken
+  literally". Master always authenticates a send as the event's author (A12).
+- Policies fava ships, such as authenticating to the user's own relays (the user's NIP-65 list)
+  and never to relays their follows blocked, and a chain of policies asked one by one, the first
+  decision winning, with an explicit fallback (2026-09-03 10:08, 2026-09-07 08:34 and 08:58).
+  Firm. Only `Decline` exists, and `Fava` takes one policy.

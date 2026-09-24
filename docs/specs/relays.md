@@ -1,0 +1,1116 @@
+# Relays
+
+One relay: its connection while something needs it, the REQs, counts and sends on it, its NIP-11
+document, and the pool that keeps one relay per URL and account. Which relays to ask is
+[Routing](routing.md); what an app observes is [Subscriptions](subscriptions.md); accepted events
+are [Events](events.md); AUTH decisions are [Authentication](authentication.md); durable sends are
+[Publications](publications.md).
+
+## Requested
+
+Messages before 2026-09-03 come from the user's sessions in the fava and NMP repositories, the
+earlier libraries fava2 replaced; the user treats the three as one product with one set of
+behaviors, so their directions about relays still apply. Names in them (`nmp`, `fava-observe`,
+`fava-auth`, `RelaySession`, "lanes", "generation") belong to that older code, not to fava2.
+Pasted agent text inside a message is not quoted as the user's.
+
+> …
+> yes #9 needs addressing, localhost, 192.168, tor-relays, relays like nostr.wine/$npub (yes, people do that)
+> …
+
+2026-07-12 14:55, Claude Code session `d39dcb3c-b90d-4866-8b0a-331d69a0a26c`. In NMP, answering item 9 of an agent's review list; the archive of this session holds only the user's messages, so what "addressing" meant is lost. The first of the entries on local relay addresses; see 2026-08-12 and the 2026-09-24 08:17 decision below (A26). [Routing](routing.md) quotes it too.
+
+> does nmp provide a way to consume nip11 docs reactively?
+>
+> like say for example we want to add to nmpui:
+> * relay avatar primitive
+> * relay name primitive
+> * relay description primitive
+> * relay status [connected, authed, reconnecting, whatever]
+> …
+> is there a reactive way to gather tha information such that we won't fire off a bunch of relay nip11 queries all the time (i.e. caching the result, aggregating multiple livequeries for the nip11, etc)
+> …
+
+2026-07-13 06:26, Codex session `019f5a26-4e2d-77c2-b8dd-47cfdf6085ab`. A question to an agent about NMP: NIP-11 read by many consumers without a request each.
+
+> doesn't "observe relays" sound like we are going to be watching for nip11 changes? nip11 is a single http call; not a stream
+
+2026-07-13 06:36, Codex session `019f5a26-4e2d-77c2-b8dd-47cfdf6085ab`. Reacting to an agent's proposal to "observe relays" for NIP-11.
+
+> nmp should probably use supported nips for engine decisions
+> …
+
+2026-07-13 07:34, Codex session `019f5a26-4e2d-77c2-b8dd-47cfdf6085ab`. Reacting to an agent's list of open NIP-11 questions. Idea, not settled; fava2 reads no `supported_nips` (A27).
+
+> …
+> 2. ideally the app is able to peek into what events came from what relays, again, just as something that engine.observe or livequery or whatever, already provides apps (again, this is also required regardless of nip29; any REQ needs to be able to explain from which relays we receie different things).
+> …
+
+2026-07-29 11:10, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Adjacent* (events, subscriptions): the relay hands each event on with the relay it came from (A12). The first point of the same message, about per-relay publishing answers, is quoted in [Publications](publications.md).
+
+> …
+> no, obviously I don't want things that are rejected permanently to be retried forever; and even things that are seemingly temporary like a relay offline or a rate-limit shouldn't be attempted forver!
+
+2026-07-29 13:37, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. Answering an agent's proposal to treat a rejection as permanent; said of NMP's publishing retries. *Adjacent*: it bears on how long a relay keeps reconnecting and rewriting a send (A4, A16, A30).
+
+> for REQ: I still don't get what's "worker queue full"
+> …
+> what if the relay send OK=false saying that the user needs to auth? what if the app/user decides not to auth to the relay; what happens to the publish item then?, is the retry triggered always even if the relay was offline? It will retry the publish constnatly? What happens if I try to publish an event to a relay, the relay is offline, then I restart the app, will the relay be attempted to reconnect even if nothing else in the app is demanding connecting to this relay?
+
+2026-08-11 10:55, Codex session `019ff043-06c3-79a0-b28d-37806a7fd939`. Questions about NMP's relay queues and retries. The last asks whether a relay is reconnected when nothing needs it.
+
+> …
+> is it me or this "worker queue" thing is very YAGNI?
+
+2026-08-11 11:27, Codex session `019ff093-a289-73f0-82ad-c332659d3b20`. After an agent explained NMP's bounded per-relay command mailbox. fava2's relay has no such mailbox (A22).
+
+> …
+> so, if I publish 5 events while relay is offline, will NMP try to connect to that relay 5 times every 3, 6, 12.... until it succeeds?
+
+2026-08-11 11:31, Codex session `019ff096-f1e1-7243-b4cb-77bc5a8812bc`. Reacting to an agent's description of NMP's redial timer for an offline relay. See the 2026-08-15 09:50 entry below.
+
+> …
+> 2. what happens if the user has blacklisted relay "a" in their relay blacklist nip-51 list -- even if pubkey 1 has that relay we shouldn't consider it -- but not even because the resolve_outbox should know about blacklisted relays, but whatever actually round robins publishing to relays could receive from the "connect to this relay" code that executes connections to ANY relay for ANY reason and we gate there and refuse with "blacklisted relay, won't connect"
+> …
+> also, food for thought, not something we need to address right away
+> …
+
+2026-08-11 18:07, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. Idea, not settled: a gate where every connection is made. fava2 has none (A26). The first point of the message is routing's.
+
+> …
+> 7. this is wrong; al that sounds just like an array with extra steps. The distinct meaning of what the relay array means is given by the context (nmp.groups(on: ...) vs nmp.publish(to: ...)) -- in the same way that a calculator doesn't need a Calculator::NumbersToMultiply and Calculator::NumbersToDivide -- they are just a bunch of numbers, the difference is whether you're doing `x * y` or `x / y`.
+>    Refusing emptiness, canonicalizing & deduping should belong in lower layers (i.e. it doesn't make sense to canonicalize and dedup both at the nmp.groups() and at the nmp.publish() and everywhere else that takes an array of relays; it belongs in a lower level primitive where REQing and EVENTing converge).
+> …
+
+2026-08-12 15:00, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. Answering an agent's proposal of separate relay-set types per use. *Adjacent* (scope, routing): relays are plain relay URLs everywhere (A25).
+
+> but this is, in no way, specific to nip29, all relays we discover and evaluate need to folllow the same provenance checking; if a relay hint in an event points to ws://localhost we equally need to say "who pointed us to this relay? was it the very user via an event they signed? was it a relay explicitly provided (i.e. app relay, outbox relays), no? then not to immediately be trusted)
+
+2026-08-12 19:05, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. Answering an agent's NIP-29-specific trust design for discovered relays.
+
+> nah, you are over-indexing, this is not a security vulnerability, I don't think, this is mostly, "don't make the user try to publish to ws://localhost because someone left a stupid relay hint or something" that's the "protection"
+> …
+
+2026-08-12 19:26, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. Narrows the entry above: the concern is a stray hint, not security.
+
+> …
+> let's explore more, what if it's by default, we never connect to localhost or 192.168.. etc, unless its app relay or indexer or something like that.
+> …
+> I don't know, it's just an intuition that that might be a plausible easier/simpler solution?
+
+2026-08-12 20:34, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. After calling the agent's provenance design YAGNI and a patch. Idea, not settled. Changed on 2026-09-24 08:17 (below): no local-address filtering for now.
+
+> …
+> in my mind, reconnecting to r2 should have as a side effect the attempt to publish anything that we is in the publishing queue (and for that matter REQing queue) waiting for r2 to become available.
+> …
+
+2026-08-15 09:13, Codex session `019ffcc9-3998-74f0-871d-50085de385d7`. Said of NMP. In fava2 a relay writes its held REQs, counts and sends on every new connection (A5, A14, A16).
+
+> the relay retry is global, right? if two events are waiting to be published against r1 we don't try to reconnect twice per cycle, right?
+
+2026-08-15 09:50, Codex session `01a004c2-081b-7292-832b-14358e906033`. A relay has one reconnect loop, however many operations wait on it (A4).
+
+> what would be the right design to prevent trying to reach a relay forever that's is permanently offline? give me some DIFFERENT suggestions
+
+2026-08-15 10:55, Codex session `01a004c2-081b-7292-832b-14358e906033`. Said of NMP, in the same session, after asking at 09:38 whether NMP gives up on a relay that never comes online. A question, but it names the aim: not trying a permanently offline relay forever. Bears on A30; fava2 never gives up on a relay while something holds it (A4).
+
+> we need to have a way to kick out writes that are waiting for a relay to show up; i.e. if a write intent wants to publish to r1,r2,r3 and r3 has been unreachable for a month, we can't let that write intent feel "incomplete" -- there should be a point where that write intent says "yeah, kinda done, we couldn't publish to r3"
+> …
+> this is fresh design, we're $whiteboard ing
+
+2026-08-15 11:24, Codex session `01a004c2-081b-7292-832b-14358e906033`. *Adjacent* (publications, which quotes it in full). An idea, said of NMP; it bears on whether a send stops being written again (A30).
+
+> this is not a bug, I don't think this will ever be a real issue, it sounds completely made up problem
+
+2026-08-17 11:41, Pi session `01a00f23-e7b5-731b-8bd6-f3c65706d130`. Answering an agent that listed NMP's unbounded relay-to-engine inbox as a known defect. *Adjacent* (product): fava2's relay queues are unbounded (A22).
+
+> 1. apps need to be able to show exactly what the relay responded both with ok=true and ok=false
+>
+> 2. no need for ack time on when the relay answered
+> …
+
+2026-08-17 15:52, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. Answering an agent's questions on publishing receipts. *Adjacent* (publications): a send's answer carries the relay's message (A16).
+
+> 1. yeah, I don't need so much visibility into backing off, I don't care, whatever is easiest
+> …
+
+2026-08-17 17:11, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. Answering an agent's question whether apps see reconnect backoff. No backoff state is public (A4).
+
+> collapsing queries needs to happen:
+>
+> 1. at the relay level (that's where aggregation happens)
+> 2. it must check for "does a filter that is = or a superset of this other filter already exist or is scheduled to exist"?
+>
+> that whole hashing thing is completely stupid I think
+
+2026-08-17 20:27, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. Answering an agent's filter-hashing design for sharing REQs. The coverage fava2 applies is narrower than any superset (A8).
+
+> jesus, all this is suppsoed to already exist, I've talked about this a million times; how is this not already written as some fucking docs/ thing???!
+
+2026-08-17 20:28, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. Same thread: the REQ-sharing rules are to be written down.
+
+- An agent said "NIP-42 visibility is connection-scoped"; the user agreed ("yeaht that makes sense", 2026-08-17 21:48, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`). Said in the NMP sessions of what a relay shows a connection: AUTH is answered per connection, which is why connections are identified by URL and account (A1, A20). What was read over AUTH is not kept per connection: events read over one account's connection are visible to every account's scope, as the user decided on 2026-09-11 (item 9); that is [Scope](scope.md)'s A12 and [Authentication](authentication.md)'s A20.
+
+> A relay that keeps failing eventually gets given up on: yes, give up after a while
+> Don't hammer relays the instant the app reopens: yes, obviously
+> …
+
+2026-08-18 21:01, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. Answering, line by line, an agent's design table for NMP's publishing store; each line before the colon is the agent's. fava2 never gives up on a demanded relay (A4); the user said it should (A30).
+
+> an app can retry a specific relay later just by sending a new publish of the raw (signed) payload, exactly like they are able to publish someone else's event to a relay they want -- no need to "retry" the same write intent.
+> …
+
+2026-08-18 21:40, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Adjacent* (publications): sending a signed event to one relay is an ordinary relay send (A16).
+
+> yeah, I hate "atom", I hate "lane", "generation", "demand" these are terrible terrible names
+
+2026-08-19 09:11, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. Agreeing with an agent's list of bad NMP names. From 2026-09-09 the user describes relays in terms of "demand" themselves (below); fava2 keeps the word out of the public relay API, where the demand handle is `RelayConnection` (A2).
+
+> should there be an nmp-relay or some shit like that then?
+
+2026-08-19 09:19, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. After an agent found NMP's AUTH code had no owner.
+
+> for NDK I had to break responsibilities of relay's networking and relay's query execution into very distinct modules -- I would expect the same to hold here: how to aggregate subscriptions at the relay level, how to execute them, state of active subscriptions, etc, is a very different concern to networking with the relay
+
+2026-08-19 09:22, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. In fava2 socket I/O is `fava-transport-websocket`'s and a relay's REQs are `fava-relay`'s (A1). See also 2026-09-09 21:09.
+
+> …
+> REQ-HIST-002: let's not do any automatic negentropy, at least not for now; apps that know they need to do a lot of syncing can explicitly demand negentropy syncing.
+> …
+
+2026-08-19 19:10, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. Ruling on an agent's candidate requirement for NMP history sync. fava2 has no negentropy (A27).
+
+> … Exact query filter? Should be if a query was contained. No need for exact
+>
+> If query kinds 0 authors [1, 2] has been ran then kinds 0 authors [1] should match
+
+2026-08-24 05:41, Pi session `01a03078-d129-7825-a2d9-4cfe4666ef31`. Answering an agent's plan for fava's outbox routing to reuse only "exact" earlier indexer queries. It was said of reusing a completed query, which is [Routing](routing.md)'s, not of sharing open REQs; it is the same containment rule as "= or a superset" (2026-08-17 20:27) and bears on it by analogy ([Requested, not met by master](#requested-not-met-by-master)). Reusing completed queries itself was kept out of the primitives on 2026-09-12 09:19 (below).
+
+> The problem where running a simple observe would create relay connection right of the gate and, you know, in a synchronous way and all that stuff where if the relay is not online, it blocks the app and whatnot.
+> …
+
+2026-08-24 06:13, Claude Code session `00cd6715-1178-49ba-b832-935778b5f1c0`. About a fava defect: opening an observation must not wait on a connection. A fava2 REQ returns at once and connects in the background (A3).
+
+> but why? why can't we get rid of boundedness itself?
+
+2026-08-26 13:49, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. Answering an agent that kept finite bounds on hostile-input queues, retained diagnostics and concurrent work, among them fava's 1,024-entry observation report queue. *Adjacent* (product).
+
+> fava opens a relay connection per account always? regardless of whether the connection has been nip-42 authed?
+
+2026-08-31 10:23, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. A question about fava's per-account sockets, answered next.
+
+> …
+> 2. yeah, I guess the simpler solution would be that each connection to a relay is associated with the logged in account? that would certainly be the easiest? if the app is unauthed, the moment the app logs in all unauthed connections "belong" to that pubkey?
+
+2026-08-31 10:32, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. Idea, not settled; changed by the 2026-09-01 15:50 and 2026-09-18 10:14 entries below: a connection is identified by relay and required account. [Authentication](authentication.md) quotes the first point.
+
+> this is all too complicated and a bit bikeshedding -- can't we delay the "bob has active subscriptions but it was unauthed on r1.com, alice had to auth on that same websocket so now bob is authed as alice on the connection to r1.com"? it's such an obscure bug that I would prefer not to stall on this
+> …
+
+2026-08-31 10:39, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. Same topic; the shared-socket identity case is deferred, not decided. See 2026-09-01 15:05.
+
+> if fava-observe really decoding frames that come from the relay??? that seems insane SRP violation
+
+2026-08-31 10:47, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`.
+
+> I think there's a violation in it where frame decoding is happening in different crates, a crate provides the function to decode a frame, but shouldn't frames be decoded in a single place and then something happens so the frame that comes in goes to whatever needs that particular message from the relay in already encoded form?
+> …
+
+2026-08-31 11:01, Pi session `01a05778-1709-757a-8615-ff510ce0c0d4`. A relay message is decoded once, as it arrives, and routed inside the relay to what it answers (A21).
+
+> …
+> 4. fava-wire or fava-relay or whatever the fuck sees the frames from the relay sees something from the relay that implies authentication is desired (could be the relay sending "AUTH" at any point, could be an OK or CLOSED with "auth-required: " -> this triggers execution of auth policy, the relay would stay in state auth required
+> 5. the user can choose to reject or accept or ignore
+> 5a. if they accept the auth happens and the relay goes into authenticated state, which causes the existing observe/publish calls that were pending to continue
+> 5b. if they reject the relay goes into authentication rejected or something, which causes the existing observe/publish calls to represent that finalized state
+> 5c. if the app chooses not to do anything it just remains in pending and nothing happens
+>
+> this is DIRECTIONALLY what I have in mind, not that it must be taken literally
+
+2026-08-31 12:36, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. The message opens with "yes", agreeing to an agent's eleven-point restatement of what the user wanted from authentication, then adds the steps quoted; [Authentication](authentication.md) lists the eleven points and the two later changes to them. *Adjacent* (authentication, which quotes the whole message): whatever reads a relay's frames is what notices a relay wants authentication.
+
+> this is a terrible design, isn't it? should a single crate decode the relay's message and route it to the right consumer of that message?
+>
+> for example if a subscription on relay1 was created with id sub1, shouldn't whatever receives subscriptions' events receive the payloads it cares about?
+>
+> or if I try to publish something shouldn't the thing that is doing the publishing receive whatever comes back for that [ "EVENT" ] it ends up publishing?
+>
+> this current design sounds like a free-for-all
+
+2026-08-31 12:40, Pi session `01a057cb-16cb-7fc6-a799-0df50038e4de`. Answering an agent's account of fava's socket reader, which fed every frame to several consumers that each decoded it. The user sent the same words to two other agents minutes later.
+
+> nip01 IS nostr, and it is MANDATORY -- transport staying ignorant of nip-01 is completely pointless; if that's what costs these insane architecture then that's absolutely not worth it.
+> …
+
+2026-08-31 12:46, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Rejecting an agent's argument that the transport should stay ignorant of Nostr. The same point went to two other agents minutes later. `fava-relay` owns the NIP-01 frames and the transport contract speaks them (A21).
+
+- An agent asked how much of a transport rework to take on: typed frames only, typed frames plus routing each frame to what it answers, or a new crate above a byte-only transport. The user chose "Typed frames + routing" (2026-08-31 13:17, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`).
+
+> I think this is wrong; these things shouldn't be creating envelopes on their own
+>
+> it should be something more like
+>
+> relaySession.event(\<event-payload>)
+>
+> or
+>
+> relaySession.req(\<filters>)
+>
+> etc
+>
+> otherwise we're leaking envelope construction everywhere
+> …
+
+2026-08-31 13:45, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent's example in which publishers and queries built `["EVENT", …]` and `["REQ", …]` themselves. In fava2 these are `Relay::send` and `Relay::req` (A1).
+
+- An agent asked how the verbs change should relate to an earlier routing proposal; the user chose "One change, supersede", whose description was that the relay session "speaks NIP-01 in both directions: verbs out (event/req/close/auth), routed messages in" (2026-08-31 13:54, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`).
+
+> …
+> As for subid I don’t have a strong preference either way; I would think that if an id can clash with another id the one that knows all the current ids would be better positioned to choose the right id instead of the consumer asking for an id that might be used
+
+2026-08-31 14:37, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent that asked whether the query planner or the relay session should mint subscription ids. The relay mints them (A10). The first paragraph, about deleting an app, is [E2E apps](e2e-apps.md)'s.
+
+- An agent proposed plain `fava-<counter>` subscription ids with no label; the user agreed ("yes, fold it in", 2026-08-31 15:21, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`).
+
+- An agent's review of the same change found that refusing to open a relay session whose NIP-11 declared a maximum subscription-id length below fava's could not be built, and proposed an id width within NIP-01's guaranteed 64 instead; the user answered "yes, that fix is correct." Item 7 of the review asked whether refusing a second in-flight send of the same event to the same relay is a guard or a rule, since both callers want the same `OK`; the user answered "shouldn't be rejected at all." (2026-08-31 15:38, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`; the review's items are in that session's transcript). Two sends of one event are two sends (A16).
+
+> …
+> also, the "regroup" concept; I never asked for that -- I really wouldn't mind completely dropping support for that altogether if it simplifies things
+
+2026-08-31 16:32, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent's design in which a new REQ could close an open relay subscription and reopen a wider one.
+
+> …
+> if I understand what youre saying correctly, this whole thing is to close a subscription that matches a signature of another subscription, for example if there's a kinds:[1], authors:[1] active and a new request in the same relay comes for kinds:[1], authors:[2] -- this "regroup" thing, if I understand correctly, closes the active subscription and creates a new one like kinds:[1], authors:[1,2]?
+>
+> is that it?
+>
+> what I DO want to keep, what we MUST keep, is if the first subscription hasn't executed yet (since there's a debounce for it), and the second REQ comes in, they should execute as one (i.e. a kinds:[1],authors:[1] on relay 1 and another kinds:[1],authors:[1] on relay 1 which both reach the engine about the same time (I think the debounce is one frame, 16ms?) then they would be joined and execute as a single subscription, and, of course, if another subscrtipion like kinds:[1],authors:[1] comes in after any of them has executed already and its open we don't create another subscription.
+
+2026-08-31 16:39, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. The rule fava2 builds: REQs combine only while they wait to be sent (A6, A7, A9). The debounce length the user recalled is a question, not a number to keep (A6).
+
+- An agent proposed that the relay session mint subscription ids and that the regroup machinery be deleted; the user agreed ("yes", 2026-08-31 16:48, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`).
+
+> why call it "generation" then if it means connection? why use such obscure meaningless words?
+>
+> and yes, obviously when a new connection comes in the authentication is told and that's it... fucking obviously, and obviously anything should be able to know "the connection to this relay was reseted" as a first class citizen... aren't these things like fucking mega obvious???
+
+2026-08-31 18:39, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent that asked how the authenticator learns of a new connection. In fava2 `Relay::connected` is the observable connection state (A19).
+
+- An agent then proposed that anything holding a relay session can read connection resets from it directly; the user said to write it ("ok.... write it...", 2026-08-31 18:41, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`).
+
+> this sounds like extremely complex machinery for basically comparing a string with another string and ignoring stuff that comes in if they don't match? can't this be massively simplify ?
+
+2026-08-31 21:02, Pi session `01a0591f-9d4b-74d2-986c-6aeac169d377`. About fava's two-number "work epoch" that discarded replies from superseded relay work. fava2 compares one per-relay connection number (A13).
+
+> Rename relay’s cone to connection since that’s a more clear name WorkEpoch is almost as bad as the other one.
+> …
+
+2026-08-31 21:36, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent's proposal to rename fava's `RelaySessionGeneration` to `RelayConnection`; "relay's cone" is dictation for that name. In fava2 `RelayConnection` is the explicit connection handle (A2).
+
+> 2. OH my fucking god!!! this should be SIGNALS! the connection moved from a state where the authentication was requested to a point where the authentication is either rejected by the policy or accepted by the policy, when it's accepted by the policy changes into authenticating and it either fails or succeeds, if it succeeds the connection is now authenticated as alice; the publishing resumes because the connection moved on to the state it wanted; if the connection had moved to state authentication rejected (by the policy) or authentication failed (by the relay) then the publishing goes into failed because authentication was requested to publish and the authentication didn't happen
+>
+> basically the publisher receives ok, failed, auth-required and goes into "I need to see a change in this connection's authentication state" and carries on from there.
+>
+> this is not so hard; it's a state machine with signals.
+> …
+
+2026-09-01 14:30, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent's question of what wakes a publication parked on authentication. *Adjacent* (authentication, publications): a connection's state changes, and what waits on it carries on.
+
+> why would the authenticator open a connection to a relay??!?!?!?!!??!?!
+
+2026-09-01 14:57, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`.
+
+> …
+> the authenticator shouldnt connect to any fucking relay!!!
+> …
+
+2026-09-01 14:58, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Adjacent* (authentication): AUTH is answered on the relay's own connection (A20).
+
+> …
+> A relay has a fucking current connect state liek connecting, or disconnected or fucking authentication requested, and fucking garbage like that
+>
+> fava-auth is listening for changes to state connection of what it fucking cares about, like a relay saying "the relay is telling us it wants us to authenticate"
+> an app policy fucking code runs which allows the app to tell fava "yes authenticate", "no, don't authenticate" or to not say anything and the relay status remains in authentication requested
+>
+> fava-auth sends garbage into the fucking relay connection, not a fucking NEW connection
+>
+> if authenticated the relay connection transitions from "Unauthenticated" (NOT FUCKING "PUBLIC" Live you've been fucking using) to Authenticated(bob)
+>
+> If there were fucking REQs or fucking EVENTs waiting for a relay to go into state authenticated(bob) then fava-auth doesn't give two fucks, it doesn't know about that, the relay connection changing state is what fucking makes those things that were waiting to carry on.
+>
+> Again, fucking signals, state machines. Simple, known stuff.
+> …
+> Oh, no, alice has REQs under the relay on state Unuathenticated but now the relay is on state Authenticated(bob) -- this is such a corner case I really don't care which way it solves, I sersiouly don't either just ignore it or fucking close alice's REQs because her relay went away (relay1.com:Unauthenticated no longer exists; it's as good as relay1.com:Disconnected from the perspective of that fucking subscription; alice's active REQs on relay1.com are saying "I need to execute on relay1.com:Connected < x < relay1.com:Authenticated(alice)" -- but seriously -- this is sooooooo rare that I don't care
+> …
+
+2026-09-01 15:05, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Adjacent* (authentication): the relay's connection is what REQs and EVENTs wait on. The corner case at the end is left open (A20).
+
+> if socket 1 is authenticated as alice, and the current account is bob -> fava.publish(bobsBuilder) would not find a relay1:unauthenticated nor a relay1:authenticated(bob), so from it's perspective there is no relay1 connection active -- it would, very roughly probably end up triggering a "I want a relay for relay1:unauthenticated" and the pool or whatever wouldn't find a relay1:connecting or anything with a state below relay1:authenticated(bob)
+>
+> so essentially fava.publish(bobsBuilder), when routed, for whatever reason, to relay1, would try to go and find a relay1.com with state equal or below authenticated(bob) and, because none is found (because the relay1:authenticated(alice) simply does not match, it would create a new connection (i.e. relay1.com:connecting -> relay1.com:connected)
+> …
+> actually perhaps this should just be two different states at the relay level:
+>
+> connectivity status:
+> DISCONNECTED = 1
+> CONNECTING = 2
+> CONNECTED = 3
+> ... (I don't know if there are more states actually)
+>
+> authentication status:
+> requested
+> rejected
+> authenticating
+> authenticated
+> ....
+>
+> sometjhing liek that?
+
+2026-09-01 15:50, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent's question about which account authenticates a shared socket. fava2 identifies a connection by relay URL and required account (A1, A20); the two states are an illustration. [Authentication](authentication.md) quotes this too.
+
+> …
+> like a publish() might say, "I been told I need to publish to relay1.com, so I need to know when when relay1.com is in CONNECTED state", it just happen that it's already in connected state, but all publish() needs to know is "when relay1.com is in CONNECTED state transition state machine to send connection.event(\<payload>)" and the publish state machine has a thing that flips when it receives auth-required so that it goes back to "I been told I need to publish to relay1.com, so I need to know when when relay1.com is in CONNECTED state and in Authenticated(Bob)" and when/if relay1.com is in connected + authenticated(Bob) -> sends connection.event(\<payload>) again
+> …
+
+2026-09-01 22:07, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Adjacent* (publications): a publication hands its event to the relay and does not track connection steps (A16).
+
+> > the per-relay Vec is unbounded if an app authenticates as many accounts.
+>
+> Non-important. Don’t over-validate and artificially limit shit. Rather under validate than over validate. Always
+
+2026-09-02 05:12, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. The first line is the agent's, quoted by the user. A relay's connections per author are not capped (A20).
+
+> …
+> removal of ANY polling, ANY arbitrary limitation, relay connectivity as state machines should be the model to follow in everything that makes sense to apply
+> …
+
+2026-09-02 22:14, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. From a `/goal` objective. *Adjacent* (product).
+
+> …
+> and plus, what if we send auth to a wrong relay? who cares? this should simply not have any protection whatsoever because who the fuck cares, seriously, all this machinery is unnecessary I'm pretty sure
+
+2026-09-02 22:21, Claude Code session `897fd61f-1354-46bb-b87b-247d2a26e349`. Rejecting an agent's argument that fava's AUTH answer needs a compare-and-swap so it goes to the right socket. *Adjacent* (authentication): it bears on the checks fava2 makes before writing AUTH ([Requested, not met by master](#requested-not-met-by-master)).
+
+> …
+> fava.publish(builder) signs builder’s event and publishes using relay1:authenticated(Alice) if one of exists, or relay1:unauth
+> …
+
+2026-09-03 06:11, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. *Adjacent* (accounts, authentication): which connection a publication uses.
+
+> …
+> The moment it gets to publish, whatever fucking crate says, here are the relays. Here is the relay pool. Oh, I see that you wanna publish as Bob in relay one dot com. Okay. I'm gonna fucking give you the relay one dot com that is authenticated as fucking Bob. Oh, I don't have one. Oh, but I have a relay one dot com that is un authenticated. Okay. I will fucking use that. Oh, the recent one. Okay. The recent connection to really one dot com. Okay. I'm gonna start a demand for connecting with the really one dot com. And the moment the fucking thing changes state from disconnected to connecting, and it reaches connected, then publication can carry on.
+> …
+
+2026-09-03 06:23, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. *Adjacent* (publications, authentication).
+
+> 1. there should (almost) never be two ways of doing the same thing -- for example in fava we had routing engines having a different way of querying relays that was different to how apps queried relays. That's an immediate tell of a bad design.
+> …
+
+2026-09-03 08:06, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Adjacent* (product, routing): routers ask relays through the same `Relay::req` as everything else.
+
+> is the nuance on how to group together subscriptions at the relay level (i.e. what can join, what can't) captured in the spec?
+
+2026-09-03 11:16, Pi session `01a066f1-a7cd-7654-8cc3-235978de5fae`. Answering an agent's summary of pagination research.
+
+> …
+> does it even say how PRECISELY grouping subscriptions works at the relay level? what is the exact algorithm? I explained this very carefully in conversations
+> does it talk about precisely how nip29 publishing can go and be part of multiple groups such that a user can say what defines "group1" from their perspective?
+>
+> if you consider this done then this is brutally lacking
+
+2026-09-03 11:22, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. Same demand, the same hour, in a fava session writing a single product specification.
+
+> no that's wrong -- why do you think that
+
+2026-09-03 11:38, Pi session `01a066f1-a7cd-7654-8cc3-235978de5fae`. Answering an agent's claim that two unsent REQs for `kinds:[0], authors:[1]` and `kinds:[1], authors:[2]` on one relay go out as one REQ with two filters, never as one merged filter, and that a live REQ is never rewritten. The user did not say which part was wrong. fava2 sends them as two REQs (A7).
+
+> …
+> Once we go online the publishing continues. Which might include all kinds of things like retrieving the p-tagged pubkey kind:10002 to get their list of relays (but this kind:10002 is just triggered by the outbox relay, not that publishing does anything to get it), connecting to the relay to publish it, handling relay authentication via the app policy if that's necessary, or handling connectivity failures with the destination relay, etc, etc. Again, all these things are not determined by the publishing code, they just might be triggered in their different local points that end up producing these types of effects.
+
+2026-09-03 20:55, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (publications): connecting and relay authentication are not the publication's work.
+
+> …
+> * what causes the creation/eviction of a new connection to a relay? for example if we connect to relay2.com because outbox router said that we needed to publish in that relay to satisfy a publication p-tagging someone that uses relay2.com, what owns a policy of "these are our current connections, we need to connect to this new relay, we need to disconnect from this unused relay, etc.
+
+2026-09-03 21:22, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. One of three topics to investigate; the others are events' and authentication's.
+
+> …
+> if a publish fails because of X that should be of no concern to publish() [this is just ONE example of MANY], when whatever prevented the rest of the system from being in a state where a publish() can succeed, publish() should resume without it having to have ANY awareness of what was happening, all it knows is that it wants to publish eventX to relay1, anything outside that is completely irrelevant to it, but when eventX becomes publishable to relay1 then things proceed automatically (i.e. eventX gains a signature because the signer that was offline comes in and accepts signing it, or relay1 comes online, or we go online, or relay1 accepts our authentication, etc, etc)
+> …
+
+2026-09-04 11:32, Codex session `01a06c15-d2ba-7101-8760-294407e415b6`. From a `/goal` objective about containing each part of fava. *Adjacent* (product, publications).
+
+> …
+> the one thing I didn't see spelled out is that any subscribers, and routers benefit from it, need to know when a relay sent EOSE so can know "there's no 10002 for pubkey 1"
+> …
+
+2026-09-04 12:25, Codex session `01a06c15-d2ba-7101-8760-294407e415b6`. Reviewing an agent's architecture notes. *Adjacent* (subscriptions, routing): a REQ reports the relay's EOSE (A11).
+
+> "RelayReplayState" -- not sure what that is but it's a horrible name -- "replay" what's being replayed?
+> …
+
+2026-09-04 14:48, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`.
+
+> …
+> * I'm getting the slight impression fava-relays has too many responsibilities? maybe I'm wrong
+> …
+> * separating "ReadRelay" and "WriteRelay" as a type is kinda strange; doesn't the context tell us if we're reading or writing already? why separate it?
+> …
+
+2026-09-06 21:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Reviewing an agent's API shape for the query, routing, subscription and relay crates.
+
+> shouldn't modules or crates or whatever just say "I want to publish to relay A" that means there's a demand for a connection to relay A, whenever it's satisfied the publishing happens as a side effect of that relay being connected. When the publishing is done or abandoned for some reason (e.g. the user cancels the publishing) the demand for that connection is removed.
+>
+> It's up to the relay pool code to decide "we need to connect", "we need to disconnect"
+>
+> same thing for REQs
+> …
+> as routes show up coming from the routing engines they are delivered to the thing that reconciles subscriptions at the relay level says "we have a new demand for kinds:[0],authors:[alice] on this relay", that thing says "ah, we already have a subscription open for that, I'll refcount += 1 it" when that query is no longer running the refcount is reduced by 1. When it reaches 0 takers it's closed.
+>
+> I'm speaking in very course, directionally correct ways, what I'm saying is not to be taken literally, it's just how very very high level it should work.
+>
+> but the questions
+>
+> * When does a decision become authoritative?
+>
+> when a demand for a resource (i.e. subscription, connection, etc etc)
+>
+> * What work does it authorize?
+>
+> whatever the system manages, a subscription doesn't say "connect to relay1", it says "this REQ needs to execute on relay1"
+>
+> * How long does that authorization last?
+>
+> when there are no more requests with a demand on the resource being demanded
+
+2026-09-09 12:30, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Answering an agent's questions of when a decision becomes authoritative. The relay pool deciding to connect and disconnect is the user's placement; in fava2 each pooled relay decides from what holds it (A1, A2).
+
+> …
+> this is how things should work
+
+2026-09-09 13:48, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Of an architecture document on resource demand that an agent wrote that day, at the user's request, from the entry above; the user gave its path before these words. The document's wording was the agent's, and this spec replaces it.
+
+> …
+> > Late attachment: joining an existing REQ must preserve initial-response history and source semantics. An old EOSE must not be presented as a freshly completed response.
+>
+> if theres a kinds:[0],authors:[alice,carol] on relay1 already executing and we receive a new kinds:[0],authors:[alice] on relay1 then, the second query would not execute at all, it would just increase the "refcount" (or whatever mechanism we use) of the running query; the current state of alice's kind:0 would come from the cache, of which we know for sure that we have the latest information relay1 would have served anyway.
+> …
+
+2026-09-09 19:37, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. The first line is the agent's, quoted by the user. *Adjacent* (subscriptions): what a joining REQ already missed comes from the cache (A9).
+
+> …
+> * app strts a live query for kinds:[0],authors:[alice] and 5ms later another for bob's kind:0, both are routed to relay1 -- what happens?
+>
+> * same thing but instead of 5ms later bob's kind:0 query arrives 5s later, what happens?
+>
+> I need to see exactly what happens in the proposed flow
+> …
+> what closes a filter, what opens a connection to a relay, what closes it, etc, etc.
+> …
+> also, if a fallback relay is used because the outbox router replies with EOSE and we dont have a 10002 for an author, and we REQ from the fallback, and later on the author DOES publish a 10002 and we receive it because the outbox's router 10002 was still subscribed, we DO NOT need to close the fallback relay's REQ, we just open a new REQ for the relay we want, but no need to remove the one from the fallback relay; once the observed query is no longer needed it just gets cleaned as normal.
+
+2026-09-09 20:00, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Asking an agent for worked examples. *Adjacent* (routing, subscriptions): a REQ already sent stays until nothing holds it.
+
+> but you understand that bob at 5ms, the relay already connected, it should compile at the relay level with alice's req, right? there needs to be a grouping of compatible filters at the relay level, that's what I'm getting at.
+> …
+> * if there was a query for alice,carol's kind 0 on r1 we can increase the recount of that query; it doesn't execute the same REQ again
+> * we don't "recompute" queries that have already exeuted, if there was a kind 0 req for carol on r1 we don't "recompute" to close carol's kind 0 req to ask for carol,alice's kind
+> …
+> at a crate that handles the aggregation/grouping of compatible filters, for example at fava-relays, that knows "this one relay has all these subscriptions right now active and these 4 subscriptions pending (i.e. they are still in "debouncing" state or something like that), one of the "pending" might be kinds:[0], authors:[sussie] and the kinds:[0], authors:[alice] comes in -> they are compared and assessed they can merge so they get merged, when the debounce timer finishes they get executed as a single REQ, even though for the app's perspective they are totally independent queries; once both queries are no longer subscribed, they get closed together.
+
+2026-09-09 20:33, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. The rule in full: compatible REQs waiting in the debounce become one, a REQ already open is shared, and nothing already sent is recomputed (A6–A9).
+
+- An agent asked, with a 20 ms window "just for illustration", whether a REQ arriving 5 ms after the first restarts the grouping window; recommending the original deadline so arrivals cannot postpone sending. The user answered "original deadline" (2026-09-09 20:38, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`). The window length is the agent's (A6).
+
+> yeah, but this is completely independent; the fact that you have to ask showcases the coupling problem WE STILL have, the moment a demand for a relay comes, completely irrespective of its a REQ or whatever, the connection process begins!
+
+2026-09-09 20:42, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Answering an agent that asked whether connecting runs alongside the grouping window (A3).
+
+> why would the REQ not have been sent? of course it should be sent immediately; the connection is established, we have everything. at 20ms the REQ is sent through the wire.
+> …
+
+2026-09-09 20:55, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Answering an agent that asked whether a REQ arriving after the deadline can still join an unsent group (A6).
+
+> …
+> Does it follow the architecture of a demand is placed asking for a connection and whatever subsystem is in charge makes the connection happen and signals the availability of the relay whenever its connected?
+> …
+
+2026-09-09 20:57, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. A question stating the model: the relay signals when it is connected (A19).
+
+> …
+> shouldn't we decouple fava-relay (connection, subscription tracking and mgmt) and fava-relay-pools where demands/queries for relay connections can be placed? NDK does this, there's an
+> NDKRelay and NDKRelayPool and connectivity is one part of NDKRelay and relay subscriptions another part
+> …
+
+2026-09-09 21:09, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Asking for an agent to review the split against NDK's code (A1).
+
+> …
+> crates should present and receive demands, manage their own state, signal readiness, and remove all insane coupling and stupid yagni abstractions
+> …
+
+2026-09-09 21:48, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. From a `/goal` objective, repeated in three later turns. *Adjacent* (product).
+
+> …
+> [on new route for the event publication] -> fava-publications does something like `let relay = fava.get_me_relay(destination_relay)` -> (which signals a demand for the relay, i.e. if we are not connected to it we might try to connect to it)
+>
+> [on relay becomes available (whether because it was already connected or because it became connected) -> fava-publications does something like `let publishOnRelay1 = relay.publish(signed_event)` -> returns a things that emits signals when the relay publication status changes
+>
+> might change to Success -> we mark that route of publication as successful
+> might change to AuthRequired -> we mark that route of publication as "auth-required" and adds a [on relay becomes authenticated by event.pubkey] -> relay.publish(signed_event) again
+> might change to Rejected -> we mark that route of publication as failed with whatever reason came back
+>
+> This is just a gross/coarse example, not to be taken literally.
+>
+> I'm just saying that RelayDocumentState, RelayReadPhase, RelayReadEnd, AccountsAuthenticationSigner, PublicationRouting, MaterializationState, PublicationsCondition ... pretty much NONE of this shit needs to exist!!!!!
+>
+>
+> A crate says "I need this" (e.g. a route to publish, a route to REQ) and things react and propagate!!!!
+> …
+
+2026-09-10 08:21, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Answering an agent's list of the relay and publication states then built. *Adjacent* (publications). The user pasted the same words to another agent a minute later.
+
+> …
+> 3. "  If two publications need the same event on the same relay with compatible access, they could retain one relay-publish resource and consume the same acceptance receipt. Different durable intentions do not necessarily require different network executions." => this is so irrelevant and so uncommon (i.e. publish event with id 1 twice on relay1 is idempotent) -- that this shouldn't be managed in anyway, KISS. No code needs to handle this since it literally has no effect.
+> …
+
+2026-09-10 08:35, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. The quoted sentence is the agent's. Two sends of one event to one relay are two sends (A16).
+
+> …
+> shouldn't that code, what actually executes a REQ in a query, live in fava-relays?
+
+2026-09-10 09:13, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Asking an agent what it meant by "query running code".
+
+> …
+> it just might be, for example, that relays expose something like relay1.active_subscriptions() which allows outbox router to check "oh, there's an active subscription for this exact thing already in relay1, I'll choose that one" or "oh, relay1 it's at capacity, no new subscriptions can be created there so I wont even consider that one"
+>
+> or perhaps an even more flexible better design would be to have some central place that knows about all subscritpions that are active on a per relay level (I had floated the idea of having fava-relay-pools crate which would be a natural good place for this) so that outbox can ask something like "out of these relays, for this filter, what score would you give each relay?" so in the previous example it could say
+>
+> for REQ kinds:0, authors:[bob] I can choose among r1..r10, rank them.
+>
+> if r1 already has that exact query then that one is perfect, outbox doesn't need to know why, but it knows it has a score of 1.0, so, pretty good, that's a slum dunk and should be prioritized.
+>
+> r8, we are not even connected, so maybe we score it lower, like 0.5 or whatever.
+>
+> r10, we've attemtped to connect to that relay 5 times in the past hour and it always disconnects us after 10 seconds, fuck that relay, let's penalize it and give it a 0.3
+>
+>
+> I don't know, just spitballing here
+
+2026-09-10 11:10, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. Idea, not settled; see the next entry.
+
+> …
+> ranking relays, something for the future, to keep track of, not to do now at all, just something to consider so our design doesn't completely shut off that possibility
+> …
+
+2026-09-10 11:26, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Answering an agent's open questions on the routers design. Relays keep no score (A26).
+
+> "Resending those just repeats the same failure." => if the relay rejects the deliver it's not "waiting" its not "stopped", it's rejected... and with a reason (whatever the relay said)
+>
+> "resend path" => simple, if we tried to write the "EVENT" into the websocket and the websocket died or whatever, whenever the relay reconnects that would fire off the sending in the exact same way.
+> …
+
+2026-09-10 18:35, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The quoted phrases are the agent's. A send ends only on the relay's answer and is written again after a reconnect (A16).
+
+> …
+> RelayReadPhase => INSANELY BAD NAME!
+>
+> Connecting is not a state related to REQ! Writing is not a state related to REQ! receiving, authenticating, interrupted??!?!?! are you insane??!?!?!?!
+>
+> the relay is either connected or not, if it's not connected then any req that lands there is on pending, and when the relay connects it's sent to the relay, there is no "connecting" state for REQ, there is no "writing" state for REQ, we either called relay.req() or we fucking didnt! if we did, that's it! that's fucking enough. it can go into maybe some "limited" or "restricted", whatever the fuck nip-01 says about relays closing a REQ.  "Ended(why)", fucking retarded, is it active (as in, we sent the REQ), we do want to know "did it send EOSE?" but that's not a state, that's a flag on the query.
+>
+> RelayReadEnd => completely unfucking necesary, all this all your fucking YAGNI overengineering and retardedness. all this needs to be /simplify
+>
+> RelayDocumentState => fucking insanely bad name! jesus christ
+>
+> "Present" imagine calling it "present" ffs! Maybe "loading", maybe "error", but "present", just fucking show the document if it's fucking there, jesus christ
+> …
+
+2026-09-10 18:52, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Reacting to the relay REQ and document states then built. fava2's REQ state keeps EOSE as a state, not a flag (A11, A29); its NIP-11 value is the document or why there is none (A17).
+
+> a thing that gets the nip11 of a relay in.... fava-queries? what? why?
+
+2026-09-10 19:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> …
+> why fava.relay_document(relay) and not just relay.nip11() or something like that? or fava_relays::nip11.get(relay) or some bullshit like that, I don't understand how fava-queries even got close to getting the nip11 stuff, like seriously, it's sounds as absurd as putting it on fava-sign or fava-store-redb or whatever... why there? what magnetism did fava-queries had that even opened up getting the nip11 stuff there?
+
+2026-09-10 20:02, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. NIP-11 is `Relay::nip11` (A17).
+
+> …
+> well that's fucking retarded! so we don't even have a relay thing? a relay struct or some shit like that? and you want to put it in the fava crate??!?!?!??!? WHY!??!?!?!
+> …
+
+2026-09-10 20:08, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Answering an agent that found no public relay handle and proposed pass-throughs in `fava`. The handle is `Relay` (A1).
+
+> so where the fuck do connection demands go to like I fucking said?
+
+2026-09-10 20:08, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> did I already said many times there should be a fucking fava-relay-pools that receives fucking demands for connectivity and handles all that fucking shit???
+> …
+
+2026-09-10 20:09, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Answering an agent's proposal of a `fava.relays()` accessor with NIP-11 on each relay. `fava-relay-pools` exists; connection demand is held on the relays it hands out, not by the pool itself (A1, A2).
+
+> why did you ignore me and not even mention that? why didnt you separate fava-relay and fava-relay-pools crate fucking asshole
+
+2026-09-10 20:11, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Answering an agent that had kept both jobs in one crate without asking.
+
+> …
+> we also need the other nip01 verbs like relay.count, relay.search, etc
+
+2026-09-10 20:15, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Asking what the agent's `RelayReq` and `RelaySend` were. The search part is changed on 2026-09-15 15:06 (below); `Relay::count` exists (A14).
+
+> …
+> so these relay.req() will... wait? wait for what? this shit doesn't need to wait for fucking anything, it just needs to stream whatever fucking thing the relay sends back, like the fucking events, or signal when the fucking thing eoses or whatever
+> …
+
+2026-09-10 20:21, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Reacting to the word "waiting" in an agent's description of `RelayReq` (`Pending`, `Active`, `Closed { message }` and an `eose` flag) and `RelaySend` ("one EVENT waiting for the relay's `OK`"); the user's answer is about `relay.req`. fava2's REQ state has a `WaitingRelay` value (A11, A29). That a REQ streams the relay's events is changed on 2026-09-14 (below): events go only to fava-events.
+
+> …
+> No req_as. The use of the account is just in case a relay demands auth so we may auth with that account
+> …
+
+2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (scope, authentication): the account in a relay's identity is only for answering AUTH (A1, A20).
+
+- An agent asked whether a relay's authentication requirement on a REQ runs the app's AUTH policy with the scope's account; the user answered "yes, if a relay issues some authentication requirement because of a req the auth policy is enacted (with the account on the scope as the one the auth policy receives)" (2026-09-11 18:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`). *Adjacent* (authentication, scope).
+
+> …
+> Reusing recent relay checks:
+>
+> KISS. No support for it at the primitive level. Only outbox router locally supports this in some in-memory state it tracks so it’s not constantly asking for 10002 of people. KISS. We might revisit this decision later but for now just build it in the outbox router.
+> …
+
+2026-09-12 09:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (routing, scope): relays keep no memory of recent checks (A26).
+
+> Don’t drop count() these are public APIs, just because it has no app using it is a reason to include it in the right e2e app, not to delete it
+> …
+
+2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Answering an agent that proposed dropping `count()` for lack of an app using it (A14).
+
+> I don’t want REQ merging after they’ve been executed!!!! They only get into a single REQ when they are accumulating before they get executed (a few millisecond debounce) I think this is the 5th I say this. Why does this fucking shit keep coming up??! Once a subscription fucking executed IT IS NOT DUCKING REPLACED!!!! MAN YOU LOVE ADDING COMPLEXITY FOR NO REASON!!!!
+
+2026-09-14 12:03, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Answering an agent's fix for EOSE on a REQ that had been merged into after it was sent (A6, A7).
+
+> …
+> WHAT????! That’s fucking absurd!!! That makes fucking literally zero sense!!!!
+
+2026-09-14 12:08, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Reacting to an agent's report that the relay specification promised the number of open REQs "SHALL NOT grow".
+
+> …
+> If there’s a REQ for a,b that has not been fucking executed and one for a,b,c comes in then a,b + a,b,c = a,b,c!!!! So the fucking req would execute as a single fucking req
+> …
+
+2026-09-14 12:11, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Answering an agent that sent a second REQ for `ids: [C]` when a REQ for `ids: [A, B]` existed; the user answered for a first REQ not yet sent (A7).
+
+> No! I fucking told you that the way to know if the new sub needs to be sent is by comparing its values with the compatible existing subscriptions in the relay.
+>
+> All this fucking shit happens at the relay fucking level. If relay1 already has ids a,b subscribed and a new subscription comes for ids b,c the b,c - a,b = [c] because the subscription as it will execute in the relay is not empty (ie it’s not already covered) it executes as [c] and refcount++ the a,b subscription
+>
+> This is all independent of the fava-events fucking shit you were supposed to be working on, I don’t know why you are revising all this which belongs to fava-relay stuff
+> …
+
+2026-09-14 12:17, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Together with the entry above: before sending, compatible REQs combine; after sending, a new REQ is compared with the compatible ones already open and only the difference is sent (A7, A8).
+
+> fava-relay is fanning-out????!
+
+2026-09-14 14:07, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. Reacting to an agent's finding that fava-relay matched each event against its REQ readers.
+
+> that's supposed to fucking happen on fava-events, isn't it ???
+
+2026-09-14 14:09, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> …
+> app says smoething like fava.subscribe(\<filter>)
+>
+> for the event filling part (i.e. not for the "use these relays in this way, execute these filters in this way, etc ,etc"), that subscription is registered into fava-events to get the backfill of whatever fucking matches the filter on the event store and then registers the observer shit
+
+2026-09-14 14:25, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent* (events, subscriptions).
+
+> it MUST be removed openspec-propose -- a store is required
+
+2026-09-14 15:18, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. Answering an agent that kept relay fan-out for consumers without a store.
+
+> what I want to be able to do is for an app to be able to say "let sub = fava.subscribe(\<filter>)" and be able to know when the subscription has EOSEd or been closed, events are received by the sub observer in some way, but certainly fava-relay mustn't re-relay the events from fava-events. What I want to be able to do is to say "this subscription that I wanted to execute, on what relays did it run, on whast status is it on the different relays (i.e. in some relays it might be in EOSE, on some relays it might be waiting for the relay to come online, etc)
+> …
+
+2026-09-14 15:23, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent* (subscriptions): a subscription's per-relay status comes from its REQs' states (A11). It names "in EOSE" and "waiting for the relay to come online" as statuses of a subscription on a relay, later than the 2026-09-10 18:52 "not a state, that's a flag" (A29).
+
+> …
+> the relay sends on the wire, via fava-relay a new event 5 that replaces event id 1 (same coordinate) and a new event with id 6 and event id 7, which deletes event with id 2. They go into events::accept().
+> …
+
+2026-09-14 15:43, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. *Adjacent* (events).
+
+> why does fava-relays need to query the store???
+
+2026-09-14 16:38, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. `fava-relay` depends on `fava-events`, not on a store (A12).
+
+> no, fava-relay MUST NOT check signatuer itself, not a fucking chance you moron
+
+2026-09-14 18:29, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Answering an agent that asked whether fava-relay should verify events for readers of `relay.req()` (A12).
+
+> there should be NO readers of relay.req() -- it doesnt send events to consumers -- they go through fava-events always
+
+2026-09-14 18:30, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. This changes the 2026-09-10 20:21 entry: a REQ does not stream events (A12).
+
+> did you write on the spec that relay.req() is not something that consumers use to receive events directly and that events go through fucking fava-events?
+
+2026-09-14 18:30, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> YOU JUST FUCKING LOVE ADDING DOORS TO DO THINGS IN A MILLION DIFFERENT WAYS DONT YOU MOTHERFUCKER?!?!??!?!?!
+
+2026-09-14 18:31, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Answering an agent that kept search results reachable only through a relay handle.
+
+> THERE ARE NO DIRECT CONSUMERS, FUCKING NONE!
+
+2026-09-14 18:35, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. Answering an agent that asked whether low-level consumers read events straight from a relay.
+
+> a req stores what the relay sends??? no... that's totally wrong... a REQ should send whatever fucking came in the wire so that fava-events processes it in whatever way it sees fit
+
+2026-09-14 18:47, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. Answering an agent's wording that a REQ stores what the relay sends (A12).
+
+> …
+> if fava-subscriptions were architected properly with the fucking resource demand thing it would say something like "I need to execute this filter -- what relays do I need?"
+>
+> and the answer should STREAM such that the subscription thing should discover relays with the appropriate filter such that the subscription starts sending the relay.req(\<rewritten-filter-for-this-relay>)
+> …
+> I should be able to do stuff like sub.relays[0].status (eosed) or sub.relays[0].filter (to see what was the filter that executed in that relay like kinds:[0], authors:[alice]), or be able to have a way to show if sub.relays[0].eosed === true
+>
+> this is just DIRECTIONALLLY what I'd like to see...
+
+2026-09-14 19:09, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent* (subscriptions, routing): a subscription holds one `relay.req` per relay with that relay's filter. On EOSE it offers both a status value, `status (eosed)`, and a flag, `eosed === true`, per relay of a subscription; with 15:23 it is the user's later word on the 2026-09-10 18:52 "not a state, that's a flag" (A29).
+
+> literally the only thing I don't want... I said like a million times I don't want post-EOSE fucking merge... is that shit seriously not persisted in a fucking of this shit openspecs bullshits?
+
+2026-09-14 19:16, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. Answering an agent that described sharing after EOSE (A7).
+
+> fava-subscriptions should also not have any network machinery; it only places a demand to receive routing, as routes come in with the per-route filter, they are placed as demands on each relay.
+> …
+
+2026-09-15 10:54, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. *Adjacent* (subscriptions).
+
+> …
+> other than that I agree with the each relay (fava-relay) is in charge of managing its demands, and all that.
+
+2026-09-15 11:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. Agreeing with an agent's plan in which each relay holds what is asked of it. Earlier entries (2026-09-09 12:30, 2026-09-10 20:09) put connection demands on the pool; the user did not say whether this changes them (A1, A2).
+
+> ok, that one makes sense, so payload comes in the wire, fava-relay is the one that reads the websocket, right?
+> fava-relay must decode the payload to identify what it is (EVENT, NOTICE, AUTH, etc), right? and what youre saying is that in that same decode the event's payload itself should already be decoded and used, right?
+> …
+
+2026-09-15 11:58, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. Checking an agent's account of the inbound path (A21).
+
+> …
+> fava relay should just send the event to fava-events directly and fava-events is the one that sends it to the event cache store -- I think this could all be simplified too but the part identified on problem 1, regardless of this other stuff, makes sense, we shouldn't be json-decoding the same thing twice
+> …
+
+2026-09-15 12:46, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. Problem 1 was decoding each relay message into a generic JSON tree and then again into an event (A21).
+
+> …
+> or it could simply be Events::accept(event, source)
+>
+> "delete fava-relay-pools" -- why? relay pool should be a separate concern, send a sonnet agent to look at how NDK separates NDKRelay and NDKPool to separate the concerns -- fava-relay::RelayPool shouldn't exist.
+> …
+
+2026-09-15 13:23, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. Answering an agent's plan that kept a delivery wrapper and deleted `fava-relay-pools`. Events enter through `Events::accept` with their source (A12); the pool is its own crate (A1).
+
+> why would nip-11 be something relaypool owns? its obviously something about an individual relay, not a relaypool
+
+2026-09-15 14:40, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. Answering an agent that gave NIP-11 retrieval to the pool (A17).
+
+> completely remove from everything anything related to nip-50 search; it's too early to support that
+> …
+
+2026-09-15 15:06, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. This changes the 2026-09-10 20:15 entry: no `relay.search` (A27).
+
+- An agent asked whether to keep separate read connections per `(relay URL, required account)`, recommending yes; the user answered "yes" (2026-09-18 10:14, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`). This settles the 2026-08-31 10:32 idea (A1).
+
+> …
+> why? why would individual events have any type of routing exception? that should be completely irrelevant -- dig deep on this
+
+2026-09-24 08:05, Claude Code session `7ec41cf4-7041-455e-a0e3-c30728765bf5`. Reacting to two audit findings the user quoted: replies and reactions are not routed to the author's read relay, and a stranger's relay list can point routing at local addresses. The question about "routing exception" for individual events answers the first, which is routing's; the second is decided at 08:17.
+
+> * I don't want to filter out 127.0.0.1 relays -- at least not now, maybe later we add some stuff on this space -- update pad
+> …
+
+2026-09-24 08:17, Claude Code session `7ec41cf4-7041-455e-a0e3-c30728765bf5`. This changes the 2026-08-12 20:34 idea: fava2 does not filter local relay addresses (A26).
+
+### Requested, not met by master
+
+The user decided these; master does not do them.
+
+- No "Present" in relay document naming: ""Present" imagine calling it "present" ffs! … just
+  fucking show the document if it's fucking there" (2026-09-10 18:52). Firm for the document state
+  then built; hedged for master's transport-level `DocumentResult::Present`, which is the same
+  word in the same place (A17).
+- Under-validate: "Don’t over-validate and artificially limit shit. Rather under validate than
+  over validate. Always" (2026-09-02 05:12), and of AUTH sent to the wrong socket, "this should
+  simply not have any protection whatsoever" (2026-09-02 22:21). Firm as a rule (under-validate, no protection around AUTH); hedged as applied to the AUTH-event check, which neither message names. Master checks the AUTH
+  event the signer returns before writing it (A20).
+- The relay's AUTH code also keeps a challenge-replacement guard and a private field named
+  `generation`, against the user's ban on that word (2026-08-31 21:26, firm) and the same
+  under-validate rule (firm as a rule; hedged as applied): listed in
+  [Authentication](authentication.md#requested-not-met-by-master), which owns them.
+- A broader open filter covers a narrower new one: "does a filter that is = or a superset of this
+  other filter already exist or is scheduled to exist" (2026-08-17 20:27, fava); the same rule for
+  completed queries, "If query kinds 0 authors [1, 2] has been ran then kinds 0 authors [1] should
+  match" (2026-08-24 05:41, fava). Firm. Master covers only across one differing set field, so
+  `kinds:[1]` does not cover `kinds:[1], authors:[a]` (A8).
+- A relay that keeps failing is given up on: "yes, give up after a while" (2026-08-18 21:01,
+  answering an agent's NMP design); a relay offline "shouldn't be attempted forver"
+  (2026-07-29 13:37, NMP). Firm, with no stated limit. Master reconnects and rewrites sends for as
+  long as something holds the relay (A4, A16).
+- A relay's networking and its query execution are distinct modules: "I would expect the same to
+  hold here" (2026-08-19 09:22). Hedged. Master keeps connection handling and REQ sharing in one
+  module, `relay.rs`; only socket I/O is separate (A1).
+
+## Assumptions
+
+- A1. Three crates share the relay work. `fava-relay` is one relay: its connection while it is
+  needed, its REQs, counts, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
+  frames and their codec, and the `Transport` contract. `fava-transport-websocket` does the
+  socket I/O and the NIP-11 HTTP fetch. `fava-relay-pools` keeps membership only: exactly one
+  `Relay` per `(URL, required account)` pair, where the account is only the one a relay's AUTH
+  must be answered as. The pool never connects or disconnects anything and receives no demand:
+  each `Relay` it hands out counts what holds it and connects or disconnects itself. The user
+  placed connection demands on the pool ("It's up to the relay pool code to decide", 2026-09-09
+  12:30; "a fucking fava-relay-pools that receives fucking demands for connectivity",
+  2026-09-10 20:09), and later agreed that "each relay (fava-relay) is in charge of managing its
+  demands" (2026-09-15 11:27); here the pool is where a demand's relay comes from, and the relay
+  holds it.
+  A relay's connection handling and its REQ sharing live in one module, `relay.rs`; only socket
+  I/O is a separate crate.
+- A2. What holds a relay's connection: a `RelayConnection` from `Relay::connect`, a `Req`, a
+  `Notices` stream, and a `count` or `send` future that has not settled. Holding, cloning or
+  observing a `Relay` (`connected`, `nip11`) holds nothing. When the last holder drops, the
+  connection closes; there is no idle timer. The word "demand" is not in the public API.
+- A3. Connecting starts when the first holder appears and runs in the background: `req`,
+  `count`, `send` and `notices` return at once, and what they ask waits for the connection.
+- A4. A relay reconnects while anything holds it, as one loop per connection however many
+  operations wait: after an open connection drops it waits 100 ms before connecting again; after
+  failed attempts it waits 200 ms, then 400 ms, doubling up to 5 s; a success resets the count.
+  It never gives up on a relay that stays unreachable. Backoff is not observable.
+- A5. On every new connection the relay writes again each relay subscription already sent, with
+  the same id and filters, every open count, and every send still waiting for its answer. A
+  relay subscription still pending is written once its deadline has passed.
+- A6. New relay subscriptions wait up to 5 ms before being written. The deadline is set by the
+  first pending relay subscription and later REQs do not extend it. If the relay is not
+  connected when the deadline passes, pending relay subscriptions wait for the connection and are
+  written as soon as it opens. The 5 ms is the agent's number; the user's words are "a few
+  millisecond debounce".
+- A7. While relay subscriptions are pending, a new filter joins a pending filter that is equal to
+  it or differs only in the values of one set field (`ids`, `authors`, `kinds`, or one
+  single-letter tag); the values are unioned. A filter with `limit` joins only an equal filter.
+  Anything else becomes another pending relay subscription. Each relay subscription is written as
+  its own `REQ` frame under its own id, so `kinds:[0], authors:[1]` and `kinds:[1], authors:[2]`
+  made together are written as two REQs. The user called an agent's description of that case
+  wrong without saying which part (2026-09-03 11:38). Once written, a relay subscription is never
+  merged, narrowed, widened or replaced.
+- A8. A new REQ's filter is compared with every relay subscription on that relay, sent or
+  pending. One covers part of it when every field but one set field is equal and that field's
+  values overlap (or the filters are equal); the covered values are removed from the new filter
+  and the REQ holds a reference to each covering relay subscription. What remains is joined to a
+  pending relay subscription (A7) or becomes a new one; if nothing remains, nothing is written.
+  A filter with `limit`, or with a different `since` or `until`, is covered only by an equal
+  filter. A broader filter does not cover a narrower one (`kinds:[1]` does not cover
+  `kinds:[1], authors:[a]`): the user's words were "= or a superset" (2026-08-17 20:27); see
+  A31.
+- A9. A relay subscription stays open while any REQ references it and is `CLOSE`d when the last
+  one drops. One never written is removed without a frame. A REQ that references a relay
+  subscription that has already sent `EOSE` reads `Eosed` at once; the events that subscription
+  delivered before are in the cache, which is [Subscriptions](subscriptions.md)' to read.
+- A10. The relay mints subscription ids: `fava-<n>` for REQs and `fava-count-<n>` for counts,
+  from one counter per `Relay`.
+- A11. A REQ's state is `ReqState`: `WaitingRelay` (a relay subscription it holds is not written
+  on the current connection), `Asked` (all are written, not all have sent `EOSE`), `Eosed` (all
+  have sent `EOSE` on the current connection), or `Closed(message)` (the relay closed one of
+  them; terminal). The relay derives it from the relay subscriptions the REQ holds, so a reader
+  that arrives late reads the same value. After a reconnect the state goes back to
+  `WaitingRelay`, then `Asked`, then `Eosed` again. The names are the agent's. `EOSE` is a state
+  here; the user said it is "not a state, that's a flag on the query" (2026-09-10 18:52); see
+  A29.
+- A12. A `Req` yields no events. Each event the relay sends on a relay subscription goes through
+  that subscription's ordered pipeline to `Events::accept(events, Source::Relay(url))`, once per
+  relay subscription however many REQs hold it, in batches of up to 30 events already queued. An
+  `EOSE` or `CLOSED` is handled only after the events before it were accepted. `fava-relay`
+  depends on `fava-events`, verifies no event a relay sends, and reads no store.
+- A13. Each connection gets a number. An `EOSE` or `CLOSED` from an earlier connection is
+  ignored; events from it are still accepted. The number is not on `Relay`; the AUTH policy
+  sees it as `AuthenticationChallenge::attempt`.
+- A14. `Relay::count(filters)` asks NIP-45 `COUNT` and resolves to `Ok(Count { count,
+  approximate })`, `Err(message)` on the relay's `CLOSED`, `Err("no answer")` when nothing comes
+  within the reply timeout, or `Err("fava shut down")`. An open count is asked again on a new
+  connection. Dropping the future stops it.
+- A15. The reply timeout for counts and sends is 30 s from the moment the frame is written,
+  settable once with `Relay::with_reply_timeout` before the relay is shared.
+- A16. `Relay::send(event)` resolves only on the relay's `OK`: `Some(Sent::Accepted { message })`
+  or `Some(Sent::Refused { message })`, with the relay's message. It gives `None` only if fava
+  shuts down first. The event is written again after a reconnect and after no answer within the
+  reply timeout, for as long as the future is held; dropping the future stops it. Two sends of
+  one event are two sends. Publications send on the relay without a required account; which
+  account answers AUTH for a send is [Authentication](authentication.md)'s.
+- A17. `Relay::nip11()` is a live `Option<Result<RelayDocument, String>>`: `None` while first
+  fetched, the document (`fields` as sent and `self_key`, the relay's `self` key when it parses),
+  or why there is none ("relay serves no NIP-11 document", or the fetch error). It is fetched the
+  first time anyone asks, without connecting, and again on every later new connection; there is
+  no timer. A later fetch that fails keeps the document already fetched. The transport answers a
+  fetch with `DocumentResult::Present` or `Missing`, a name the user rejected
+  ([Requested, not met by master](#requested-not-met-by-master)).
+- A18. `Relay::notices()` streams the text of each `NOTICE` from then on. The agent added it next
+  to count and search; the user's answer was about REQs waiting, not about notices. A `NOTICE`, or
+  a message of a type fava does not handle, leaves the connection open; a message that does not
+  parse ends the connection, which then reconnects.
+- A19. `Relay::connected()` is a live `bool`, true while the connection is open: it is how
+  anything learns the connection was reset. There is no public connection number or
+  authentication state on a `Relay`.
+- A20. A relay has one main connection for REQs, counts, notices and sends, plus one connection
+  per additional author a send must authenticate as; neither is capped. A relay with a required
+  account answers AUTH on its main connection only as that account; REQs use the scope's account
+  as that required account. The AUTH event the signer returns is checked (kind 22242, author,
+  id, signature, `relay` and `challenge` tags) before it is written, against the user's
+  under-validate rule ([Requested, not met by master](#requested-not-met-by-master)). After AUTH succeeds, every
+  open relay subscription is written again. The case where one connection authenticated as Alice
+  still carries Bob's REQs is not handled beyond this. The rest of AUTH is
+  [Authentication](authentication.md)'s.
+- A21. Each text message from a relay is decoded once, by the transport, with `fava_relay::decode`;
+  an `EVENT`'s event is parsed straight from its raw JSON. A message of a type fava does not
+  handle decodes to nothing and is skipped. The relay routes each frame to what it answers: by
+  subscription id, by event id for `OK`, and by type for `AUTH` and `NOTICE`. A `CLOSED` or `OK`
+  message asks for authentication when the text before its first `:` is exactly
+  `auth-required`.
+- A22. A relay's own queues (frames to write, each subscription's pipeline, notices) are
+  unbounded. The WebSocket adapter passes frames through channels of 32 between the socket tasks
+  and the relay, which slows a busy relay rather than dropping anything.
+- A23. `Transport` has `connect(url)`, giving a `TransportSession` whose writer resolves only
+  after the socket write and whose `close` waits until the socket's tasks have ended, and
+  `document(url)`. `WebSocketTransport` fetches NIP-11 over HTTP(S) with `Accept:
+  application/nostr+json`, a 20 s deadline and a 1 MiB body limit; a 404 means no document.
+  `channel_transport` is the test transport.
+- A24. `Relay::shutdown`, `RelayPool::shutdown` and `fava.shutdown()` close every REQ's state,
+  end open counts with `Err("fava shut down")` and sends with `None`, and resolve once every relay
+  task has finished. After pool shutdown `RelayPool::relay` panics and `try_relay` gives `None`;
+  a REQ made on a shut-down relay has a closed state.
+- A25. Relays are named by `nostr::RelayUrl` everywhere; there is no separate type for relays
+  read from and relays written to.
+- A26. A relay does not filter local or private addresses, has no blocklist gate, keeps no score
+  or ranking, keeps no memory of recent checks, and never gives up on a relay.
+- A27. fava2 has no NIP-50 search (a filter's `search` field is dropped when a REQ or COUNT is
+  written), no negentropy (NIP-77 messages are ignored), and does not read a relay's
+  `supported_nips`.
+- A28. `relay.req([])` opens a relay subscription of its own with no filters.
+- A29. Open: whether a relay's EOSE is a state or a flag. On 2026-09-10 18:52 the user said "that's
+  not a state, that's a flag on the query" and called an unsent REQ "pending". On 2026-09-14 the
+  user named "in EOSE" and "waiting for the relay to come online" as statuses of a subscription on
+  a relay (15:23), and offered both `sub.relays[0].status (eosed)` and `sub.relays[0].eosed ===
+  true` (19:09, "DIRECTIONALLLY"). The later words speak of a subscription, not a REQ, and give
+  both forms, so they do not decide it. Master's `ReqState` has `WaitingRelay`, `Asked`, `Eosed`
+  and `Closed(message)` (A11).
+- A30. A relay is never given up on while something holds it, and a held send is rewritten without
+  limit (A4, A16); the user said otherwise
+  ([Requested, not met by master](#requested-not-met-by-master)). How long "a while" is was never
+  said.
+- A31. Coverage is the one-field rule of A8, narrower than the user's "= or a superset"
+  ([Requested, not met by master](#requested-not-met-by-master)).
+- A32. Open: what a relay does at its subscription limit (NIP-11 `max_subscriptions`, or refusals
+  as `NOTICE` or `CLOSED`): hold new REQs pending until a relay subscription closes, or send the
+  whole filter as one REQ and close older ones. Neither is built. Recommendation: hold them
+  pending, since the second replaces sent REQs.
+- A34. Connection handling and REQ sharing share `relay.rs`, against the user's expectation of
+  distinct modules ([Requested, not met by master](#requested-not-met-by-master)).
+- A35. Open: who holds connection demand. The user placed it on the pool (2026-09-09 12:30,
+  2026-09-10 20:09; "fava-relay-pools where demands/queries for relay connections can be
+  placed", 2026-09-09 21:09); the 2026-09-15 11:27 agreement was to a plan about each relay's REQ
+  demands and sharing, and says nothing of the pool. A1 and A2 put connection demand on each
+  `Relay`, with a pool that keeps membership only.
+
+## Design
+
+### Crates
+
+`fava-relay` is one relay; `fava-relay-pools` keeps the app's relays; `fava-transport-websocket`
+talks to the network (A1). `fava` builds the pool in `Fava::new` (WebSocket transport, AUTH
+declined) or `Fava::with_transport_and_authentication` (any `Transport`, the app's
+`AuthenticationPolicy`, AUTH signed through Accounts), and gives it out as `fava.relays()`. It
+re-exports `Relay`, `Req`, `ReqState`, `Count`, `Sent`, `RelayDocument` and `RelayPool`.
+
+```rust,ignore
+let relay = fava.relays().relay("wss://relay.example".parse()?);
+let connection = relay.connect();                       // holds the connection
+let req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
+let state = req.state();                                // Live<ReqState>
+let count = relay.count([Filter::new().kind(Kind::Reaction)]).await; // Result<Count, String>
+let sent = relay.send(signed_note).await;               // Option<Sent>
+let document = relay.nip11();                           // Live<Option<Result<RelayDocument, String>>>
+let connected = relay.connected();                      // Live<bool>
+```
+
+### The pool
+
+`RelayPool::relay(url)` and `RelayPool::relay_for(url, account)` give the app's one `Relay` for
+that URL and required account, making it on first use; `try_relay` and `try_relay_for` give
+`None` after shutdown. Equal pairs share one relay and its connection; different accounts, and
+no account versus an account, do not (A1). [Subscriptions](subscriptions.md) take relays for the
+scope's account; [Publications](publications.md) take them without one (A16, A20). The pool
+holds no connection and makes no decision about one.
+
+### Connection
+
+A `Relay` is connected while something holds it (A2). The first holder starts connecting at once,
+in the background (A3); the last one leaving closes the connection, while the `Relay`, its
+`connected()` value and its document stay. A dropped connection is retried while held, with a
+growing wait capped at a few seconds (A4), and every new connection gets back everything still
+held on it (A5). `connected()` says whether the connection is open (A19). A relay has one main
+connection, and one more per author whose send must authenticate as that author (A20).
+
+### REQ
+
+`relay.req(filters)` returns a `Req` at once. The relay decides what goes on the wire:
+
+- **Before sending.** New relay subscriptions wait for a few milliseconds from the first one
+  (A6). While they wait, compatible filters become one (A7). A REQ made after they were written
+  is not added to them.
+- **After sending.** A new REQ is compared with the relay subscriptions already on the relay;
+  it references those that cover part of it, and only what is not covered is sent (A8). If
+  everything is covered, nothing is sent.
+- **Never replaced.** A relay subscription, once written, keeps its id and filters until its
+  last REQ drops and it is `CLOSE`d (A7, A9). It is written again, unchanged, on a new
+  connection or after AUTH (A5, A20).
+
+A REQ yields no events: what the relay sends goes to `Events::accept` with the relay as its
+source, and everything that shows events reads them from [Events](events.md) (A12). The REQ
+reports the relay's answer as `Req::state()`, a live `ReqState` (A11). Replies from a dropped
+connection do not change it (A13). Subscription ids are the relay's own (A10).
+
+### COUNT and sends
+
+`relay.count(filters)` asks NIP-45 `COUNT` and gives the count or the relay's reason (A14).
+`relay.send(event)` gives the relay's `OK` answer with its message; until then the event is
+written again after a reconnect and when no answer comes within the reply timeout (A15, A16).
+What a publication does with the answer is [Publications](publications.md)'.
+
+### NIP-11 and notices
+
+`relay.nip11()` is the relay's document, fetched over HTTP without connecting and fetched again
+on each new connection (A17). `relay.notices()` streams `NOTICE` texts (A18).
+
+### Authentication
+
+A relay answers AUTH on the connection the relay asked on, through the app's policy and signer,
+and writes held REQs again once authenticated (A20). The policy, the account chosen and what
+ends when AUTH fails are [Authentication](authentication.md)'s.
+
+### Wire and transport
+
+`fava-relay` owns `OutboundFrame`, `InboundFrame`, `encode`, `decode` and the `Transport`
+contract (A23). Each relay message is decoded once and handed to what it answers (A21). Callers
+use the relay's verbs; nothing outside `fava-relay` builds a frame. `WebSocketTransport` is the
+production transport; it decides nothing.
+
+### Shutdown
+
+`fava.shutdown()` shuts the pool down; every relay ends its REQs, counts and sends and its tasks
+finish before the future resolves (A24).
+
+### Not part of relays
+
+Search, negentropy, relay scoring, recent-check memory and address filtering (A26, A27).

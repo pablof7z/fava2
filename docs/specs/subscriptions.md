@@ -1,0 +1,981 @@
+# Subscriptions
+
+How an app reads events: `query`, `count`, `watch` and `subscribe` over one event level that
+combines accepted events and the app's own publications, what a subscription yields, what it
+reports per relay, how live filter inputs change it, and when its relay work is released. Where
+events come from and how they are verified and delivered is in [Events](events.md); the store is
+in [Event store](event-store.md); how REQs are combined and shared on a relay is in
+[Relays](relays.md); which relays a request goes to is in [Routing](routing.md); the operation
+context (account, relays, cache, routing) is in [Scope](scope.md); publications are in
+[Publications](publications.md); `Live` is in [Live values](live-values.md); protocol crates
+built on subscriptions are in [Protocols](protocols.md).
+
+## Requested
+Messages marked *predecessor* were typed in sessions of the earlier repositories fava2 replaced
+(NMP, Fava v1). They are quoted where they state a direction for reading events that still holds,
+or that a later message changed.
+
+> but event fetching would be just the normal NMP, right? … all we're doing is telling to NMP "I need to retrieve whatever is nevent1... or naddr1..., npub1, nprofile1... and let NMP deal with relay hints in the bech32, outbox, cache, replaceable versions coming out of order, deleted events, etc -- we'd just render whatever is right but not encoding anything determining what is right in all this, right? I mean, these all things that NMP already has to do, like if it serves as the naddr1 something it has on the cache but then it sees there's something newer coming on the wire it'd would just replace in the reactive livequery the new version -- correct? …
+
+2026-07-12 18:06, Codex session `019f5703-cb80-7b81-9d6e-95a7d708057a`. *Predecessor.* The app asks
+for events; the library owns relay hints, cache, replacement and deletion, and a newer version
+replaces the old one in the live result.
+
+> … incidentally, is there a way from NMP to delete those events? or to query those events? like I imagine it would be useful to be able to check which events are in the outbox? something like a livequery with {} filter (empty filter) and some way of saying "only match the outbox" …
+
+2026-07-26 23:12, Claude Code session `d736eb69-e133-4baa-a046-666d7e0bb2ec`. *Predecessor.* Idea
+of a separate way to read queued publications; changed by the next entry.
+
+> the reason why I think reading from the outbox via a separate thing creates a second path of what should already be being served through one path; livequery must already serve stuff from the pending items, otherwise if I publish something we need to fake the optimistic publishing synthethically, but if the "pending publications" behaves exactly like a relay it's just another entity (like a relay) that sends us an event.
+>
+> I might be persuaded that my thinking here is not correct, so feel free to push back, it's more of an instinct that I have
+
+2026-07-26 23:35, Claude Code session `d736eb69-e133-4baa-a046-666d7e0bb2ec`. *Predecessor.* This
+changes the previous entry: queued publications reach readers through the ordinary read, not a
+second path. First statement of what fava2 calls one event level (confirmed for fava2 on
+2026-09-15 and 2026-09-19, below).
+
+> … Yes, of course I didn't mean that nip17 should introduce a separate querying approach, parallel to the existing querying system! I meant that any routing crate should use the querying system to retrieve the data they need! …
+
+2026-07-28 21:29, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.*
+*Adjacent* (routing, protocols): routers and protocol crates read through the same subscriptions
+an app uses.
+
+> … 4. "aren't deleted yet" --- if you understood the allergy, how my skin crawls, when I see you defaulting to NOT removing DIRTY code for STUPID backwards compabibility reasons to maintain backwards compatibility with something that literally has no external users.... it just enrages me so much.... …
+
+2026-07-28 21:46, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.*
+*Adjacent* (product): no compatibility code for consumers that do not exist (A7).
+
+> … 2. ideally the app is able to peek into what events came from what relays, again, just as something that engine.observe or livequery or whatever, already provides apps (again, this is also required regardless of nip29; any REQ needs to be able to explain from which relays we receie different things). nip29 has special mechanics here though because the 39000 metadata event, for example, is "replaceable" but would be signed by different pubkeys, so the app would receive both; I think we can just let it up to apps to navigate divergences here on this stuff; we just surface the different versions each relay provides and let the app navigate it.
+
+2026-07-29 11:10, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor*,
+answering an agent's list of implications of multi-relay groups. A result says which relays it
+came from.
+
+> can't the crate provide like a demand filter or something like: engine.observe(nip29::discover(... some conditions ...)
+>
+> the reason I ask this is that we made composable queries very much for this kind of case, for example a normal approach would be "give me all nip29 groups where I'm a member of" which translates to kinds:[39000,39001,39002], "#d": [ < { kinds:[39001], "#p": [$currentPubkey] } > ] or "give me all nip29 groups where a user I follow is an admin:
+>
+> kinds:[39000,39001,39002], "#d": [ < { kinds:[39001], "#p": [ < { kinds:[3], authors: [$currentPubkey] } > ] } > ]
+
+2026-07-29 11:48, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.* The
+result of one query feeds a field of another, and a protocol crate builds such queries rather
+than its own read path.
+
+> couldn't we do like group_query = nip29::query([ relay1, relay2 ]) and then use the LiveQuery(group_query.groups_where(nip29::member_is($currentPubkey))  etc etc?
+
+2026-07-29 11:54, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.* An
+idea for the shape, not settled.
+
+> kill group_discovery_demand obviously
+
+2026-07-29 11:55, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.*
+
+> … this is incorrect; we already put sig: "0000000..." while the remote signer responds; I'm very confident this is something you told me you had already done somewhere else (although I wish the sig wasn't a bunhc of 0000 but rather either null or "" or something like that or even explicitly "signature-pending")
+
+2026-08-12 10:17, Codex session `019ff524-d366-7402-9195-71d530f8ebb8`. *Predecessor*, answering an
+agent's claim that an unsigned event cannot enter an ordinary live query. An event waiting for
+its signer is readable; the user would prefer a marker other than all zeros (see A17).
+
+> … 11. … if I say "hello" in a chat, while offline, it should show up on anything that has an nmp.observe() that matches it. But, obviously, it must carry the right pubkey, even though I don't have a signature yet. …
+
+2026-08-12 11:08, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. *Predecessor.*
+
+> … 8. I think we are still not aligned here; the groups.observeAll() should just be, mostly, a wrapper around nmp.observe(), using the LiveQuery stuff.
+> …
+> the groups.observe(groups: groupsOFPeopleIFollow, records: [.metadata, .members, admin]) is just a wrapper that gives a more idiomatic wrapper (instead of just the raw event), but it should essentially be equivalent to a LiveQuery of REQ kinds:[39000,39001,39002], "#d": [< REQ kinds:[39002], "#p": [ < REQ kinds: [3], authors: [$currentPubkey] ] >] …
+
+2026-08-12 15:00, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. *Predecessor.* *Adjacent*
+(protocols): a protocol crate's observation is the ordinary one with typed values on top.
+
+> yeah, I think the output of a live query that gets fed into another reactive query needs more richness than just "extra tag x" -- more like a map/reduce style? for example kinds:[3], authors:[$currentPubkey] might come (and does come) with broken pubkeys like [ "p", "_@f7z.io" ] from broken clients
+
+2026-08-12 15:52, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. *Predecessor.* Mapping each
+result event to values before feeding another query.
+
+> I remember that at one point during design of livequery an agent had asked me if we could use just a non-closure way for reducing the output of a query, which I guess we are kind of revisiting now; and the reason it gave me was that a closure (if that's what we're doing now) had very terrible implications in terms of performance, and in terms of crossing the ffi thing I guess -- I don't know -- is that the case?
+
+2026-08-12 16:18, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. *Predecessor.* The agent
+answered that the earlier non-closure decision still held and the new work extended that
+non-closure model (typed per-tag decoding, structured relation keys, contributor counting); the
+user answered "perfect 👍" (16:21, same session). That concerned NMP, which crossed an FFI;
+fava2 maps with a closure (A16).
+
+> yes, the only point I would raise is about ensuring we are not duplicating code for the "scoped REQ" and that we are reusing the same semantics that already exist in the codebase for subscriptions/one-offs. There's even very good reason for this: if r2 was already connected, we already have a subscription that matches the existing event coordinate, we already know we have the latest version of that event, so, per the existing REQing code, that subscription would NOT execute in the r2 relay, again, because we alerady have the latest data. …
+
+2026-08-15 09:27, Codex session `019ffcc9-3998-74f0-871d-50085de385d7`. *Predecessor*, agreeing to an
+agent's design in which a publisher checks a relay for a newer event version before sending. The
+check is an ordinary read, not a separate query path. The same message was sent again at 09:29.
+
+> no, I'm not saying invent a special publisher one-off; I'm saying the ONLY one-off path that should exist should behave in this way. Am I right?
+
+2026-08-15 10:11, Pi session `01a004d2-23ed-71c4-899e-fe38cde3653f`. *Predecessor.* One one-off read
+path for every caller. *Adjacent* (relays): which open REQ already covers a narrower question is
+relay work.
+
+> what kind of diagnostics are available for an app wrt to a live subscription? i.e. what can an app possibly show about a LiveQuery it sent?
+>
+> i.e. on what relays its executing? what's the actual filter that each relay received? events that came back from the relay? relays where it wants to execute but hasn't yet? what else? bad signatures a relay sent us? …
+
+2026-08-15 10:52, Pi session `01a0050b-d2b4-7db4-95ce-5b1b27e5a313`. *Predecessor.* A question; it
+lists what the user expects a subscription to be able to show.
+
+> … I will use REQ to mean livequery or one-off; they should behave in the same way.
+>
+> REQ ids:[1], if we have it already -> no REQ
+> …
+> and related, livequeries for REQs that cannot possibly ever match something else should be autoclosed; i.e. a livequery for ids:[1] should behave exactly like a oneoff *once* we have served the full query. -- this is far less important and if it's complex in any way to do we shouldn't do it.
+> …
+> This whole ids query thing I'm exploring here is BRUTALLY less important than the previous thing we were talking about btw and if it doesnt line up it's probably not worth changing it (yet, if ever) -- I'm mostly just curious
+
+2026-08-15 11:45, Pi session `01a004d2-23ed-71c4-899e-fe38cde3653f`. *Predecessor.* A live read and a
+one-off read behave the same. Closing an ids-only live read once every id is held is an idea,
+not settled; the user later asked for it only as a "very unimportant" issue (11:56).
+
+> " do apps see raw NIP-01 wire filter JSON on an observation frame, or is that diagnostics-only"
+>
+> I'm fine with either; that said, I would slightly prefer its diagnostics-only, but I don't care that much -- what'ever it's cleanest
+
+2026-08-17 17:05, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. *Predecessor*,
+answering an agent's question. Changed by the fava2 statements of 2026-09-07 08:34 and 2026-09-14
+19:09 (below), which put the filter each relay received on the subscription.
+
+> why not just have Demand( \<filter here>, relays: [ relay1, relay2 ]) and that's it? if there's no `relay` attribute then it's Auto... isn't that a lot simpler?
+
+2026-08-17 20:13, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. *Predecessor.* Explicit
+relays, otherwise routed; today that choice is in the [Scope](scope.md), not the request.
+
+- Combining REQs, 2026-08-17 and 2026-09-09 (the first *predecessor*): requests are combined at the relay level, a subscription places demand per relay as routes arrive, and the relay level refcounts an open REQ that covers it. Quoted in [Relays](relays.md).
+
+> … yes, good! they should! they seem very stupid
+
+2026-08-17 21:06, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.* An agent
+said that if "empty means route it" works, separate read-routing and write-routing types and half
+of the request type go away; the user agreed.
+
+> delete a post => delete from the feed instantly.
+>
+> and no, it doesn't cost a bunch of fucking checks -- you mark it as deleted in the events database right away, you find active live queries that would match the deleted event and tell them to remove that event from their live query.
+
+2026-08-18 21:06, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.* A
+deletion reaches every open read that holds the event as a removal.
+
+> … REQ-HIST-001: not important; we don't need to concern ourselves with any guarantee -- if the app wants more backfill they can send queries themselves
+>
+> REQ-HIST-002: let's not do any automatic negentropy, at least not for now; apps that know they need to do a lot of syncing can explicitly demand negentropy syncing. …
+
+2026-08-19 19:10, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. *Predecessor*, ruling on
+candidate requirements an agent listed. No automatic history backfill or sync behind a read.
+
+> parity = the lazy version is wrong
+
+2026-08-19 20:11, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. *Predecessor*, answering an
+agent's question whether `observe()` should hold its subscription as soon as it is called (as the
+Swift SDK did) or only once the app starts collecting (as the Kotlin SDK did); the agent recorded
+the eager form as canonical. A read starts its work when it is opened (A20).
+
+> as another important note; we must be dilligently sure that there's one way of doing things; one way of signing, one way of querying, one way of publishing; all religiously exposed as primitives, flexibility is at the composite level, but primitives should be carefully designed instead of, for example, having many different ways of construting an event. …
+
+2026-08-19 21:01, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. *Predecessor.* One way of
+querying (see [Product](product.md)).
+
+> RouterQueries, RouterObservation => no, why does this need a special vocabulary? why can't it just be the existing types for that? I don't like these "Router*" things, sounds like a hack
+
+2026-08-23 19:07, Codex session `01a02ff6-64ec-7b92-9e1d-d6188d6b440f`. *Predecessor*, rejecting
+router-specific query types. *Adjacent* (routing).
+
+- Reusing recent relay checks, 2026-08-23 to 2026-09-10 (the first three *predecessor*): the user floated letting a read accept results checked within a given time, and reuse by containment rather than exact equality (2026-08-24); decided on 2026-09-12 09:19 (below). Quoted in [Routing](routing.md) (2026-08-23, 2026-08-24) and [Scope](scope.md) (2026-09-03, 2026-09-10).
+
+> ah what we can do is aggregate two queries into a single feed I guess?
+>
+> feed = [ Query....from_relays([relay1]), Query.....from_relays([relay2])]
+
+2026-08-24 14:43, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. *Predecessor.* An agent had
+said one query cannot pair different groups with different relays. Idea, not settled.
+
+> what's the .await? at the end of the observe? the idea is that the observe is reactive, right?
+>
+> use examples that illustrate the reactive nature, for example let's make a feed of "all chat messages of all groups the people I follow have in their 1009" -- put that as the first example
+
+2026-08-24 14:48, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. *Predecessor.*
+
+> use a reactive $current pubkey in your example
+
+2026-08-24 14:54, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. *Predecessor.*
+
+> and remove all these fucking .limit() bullshit
+
+2026-08-24 14:55, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. *Predecessor.*
+
+> huh?! requires a limit?! why?!
+
+2026-08-26 12:04, Codex session `01a03dec-d687-7db3-a93b-0530618ea07d`. *Predecessor*, after an agent
+said content queries require an explicit bounded limit. Followed in the same minute:
+
+> no, no hash out -- this is outright WRONG -- remove it
+
+2026-08-26 12:04, Codex session `01a03dec-d687-7db3-a93b-0530618ea07d`. *Predecessor.* A read never
+requires a limit.
+
+> … It should just be account and stuff immediately related to it like publishing publishes with the right account, queries get automatically recompiled when the account switches if it’s using a $currentPubkey reactive in the filter, stuff like that.
+
+2026-08-30 11:46, Pi session `01a044cb-c1e4-7be3-86c3-2674ef5df3ea`. *Predecessor*, scoping an
+e2e app. A filter that follows the current account changes with it.
+
+- Authentication, 2026-08-30 to 2026-09-01 (*predecessor*, four messages): a read was to run as the current account unless the operation named another (2026-08-30, later changed: the app's policy decides, 2026-09-01 15:39, and receives the scope's account, 2026-09-11 18:11; see [Authentication](authentication.md) A11), with no per-query relay access or AUTH policy, and observe knows nothing about authentication beyond seeing that it was stopped by it. Quoted in [Authentication](authentication.md); the one message behind A29 stays below.
+
+> yes, and also if an observe() starts, relay sends "you need to auth", the app chooses to auth, the data should start flowing in without the app having to do anything.
+> …
+> 3. observe/publish CAN see auth-required as a status, but this is completely independent from the functionality that causes #4
+> …
+> this is DIRECTIONALLY what I have in mind, not that it must be taken literally
+
+2026-08-31 12:36, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Predecessor*.
+The "yes" answers an agent's eleven-point restatement of what the user wanted from
+authentication, including that a query stopped by authentication resumes and delivers after
+approval, and that the app can see which relays are asking; two of those points were changed later
+(2026-09-01 14:39, 2026-09-03 10:08). The points are listed in [Authentication](authentication.md).
+*Adjacent* (authentication).
+
+> 1. there should (almost) never be two ways of doing the same thing -- for example in fava we had routing engines having a different way of querying relays that was different to how apps queried relays. That's an immediate tell of a bad design. …
+
+2026-09-03 08:06, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Predecessor.*
+
+> … * this is completly missing the reactive queries stuff, which is super complex and long
+
+2026-09-03 08:50, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Predecessor*,
+reviewing the first fava2 specification draft.
+
+> does it capture the requirement of pagination of a feed?
+
+2026-09-03 11:06, Pi session `01a066f1-a7cd-7654-8cc3-235978de5fae`. The agent answered that only a
+query `limit` was captured, not pagination. Changed on 2026-09-07 10:12 (below).
+
+> … routing is always skipped if the read/write is done with an explicit list of relays
+
+2026-09-03 20:47, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (routing, scope).
+Later made a choice in the scope: explicit relays default routing off, and routing can be added
+(2026-09-17 10:09, quoted in [Scope](scope.md)).
+
+> … it should be perfectly possible to be offline, publish a kind:1 p-tagging someone's pubkey
+>
+> the event becomes immediately visible (as unsigned if the signer is not yet available because we're offline) in observers that have filters matching the new event. …
+
+2026-09-03 20:55, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (publications).
+
+> … * how do we efficiently multiplex such that a subscription that executed in relay1.com for a certain filter ends up being matched if another subscription retrieves events that match from another relay (assuming the first subscription didn't say *exclusively* from relay1.com) …
+
+2026-09-03 21:22, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An event matches every open read
+whose filter it fits, whichever relay or request brought it, unless the read admits only certain
+relays.
+
+> … The MVP should be able to satisfy the requirements of ~/Work/mosaico project
+> …
+> * reactive queries …
+
+2026-09-03 21:52, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. Sent again at 2026-09-04 07:07.
+
+> I also wonder where do we put a reconcilier to efficiently multiplex events.
+>
+> for example
+>
+> an observation starts for kinds:[1111] in one part of the app, stuff is read from the event cache and handed over to that observation, another observation starts asking for kinds:[1111], authors:[1] which causes fava to connect to 1's outbox relay r1.com, we find some new kind:1111s from author 1. Data comes in from the relay into fava, the first observation's filter matches the incoming event so it receives it. …
+
+2026-09-03 21:59, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (events).
+
+> the design should allow for crates like fava-simple-groups to provide DSL that turn into Query, for example simple_groups::bookmarked_groups_by(fava_follows::followed_by(fava.current_pubkey())) subscription that says "give me metadata, admin list and members list for those groups"
+>
+> and simple groups would be able to provide some form of wrapper so that the events can be mapped like I think fava v1 had some way of mapping a kind 39000 (nip29 metadata event) so that the app can do on the resulting metadata stuff like print(metadata.name) …
+
+2026-09-03 22:04, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (protocols).
+
+> … I think this is wrong and I actually think giving some special thing to routers is strictly worse -- Subscription will be a public interface so if it changes applications will also need to change, so if we break it for external consumers we can also break it for Router.
+>
+> the one thing I didn't see spelled out is that any subscribers, and routers benefit from it, need to know when a relay sent EOSE so can know "there's no 10002 for pubkey 1"
+> …
+> To be clear, a NIP-46 signer should EXCLUSIVELY use exactly the same public consumers to say "I need to subscribe on relay x to filter y" and shit like that; it shouldn't be some constumized thing; just use exactly the same shit all external apps would use.
+> …
+> this sounds like it's coupling a specific reactive value (account) inside a subscription -- how is that not just another reactive value like the result of a subscription? i.e. how is current_account() being reactive not exactly the same "I can change" value as \<kinds:[3], authors:[1]> --> both can change, both need its consumer to be able to react to it? …
+
+2026-09-04 12:25, Codex session `01a06c15-d2ba-7101-8760-294407e415b6`, answering an architecture
+review. Routers and signers subscribe through the public subscription; a subscriber can tell when
+a relay sent EOSE; the current account is one more live input.
+
+> let's focus on on queries, routing, subscriptions and relays and their integration, no backwards compat.
+
+2026-09-06 20:25, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, choosing the scope of a change
+an agent proposed for queries, routing, subscriptions and relays (A7).
+
+> that surface DX is too verbose, leaks too many details to app-level
+>
+> "EventSlectionTemplate"? "EventSelection"?
+>
+> I want the minimal boilerplate possible for an app to be able to do stuff like the following (pseudocode!)
+>
+> fava.subscribe(Query({ kinds:[9999], authors:[ fava_nip02::followed_by([ fava.session.current_account() ])])
+> …
+> * shouldn't all queries are reactive queries, shouldn't they be?
+> * "tag_scalar"? what the hell is that? that's a very obscure name
+> * "EventSelection*", "ValueField", "scalar", "ValueSet".... what are all these weird names?
+> * routing is always automatic *unless* the app specifies relays explicitly: fava.publish(builder.with_relays([relay1, relay2])) or fava.subscribe(Query(\<filter>....).with_relays([relay1, relay2]))
+> * separating "ReadRelay" and "WriteRelay" as a type is kinda strange; doesn't the context tell us if we're reading or writing already? why separate it? …
+
+2026-09-06 21:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The request shape is pseudocode;
+relays passed with the request were later moved to the scope (2026-09-17, [Scope](scope.md)).
+
+> ok, I guess that's good -- so.... now what?
+
+2026-09-06 21:24, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An agent proposed that a feed's
+authors come from the follows of `fava.accounts().current().live()`, and that no selected account
+means no matching authors, never an unrestricted query; the user accepted.
+
+- An agent said the next piece to design was what a subscription's current value returns:
+  results easy to use without making the app follow every discovery step, where empty results
+  must not hide loading or failure; the user answered "ok" (2026-09-06 21:25, Pi session
+  `01a07702-4d7e-749b-8a2d-d4933d976e56`). The answer accepts that as the next topic to design and
+  states no rule of its own.
+
+> … # Creating a feed
+> The TUI app can allow the user to choose the kind numbers to include in the feed, when the input changes, the feed automatically changes just like the current account changing also changes the resulting feed, or just how following someone changes the feed automaticaly, etc.
+
+2026-09-07 07:46, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, from the outline of an API
+exploration document the user asked for. Any filter input can change a live feed.
+
+> … 7. I really dislike the Loading/Ready/Incomplete states; we should just report outcomes, not interpret them / label them. I.e. say for example "this query maps out to these relays and this is a stream of their current results like "{ relays: { 'relay1': { eosed: true, events: { new: 5, known: 7, superseeded: 9 (i.e. perhaps we know relay1 has an older version of replaceable event with coordinate x so maybe we can show that, but this is extremely non-important if it's hard to get or computationally expensive, etc) } }, none of this level of details is anywhere remotely necessary to be decomposed in this way for 99% of cases, most of the time just saying "this query resulted has EOSEd in these relays, and we're still trying to connect to relay x, y and z and relay a, b and c rejected the REQ with ...." is more than enough.
+>
+> 8. Are settings/reports of queries provided at the fava.subscribe() level or at the Query() level?
+>
+> I.e. if I have fava.subscribe(Query::new().kinds([9999]).authors([Query::new().kinds([3])])), can I specify that the inner Query (the one with kinds:3) uses the cache exclusively and query 2 (the one with kinds 9999) uses exclusively relay a, b and c? …
+
+2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Per-relay outcomes, not
+aggregate interpreted states. The nested-scope question continues below and in
+[Scope](scope.md).
+
+> … 8. that's why I was pointing towards something more explicit or fined-grained like .scope like `fava.scoped({ .... }).query(....)` because all combinations are valid, for eexample I might say "only from relays 1 and 2 but only load from cache, don't actually ask the relays, unless the last time we asked one of the relays was 1 day ago" …
+
+2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. *Adjacent* (scope). The
+"unless the last time we asked" part is the recent-check idea decided on 2026-09-12 (below).
+
+> … * publish queue's store adapter should also serve as a cache, i.e. if I publish a kind:1 while offline and I have an active subscription, my unpublish kind:1 shouldn't be in the event cache because it might not even be signed yet (remote signer for example), but it should be in the unpublished store so that the store can also provide matching events for a subscription
+
+2026-09-07 09:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. *Adjacent* (publications).
+
+> is there a reason not to use fava.scoped().query() like I'm using in the examples instead of this fava.subscribe(Query::new()...)? I keep using `fava.subscribe(fava.query()) but I get the feeling you don't agree with it? is it a bad idea?
+>
+> maybe it is, I don't know. …
+
+2026-09-07 09:41, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Idea, not settled.
+
+> and this DSL still allows for the reactive queries pattern, right?
+>
+> let sub = fava.subscribe(fava.query().kinds([1], authors: [ nip02::follows_of(fava.currentPubkey()), nip02::follows_of('someotherpubkey') ])
+
+2026-09-07 09:48, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`.
+
+> ok, so we've converged on that -- update the file -- what else should we tackle before we make this an explicit agreed-on API contract?
+
+2026-09-07 09:53, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An agent said the combined
+authors form a deduplicated union, that the subscription updates when the selected session or
+either follow list changes, and that `fava.scoped(...)` settings apply to the outer query while
+the nested follow queries keep their own scopes; the user agreed. The nested-scope part is
+changed on 2026-09-10 08:57 (below).
+
+> … 3. "check reuse" simply means "don't create a subscription for this item if check reuse is satisfied", but it doesn't mean that *another* part of the app can't have a live query that is retrieving data -- the "check reuse" query MUST receive whatever is coming in from the matching subscription. I.e. it should be possible to show a query that never initiates any subscription on a relay but that shows stuff coming in live from other subscriptions
+>
+> 4. we don't need to overengineer this, but, if it's easy to implement, we could say that if an event will be published to relay 1 and the query could include results from that relay, the unpublished/unsigned event should be shown (i.e. publish to r1, query is NOT explicitly events form r2). If the query is no cached items then the event doesn't match (i.e. the publish queue store is a store after all) -- perhaps the name shouldn't be scoped({ use_cache: bool }), maybe it should be `from_stores: bool` …
+
+2026-09-07 10:09, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. A read that asks no relay still
+receives what other reads bring in. Item 4 is an "if it's easy" idea (see [Scope](scope.md) A8).
+
+> 1. lossless list-edit conflicts => out of scope
+> 2. group timeline refs => tell me more, what do you mean?
+> 3. pagination => out of scope
+
+2026-09-07 10:12, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, ruling on items an agent
+said needed their own agreed contracts or explicit exclusion from the first API contract. This
+changes the 2026-09-03 11:06 question: pagination is out of scope.
+
+> read … -- this is how things should work
+
+2026-09-09 13:48, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, endorsing an agent-written
+architecture document on demand for relays and REQs, which these specifications replace.
+
+> … routes are streamed in.
+>
+> we might start with 0 routes for alice and bob, when a hit comes in for a pubkey, we consider that result in the query.
+> …
+> if theres a kinds:[0],authors:[alice,carol] on relay1 already executing and we receive a new kinds:[0],authors:[alice] on relay1 then, the second query would not execute at all, it would just increase the "refcount" (or whatever mechanism we use) of the running query; the current state of alice's kind:0 would come from the cache, of which we know for sure that we have the latest information relay1 would have served anyway. …
+
+2026-09-09 19:37, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`, answering an agent's
+questions on partial routing and joining an already-running REQ.
+
+> … also, if a fallback relay is used because the outbox router replies with EOSE and we dont have a 10002 for an author, and we REQ from the fallback, and later on the author DOES publish a 10002 and we receive it because the outbox's router 10002 was still subscribed, we DO NOT need to close the fallback relay's REQ, we just open a new REQ for the relay we want, but no need to remove the one from the fallback relay; once the observed query is no longer needed it just gets cleaned as normal.
+
+2026-09-09 20:00, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. While a request is unchanged
+its relays only grow. *Adjacent* (routing).
+
+> … to be very clear of the very high level picture I have in mind.
+>
+> * the app expresses a query for kinds:[0],authors:[alice,bob]
+> * routers might say use r1,r2,r3 for alice, use r3,r4 for bob -- the resolution of the routers might be separated by different times, might be 1ms, might be many seconds
+> * whatever routing is expressed, can cause the establishing of a connection to some relays
+> * caches backfills of data are irrespective of the routing and ocurrs independently of routing, i.e. if we had some kind 0 of alice the app gets it.
+> * if there was a query for alice,carol's kind 0 on r1 we can increase the recount of that query; it doesn't execute the same REQ again
+> * we don't "recompute" queries that have already exeuted, if there was a kind 0 req for carol on r1 we don't "recompute" to close carol's kind 0 req to ask for carol,alice's kind …
+
+2026-09-09 20:33, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Cached matches reach the app
+independently of routing; the message goes on about combining REQs on a relay (quoted in
+[Relays](relays.md)). *Adjacent* (routing).
+
+> … fava.scoped({ with_account: bob, use_cache: true, use_relays: true, relays: [relay1, relay2] }).subscribe(fava.query({ kinds:[0], authors: [fava_nip02::follows_for(bob)] }) (this scope applies to the two fava.queries inside the subscribe (i.e. fava.query kinds:0 and fava_nip02::follows_for. …
+
+2026-09-10 08:57, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`, from a request to capture the
+scoped design. This changes the 2026-09-07 09:53 agreement that nested follow queries keep their
+own scopes: one scope applies to both. Master does not do this
+([Requested, not met by master](#requested-not-met-by-master)).
+
+> when you say "query running code" what do you mean? shouldn't that code, what actually executes a REQ in a query, live in fava-relays?
+
+2026-09-10 09:13, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (relays).
+
+> … * ideally we would be able to have a very /simplify way of building in a way that allows us to see "this query had this part of its filter executed in this relay because router X said the following", or "we published this event because router X said that ....." -- no need to persist that information beyond runtime. ------ this stuff is very cherry-on-top and shouldn't add much complexity or code at all …
+
+2026-09-10 10:31, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`. *Adjacent* (routing).
+A wish, marked "cherry-on-top"; not built (A28).
+
+> … outbox could keep a use_cache true, use_relay false for kinds:[10002] -> that way any new 10002 that comes in for whatever reason matches it and it updates its LRU
+
+2026-09-10 11:26, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. A router reads with an
+ordinary subscription that asks no relay.
+
+> … I want to understand the first cost more, because I absolutely dont want that bullshit lookup thing. but why is it needed? I still dont understand, why can't any router just do fava.subscribe() or call whatever fucking bullshit it wants
+
+2026-09-10 11:57, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`, rejecting a router-only lookup
+trait. *Adjacent* (routing).
+
+> "Cost of the watch. When a new relay list arrives, Outbox re-parses only lists newer than the entry it holds. No extra indexing; revisit only if profiling says so."
+>
+> this should be a VERY normal process for ANY subscription; if there's any boilerplate bullshit or any work outbox router has to do just to say "this new event came in on this observation", then we need to fix that on the subscription side, not add fucking bullshit boilerplate in outbox and in ANY OTHER FUCKING THING THAT CONSUMES FUCKIGN EVENTS! …
+
+2026-09-10 11:59, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Learning what a
+subscription just received needs no consumer-side bookkeeping.
+
+> remove "changes_since" thats absolutely insanely hrorible! how is that not just a fucking feed that gets drained whenever a subscription emits some fucking signal???
+
+2026-09-10 12:07, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> ok, whatever, we'll revisit this shit somewhere else; just keep this out of the pad and have the stupid outbox router do the stupid recomputation internally; I will take how subscriptions actually work somewhere else in a different session
+
+2026-09-10 12:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, when an agent offered a
+channel-based feed. Taken up again at 20:21 (below).
+
+> … the relay is either connected or not, if it's not connected then any req that lands there is on pending, and when the relay connects it's sent to the relay, there is no "connecting" state for REQ, there is no "writing" state for REQ, we either called relay.req() or we fucking didnt! if we did, that's it! that's fucking enough. it can go into maybe some "limited" or "restricted", whatever the fuck nip-01 says about relays closing a REQ.  "Ended(why)", fucking retarded, is it active (as in, we sent the REQ), we do want to know "did it send EOSE?" but that's not a state, that's a flag on the query. …
+
+2026-09-10 18:52, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, rejecting an agent's
+REQ phases. *Adjacent* (relays). On 2026-09-14 15:23 (below) the user described a subscription's
+per-relay status as "in EOSE" or "waiting for the relay to come online".
+
+> … so these relay.req() will... wait? wait for what? this shit doesn't need to wait for fucking anything, it just needs to stream whatever fucking thing the relay sends back, like the fucking events, or signal when the fucking thing eoses or whatever
+>
+> I guess this is a good moment to attack how subscriptions should actually work since this is obviously completly intertwined
+
+2026-09-10 20:21, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> unsigned publications need to be included (i.e. I should be able to publish something while offline and see it as an unsigned event because my signer is not available right now) …
+
+2026-09-10 20:28, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent's
+question whether subscriptions include unsigned publications.
+
+> with your proposal, we still keep the "reactive queries" feature, though, right?
+
+2026-09-10 20:38, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The agent had
+proposed that subscriptions return events plus unsigned publications, that protocol crates map
+events in their own code, and that request fields accept live sets.
+
+> … does that mean that in something like
+>
+> let follows = fava_follows::follows(&fava, me);             // Live\<BTreeSet\<PublicKey>>
+> let reactions = fava.subscribe(Filter::new().kind(Kind::Reaction)).authors(follows);
+>
+>
+> if I follow someone new the subscription for reactions does not get resubscribed automatically?
+
+2026-09-10 21:02, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> that sounds good, /opsx:propose
+
+2026-09-10 21:09, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. An agent asked to
+confirm three points: a signal only says "changed" and values are read fresh; a changed request
+gets a fresh route and REQs it no longer needs are closed; publishing fixes `created_at` so an
+unsigned event keeps its id. The user agreed.
+
+> … The rebuild the whole db per accepted event is obviously completely unacceptable and must be properly designed.
+>
+> An algorithm to match incoming events with watchers obviously needs a properly optimized algorithm that’s stress tested and with its performance measured. …
+
+2026-09-11 12:06, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (events).
+
+> … Events come from relays, they are sent to fava-event which multiplexes the event to interested observers, and sends it to the event cache.
+
+2026-09-11 13:38, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (events);
+the order was later changed to save before delivery ([Events](events.md)).
+
+> Request::from shouldn’t be kept because of a fucking test! /cohesive ! /simplify
+>
+> No req_as. The use of the account is just in case a relay demands auth so we may auth with that account
+> …
+> 10 no. Also, ephemeral events should never be written to the cache. One ray REQ serves several subscriptions but it’s not the event cache the one that multiplexes to active observers like I said a million times! It’s fava-events the one that matches and delivers to active subscribers. Event cache is completely separate responsibility!!!
+
+2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. A request names no
+relay source of its own; the account in a read's scope is only for answering AUTH.
+
+> … 2 yes, if a relay issues some authentication requirement because of a req the auth policy is enacted (with the account on the scope as the one the auth policy receives)
+> …
+> 8 caches that can support it should allow starting the subscription with results sync; up to the cache (send a sonnet subagent to see how ndk’s NDK.subscribe() supports bringing in results synchronously as well as emitting them async afterwards depending on cache adapter)
+
+2026-09-11 18:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent's
+numbered questions (A20).
+
+> … Reusing recent relay checks:
+>
+> KISS. No support for it at the primitive level. Only outbox router locally supports this in some in-memory state it tracks so it’s not constantly asking for 10002 of people. KISS. We might revisit this decision later but for now just build it in the outbox router. …
+
+2026-09-12 09:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. This settles the
+recent-check idea of 2026-08-23, 2026-08-24, 2026-09-03, 2026-09-07 and 2026-09-10: reads have no
+"already checked recently" option; only the outbox router keeps such memory
+([Routing](routing.md)).
+
+> Don’t drop count() these are public APIs, just because it has no app using it is a reason to include it in the right e2e app, not to delete it …
+
+2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, rejecting an agent's
+proposal to drop a `count()` for having no app caller. The message does not say which `count()`;
+it applies to `count` here as to any public API. *Adjacent* (e2e apps).
+
+> The main performance measure im interested in is the multiplexing of incoming events from different su subscriptions to different observers
+
+2026-09-14 06:09, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (events,
+product).
+
+> huh? I dont understand.... this all sounds completely stupid to me.... a fucking filter is added from a subscription... fava.subscribe({ kinds:[0], authors:[alice]}).... while the fucking subscription is kept open the fucking thing gets the right event.... I don't understand your retarrded monday vs tuesday question, but it smells like this is more of your retarded overcomplciation shit
+
+2026-09-14 14:07, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, answering an agent's
+question on how a replaced event's removal reaches watches.
+
+> that's supposed to fucking happen on fava-events, isn't it ???
+
+2026-09-14 14:09, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, on fan-out of relay events to
+readers inside the relay crate. *Adjacent* (events, relays).
+
+> what??? so you want to keep multiple ways of receiving events.... why? what's the fucking point of this shit you want to keep? what fucking "current state" views???? MAN IM SO FUCKING PISSED OFF AT YOU
+
+2026-09-14 14:09, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. The agent then asked
+whether a subscription should be only the event stream, dropping removal items and current-state
+views; the user answered:
+
+> I DONT CARE YOU ARE NOT PROPOSING THEM! YOU ARE SUPPOSED TO MAKE THINGS /cohesive NOT ADD HACKS ON TOP OF FUCKING HACKS YOU FUCKING PIECE OF WORTHESSS SHIT!
+
+2026-09-14 14:10, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. The answer rejects
+added paths without choosing between the stream and the current value; both remain (A4, A5).
+
+> no, the only valid architecture is
+>
+> app says smoething like fava.subscribe(\<filter>)
+>
+> for the event filling part (i.e. not for the "use these relays in this way, execute these filters in this way, etc ,etc"), that subscription is registered into fava-events to get the backfill of whatever fucking matches the filter on the event store and then registers the observer shit
+
+2026-09-14 14:25, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> it MUST be removed openspec-propose -- a store is required
+
+2026-09-14 15:18, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, on a separate relay-to-reader
+event path for consumers without a store. Events reach subscriptions only through the store and
+[Events](events.md).
+
+> what I want to be able to do is for an app to be able to say "let sub = fava.subscribe(\<filter>)" and be able to know when the subscription has EOSEd or been closed, events are received by the sub observer in some way, but certainly fava-relay mustn't re-relay the events from fava-events. What I want to be able to do is to say "this subscription that I wanted to execute, on what relays did it run, on whast status is it on the different relays (i.e. in some relays it might be in EOSE, on some relays it might be waiting for the relay to come online, etc) …
+
+2026-09-14 15:23, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> … app does app.subscribe(\<filter>)
+>
+> the observer is registered on fava-events with the filter and backfilled with whatever matches from the cache.
+>
+> so now we know "this observer has event with id 1,2,3 and 4" which means that someone has an interest in the event payloads with id 1,2,3,4.
+>
+> the relay sends on the wire, via fava-relay a new event 5 that replaces event id 1 (same coordinate) and a new event with id 6 and event id 7, which deletes event with id 2. They go into events::accept().
+>
+> Without knowing anything about the store, fava-events can know, at the time of receiving each event:
+>
+> event id 1 is the best version of alice's kind:0 -> send it to any active subscribers' with that filter
+> 2,3,4,6 events are just streamed into the subscription
+> event id 5 becomes the best known version of alice's kind:0 -> send it as the current best known version of that coordinate to active subscribers …
+
+2026-09-14 15:43, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. The user's own model:
+the observer is registered with its filter and backfilled from the cache; each new best version
+of a coordinate is sent to the matching subscribers. The message goes on with a pasted ChatGPT
+answer, which is not the user's.
+
+> why would fava-router-* talk to fava-events instead of using fava.subscribe(.... like any other caller???
+
+2026-09-14 16:26, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Repeated at 18:37 ("THEY
+FUCKING USE FAVA.SUBSCRIBE"). *Adjacent* (routing).
+
+> there should be NO readers of relay.req() -- it doesnt send events to consumers -- they go through fava-events always
+
+2026-09-14 18:30, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. *Adjacent* (relays).
+
+> YOU JUST FUCKING LOVE ADDING DOORS TO DO THINGS IN A MILLION DIFFERENT WAYS DONT YOU MOTHERFUCKER?!?!??!?!?!
+
+2026-09-14 18:31, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, rejecting an agent's
+separate path for NIP-50 search results.
+
+> THERE ARE NO DIRECT CONSUMERS, FUCKING NONE!
+
+2026-09-14 18:35, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, answering whether anything
+consumes relay REQ events directly.
+
+> … if fava-subscriptions were architected properly with the fucking resource demand thing it would say something like "I need to execute this filter -- what relays do I need?"
+>
+> and the answer should STREAM such that the subscription thing should discover relays with the appropriate filter such that the subscription starts sending the relay.req(\<rewritten-filter-for-this-relay>)
+> …
+> let sub = fava.subscribe({kinds:[0], authors:[alice,bob]})
+>
+> sub.on('relay:add', (relay, filter) => console.log("new relay for filter "+filter+": "+relay.url));
+> sub.on('relay:eose', (relay) => console.log('relay eosed'+relay.url);
+>
+> this is obviously not rust, but you get the idea, I should be able to do stuff like sub.relays[0].status (eosed) or sub.relays[0].filter (to see what was the filter that executed in that relay like kinds:[0], authors:[alice]), or be able to have a way to show if sub.relays[0].eosed === true
+>
+> this is just DIRECTIONALLLY what I'd like to see...
+
+2026-09-14 19:09, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. The source of `RelayAdded`,
+`Eose`, and the per-relay filters and status (Design). The code is illustrative.
+
+> … 1.
+>
+> fava.query/count having the "restricted to sources" -- isn't that what .scoped() is for? that sounds like a different way of expressing the same thing which is something we explicitly dont want
+>
+> 2.
+>
+> fava.watch being a different code path, and specifically having good justification for being a different code path is a bug; what fava.watch provides should be directly equivalent to fava.subscribe() when the scope says to not create any relay demands. The fact that it's different hides an underlying problem in subscribe()
+>
+> I', not opposed to having fava.watch() but it should literally just be syntactic sugar that just sets the scope to not demand anything from relays. …
+
+2026-09-15 07:36, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> but couldn't what's reactive be inferred? for example if I do fava.subscribe({ kinds:[1] }) then we know that filter is not reactive, if I do fava.subscribe({ authors: [ fava.session().currentPubkey() ] }) then we know that that filter is reacrtive.
+>
+> and some stuff is always reactive, right? like `let sub = fava.subscribe` always tells me whether it eosed or not so what's the point of having `sub.live().snapshot()` and all that shit? can't it do like sub.eosed.await or some shit like that?
+>
+> again, I literally know NOTHING about how all this shit works, I'm just poiting at things that look odd to me, not that you should agree
+
+2026-09-15 09:52, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. Questions, not settled.
+
+> no, we can keep the combinators thing out
+
+2026-09-15 09:57, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. An agent offered combinators
+and accessors (`wait_true()`, `stream()`, `eosed()`, `relays()`) as a follow-up; the user
+declined them.
+
+> fava-subscriptions should also not have any network machinery; it only places a demand to receive routing, as routes come in with the per-route filter, they are placed as demands on each relay.
+>
+> FavaHandle should not have a "NetworkPolicy" that's complete fucking bullshit; the scope is "use relays for this or not", there is no made up "network policy".... ffs! man, life would be so much better if you fucking chose simpler solutions... I told a fucking agent that an app should be able to say "don't register any REQs on relays, just passively observe what comes in" and a fucking agent rube goldberg-machined it that simple thing into a "NetworkPolicy".... very "official sounding", very "serious".. …
+
+2026-09-15 10:54, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> … fava-subscribe should literally just receive the damn favahandler, I dont know why you want to remove it.
+> …
+> `Publications::unsigned` should likely not exist -- no, it should definitely not exist.
+>
+> someone, perhaps fava-events, just asks to fava-publications, in the same way it asks to whatever event cache exists "hey, I have this new observation thingy with this filter, what events do you have stored that match it?" it also asks fava-publications "hey, do you have a filter that matches this thing?" and when a new fava-publication happens fava-publications sends it to fava-events accept() thing, yes, even before its fucking signature arrives. …
+
+2026-09-15 11:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. *Adjacent* (publications,
+events). Master reads retained publications into the level beside accepted events rather than
+passing unsigned events through `Events::accept` (A17).
+
+> no, nothing special should be in FavaHandle methods! it should all just fucking call fava.subscribe() -- ideally FavaHandle::subscribe doesn't even exist and fava.scoped({ use_relays: false }) produces some thingy that carries that whatever is called next (ie.. fava.scoped.....{subscribe,publish,sign,...} executes with whatever options were choosen in the scoped() call.
+> …
+> but there CANNOT be ANY logic in FavaHandle::{subscribe,publish} that is NOT in fava.subscribe. i.e. fava.subscribe or .sign or .publish, etc is what carries the logic
+>
+> fava-events doesn't have "pending rows" -- it just has no rows. the pre-signature value MUST be called Event -- it's fucking literally a fucking event, it just has an empty sig field you fucking motherfcuker, stop inventing bullshit that's not needed! its a fucking event!!!!! When a signature fucking arrives and the signed event is .accept(signedEvent) again, it would just be fucking delivered to the fucking observers that are interesetd in something that matches its fucking filter!!! in the exact same fucking way that a repleaceable event arrives and observers receive "this is a better version", when a signature arrives its just sent again with the fucking signature. …
+
+2026-09-15 11:43, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> completely remove from everything anything related to nip-50 search; it's too early to support that …
+
+2026-09-15 15:06, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12` (A19).
+
+> … Like the way I imagine this is that if I do fava.publish() (i.e. no .scoped()) then publish literally takes a FavaHandle with the default values, but .pbulish, sign, query, subscribe, etc, etc don't need to think about whether .scoped() or non-scoped() was used -- it's the same thing.
+
+2026-09-17 07:59, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. *Adjacent* (scope, fava).
+
+> … fava.scoped({ sources: { exclusive_relays: [relay1, relay2], relays: false, cache: false } }.subscribe(....) -> receive events without creating any REQ demands on any relay, without loading anything from the cache, exclusively from events coming from relay1 or relay2 (i.e. since this doesnt use the cache nor generate REQ demands, the only way events would come into this subscription is when another subscription is active and new events we didnt have before in the cache are sent by the relay) …
+
+2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`, one example from the scope
+design quoted in full in [Scope](scope.md).
+
+### Live relays, then none
+
+> can't the scope have a live list of relays instead?
+
+2026-09-17 11:21, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`, after an agent found that a
+group crate followed changing host relays through live relay inputs. Idea.
+
+> … NO!
+>
+> No exceptions; this is simpler, stop trying to be so fucking clever! if a thing is still running, it reacts to changes in the live relays, if its not live, it doesnt; stop trying to be so clever and adding exceptions to things
+
+2026-09-17 14:44, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`, rejecting an agent's rule that
+finite calls sample live relays while long-lived ones follow them.
+
+> ok, this is not fucking worth it; let's remove capability of live changing relays and simple groups should just not support that either
+
+2026-09-17 15:01, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. This changes the two entries
+above: relay inputs are fixed; only filter set fields are live.
+
+### One event level
+
+> why is there such a thing? "should this publication be shown locally as a not-yet-accepted Event"? that should NEVER be a question; why is that even a thing? unsigned_of? UnsignedEvent? Match:Unsigned? what is all this crap? why is any of this shit needed?
+
+2026-09-19 07:24, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> I don't understand why all this is so complex; this should be a lot simpler, here is what I have in my mind:
+>
+> fava.publish(event_builder) -> goes into the publishing queue -- the event might be signed, might not be signed, regardless, it's literally the exact same code and the same structure and everything is the same
+>
+> there is no "pending_projection", there is no "shiould this publication be shown" -- that's always a YES!
+
+2026-09-19 07:25, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> there is no special path for watch/query/count.... everything is the same! exceptions are ALWAYS a tell that you are overcomplicating things
+
+2026-09-19 07:26, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> well simplify all this garbage, delete unneeded machinery -- don't leave shit behind openspec-propose
+
+2026-09-19 07:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. An agent restated the model as
+one event level: every admitted publication enters it immediately, signing and acceptance update
+the same entry, and `query` reads it, `count` counts it, `watch` follows it, and subscriptions
+follow it while adding relay demand; the separate pending machinery goes. The user agreed.
+
+## Assumptions
+
+- A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
+  (both through `Subscriptions`). `query` and `count` take fixed `&[Filter]` and return at once;
+  only `watch` and `subscribe` take a `Request` with live fields and stay open.
+- A2. Every result is an `EventRecord`: one `Event` and the set of `Source`s (`Source::Local`,
+  `Source::Relay(url)`) that contributed it ([Events](events.md)). There is no signed/unsigned
+  result variant.
+- A3. `query` returns records in Nostr event order. `count` removes filter limits and counts
+  distinct records; the other three apply each filter's `limit` to every reduction.
+- A4. A subscription is read two ways: `next()`, a stream of `Item`s, and `live()`, a
+  `Live<Results>` current value. The items are `Event(EventRecord)` (entered or changed),
+  `Removed(EventId)` (deleted, replaced, expired, or no longer selected), `RelayAdded { relay,
+  filters }`, `RelayRemoved(relay)`, `Eose(relay)` and `Closed { relay, message }`. A reader's
+  first items are every current record and the current relay results.
+- A5. `Results` has `events` (an `imbl::OrdMap<EventId, EventRecord>`), `relays` (per relay: the
+  narrowed filters asked there and a `RelayStatus`), an aggregate `eose` flag and `error` (the
+  last event-level read failure, until a read succeeds).
+- A6. A relay's `RelayStatus` is `WaitingRelay`, `Asked`, `Eosed` or `Closed(message)`, folded from
+  the states of the REQs the subscription holds there: Closed when none is open, Eosed when every
+  open one is, WaitingRelay when every open one is unwritten on the current connection, Asked
+  otherwise. Master has EOSE both as a per-relay status value and as the aggregate `eose` flag.
+  Whether EOSE is a state or a flag is open in [Relays](relays.md) A29 (the user's 2026-09-10 and
+  2026-09-14 words, in Requested).
+- A7. `RelayReply` also carries `eose`, documented in the code as a "Compatibility projection of
+  `status == RelayStatus::Eosed`", and `closed`, the last CLOSED message from the relay even while
+  another REQ is open there, which `status` does not carry. `eose` is a second way to read the
+  status, against the user's words against backwards compatibility for users that do not exist
+  (2026-07-28 21:46; 2026-09-06 20:25 for one change) and for one way of doing things
+  (2026-08-19 21:01). Master keeps it; removing it is a requirement, not an assumption
+  ([Requested, not met by master](#requested-not-met-by-master)).
+- A8. The aggregate `eose` is true when the subscription asks no relay, false while its held
+  relay demand has not caught up with the current request, and otherwise true when every routed
+  relay is Eosed or Closed. A relay's `Eose` item comes once it sent EOSE for every REQ the
+  subscription holds there, after every event it sent before that EOSE.
+- A9. `LiveFilter` takes live sets (`Live<BTreeSet<_>>`) for `ids`, `authors`, `kinds` and any
+  single-letter tag. A live field replaces the filter's own value for that field; a union is
+  built as one live value. A filter whose live set is empty matches nothing and opens no REQ.
+- A10. `Request` is filters (any one matches) plus `event_references` (NIP-19 references whose
+  relay hints routers may use). It names no relays, account or cache choice; those come from the
+  scope. `fava.subscribe` takes a `Filter`, `LiveFilter`, an array or `Vec` of either, or a
+  `Request`.
+- A11. A subscription's relay work is exactly the demand it holds: one route for its current
+  request, and one REQ per (relay, filter) pair that request wants, taken from the scope's
+  `on_relays` and, when routing is on, the route's destinations with their narrowed filters. Each
+  REQ is taken from the relay pool with the scope's account. Combining, covering and sharing REQs
+  on a relay is [Relays](relays.md)' work.
+- A12. When a request changes it is routed again. Every REQ the new request wants is held before
+  any unwanted one is released, with no timer between; a REQ both want is kept. A relay whose
+  REQs changed does not read Eosed until the new REQs send EOSE. While a request is unchanged,
+  its route only grows.
+- A13. A REQ the relay closed is not asked again while the request still wants that filter; if
+  the request stops wanting it and later wants it again, it is asked again.
+- A14. Observations with equal inputs share one core: equal filters, event references, resolved
+  options and owners; live inputs compare by handle identity (a closed live value by value). Each
+  reader keeps its own queue.
+- A15. A reader keeps at most one unread change per event id, a later change replacing it; relay
+  items are all kept in order. A stalled reader delays no other reader and no acceptance.
+- A16. `Subscription::flat_map(f)` maps each current record to values with a closure and keeps a
+  value while at least one current record gives it. In NMP the user agreed to a non-closure
+  mapping (2026-08-12), where an FFI was involved; fava2 has none.
+- A17. A retained publication contributes one `Source::Local` record to every read from
+  admission, whatever its signing, acceptance or delivery state, for as long as Publications
+  retains it ([Publications](publications.md)).
+  Open: an unsigned event carries an all-zero Schnorr signature, because a `nostr` `Event` always
+  holds a 64-byte `Signature` and zeros are its nearest empty value. The user asked for an event
+  with an empty signature (2026-09-15) and earlier preferred null, "" or "signature-pending" to
+  zeros (2026-08-12), and has not ruled on the zero form; see [Accounts](accounts.md) A20 and
+  [Publications](publications.md) A4. Signing changes that record's signature, not its id. When an accepted copy of the
+  same id exists, the accepted body wins and the sources unite. The level reads retained
+  publications from Publications directly; the user's 2026-09-15 11:27 words had Publications send
+  each new publication to `Events::accept` before its signature arrives, and the 2026-09-19
+  agreement does not say which path.
+- A18. Replacement, deletion (NIP-09) and expiry (NIP-40) apply to the whole level, queued
+  publications included; an expired record leaves every open read as a removal. An incoming
+  ephemeral event held by neither owner may reach reads already open but is never current state.
+- A19. A filter's NIP-50 `search` field is silently set to `None` when any of the four reads
+  opens (`Subscriptions::open`), and `fava-events` strips it again before its own store queries, so
+  no app read searches and none is refused. The removal the user asked for is not complete below
+  this layer ([Requested, not met by master](#requested-not-met-by-master)).
+- A20. `subscribe` and `watch` return with the current records already readable, for every
+  store. The user left this "up to the cache" (2026-09-11).
+- A21. Dropping the last holder of a subscription, and of every value derived from it, releases
+  its REQs and route at once, not through a task or timer. `shutdown` stops every subscription's
+  task; results stay readable.
+- A22. `subscribe` and `watch` fail only with `SubscribeError::Store(String)`; `query` and `count`
+  return `EventStoreError`.
+- A23. `watch` is `subscribe` with relay work and routing forced off, whatever the scope; `query`
+  and `count` open the same level without relay work and drop it. All four run through one
+  `Subscriptions::open` path.
+- A24. The scope's account is used only to take relay connections that answer AUTH as that
+  account ([Authentication](authentication.md)); it never filters results.
+- A25. A live input is an ordinary value built by its own call (for example
+  `fava_follows::follows(&fava, ..)`, which subscribes with `Fava`'s defaults); a subscription does
+  not pass its scope to the observations behind its inputs. This is master's behavior, not the
+  user's requirement ([Requested, not met by master](#requested-not-met-by-master)).
+- A26. Pagination is out of scope: the user excluded it from the first API contract on
+  2026-09-07, and no later message raises it (searched the fava2 corpus for "paginat"). No read
+  has a load-older operation.
+- A27. Observing several requests as one feed (2026-08-24) is not built; an app opens one
+  subscription per request.
+- A28. Results do not say which router chose a relay; the user's 2026-09-10 "cherry-on-top" wish
+  for a runtime explanation is not built ([Routing](routing.md)).
+- A29. A subscription has no authentication status of its own. A REQ the relay answers with
+  `auth-required:` waits in the relay while authentication can still happen and continues once
+  the connection authenticates, with no app action; if authentication is declined or fails, the
+  relay reads `Closed` with the relay's message ([Authentication](authentication.md),
+  [Relays](relays.md)). Whether a read should see authentication as a relay status is Open in
+  [Authentication](authentication.md) A18.
+
+## Design
+
+### The one event level
+
+`fava-subscriptions` owns reading. `Subscriptions::new(events, publications)` opens one event
+level over the accepted `Events` owner and every event the `Publications` owner retains;
+`.with_relays(routing, pool)` lets it ask relays. `Fava` builds it. Relays never feed a read:
+they bring events into [Events](events.md), which verifies and saves them before any read sees
+them.
+
+Four operations read the level, with one code path (A23):
+
+| Operation | Takes | Relay work | Lifetime |
+|---|---|---|---|
+| `query(&[Filter])` | fixed filters | none | reads current records once (A3) |
+| `count(&[Filter])` | fixed filters | none | counts distinct current records, limits removed |
+| `watch(request)` | `Request` | none, whatever the scope | retained `Subscription` |
+| `subscribe(request)` | `Request` | per the scope | retained `Subscription` |
+
+All four apply the same source admission, NIP-01 matching, replacement, deletion, expiry,
+ordering and limits (A18). Each is called on `Fava` or on a `FavaHandle` from `fava.scoped(..)`;
+the handle passes its resolved scope as `SubscribeOptions` (`relay_work`, `on_relays`, `routing`,
+`include_history`, `sources`, `account`), and `Fava` does the same with its defaults
+([Scope](scope.md)). A read with relay work off asks no relay and consults no router, and still
+receives every matching event other operations bring in. Under `exclusive_relays` (`sources`) a read admits
+only records with a listed relay among their sources, so the app's own queued events are hidden;
+the user asked that they be shown ([Requested, not met by master](#requested-not-met-by-master)).
+
+Every result is an `EventRecord` (A2). A publication is part of the level from admission, as one
+`Source::Local` record with its final id, carrying an all-zero signature until signed (A17). The
+same Nostr rules apply to it as to accepted events, so a queued contact list replaces the older
+one and a queued deletion removes its target at once.
+
+### Requests and live filters
+
+```rust
+// Illustrative.
+let following = fava_follows::follows(&fava, alice_keys)?; // Live<BTreeSet<PublicKey>>
+let mut reactions = fava.subscribe(
+    LiveFilter::from(Filter::new().kind(Kind::Reaction)).authors(following),
+)?;
+```
+
+A `Request` is a set of `LiveFilter`s plus NIP-19 event references (A10). A `LiveFilter` wraps a
+`Filter` and may take live sets for `ids`, `authors`, `kinds` and single-letter tags (A9). When
+Alice follows Dave, the subscription yields Dave's cached reactions and asks Dave's relays; when
+Alice unfollows Eve, it yields the removal of Eve's reactions. The current account is one more live
+input; a read built on it follows account switches. Relay sets are never live: they are fixed
+URLs in the scope, and a read over other relays is a new read.
+
+### A subscription
+
+`Subscription::next()` yields `Item`s (A4): first each current record and the current relay
+results, then each record that enters or changes, each id that leaves, each relay added or
+removed with the filters asked there, each relay's EOSE and each CLOSED message. An event id is
+yielded once however many relays send it. A signature arriving for a queued event yields
+`Item::Event` for the same id.
+
+`Subscription::live()` gives `Live<Results>` (A5): the same records a fresh `query` would return
+now, per relay the narrowed filters asked and its `RelayStatus` (A6), the aggregate `eose` (A8)
+and the last read error. Reading it shares the value already built.
+
+`Subscription::flat_map(f)` gives `Live<BTreeSet<U>>`: the values `f` gives for the current
+records, each kept while at least one record gives it (A16). Protocol crates build their live
+values this way ([Protocols](protocols.md)).
+
+### Relay work
+
+A subscription with relay work routes its request through [Routing](routing.md), holds one REQ
+per wanted (relay, filter) pair on the relay pool with the scope's account, and has one task that
+keeps that demand equal to the current request (A11, A12). The task wakes only when a live input,
+the route or a held REQ's state changes; nothing polls. Routes stream in: relays are added as
+routers answer. A relay's status and EOSE are read from the held REQs themselves, and the
+`RelayAdded`, `RelayRemoved`, `Eose` and `Closed` items are the differences between the relay
+results last reported and the current ones. How REQs are debounced, combined and shared across
+subscriptions on one relay is [Relays](relays.md).
+
+### Sharing and readers
+
+Opening an observation equal to one already open shares its core: one set of owner watches, one
+applied request, one held demand, one results map (A14). Each `Subscription` has its own reader;
+readers are isolated from each other and from acceptance (A15). Matching an accepted event to
+open observations is indexed by id, author, kind and tag values ([Events](events.md)).
+
+### Release
+
+A subscription lives while it or any value derived from it is held. The last drop closes its REQs
+and drops its route immediately; a relay connection closes when nothing else holds it (A21).
+`fava.shutdown()` stops every subscription task.
+
+### Requested, not met by master
+
+The user decided these; master does not do them.
+
+- One scope applies to a subscription and to the queries nested inside it: "this scope applies
+  to the two fava.queries inside the subscribe" (2026-09-10 08:57), changing the 2026-09-07
+  agreement that nested follow queries keep their own scopes. Firm; no later message reverses it.
+  The same message allowed the scoped form to come "in a followup … whatever is simpler". Master
+  builds a live input with its own call and scope (A25); [Scope](scope.md) A13 states the same requirement.
+- Remove everything related to NIP-50 search: "completely remove from everything anything related
+  to nip-50 search; it's too early to support that" (2026-09-15 15:06). Firm. Master strips
+  `search` from every read (A19), but `search` is still accepted rather than removed, and the event
+  store still honours it: its conformance suite tests search matching and its benchmark runs a
+  search filter ([Event store](event-store.md) A21).
+- No compatibility code: `RelayReply::eose` is documented as a "Compatibility projection" of
+  `status` and should go (A7). Firm: the codebase "MUST remain completely free of … any type of
+  code that allows for ANY type of compatibility with prior versions of fava" (2026-09-06 13:16,
+  quoted in [Product](product.md), which leaves this item to this spec in its A9). `closed` is not
+  a projection and stays.
+- An exclusive scope also shows the app's own events ("3 y", 2026-09-11 18:11). Firm. Master
+  admits a record under `exclusive_relays` only when one of its sources is a listed relay, so a
+  record whose only source is the local publishing queue is hidden until a listed relay accepts it
+  ([Scope](scope.md), Requested, not met by master; its A6).

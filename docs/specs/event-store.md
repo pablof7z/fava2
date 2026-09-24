@@ -1,0 +1,791 @@
+# Event store
+
+The event cache: the contract every store implements (`fava-event-store`) and the one engine
+fava2 ships (`fava-event-store-sqlite`). What happens to an event before and after it reaches the
+store (verification, delivery to observers, watches) is in [Events](events.md). What an app
+observes is in [Subscriptions](subscriptions.md). Which operations read the cache is in
+[Scope](scope.md). The publishing queue's own store is in [Publications](publications.md).
+Benchmarks and gates are in [Verification](verification.md).
+
+## Requested
+
+In time order. The user's words from the predecessor projects (NMP and the first fava, which
+fava2 replaced) are included where they bear on fava2's store today. Adjacent demands made about
+other areas are included where they constrain the store, with a note on how.
+
+> fix 124 -- I don't know "collection-window" work is, but clearly ignoring limit is wrong
+
+2026-07-12 18:38, Claude Code session `d39dcb3c-b90d-4866-8b0a-331d69a0a26c`. About an NMP issue
+in which local reads ignored a filter's `limit`. It applies here: store queries honour `limit`.
+
+> wait, are you literally just working on fixing this one thing while keeping all the bad design instead of incorporating everything we should from nostrdb? like are you not even going to replace the horrible storage of events as fucking json instead of binary??!??!
+
+2026-07-12 21:08, Codex session `019f57fd-e2a9-74e3-a70b-f807bab3d9df`. About NMP's redb store,
+which kept each event as a JSON string.
+
+> implement everything we should to borrow all the good ideas and performance optimizations from nostrdb or anything else; the sky is the limit, no guardrails, seek performance and functionality, improve the database with no backwards compatibility needed -- measure things, use subagents for parallel work
+
+2026-07-12 22:13, Codex session `019f57fd-e2a9-74e3-a70b-f807bab3d9df`, as a `/goal` objective
+for NMP's store.
+
+> what about all the deep optimizations of nostrdb like the no copy buffers and binary encoding and 32 bytes vs 64 bytes and whatever else; I know there's a long list of optimizations that have been engineered over years
+
+2026-07-13 06:54, Codex session `019f57fd-e2a9-74e3-a70b-f807bab3d9df`, answering an agent's short
+summary of NMP's planned database.
+
+> room-query? wait, did you literally just worked on nip29 stuff? the database shouldn't have any nip29 awareness specifically; what have you been working on??
+
+2026-07-13 07:14, Codex session `019f57fd-e2a9-74e3-a70b-f807bab3d9df`. It applies here: the store
+knows Nostr's general rules, not any one protocol's.
+
+> during your evaluation, don't assume 1000 events... that's just because this has ingested almost nothing -- assume 1M events in the cache or some stuff like that
+
+2026-07-13 07:45, Codex session `019f57fd-e2a9-74e3-a70b-f807bab3d9df`, answering an agent that
+measured store queries on a small corpus.
+
+> no, a test to explicit ensure we are not able to read an old journal row is still a way of backwards compatibility, it's asserting not supporting an old approach, which is still encoding awareness of some old approach. Positive or negative awareness are both awareness. We should simply delete "legacy" bullshit.
+> …
+
+2026-07-28 22:53, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`, answering an agent's
+proposed rules, one of which was a test asserting old rows are unreadable.
+
+> do you understand that there's no 3rd party consumers of ANY of this?!?? there is no need to preserve any old schema! no table names, nothing!
+
+2026-07-28 22:58, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> nmp should OBVIOUSLY do that for mosaico on its own
+
+2026-08-11 14:38, Codex session `019ff125-9f66-7151-9c1d-f8cba0a9b2f9`. An agent
+had said that after a full disk broke NMP's database, the app (Mosaico) had to reopen the store
+itself; the user answered that NMP should do it. Changed by the 2026-08-18 and 2026-08-19 entries
+below, which reject storage-failure machinery.
+
+> the encryption this is unnecessary; the database is in the user's device -- it's already trusted... -- wherever that "says no plaintext may
+>      reach persistence." rule its at it's complete bullshit and needs to be corrected
+> …
+
+2026-08-12 18:05, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`.
+
+> … when relayA sends us event 1, and its the first time we see event 1, we validate the event signature to ensure it's not forged *before* storing in the database and before relaying it to any part of the app that wants this event.
+>
+> when relayB sends us event 1 after we have already verified event 1's signature (because relayA already sent it or because it was already in our database somehow) we skip signature verification but we byte-for-byte check that the signature is what we expect.
+> …
+
+2026-08-12 18:11, Codex session `019ff728-c799-71e3-89b8-ef6f008c98a5`. *Adjacent* (events): what
+reaches the store has already been verified; verification itself is in [Events](events.md).
+
+> send a subagent to review how nostrdb's codebase does this: "That re-parse cannot legitimately fail. It parsed once already on the way in. If it fails, our own cache handed back something we can no longer read." ==> because, afaik, nostrdb doesn't need reparsing -- it only parses json on the way in but the store is optimized for way faster queries than reparsing things --- I think.
+
+2026-08-17 10:12, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> but parsing the json on the way out is a fairly expensive function, if we already parsed it I don't get why we need to store it as json; what's the point of that?
+
+2026-08-17 15:12, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> "l JSON is signature re-verification" > idiotic; if the event is in the database we have already verified it's signature -- and even if we hadn't we can keep the signature already parsed anyway
+
+2026-08-17 15:14, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> whatever the fuck 1782 or anything else says: sig verification MUST ONLY HAPPNE ONCE! ONLY AT EVENT INGEST -- THAT'S IT
+
+2026-08-17 15:15, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> btw, what is it that you are actually working on? is the whole thing you're pursuing is the fucking space on disk the stupid database takes??? because if that's the case that's so far off from being a priority
+
+2026-08-17 15:24, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> jesus fucking christ, write in some fucking internal fucking document about the fucking database the following:
+>
+> * events are fucking validated fucking once via schnorr when their event id is first seen coming from a relay and they need to be fed into the database
+> * events in the db are KNOWN to have the right fucking signature
+> * when a relay sends us an event for which we alrady have the fucking signature checked via schnorr we *can* do a string comparison to validate its good; if it's not good we know the relay is evil and can do something about it
+> * events going out from the database MUST NOT BE FUCKING VALIDATED
+
+2026-08-17 15:29, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. Sent again a minute
+later with "/whiteboard to ensure this is the case properly" added.
+
+> about persistence_fault => tbh, you are spending so much time, and so much machinery, around designing when there's a write issue in the database -- to be honest, I don't care about any of this -- if the design, any design, can be simplified by loosening these "write" guarantees, that would be VERY GOOD. /simplify
+
+2026-08-18 20:16, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`.
+
+> this is 100% not needed. 100%. Complete deletion. Any type of "persistence error" is completely fine to just lose the data.
+
+2026-08-18 20:29, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`.
+
+> … no, restoring from the database is not important AT ALL. there is no important data to protect, if a database fails who cares. Seriously, the amount of machinery built around all this absurd "database failure" thing is insane. Something totally overfitted. All this should be far /simplify
+
+2026-08-18 20:33, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`, answering an agent
+that said the store's crash-restart recovery had become the only recovery path. This changes the
+2026-08-11 request that NMP reopen a broken store itself.
+
+> no, the offline-first part *is* needed, stuff like that *is* important, what we dont need to obsess over is this "faulty disk protection" and shit like that
+
+2026-08-18 20:35, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Adjacent*
+(publications): offline-first publishing stays; disk-fault protection does not.
+
+> delete a post => delete from the feed instantly.
+>
+> and no, it doesn't cost a bunch of fucking checks -- you mark it as deleted in the events database right away, you find active live queries that would match the deleted event and tell them to remove that event from their live query.
+
+2026-08-18 21:06, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`.
+
+> … there is no data to be loss! there are no consumers of this! I told you, the database is just a fucking cache for the most part.., thats why fault tolerance is not important!
+
+2026-08-19 05:49, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`, answering an agent's
+claim that a change "prevented user data loss".
+
+> REQ-evt-006: Leave up to the apps; but when we ingest a kind:5 (or when we publish one from the app itself), the ingestion of the kind:5 that deletes events (assuming they are deleted by the same owner, i.e. pubkey1 can’t delete pubkey2’s event), the kind:5 event is ingested and the deleted event is marked as deleted (such that the same event is not refetched and resucitated later)
+>
+> req-evt-008: when a replaceable event is superseded the superseded one must be immediately dropped. Auto-cancel.
+> …
+
+2026-08-19 19:10, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`, ruling on an agent's
+candidate requirements.
+
+> good answer. Yes.
+> …
+
+2026-08-19 20:35, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. The user had asked whether NMP's
+storage needs any particular design or technology. An agent answered that no engine, SQL or
+key-value choice or schema is required, but "a real embedded ACID store with transactions and
+crash durability" is, one that is embedded (no server process) and cross-platform, with atomic,
+crash-safe acceptance and "accepted is a durable fact". The user agreed. The atomicity and
+crash-safety parts hold for fava2's store. Durability is changed by the 2026-09-11 13:40 entry
+below: it is up to each store, and losing recent saves does not matter.
+
+> ok, the only thing I'd push back is those malformed shape tests -- they a pretty pointless -- there's literally nothing to be migrated so what's the point of testing how they perform under seeing a schema that will never be seen? those tests and, if there is any, the code that ensures that seeing a wrong schema fails, is completely pointless code
+
+2026-08-30 17:54, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`, about a redb store's
+schema checks in the first fava.
+
+> … Keep it (Recommended) …
+
+2026-08-30 17:58, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. An agent asked
+whether to keep a store's schema check and its test ("A stale dev store from the previous build
+refuses to open with a named error rather than partially deserializing into wrong state") or
+delete both; the user selected the agent's option label quoted above, keeping them. This changes
+the 17:54 message for that check. Whether the user's 2026-09-06 13:16 goal (below) withdraws it is not
+settled ([Verification](verification.md) A16).
+
+> … 4. there should be no schemas.... just flatten it all to 1, this is stupid, there is no need to do schemas until things start getting built on this shit!
+> …
+
+2026-09-01 14:24, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`, answering an agent's
+question on a store's schema version.
+
+> … I said no more schema versions -- it's all version 1 until any of this crap is usable! very far from it
+
+2026-09-01 14:49, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`, answering an agent
+that proposed a schema version bump with a read path for the old shape.
+
+> absolute bias towards validating what is strictly necessary.
+>
+> validating if an event has the right nostr signature is important for the protocol.
+> validating if an event has a malformed tag is not; almost all code should allow for completely broken events and still work with them
+> …
+
+2026-09-03 08:14, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Adjacent*
+(product): the store keeps an event with broken tags as it arrived.
+
+> … * Fava::at(path) -- doesn't that imply a single type of cache/eventstorage/etc? …
+
+2026-09-03 08:50, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`, reviewing an agent's
+API draft.
+
+> don't mention redb anywhere; the rust code should be more rust pseudocode -- it's borrowing from current fava words and decisions way too closely
+>
+> 1. more like
+>
+> let fava = Fava::new()
+>    .cache(FavaSomeCacheAdapter())
+>    .someOtherStorageConcern(FavaSomeOtherStorageAdapter()) …
+
+2026-09-03 09:13, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. The code is
+illustrative: the cache is something an app plugs in.
+
+> more large things we are missing in the pad -- each of these demands it's own careful investigation and consideration via deep reasoning subagents
+> …
+> event-cache.md
+>
+> some things to tackle:
+> * efficient event indexing (how do we index at the event cache to be able to serve a REQ "#t": ['nostr']?
+> …
+
+2026-09-03 21:22, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`.
+
+> I dont think we need that
+
+2026-09-04 05:26, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An agent proposed reading
+either the current version of a replaceable event or every version Fava still stores, superseded
+ones included; the user declined the stored older versions.
+
+> for the mvp, let's not start the event cache with something like redb; let's start it with a database adapter that's more flexible, like either a nosql or sqlite
+
+2026-09-04 09:11, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`.
+
+> 1
+
+2026-09-04 09:25, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An agent asked the user to
+choose: "keep MVP Events volatile behind an adapter" or "make MVP Events persistent now,
+preferably with SQLite"; the user chose the first. This changes the 09:11 message for the MVP:
+the SQLite start is deferred. Changed again on 2026-09-11 12:08 below (a SQLite store).
+
+> no adapter needed for publishing queue storage; the lack of providing a storage adapter for events means no events can be stored
+
+2026-09-04 09:26, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`, on the same question. Changed
+on 2026-09-14 15:18 below: a store is required.
+
+> this is an entirely new codebase with NO consumers -- until I explicitly say so, this codebase MUST remain completely free of database schema changes, legacy support, or any type of code that allows for ANY type of compatibility with prior versions of fava.
+
+2026-09-06 13:16, Codex session `01a07332-94ab-7980-830b-cc984a9a8d65`, as a `/goal` objective.
+It forbids code that "allows for ANY type of compatibility" and does not name the schema check;
+a check that refuses an old store allows no compatibility, so whether it withdraws the 2026-08-30
+17:58 choice to keep that check is not settled.
+
+> … let fava = Fava::new(......)
+> …
+>  .storage({
+>     event_cache: Storage::EventCache::Sqlite.new('./db.sqlite'),
+>  }) …
+
+2026-09-07 07:46, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, in a sketch of how an app
+initializes Fava. Illustrative, not settled syntax.
+
+> … 2. I think I prefer .routers([ router1, router2... ]).stores({ event_cache: ...., unpublished_queue: .... })
+>
+> 3. I don't know if it's idiomatic to organize crates this way, but wouldn't it be nicer to have crates/routers/outbox/ which defines Fava::Routers::Outbox.new(), for example? or crates/stores/event-cache-sqlite which defines Fava::Store::EventCacheSqlite.new()
+> …
+> IMPORTANT: these are just wild ideas, and perhaps completely NON rust idiomatic, so don't try to humor me at the expense of creating something that feels unnatural, or that will have bad architectural consequences down the line in anyway or bad performance implications or anythig like that. …
+
+2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Items 2 and 3 are settled
+by the next entry; their syntax stays illustrative ("just wild ideas").
+
+> … 2/3. Perfect. We're in convergenace on that point. Mark this part as settled in a file of … so we track the things we've agreed on. …
+
+2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The agent had answered "yes
+to `.routers(...)` and `.stores(...)`. nested directories are fine". The user settled items 2 and
+3: the stores (event cache and unpublished queue) are passed as calls when Fava is built, and
+crate folders are grouped by purpose, such as `crates/stores/event-cache-sqlite`. Master meets
+neither ([Requested, not met by master](#requested-not-met-by-master); [Fava](fava.md)).
+
+> … scoped({ with_cache: true, with_relays: LastChecked(3600), relays: [1,2], exclusively: true }).query({ kinds:[0], authors:[pubkey1]) -> "load from cache, but only from events that we know came from relay 1 or 2, and actually hit relays from that list if we haven't checked them for this in the past hour"
+> …
+
+2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. *Adjacent* (scope): reading
+the cache restricted to what named relays sent needs the store to know where each event came
+from. The recent-check part is routing's.
+
+> … before I forget to mention an aside we need to capture:
+>
+> * publish queue's store adapter should also serve as a cache, i.e. if I publish a kind:1 while offline and I have an active subscription, my unpublish kind:1 shouldn't be in the event cache because it might not even be signed yet (remote signer for example), but it should be in the unpublished store so that the store can also provide matching events for a subscription
+
+2026-09-07 09:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. *Adjacent* (publications):
+the event cache holds signed events only.
+
+> … 4. we don't need to overengineer this, but, if it's easy to implement, we could say that if an event will be published to relay 1 and the query could include results from that relay, the unpublished/unsigned event should be shown (i.e. publish to r1, query is NOT explicitly events form r2). If the query is no cached items then the event doesn't match (i.e. the publish queue store is a store after all) -- perhaps the name shouldn't be scoped({ use_cache: bool }), maybe it should be `from_stores: bool` …
+
+2026-09-07 10:09, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. *Adjacent* (scope,
+publications). The name is an idea, not settled.
+
+> ok, but redb event acceptance performance is irrespective of api shape and all that; that's a performance botleneck that needs to be assessed independently of the architecture, isn't it?
+
+2026-09-07 14:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, answering an agent that
+measured 10–22 ms per redb-backed event acceptance.
+
+> … The rebuild the whole db per accepted event is obviously completely unacceptable and must be properly designed.
+> …
+
+2026-09-11 12:06, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> Also, send an opus agent to design and sonnet agent to build a competing event cache store so that e ensure the event store is not coupled to the current implementation. Make an SQLite adapter for event store that competes with Redb.
+
+2026-09-11 12:08, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> There are two separate things that need to be optimized:
+>
+> The event cache adapters (redb, SQLite)
+> The event ingester that matches incoming events with active observers
+>
+> These need to be separate things.
+>
+> fava-events is the thing (i think) that matches incoming events from relays with active observers.
+>
+> things like fava-event-cache-{redb,sqlite} need to be optimized on storage, query running, indexes, etc. indexes for event cache stores should support the valid nip-01 filters such that it can search over the cache based on any filter like ids, #\<single-letter-tag>, authors, since, until, etc
+>
+> This needs PROPER SUPPORT at the store level, not a hack. /opsx:propose
+
+2026-09-11 12:21, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> That event store api looms pretty shitty, it needs to be rethought
+
+2026-09-11 12:26, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent
+that described the store boundary then on master: stores never saw a query, redb reached into
+Events' internals, one event per commit.
+
+> Watch doesn’t belong in the store; it belongs in fava-events
+>
+> Expire shouldn’t be something an outside caller calls; the store should apply expiring events
+>
+> The ingester shouldn’t be coupled to event store.
+>
+> Events come from relays, they are sent to fava-event which multiplexes the event to interested observers, and sends it to the event cache.
+
+2026-09-11 13:38, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent's
+eight design questions for the store. The order "multiplexes … and sends it to the event cache"
+is changed on 2026-09-14 11:05 below.
+
+> Keep count.
+> 2. Yes, replace whatever policy
+> 4. Up to each store. And no, don’t for redb nor sqlite. It’s a cache, if it loses things it’s completely irrelevant
+
+2026-09-11 13:40, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The agent had asked:
+keep `count`, which had no caller (it recommended dropping it); (2) replace the "settled" expiry
+policy and change log with expiry applied by the store; (4) flush to disk on every commit (it
+recommended yes). The user kept `count`, agreed to replace the policies, and left durability to
+each store, with no flush on every commit for redb or SQLite.
+
+> I had talked to you many times about the concept of using fava.scoped(…) as a way to set stuff like
+>
+> Cache use true/false
+> Hit relays bool
+> Which relays to read/write
+> Exclusively get results from those relays or any
+> Account to be used (in case relays are/might need AUTH, or for publishing
+>
+> I think the store should use this same scope, as well as fava-events, fava-publish
+
+2026-09-11 14:10, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (scope).
+
+> Request::from shouldn’t be kept because of a fucking test! /cohesive ! /simplify
+>
+> No req_as. The use of the account is just in case a relay demands auth so we may auth with that account
+>
+> 2. “Under its lock”? What lock? Giving events to the cache store should come after sending it to matching active subscriptions. As a fire and forget.
+>
+> Fava-events-store would probably just be a types thing but no implementation/runtime right? Just defines what an event store implementation crate provides?
+>
+> SQLite version whatever is the latest one I don’t know
+>
+> 7 just fucking sign a million events using fava with different real payloads or get some real events sample from damus and primal relays…
+>
+> 9. Yes
+>
+> 10 no. Also, ephemeral events should never be written to the cache. One ray REQ serves several subscriptions but it’s not the event cache the one that multiplexes to active observers like I said a million times! It’s fava-events the one that matches and delivers to active subscribers. Event cache is completely separate responsibility!!!
+
+2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent's
+sixteen questions. Among them: (2) should `fava-events` hand each batch to the cache first, under
+its lock; (5) a `fava-event-store` crate for the store interface, shared rules and planner; (6)
+SQLite 3.37.0 for now; (7) a real relay dump of about 1M events for benchmarks; (9) events read
+over AUTH as one account are visible to every account's scopes; (10) `cache: false` affects reads
+only, and every event is still written to the cache, because "One relay REQ serves several
+scopes, so 'don't store' can't be per scope". The user answered: delivery first, then the
+cache, fire and forget (changed on 2026-09-14 11:05 below); the store crate holds types only; the
+latest SQLite; benchmark data signed by Fava or sampled from Damus and Primal (*adjacent*,
+verification); yes to 9; no to 10, and ephemeral events are never written to the cache.
+
+> 1. Y
+> 2 yes, if a relay issues some authentication requirement because of a req the auth policy is enacted (with the account on the scope as the one the auth policy receives)
+> 3 y
+> 4 y
+> 5 y
+> 6 no
+> 7 y
+> 8 caches that can support it should allow starting the subscription with results sync; up to the cache (send a sonnet subagent to see how ndk’s NDK.subscribe() supports bringing in results synchronously as well as emitting them async afterwards depending on cache adapter)
+
+2026-09-11 18:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent's
+eight questions. Two bear on the store: (6) "Replacements and deletions always reach the cache,
+even with cache off?", answered no; (8) "New subscriptions start empty and their cached matches
+arrive a moment later?", answered that a cache that can should let a subscription start with its
+results in hand. The others belong to [Scope](scope.md) and
+[Authentication](authentication.md).
+
+> Don’t drop count() these are public APIs, just because it has no app using it is a reason to include it in the right e2e app, not to delete it
+> …
+
+2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent
+that proposed dropping `count()` because no app used it.
+
+> … Adopt side-thread design …
+
+2026-09-14 11:05, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent asked
+whether to keep the planned design (deliver first, cache fire and forget, rules in stores) or
+adopt a "side-thread" design: a "dumb store (query + save, read-your-writes), store-before-notify,
+`fava-events` owns Nostr rules via queries under one check+save lock". The user selected the
+agent's option label quoted above. This changes the 2026-09-11 order (deliver, then cache): the store is saved
+before observers are told. Where the rules live and the lock are changed again by the entries
+below.
+
+> … Isn’t it fucking obvious that this fucking belongs on the event store individual implementation???? Why on earth would fava-events absorbe responsibility of WHAT the fucking store needs to do to update the event source????! Why???! It’s SO obviously a COMPLETE violation of boundaries! I don’t understand how you can think this belongs in fava-events.
+> …
+
+2026-09-14 12:42, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, answering an agent's
+plan in which `fava-events` looked a copy up by id and wrote only to add its relay as a source.
+
+> Yes. We can demand from event cache a best-effort (meaning, doesn’t need to be perfectly accurate, no false-negatives, can have false-positives) O(1) has_event_id(id) function. A simple LRU at each event cache store gating that would get 99% of the performance benefits.
+
+2026-09-14 12:50, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+
+> Jesus Christ you’re so stupid. The has event id function would return null or something when false/true is unknown. Ffs. If needed the function could accept a “force check” to check the actual db to get a final decision. Or even without that a simpler, when unknown it fucking checks the fucking database for that fucking id. Even if its not o(1) on those rare fucking checks you piece of shit
+
+2026-09-14 12:55, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, answering an agent
+that proposed `has_event_id` answer `false` for "definitely not stored" and `true` for "maybe".
+This refines the 12:50 message: an unknown id is checked against the database.
+
+> What lock? Why is a lock necessary at all? Are you fucking kidding me???
+>
+> “Take the lock. Ask again. Hand the copy…” what on fucking earth is wrong with you????
+>
+> Even verify the ID is retardedly wrong; only verify the event and signature if it’s going to be ingested because it’s a new fucking event!!! …
+
+2026-09-14 13:16, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. This changes the
+11:05 choice of a lock in `fava-events`. *Adjacent* (events): verification is for new events.
+
+> It obviously belongs to the store implementation to reject an older event on same coordinate during the store.put(event)
+>
+> ALL these questions are absolutely obvious. You just keep overthinking things because you are lazy
+
+2026-09-14 13:36, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, answering an agent
+that asked how two versions of one replaceable event arriving at once should be handled (converge
+after writing, or serialize new-event decisions). This changes the 11:05 choice of `fava-events`
+owning the Nostr rules: the store applies them when it saves.
+
+> can you, for the love of fucking god stop overcomplcating things???!?! why on earth would … save FORCE implemetnations to return a result of what happened, return a commit number, why? DO LESS. BE LESS FUCKING MIDWID-CLEVER-- WHY ARE YOU ADDING ALL THIS SHIT I NEVER ASKED FOR!?!?!??!??!?!?!?!?!
+
+2026-09-14 13:53, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, answering an agent's
+plan in which `save` reported per event whether it was saved, already held, not held,
+superseded, deleted, expired or ephemeral, plus the removed ids and a commit number.
+
+> sure, whatever
+
+2026-09-14 14:22, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent asked
+whether `save` should return `Changes { kept, removed }`, with watches applying only what it
+lists; the user agreed without interest. Questioned by the next two entries.
+
+> no, the only valid architecture is
+>
+> app says smoething like fava.subscribe(\<filter>)
+>
+> for the event filling part (i.e. not for the "use these relays in this way, execute these filters in this way, etc ,etc"), that subscription is registered into fava-events to get the backfill of whatever fucking matches the filter on the event store and then registers the observer shit
+
+2026-09-14 14:25, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, answering an agent that
+defended a second relay fan-out path for consumers without a store. *Adjacent* (events,
+subscriptions): the store answers the backfill query.
+
+> it MUST be removed openspec-propose -- a store is required
+
+2026-09-14 15:18, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, on the same fan-out path.
+This changes the 2026-09-04 09:26 message ("the lack of providing a storage adapter for events
+means no events can be stored"): Events always has a store.
+
+> why does save() need to return `kept`?
+
+2026-09-14 15:28, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+
+> I'm still not following....
+>
+> app does app.subscribe(\<filter>)
+>
+> the observer is registered on fava-events with the filter and backfilled with whatever matches from the cache.
+> …
+> Without knowing anything about the store, fava-events can know, at the time of receiving each event:
+> …
+
+2026-09-14 15:43, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. *Adjacent* (events):
+the rest of the message is the user's worked example of `fava-events` updating observers without asking
+the store what a save did.
+
+> I don't know if we need to keep the event in memory on fava-events, I thought that you said that was the case to avoid two subscribers of the same event from having to duplicate the memory to hold both events; my simplified version also works without holding the event; simply whenever there's a replaceable event coming in we check in an LRU "what's the currently known best version of coordinate X" if what comes in is worse we ignore, if its better we update the LRU and proceed (i.e. send to the store + subscribers), if we don't know we ask the store what's the created_at of that coordinate.
+>
+> 1. I made a mistake on kind 9<>5... fucking obviously....
+>
+> 2. whatever, I don't care. if it comes to it fava event store's put can emit a signal so that we know when an event that has already been deleted was attempted to be stored, so we can send a signal to all subscribers "event id is actually dweleted" -- doesn't matter much really
+
+2026-09-14 15:55, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. The agent had
+agreed that `save` returns nothing in this model, and asked (2) what to do when a deleted note
+that no open observer saw deleted is resent. Item 2 is an idea, not settled: the store could
+signal a refused, already-deleted event.
+
+> go ahead
+
+2026-09-14 16:10, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent summarized
+a plan (the store API as `has_event_id`, `save`, `query` and `count`; the store owning
+representation, indexes and rules) and ended "Next step: rewrite the pad to match the plan as a
+new revision". The user's "go ahead" let it rewrite the pad; it is not the user's agreement to the
+plan's contents.
+
+> remove
+
+2026-09-14 16:24, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. About two reading
+methods of `fava-events`; see [Events](events.md).
+
+> why does fava-relays need to query the store???
+
+2026-09-14 16:38, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+
+> a req stores what the relay sends??? no... that's totally wrong... a REQ should send whatever fucking came in the wire so that fava-events processes it in whatever way it sees fit
+
+2026-09-14 18:47, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent* (relays): relays
+neither read nor write the store.
+
+> the redb store should be deleted instead of updated -- completely remove it, same for memory store
+
+2026-09-14 20:01, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, while an agent was updating
+the redb and memory stores to the new contract.
+
+> I mean, sqlite only for now, once things prove to work we'll reintroduce other store engines, I just don't want to keep a bunch of implementations up to date for now
+
+2026-09-14 20:04, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. This changes the 2026-09-11
+12:08 request for a SQLite store competing with redb: SQLite is the only engine for now.
+
+> … fava-event-store-sqlite shouldn't be called anywhere "the only engine" it's just "SQLite event cache store"
+
+2026-09-15 07:26, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> … 1.
+>
+> fava.query/count having the "restricted to sources" -- isn't that what .scoped() is for? that sounds like a different way of expressing the same thing which is something we explicitly dont want
+> …
+
+2026-09-15 07:36, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent* (scope): an app
+restricts reads by source through the scope, not through a second parameter on `fava.query` or
+`fava.count`.
+
+> json parsing, signature verification, id verification, all that stuff is costly -- I want to understand when and how we are gating these expensive operations. Keep answers to the point in bullet point form until I ask for more details. Don't only investigate these specific questions, use them as starting point to investigate more throughly
+>
+> * are events in sqlite stored in json (hence we need to reparse them on read)?
+> * do we need to parse the entire json event when it comes from the relay to get its id or is there room for optimizations (I believe nostrdb project does something to improve this?)
+> * do we refer to ids/pubkeys as bytes or as strings? should we use them in byte form to save on memory?
+> * does sqlite cache store ids/pubkeys as bytes or strings?
+> * do we properly gate when we do sig verification so we don't sig verify unnnecessarily?
+> * do we properly gate event id so we don't cerify it unnecessarily?
+
+2026-09-15 09:30, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. Questions, recorded because
+they carry the concern; the answer about stored JSON is in the Assumptions.
+
+> … fava relay should just send the event to fava-events directly and fava-events is the one that sends it to the event cache store -- I think this could all be simplified too but the part identified on problem 1, regardless of this other stuff, makes sense, we shouldn't be json-decoding the same thing twice …
+
+2026-09-15 12:46, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. *Adjacent* (relays, events):
+only `fava-events` hands events to the store.
+
+> completely remove from everything anything related to nip-50 search; it's too early to support that
+> …
+
+2026-09-15 15:06, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. It applies here: store
+queries have no full-text search.
+
+> … sources.exclusive_relays = from what relays to accept events from or to publish to
+> sources.relays = from what relays to add a demand/publish to
+> sources.cache = query the cache?
+> sources.routing = use the router to add relays? (equivalent to what we've called in the past "auto" routing vs "explicit" routing)
+> …
+
+2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`, proposing the scope's
+shape. *Adjacent* (scope): `sources.cache` is described as whether to query the cache, and
+`exclusive_relays` restricts which relays' events are accepted. This speaks of reading and does
+not withdraw the 2026-09-11 "10 no" and "6 no" about writing to the cache (A24).
+
+### Requested, not met by master
+
+The user decided these; master does not do them.
+
+- A copy of an event the store already holds is not verified again: "only verify the event and
+  signature if it's going to be ingested because it's a new fucking event" (2026-09-14 13:16).
+  Firm. Master verifies a held copy in full before `save` records its relay, because only a
+  `VerifiedEvent` crosses the store boundary; an agent chose this on 2026-09-15 and the user was not
+  asked (A5; [Events](events.md#requested-not-met-by-master)).
+- Nothing related to NIP-50 search: "completely remove from everything anything related to
+  nip-50 search" (2026-09-15 15:06). Firm. The store still honours `search`: nostr's
+  `Filter::match_event` checks it, a conformance case asserts it, and the benchmark times a
+  "search limit 20" query (A21).
+- A scope with the cache off does not write to the cache: "10 no" (2026-09-11 15:42) to "every
+  event is still written to the cache", and "6 no" (18:11) to replacements and deletions always
+  reaching it. Firm; the user's 2026-09-17 "sources.cache = query the cache?" speaks only of reading and
+  does not withdraw it. Master saves every accepted event whatever the scope (A24;
+  [Scope](scope.md#requested-not-met-by-master)).
+- `save` reports nothing about what happened: "why on earth would event-cache-stores' save FORCE
+  implemetnations to return a result of what happened … DO LESS" (2026-09-14 13:53), "why does
+  save() need to return `kept`?" (15:28), and a model at 15:55 in which `fava-events` needs no
+  answer. Hedged: at 14:22 the user answered "sure, whatever" to `save` returning what it kept and
+  removed. Master returns one `Retention` per input (A4).
+- Stores and routers are passed as calls when Fava is built, and crate folders are grouped by
+  purpose (2026-09-07 08:34, settled 08:58). Firm on the shape; the syntax is illustrative.
+  Master takes a prebuilt `Events` built from a store, and keeps crates flat under `crates/`
+  ([Fava](fava.md#requested-not-met-by-master)).
+
+## Assumptions
+
+- A1. SQLite is the only engine, pinned as `rusqlite` 0.40.2 with its bundled SQLite 3.53.2. The
+  user asked for "the latest"; the exact pin is the agent's.
+- A2. The trait's four methods are `has_event_id`, `save`, `query` and `count`; there is no `get`
+  (a read by id is a query on `ids`). The user asked for `has_event_id` and to keep `count`, and
+  spoke of `store.put(event)`; the exact set and the names `save` and `query` are the agent's.
+- A3. `query` and `count` take the filters and an optional set of sources, not the scope. The
+  user said on 2026-09-11 "the store should use this same scope"; the store reads only the part
+  of the resolved scope it needs, the exclusive relays, handed to it as sources by
+  [Events](events.md) and [Scope](scope.md). This departs from the user's words and from an agent's
+  reply to the user that day ("The scope stays in the store's API, as you asked"); the change to
+  sources was never put to the user. Open: whether the store takes the scope or only its sources.
+- A4. `save` takes an ordered batch of verified events with one `Source` for the whole batch,
+  applies it in one transaction, all or nothing, and returns one `Retention` (`Held` or
+  `Dropped`) per input: whether that event is held after the whole batch. `fava-events` uses it
+  to deliver only held events. This is not what the user asked
+  ([Requested, not met by master](#requested-not-met-by-master)).
+- A5. Only a `VerifiedEvent` crosses the store boundary; one can be made only by checking the
+  event's id and signature. So `fava-events` verifies a copy of an event the store already holds
+  before `save` records its relay (`crates/fava-events/src/lib.rs`, the `has_event_id` `Ok(true)`
+  branch). This is not what the user asked
+  ([Requested, not met by master](#requested-not-met-by-master)).
+- A6. `has_event_id` is exact. It answers from a least-recently-used set of the 4,096 ids most
+  recently saved or checked, and on a miss looks the id up in the database. It answers `false`
+  for an id that was replaced, deleted, expired or never saved.
+- A7. A replaceable or addressable coordinate holds one winner: newest `created_at`, and on a
+  tie the lowest id (nostr's `Event` order). The loser's row is deleted; an older version that
+  arrives later is dropped. No superseded version is kept.
+- A8. A NIP-09 deletion by id applies only when the deletion and its target have the same
+  author. The store records the deletion permanently, so a target arriving later, from any
+  relay, is dropped. Deletion records are never pruned.
+- A9. A NIP-09 deletion of an address hides that coordinate's versions whose `created_at` is at
+  or before the deletion's; a later version is stored.
+- A10. NIP-40 expiry follows nostr's `Event::is_expired_at`, by the store's own `Clock`. Expired
+  events are skipped by every read and deleted at the start of each save. An event already
+  expired on arrival is not stored, but its replacement and deletion effects still apply.
+- A11. An ephemeral event (kinds 20000–29999) is reported `Dropped`.
+- A12. Each held event records every source that supplied it: `Source::Local` or
+  `Source::Relay(url)`. Saving an event already held adds the batch's source. A query or count
+  restricted to a set of sources returns only events with at least one of them; a set naming
+  only relays the store has never recorded returns nothing.
+- A13. A query returns each matching event once, newest `created_at` first and then lowest id.
+  Its filters are alternatives; each filter's `limit` keeps that filter's first matches. `count`
+  gives the number of distinct matches and ignores `limit`.
+- A14. Indexes: events by rank (newest first), by author, by kind and by author and kind; one
+  row per single-letter tag with a value, with the event's kind; one row per source. A filter is
+  read from one index, chosen in this order: `ids`; the smallest of its `#e`, `#p`, `#a`, `#q`
+  sets; authors × kinds; authors; the source restriction; the smallest other tag set; kinds;
+  everything. A choice that would open more than 4,096 index ranges falls through to the next.
+  Each candidate is decoded and checked with nostr's `Filter::match_event`.
+- A15. Each event is stored as its JSON text, decoded on every read; ids and authors are stored
+  as 32-byte values, tag values as text. Open: the user objected to storing events as JSON in
+  NMP's store (2026-07-12, 2026-08-17) and asked on 2026-09-15 whether SQLite stores JSON;
+  whether fava2's store should keep a binary form instead is undecided.
+- A16. `count` reads every match; it is not answered from the indexes alone.
+- A17. Durability: WAL journal, `synchronous = NORMAL`. The database stays structurally sound
+  after a crash; the most recent saves may be lost. The store is a rebuildable cache.
+- A18. `SqliteEventStore::create` makes or initializes the file with the one current layout.
+  `SqliteEventStore::open` accepts only an existing WAL database that has every table and index,
+  checks it through a read-only connection first, and never initializes or changes a file it
+  rejects. There is no layout version and no migration. Open: whether this check stays; the user
+  chose to keep a store's schema check on 2026-08-30, and whether the user's 2026-09-06 goal withdraws that
+  is not settled ([Verification](verification.md) A16).
+- A19. One writer connection behind a mutex serializes saves; reads use a pool of read-only
+  connections, each read inside one transaction, so a read sees one committed state. Every
+  connection waits up to five seconds on a busy database. This lock is the store's own; there is
+  no lock in `fava-events` around it.
+- A20. Every trait method reports `EventStoreError`, which can be cloned and keeps the backend's
+  error as its source. The SQLite store's own error is `SqliteEventStoreError` (`Sqlite`, `Json`,
+  `InvalidDatabase`, `LockPoisoned`). The store has no recovery machinery: a failure goes to the
+  caller.
+- A21. `fava-events` removes a filter's `search` before calling the store, so no app read
+  searches. The store itself still honours `search`: nostr's `Filter::match_event` checks it, the
+  conformance case `filters_time_limits_distinct_ties_and_search` asserts it, and the benchmark
+  times a "search limit 20" query. This is not what the user asked
+  ([Requested, not met by master](#requested-not-met-by-master)).
+- A22. The store keeps no account: events read over AUTH as any account are in the one cache.
+- A23. The cache has no size limit, eviction or compaction; it grows until the app removes the
+  file.
+- A24. Every accepted non-ephemeral event is saved, whatever the scope of the operation that
+  brought it in; `cache` controls only reading stored history ([Scope](scope.md)). This is not
+  what the user asked ([Requested, not met by master](#requested-not-met-by-master)).
+- A25. The store is given the `Clock` it reads at construction: `SystemClock` in apps,
+  `ManualClock` in tests.
+- A26. A store's correctness is fixed by one shared suite: `fava-event-store/tests/conformance.rs`
+  defines `conformance!(name, FixtureType)` and invokes it for SQLite
+  (`conformance!(sqlite, SqliteFixture)`), with `fava-event-store-sqlite` as a dev-dependency.
+  The macro lives in that test binary, so another engine's fixture and invocation are added
+  there.
+- A27. The ignored release benchmark in `fava-event-store/tests/bench.rs` fills the store to
+  10,000, 100,000 and 1,000,000 events from a signed corpus (`tmp/bench/signed-1m.jsonl` by
+  default; `FAVA_BENCH_EVENTS` and `FAVA_BENCH_SIZES` override) and times saves, queries and
+  counts.
+
+## Design
+
+### The contract
+
+`fava-event-store` holds the `EventStore` trait and `EventStoreError`, and nothing that runs.
+An app constructs a store and hands it to `Events::new`; Events always has one, and only
+`fava-events` calls it ([Events](events.md)). Relays, subscriptions, publications and the `fava`
+facade never see the store's type.
+
+```rust
+pub trait EventStore: Send + Sync + 'static {
+    fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError>;
+    fn save(&self, events: &[VerifiedEvent], source: &Source)
+        -> Result<Vec<Retention>, EventStoreError>;
+    fn query(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
+        -> Result<Vec<EventRecord>, EventStoreError>;
+    fn count(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
+        -> Result<u64, EventStoreError>;
+}
+```
+
+`VerifiedEvent`, `Source`, `Retention`, `EventRecord` and `Clock` come from
+`fava-event-model`, shared with [Events](events.md).
+
+- **`has_event_id`** says exactly whether the store holds a visible event with that id (A6).
+  `fava-events` uses it to tell a copy from a new event.
+- **`save`** stores a batch of verified events received from one source (A4, A5). The store
+  applies every Nostr rule itself, inside the same transaction:
+  - replacement: one winner per coordinate; an older version is refused (A7);
+  - NIP-09 deletion by id, same author only, remembered so the event is never stored again
+    (A8); deletion of an address up to its time (A9);
+  - NIP-40 expiry by the store's clock (A10);
+  - ephemeral events are never stored (A11).
+
+  A later event in the batch can replace or delete an earlier one. A copy of a held event adds
+  its source (A12). The result says, per input, whether it is held afterwards.
+- **`query`** answers any NIP-01 filter from indexes: `ids`, `authors`, `kinds`, any
+  single-letter tag, `since`, `until`, `limit`, several filters at once (A13, A14). It can be
+  restricted to events received from given sources (A3, A12). It returns `EventRecord`s, each
+  with every source of its event.
+- **`count`** counts distinct matches, ignoring `limit` (A13, A16).
+
+Reads and saves are synchronous: a query returns its results in hand. Each read sees one
+committed state (A19). Expired events never come out of a read (A10). The store knows Nostr's
+general rules and no protocol's meaning, and keeps events with malformed tags as they arrived.
+Events are stored in plaintext; the device is trusted. Nothing that comes out of the store is
+verified again. `fava-events` strips `search` before reading, but the store still honours it
+(A21); there is no account (A22) and no size limit (A23).
+
+The store is a cache. Durability is each store's choice, and losing recent saves is acceptable
+(A17). A failed operation is reported to the caller with its backend cause (A20); there is no
+recovery or fault-protection machinery.
+
+### The SQLite store
+
+`fava-event-store-sqlite` provides `SqliteEventStore<C: Clock = SystemClock>`, the SQLite event
+cache store (A1). It is cheap to clone; clones share one database.
+
+- `SqliteEventStore::create(path, clock)` creates or initializes the file with the current
+  layout, in WAL mode. `SqliteEventStore::open(path, clock)` opens only an existing, complete
+  WAL database and never migrates or changes a file it rejects (A18). Both take the clock the
+  store reads (A25).
+- One writer connection applies saves; read-only pooled connections serve queries and counts
+  (A19). `synchronous = NORMAL` (A17).
+- Tables: `events` (id, rank, author, kind, expiration, JSON), `tags`, `sources` with `relays`,
+  `winners` (one per coordinate), `deletions` (id and author), `deleted_until` (per coordinate)
+  and `expirations`, with the indexes in A14. Each event is stored as JSON (A15).
+- A save first deletes events whose expiration has passed, then applies each event of the
+  batch. A replaced, deleted or expired event's row, tags, sources and expiration entry are
+  deleted with it.
+- `has_event_id` answers from its recent-id set, falling back to the `events` table (A6).
+- Construction and open errors are `SqliteEventStoreError` (A20).
+
+### Proving a store
+
+A store is correct when it passes the conformance suite in `fava-event-store` (A26): rules in any
+arrival order, every filter field and combination checked against a plain scan, source
+restrictions, `count` against `query`, batches, concurrent reads and saves, reopening a file and
+recovering after an aborted process. Adding an engine means a new crate that implements
+`EventStore`, plus its fixture and a `conformance!` invocation in `fava-event-store`'s
+conformance test (A26); nothing else in Fava changes. Store performance is
+measured by the benchmark in A27; how it runs is in [Verification](verification.md).

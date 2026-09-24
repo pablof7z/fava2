@@ -1,0 +1,861 @@
+# Routing
+
+Which relays a read or a publication goes to when the app does not name them: the app's ordered
+routers and the route they build. How a subscription turns its route into relay work is in
+[Subscriptions](subscriptions.md); how a publication sends to its route is in
+[Publications](publications.md); the `routing`, `on_relays` and `exclusive_relays` switches are in
+[Scope](scope.md); REQ sharing and connections are in [Relays](relays.md); building `Fava` is in
+[Fava](fava.md).
+
+## Requested
+
+### Before fava2 (NMP and fava sessions)
+
+These are the user's directions from the earlier `~/Work/nmp` and `~/Work/fava` sessions, quoted
+where they still bear on fava2's routing; directions about NMP-only code are not quoted.
+
+> … yes #9 needs addressing, localhost, 192.168, tor-relays, relays like nostr.wine/$npub (yes, people do that) …
+
+2026-07-12 14:55, Claude Code session `d39dcb3c-b90d-4866-8b0a-331d69a0a26c`. In NMP, answering
+item 9 of an agent's review list on relay URLs; the archive of this session holds only the user's
+messages, so the item's wording is lost. The first of the entries on local and private relay
+addresses; changed on 2026-09-24 08:17 (below): local addresses are not filtered for now.
+
+> … all we're doing is telling to NMP "I need to retrieve whatever is nevent1... or naddr1..., npub1, nprofile1... and let NMP deal with relay hints in the bech32, outbox, cache, replaceable versions coming out of order, deleted events, etc …
+
+2026-07-12 18:06, Codex session `019f5703-cb80-7b81-9d6e-95a7d708057a`. Said while discussing
+content rendering in NMP. It asks the library, not the app, to use NIP-19 relay hints and outbox
+when fetching a referenced event.
+
+> … that naddr1 could have no relay hints in the bech32, but it could have an author who has a 10002 in some of the indexers and would allow us to find which relay that author uses and retrieve the article from there (obviously all this would just be standard NMP, not the gallery app). …
+
+2026-07-12 19:28, Codex session `019f5703-cb80-7b81-9d6e-95a7d708057a`. Describing a showcase app
+that uses only two indexer relays.
+
+> … 3. bare. It is not only overengineering; it's wrong for many other reasons; it's not just nip29 that should say "publish event x to relay y", an app might offer a "publish this event to relay: [_user_input_here_]" -- there are many many reasons to publish to a specific relay instead of outbox. Or for example a nmp-wiki crate that implements wikis might publish to the user's preferred "wiki relays" kind instead of their nip-65/outbox kind. Or a nip-17 crate should publish to the user's DM relays. There's tons and tons of reasons for this besides nip29! …
+
+2026-07-28 20:16, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. Answering an agent's
+question 3 of four, on the type for a publish destination relay.
+
+> to be even more clear:
+>
+> the app should be able to say "publish this event" and it would default to using outbox. "publish this dm" and it would use nip17 routing, without the app having to say which are the nip17 relays that should be used -> the nip17 crate provides the relays that need to be used for communication between two pubkeys. "publish this wiki" and nmp-wiki would provide an overridable relay that respects the underlying user's wishes. "publish this kind:1 to this nip29 group" and the nmp-nip29 crate would route to which group (h tag and relays) it belongs to. Or the app might say "publish this event to this exact relay I'm giving you". It just might be, for example, that the user sees a cool event from someone they follow and they right click in their app and decide to publish that exact signed event, as-is (i.e. signed by the user they follow) to their own personal archive relay.
+
+2026-07-28 20:23, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. fava2 has no NIP-17
+or wiki crate; the rule it states (outbox by default, a protocol crate supplies its own relays, or
+exact relays from the app) is the one fava2 keeps.
+
+> I think it's absolutely not required, all that should we might say is what routing to use: "nip17", "outbox", "nip29", "explicit" (meaning the app says explicitly which relays to use and that is that no matter what else happens), "draft" (yes, nmp-draft should provide its own routing)... whatever and at publish time, including after a crash, when the app is restarted or whatever and we decide that we want to publish the stuff or when the app comes back online and the unpublished event queue starts getting drained calculations according to whatever routing has been decided is performed
+> …
+> I don't know if these "nip17" or "nip29" or "drafts" label are even needed or not, ideally that's not something the app has to concern itself with and it's either "figure it out how to route whatever I'm publishing" or "use these exact relays"; but the idea is that at publish time things just work
+
+2026-07-28 20:46, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. Answering an agent's
+reply to the user's question why a write-routing type carried an author relay list.
+
+> … Perhaps that's what routing actually is, just a way to turn an item that has Auto in the queue to something that has Explicit on the queue.
+> …
+> I don't know, these are just ideas, not sure what's the right approach, but I think this design trends things in more modular and less chaotic, less imperative ways. …
+
+2026-07-28 20:56, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. An idea, not settled;
+fava2's route is a live set instead (A7).
+
+> an outbox can end too; for example, if the user is p-tagging 3 users and only one of them has a 10002 and we know the other two don't have one, once we have the relays we'll publish to for the author's own relay + any app relay + some of the 1-p-tagged-user that did have a 10002 then the outbox item is consumed.
+
+2026-07-28 21:00, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. Whether fava2 can
+say a routed publication is done: not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+
+> update your notes; because yes, this stuff is needed too
+>
+> and "do we have a 10002 for these three users" is very knowable: the moment we receive EOSE from the indexer relays we use we know, one way or another, whether we have a 10002 or not.
+
+2026-07-28 21:03, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> … 2. the routing that happens in nip17, per this example, when the app comes online it sees "oh, we need to route this dm through nip17", nip17 the says "ok, which one are the relays of the parties? ah, ok, relay 1 and 2". So yes, in that sense, the nip17 crate must perform a query from the network; of course.
+>
+> 3. yeah, once we know "this event goes in relay 1, 2 and 3" it's been routed; it might have not been published and it sits on the publishing queue, but it's been routed. Whether you consider that "done" it depends on your position; it's done in terms of routing.
+>
+> 4. Yeah, a DM that's been published while we were offline and we didn't know a dm relay list for that user doesn't exist it's a failure; there's no way to know that at acceptance time in the same way that we can't know if the user says "when you go online publish this to wss://non-existent.com" -- all we can do is provide via the nip17 crate a "what will this compute to" so that apps can easily show which relays would be used for a certain communication, for example, such that they can disable the send button when a relay cannot be determined for one of the parties. …
+
+2026-07-28 21:19, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. Answering an agent's
+four questions on NIP-29 and NIP-17 routing. The route preview of item 4 does not exist in fava2
+(A23).
+
+> … Yes, of course I didn't mean that nip17 should introduce a separate querying approach, parallel to the existing querying system! I meant that any routing crate should use the querying system to retrieve the data they need! …
+
+2026-07-28 21:29, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> … 2. preview route should probably stay one shot, yes; since the preview would complete once we EOSE from the relays anyway, so the "400ms later bob's 10050 arrives would imply that bob actually published their 10050 400ms after we checked for it, not that the relay responded *after* we checked -- that doesn't mean we can't offer an observeRoutePreview …
+
+2026-07-28 21:46, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. Answering an agent's
+question 2 of six, on the route preview (A23).
+
+> … do we wait for routing to complete before we start sending the event?
+>
+> Imagine this: I publish an event, it p-tags 5 pubkeys. So it will be sent to the app-relay (if configured), it will send it to my own write relay, and it will retrieve the relays of the 5 pubkeys I p-tagged to publish in their inbox relays, right? Additionally, if the event I'm publishing is e-tagging an event I found in some other relay it might (does it?) publish my event ALSO to that relay (do validate all this stuff I'm saying is correct, on the default (outbox) routing logic)
+>
+> now the question, say the indexer I use is currently down. I have my write relays, I have the read relays of 4 of the pubkeys but I don't currently have the write relay of the 5th pubkey I p-tagged. So I don't know (yet) the relay I should publish to for them.
+>
+> So what happens? Does it publish in the app relay, my write relay, the relay where I found the parent event, the read relay of the 4 pubkeys **immediately** and it will keep trying to find the 5th pubkey's relay until the indexer is back online?
+
+2026-08-11 10:05, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. After pasting an agent's
+explanation of NMP's queues.
+
+> … that means that we don't publish to a relay where we first read the event we are replying to? that's a bug if that's the case and we need to add a BDD to cover it
+
+2026-08-11 15:38, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. An agent had said NMP's
+outbox resolver keeps only `p` tags and never reads the parent `e` tag. In fava2 the parent's relays
+come from `RelayHints` (A11, A26).
+
+> 1. what happens if one of the tagged pubkeysh as 1000 relays in their inbox relay list? will we try to write to all of them? we shouldn't -> we should select max 2, prioritizing the relays that we are already connected or that we will have to connect to; not sure what's the right insertion point for this, probably on the way back from resolve_outbox to whatever will use that will decide what to do with the data, basically we want to say something like "we need to publish this event for this pubkey x in two of their relays, their relays are a, b, c, d and e" and perhaps we just published that same event on relay "b" because pubkey 2 ALSO had that relay there, so perhaps we try "a", but then we see that "a" is not actually connecting so we try "c" -- I don't know, this is pretty complex, so I leave it to you; this is not critical either, but we certainly shouldn't just publish to ALL the relays a 10002 event instructs us to because then we would make NMP apps very easily DoSed.
+>
+> 2. what happens if the user has blacklisted relay "a" in their relay blacklist nip-51 list -- even if pubkey 1 has that relay we shouldn't consider it -- but not even because the resolve_outbox should know about blacklisted relays, but whatever actually round robins publishing to relays could receive from the "connect to this relay" code that executes connections to ANY relay for ANY reason and we gate there and refuse with "blacklisted relay, won't connect"
+> …
+
+2026-08-11 18:07, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. Answering an agent's edge
+cases. Item 1 is not met on master: `Outbox` sends a publication to every read relay of each
+recipient ([Requested, not met by master](#requested-not-met-by-master)). Item 2 puts a blacklist at the connection, not in routing; no blacklist exists.
+
+> … 4. I wish we wouldn't leak terms line nip65 into app-facing code, can't we call it like NMPConfig(routing = outbox(indexerRelays)) or something like that? …
+
+2026-08-12 11:08, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`.
+
+> … 4. yes, I would say nmp-nip65 would be actually better named nmp-outbox (if that's what actually implement outbox routing) -- but we can revisit this later (though we should track it as something to consider in the future) …
+
+2026-08-12 11:37, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. Answering the agent's reply
+to the previous item.
+
+> but this is, in no way, specific to nip29, all relays we discover and evaluate need to folllow the same provenance checking; if a relay hint in an event points to ws://localhost we equally need to say "who pointed us to this relay? was it the very user via an event they signed? was it a relay explicitly provided (i.e. app relay, outbox relays), no? then not to immediately be trusted)
+
+2026-08-12 19:05, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. An agent had proposed
+tracking where each relay a NIP-29 group names came from. Changed by the entries below.
+
+> nah, you are over-indexing, this is not a security vulnerability, I don't think, this is mostly, "don't make the user try to publish to ws://localhost because someone left a stupid relay hint or something" that's the "protection" -- we would otherwise query what? and do what? there's nothing for the "evil" user to exfilltrate if they "trick" us into publishing a reply to ws://127.0.0.1
+
+2026-08-12 19:26, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`.
+
+> this all sounds so YAGNI to me, ngl
+
+2026-08-12 20:06, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. Answering an agent's
+estimate that relay provenance would touch five to ten central files.
+
+> … let's explore more, what if it's by default, we never connect to localhost or 192.168.. etc, unless its app relay or indexer or something like that.
+>
+> That only leaves the user's own relays in whatever relay list we load (10002, 10050, 10009, etc) -- if that's the case, wouldn't we already be in some kind of known code path that we know we're working with the user's own relay list events? and if that's the case, can't we explicitly whitelist those relays from there? I don't know, it's just an intuition that that might be a plausible easier/simpler solution?
+
+2026-08-12 20:34, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. The message opens "I
+don't like it either.", answering an agent's reworked design in which every relay candidate carries
+who declared it (the app, a signer, or the network) and one shared check admits a local relay only
+from the app or the user's own identities. An idea. Changed on
+2026-09-24 08:17 (below): local addresses are not filtered for now.
+
+> we need to have a way to kick out writes that are waiting for a relay to show up; i.e. if a write intent wants to publish to r1,r2,r3 and r3 has been unreachable for a month, we can't let that write intent feel "incomplete" -- there should be a point where that write intent says "yeah, kinda done, we couldn't publish to r3" -- particularly important: if we're publishing to r3 because we p-tagged user1, who has in their nip65's read relays r2, r3, r4, r5, then we could say "ok, we wanted to publish to r2 and r3 so user1 would see it, we tried r3 but it wasn't accessible, so then we swapped to try r4, r5" none of them were reachable, so fuck that guy, he only gets it on r2.
+> …
+> this is fresh design, we're $whiteboard ing
+
+2026-08-15 11:24, Codex session `01a004c2-081b-7292-832b-14358e906033`. An idea, not settled.
+Swapping a recipient's unreachable relay for another is not built; a route only grows (2026-09-10
+11:26, below).
+
+> … I ALREADY FUCKING TOLD YOU THAT I WANT THE SIMPLEST DESIGN THAT ACCOMPLISHES AN APP NOT HAVING TO CARE PAST "NMP ACCEPTED THE FUCKING PUBLISHING" AND AN APP BEING ABLE TO SHOW THE RELAYS THE EVENT SHOULD BE PUBLISHED TO PER WHARTEVER FUCKING ROUTING WAS DECIDED, AND WHETHER/WHEN IT PUBLISHED TO THOSE FUCKING RELAYS …
+
+2026-08-17 15:35, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Adjacent*
+(publications): the relays routing decided for a publication are visible to the app.
+
+> why not just have Demand( \<filter here>, relays: [ relay1, relay2 ]) and that's it? if there's no `relay` attribute then it's Auto... isn't that a lot simpler?
+
+2026-08-17 20:13, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`.
+
+> … yes, good! they should! they seem very stupid
+
+2026-08-17 21:06, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. An agent said that if
+"empty means route it" works, separate read-routing and write-routing types and half of the demand
+type go away; the user agreed.
+
+> by default: publish per outbox
+> app relays ALWAYS FUCKING READ AND FUCKING WRITE IN THEM
+> indexers: always publish kind:0, kind:3, kind:1xxxx events in them
+
+2026-08-17 21:28, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. The third line is not
+met by master ([Requested, not met by master](#requested-not-met-by-master)).
+
+> "Demand::outboxes" and "Demand::open" shouldn't exist, ""SourceAuthority::Public" shouldn't exist
+
+2026-08-17 21:29, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> "AuthorOutboxes" NO! that's also made up! it's also bullshit that shouldnt exist!
+
+2026-08-17 21:32, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. These two reject
+named routing categories an agent had put in NMP's demand type; fava2 has none.
+
+> app relays get read/published to when no explicit relay is provided
+
+2026-08-17 21:34, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> … author_route_needs or anything like it should not be part of it -- that's routing concern, publish is not concerned with how to route. …
+
+2026-08-18 19:02, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. On the split of a
+publishing crate.
+
+> here's a scenario that I think should capture every piece of it:
+>
+> 1. user is offline
+> 2. publishes an event using a remote signer that's not reachable => but the user still is able to see the event (although the app can mark that it hasn't been signed yet nor published anywhere)
+> 3. the event p-tags 3 pubkeys, for 2 of them we know the relay we need to publish too, for the other we don't. THe app is also configured with one app relay.
+> 4. the user exits the app.
+>
+> 5. the next day the user opens the app and goes online.
+>
+> what needs to happen:
+>
+> the unpublished event is seen as unpublished, the signer is contacted and a signature received, publishing to the known relays (app relay, p-tagged pubkeys' relays we have their relays for, the user's own relays, etc) begins. The p-tagged pubkey without a known relay is queried for its relays and, when/if resolved, published to that relay.
+
+2026-08-18 20:47, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`.
+
+> the addressable event split IS COMPLETELY INCONSEQUENTIAL TO "WHICH RELAY SHOULD BE ASKED FOR THIS THING"
+
+2026-08-19 11:51, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. Reacting to an
+agent's routing proposal that kept splitting reads of addressable events ("keep splitting for
+addressed events?", same minute).
+
+> COMPLETELY INCONSEQUENTIAL; IT'S A MATTER OF what authors are in the authors filter; and we need to send to the appropriate relays accordingly
+
+2026-08-19 11:51, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`.
+
+> yes, almost, it's not "send each relay that filter"; if a user has 500 relays we don't send the REQ of that user to 500 relays -- we need to compute intersections that allow us to find the least number of relays that serve these queries, ideally with 2-overlapping relay per author
+
+2026-08-19 11:53, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`.
+
+> RouterQueries, RouterObservation => no, why does this need a special vocabulary? why can't it just be the existing types for that? I don't like these "Router*" things, sounds like a hack
+
+2026-08-23 19:07, Codex session `01a02ff6-64ec-7b92-9e1d-d6188d6b440f`. An agent had proposed new
+names for how a router opens queries in fava.
+
+> right, but isn't there a way for queries to say "I'm good with results that have been checked for freshness in the past x time"? so that if it has been checked in the past x time it wont hit the relay again?
+
+2026-08-23 20:02, Codex session `01a03005-91d8-7e22-9917-70b0990ed09c`. An agent had said a warm
+cached relay list still sends the outbox router to the indexers. An idea; changed on 2026-09-12
+(below).
+
+> [telegram] Exact query filter? Should be if a query was contained. No need for exact
+>
+> If query kinds 0 authors [1, 2] has been ran then kinds 0 authors [1] should match
+
+2026-08-24 05:41, Pi session `01a03078-d129-7825-a2d9-4cfe4666ef31`. An agent had summarised a
+plan for fava's outbox routing to reuse "recent, exact indexer completion evidence" and defined
+`SourceCoverage` as proof that one relay session "completed one exact query filter via valid EOSE
+at a known time", letting a max-age read skip that relay. The user answered that an earlier query
+containing the new one should count, not only an exact match. Changed on 2026-09-12 (below): no
+recent-check reuse in the primitives, only in the outbox router's own memory.
+
+> 1. there should (almost) never be two ways of doing the same thing -- for example in fava we had routing engines having a different way of querying relays that was different to how apps queried relays. That's an immediate tell of a bad design. …
+
+2026-09-03 08:06, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Adjacent*
+([Product](product.md)); here it means routers query the way apps do.
+
+> add the part about routers, we need to keep the app router stuff, the outbox router stuff
+
+2026-09-03 08:22, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`.
+
+> we DO want nostr concepts … -- we want to favour that vocabulary, we want to avoid current-fava bullshit vocabulary (e.g. "receipts")
+
+2026-09-03 08:44, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. An agent asked whether
+to put the user's words "outbox", "app relays" and "hints" back into a product document, since outbox
+is a Nostr concept; the user agreed.
+
+> outbox router needs indexer relays too on the ::new() …
+
+2026-09-03 08:50, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`.
+
+### fava2 sessions
+
+> we need to expand a new path for … on the concept of routers: outbox router, relay hint router, app relay router.
+>
+> outbox router receives indexer relays to be used
+> app relay routers accepts relays that are always used (i.e. always included by default)
+>
+> routing is always skipped if the read/write is done with an explicit list of relays
+
+2026-09-03 20:47, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. The last line is changed on
+2026-09-17 (below): explicit relays turn routing off by default, and routing can be turned back on.
+
+> … Once we go online the publishing continues. Which might include all kinds of things like retrieving the p-tagged pubkey kind:10002 to get their list of relays (but this kind:10002 is just triggered by the outbox relay, not that publishing does anything to get it), connecting to the relay to publish it, handling relay authentication via the app policy if that's necessary, or handling connectivity failures with the destination relay, etc, etc. Again, all these things are not determined by the publishing code, they just might be triggered in their different local points that end up producing these types of effects.
+
+2026-09-03 20:55, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (publications):
+the outbox router, not publishing, fetches a recipient's relay list.
+
+> my list of router list was not exhaustive; it was just an example
+
+2026-09-03 20:57, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An agent said a fallback router
+is valid only if the three routers named at 20:47 were not an exhaustive list. This extends the
+20:47 list.
+
+> not sure if it's captured, but routing results can come at different stages
+>
+> for example I might publish an event p-tagging 3 pubkeys
+>
+> app-relay router says "publish it to r1"
+> outbox relay says "publish it to the author's relay r2"
+> outbox relay subscribes to the 3 pubkeys' 10002, but the app is offline, so we only find the cached 10002 of the first one, outbox says "publish to r3"
+> all this happens basically immediately since its all reading from local sources, a queue to publish the event in r{1,2,3} is preserved.
+> the app goes online, but the indexer relay is unreachable, but publushing to known r1,r2,r3 go through.
+> when the indexer relay becomes reachavble later the subscription for the missing 2 pubkeys complete (i.e. EOSE on the indexer relays) and we receive the 10002 of the second pubkey, the third pubkey doesn't have a 10002 in this indexer relay.
+> the event is published to the new known relay.
+
+2026-09-03 21:31, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`.
+
+> … I think this is wrong and I actually think giving some special thing to routers is strictly worse -- Subscription will be a public interface so if it changes applications will also need to change, so if we break it for external consumers we can also break it for Router.
+>
+> the one thing I didn't see spelled out is that any subscribers, and routers benefit from it, need to know when a relay sent EOSE so can know "there's no 10002 for pubkey 1" …
+
+2026-09-04 12:25, Codex session `01a06c15-d2ba-7101-8760-294407e415b6`. A reviewer had worried that
+routers receiving a complete subscription state get access to every field Subscriptions adds.
+
+> … * routing is always automatic *unless* the app specifies relays explicitly: fava.publish(builder.with_relays([relay1, relay2])) or fava.subscribe(Query(\<filter>....).with_relays([relay1, relay2]))
+> * separating "ReadRelay" and "WriteRelay" as a type is kinda strange; doesn't the context tell us if we're reading or writing already? why separate it? …
+
+2026-09-06 21:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The first line is changed on
+2026-09-17 (below). The spelling is the user's pseudocode.
+
+> … designing a great DSL that explores all corner cases of the full breath of the high level things that Fava needs to provide to apps, from local first, to dynamic routing, …
+> …
+> let fava = Fava::new(......)
+> .routers([
+> Router::AppRelay.new({ relays: [ 'wss://relay1.com' ] })
+> ]) …
+
+2026-09-07 07:46, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The code is the user's
+illustration of an exploration document, not settled syntax.
+
+> … 2. I think I prefer .routers([ router1, router2... ]).stores({ event_cache: ...., unpublished_queue: .... })
+>
+> 3. I don't know if it's idiomatic to organize crates this way, but wouldn't it be nicer to have crates/routers/outbox/ which defines Fava::Routers::Outbox.new(), for example? …
+
+2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Notes on an agent's API
+exploration.
+
+> 1. `outbox` doesn't work because it conflicts with the outbox router. Outbox is a well-known term in nostr. How about "PublishQueue"?
+> …
+> scoped({ with_cache: true, with_relays: LastChecked(3600), relays: [1,2], exclusively: true }).query({ kinds:[0], authors:[pubkey1]) -> "load from cache, but only from events that we know came from relay 1 or 2, and actually hit relays from that list if we haven't checked them for this in the past hour" …
+
+2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Item 1 answers an agent that
+had named the publication store "outbox". The `LastChecked` example is an idea; changed on
+2026-09-12 (below).
+
+> The one problem I do see is that keeping the combination of relay plus effective filter, even disregarding the authentication conditions, plus EOSE time, might get pretty hairy from memory pressure point of view. Not sure how to think about it. Perhaps queries should opt in to having this kind of thing tracked or perhaps we only actual track it when the last time checked is part of the scopes query. Because I imagine, for example, the outbox router will need to do this in order to avoid acquiring for the kind 10,002 all the time, particularly for people who do not have a 10,002 event.
+
+2026-09-07 09:21, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`.
+
+> 1. I dont like the term "freshness", any better naming? give me some proposals showing how they would look like used in the code.
+> 2. for the memory budget, yes, that sounds good -- we should probably use an actual lru crate instead of implementing our own?
+
+2026-09-07 09:26, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An agent proposed keeping the
+memory of recent relay checks across query closures within a memory budget, for apps and the outbox
+router alike; the user agreed to the budget. Changed on 2026-09-12 (below). The outbox router's map
+is not a crate LRU ([Requested, not met by master](#requested-not-met-by-master)).
+
+> … 2. yes, we don't say "its done publishing" until we have a finished result from the routers, for example, in the case of outbox router it would be once we have an EOSE for the 10002 of the people we wanted to deliver to …
+
+2026-09-07 10:32, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An agent recommended that a
+single discovered relay not finish a routed publication early; the user agreed. Open on master
+([Requested, not met by master](#requested-not-met-by-master)).
+
+> … a query for kinds:[0],authors:[alice,bob] arrives
+>
+> the query is routed/fragmented (i.e. kinds:[0],authors:[alice] goes to relay1, and bob's goes to relay2.
+>
+> as routes show up coming from the routing engines they are delivered to the thing that reconciles subscriptions at the relay level says "we have a new demand for kinds:[0],authors:[alice] on this relay"
+> …
+> I'm speaking in very course, directionally correct ways, what I'm saying is not to be taken literally, it's just how very very high level it should work. …
+
+2026-09-09 12:30, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent*
+([Relays](relays.md), [Subscriptions](subscriptions.md)).
+
+> … routes are streamed in.
+>
+> we might start with 0 routes for alice and bob, when a hit comes in for a pubkey, we consider that result in the query.
+>
+> for example for this example we start with 0, outbox router has never looked at the 10002 of them. It REQs for their 10002 and, when it EOSEs we only receive a 10002 for alice. We don't have a relay for bob. The fallback router can be hooked in some way so that it can now when other routers have ran. Perhaps the simplest solution would be to mark the fallback router in some way like .routers([Outbox, RelayHint,...], FallbackRouter) ? or perhaps the app could compose the routers fava ships in some way and have some simple DSL to assemble them so that the routers ran in some pipelien fashion or sometihng? or to keep things simpler we could just have .routers([....], fallbackRelays: ['wss://relay1.']) …
+
+2026-09-09 19:37, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Answering an agent's question
+on partial routing. The fallback shapes are ideas; changed on 2026-09-10 10:18 and 10:50 (below):
+fallback is the last router.
+
+> … also, if a fallback relay is used because the outbox router replies with EOSE and we dont have a 10002 for an author, and we REQ from the fallback, and later on the author DOES publish a 10002 and we receive it because the outbox's router 10002 was still subscribed, we DO NOT need to close the fallback relay's REQ, we just open a new REQ for the relay we want, but no need to remove the one from the fallback relay; once the observed query is no longer needed it just gets cleaned as normal.
+
+2026-09-09 20:00, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`.
+
+> … * routers might say use r1,r2,r3 for alice, use r3,r4 for bob -- the resolution of the routers might be separated by different times, might be 1ms, might be many seconds
+> * whatever routing is expressed, can cause the establishing of a connection to some relays
+> * caches backfills of data are irrespective of the routing and ocurrs independently of routing, i.e. if we had some kind 0 of alice the app gets it.
+> …
+> the way I imagine this would be some crate says "the app needs to execute the query kind 0 for alice,bob", then the routiung happens, as results from the router stream in with "for bob use relays ...." for "alice use relays .." some relays are choosen (i.e. we dont just send the REQ to ALL alice's relays and to ALL bob's relays, we choose a few of them), that causes a specific demand for kinds:[0],authors:[alice] on the choosen relays and a specific demand for kinds:[0],authors:[bob] on the choosen relays. (i.e. one demand on r1, another demand on r2, etc, etc) …
+
+2026-09-09 20:33, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. The rest of the message
+(grouping compatible filters per relay) is quoted in [Relays](relays.md).
+
+> … why can't fava.publish() simply call onto fava-publications crate
+>
+> then fava-publications says
+>
+> fava.route(event) -> this returns something like a thing that emits results as they are signaled by the routing engine
+> …
+> This is just a gross/coarse example, not to be taken literally. …
+
+2026-09-10 08:21, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent*
+([Publications](publications.md)).
+
+> … 2. I don't fully understand the routing note you made. With your proposal, how is fava-routing not "pure calculations only" anyway? it sounds to me like it would still receive something like "send me routes to publish this event" or "send me routes to satisfy this filter" (which would include fragmenting the filter [alice,bob]'s kind:0 to "REQ bob's kind:0 in relay1 and alice's on relay2" …
+
+2026-09-10 08:35, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Note 2 on an agent's
+redesign that the user otherwise accepted ("Yes!").
+
+> what I imagine is, roughly:
+>
+> fava.publish(....) -> fava_publications -> asks to receive routes on where to publish the event -> the router engine crate starts executing, ONE of the routers *MIGHT* (up to the app developer to choose which routers are used) use fava-router-outbox. This is a normal crate that DOES have access to ANYTHING an app uses, the event cache, ability to create subscriptions and execute them, receive info back, etc, etc. fava-router-outbox signals "I found a new route", the routing engine or whatever is called (if necessary, myabe fava-router-outbox just does something like routerInstance.new_route(\<route details>) and fava_publications adds that route to the list of relays where things are demanded to be published.
+>
+> Am I wrong? Maybe my very rought understanding of how rust works and all this shit is too "typescript" thinking?
+
+2026-09-10 09:17, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> to be clear, publications doesn't name ANY router, it just says that it needs routes for the event, it doesn't know, but there could be 3 or 5 or 1 routers sending it results. publications knows NOTHING about whether there is 1 router or 5, whther there are fallbacks or not. it's completely irrelevant to it.
+
+2026-09-10 09:20, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. An agent had listed
+what letting routers run their own subscriptions would cost.
+
+> send a opus subagent to fix that hardcoded router types; the router should just declare the reason, which we should be
+> able to compile in/out (i.e. we might enable for debugging, and remove otherwise).
+>
+> for example the outbox router might send, when it sends "publish x to relay1" something like source: "outbox" (i.e. the
+> name of the router), reason: "pubkey x tagged"
+
+2026-09-10 09:29, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`. An agent had found that
+Publications stored why each relay was chosen as a fixed list of router kinds. Narrowed by the two
+entries below.
+
+> 1. does this need a `Reason` type? can't it just be a string?
+> 2. why that _legacy thing? I don't want any legacy bullshit
+> 3. does it really need a RouterId? I thought this would a little thing, not something so complex, can't we keep this a lot more simple?
+
+2026-09-10 09:40, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`. Answering an agent's
+proposal of a `Reason` type, a legacy decoder for stored reasons, and a `RouterId`.
+
+> ok, that's obviously wrong and bad -- there should be no difference AT ALL there.
+>
+> what if, routers have a sync method and an async method, like the router code does:
+>
+> Fava::Builder.routers([ router1, router2, router3, router4 ])
+>
+> let allRoutes = []; for router in routers; do let routes = router.get_routes(allRoutes); allRoutes << routes; done
+>
+> fallback wouldn't be a special case, it would just be the last router in the array.
+>
+> so getRoutes or whatever is called returns, synchronously, all the routes it knows of without having to do any external checks, for example maybe the outbox router keeps an LRU where it knows "bob: { read: [relay1], write: [relay2] }" so it can immediately return a usable result for bob, for alice it doesn't know so it needs to start a REQ on the indexers. Maybe the user is offline so the indexer check will just sit there until the indexer relay reports that it's connected, etc, and then it says "ah, we have a new relay for bob and here are the relays for alice" and it signals those additions.
+>
+> something like that?
+
+2026-09-10 10:18, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. An agent had said reads
+already used a stricter rule than publications. The ordered, synchronous routers are proposed as a
+question ("something like that?"); together with the 10:50 note below, this changes the 2026-09-09
+19:37 fallback ideas: fallback is the last router in the list.
+
+> … * router names shouldn't be hardcoded anywhere
+> * no special forks should exist based on which router is active/inactive or providing results
+> * ideally we would be able to have a very /simplify way of building in a way that allows us to see "this query had this part of its filter executed in this relay because router X said the following", or "we published this event because router X said that ....." -- no need to persist that information beyond runtime. ------ this stuff is very cherry-on-top and shouldn't add much complexity or code at all …
+
+2026-09-10 10:31, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`. The user's own summary
+of what had been settled on router reasons. The runtime view is not built (A10).
+
+> I wanted that installing routers should be done at fava construction, no "install_routers" thing just like Fava::new().routers([ router1, outbox, whatever ]) …
+
+2026-09-10 10:49, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`.
+
+> add as a note: "Fallback" is not a special exception; it's just he last router.
+
+2026-09-10 10:50, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`.
+
+> note: there's a "for reads the engine takes at most ..." -- no difference between read/write -- both need to exercise the same router-specific criteria on what routes are returned.
+>
+> for example outbox router will see, for example, that we want to REQ with 10 authors, it will try to load the 10002 of those 10 authors; maybe it gets 5 right out of its LRU so it immediately knows
+>
+> alice: r1,r2
+> bob: r1,r3,r4,r5,r6....,r10
+> carol: r1,r5
+> damon: r5, r9
+> sussie: r2, r9, r7
+>
+> from the intersections it calculates the most efficient way of choosing what queries to send where, ideally having two relays per pubkey, it might do something like (my calculation might be off)
+>
+> alice: r1,r2
+> bob: r1,r2
+> carol: r1, r5
+> damon: r5, r9
+> sussie: r2, r9
+>
+> for bob we could have picked r10, and r9, for example; but damon already forces us to choose r5, and r10 would only get us coverage for bob, but we already have r1 in the mix.
+>
+> the algorithm will evolve, for example, not now, but in the future, we'll want to favor relays we are already connected to, or that have some kind of high score for some reason (i.e. maybe they serve us events faster, or they give us events other relays typically don't give us, or it has more generous limits, etc) -- this will be flexible. but other routers that are more deterministic (like app relay router) don't need any of this; this logic/algorithms/design are a router-specific thing. Maybe someone builds a different outbox router and they use their own that has a totally different algorithm than this one.
+
+2026-09-10 11:01, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. On a draft that capped relays
+for reads in the engine. `Outbox` applies the two-relay rule to reads only ([Requested, not met by master](#requested-not-met-by-master)).
+
+> routers should receive, as-is, whatever they need to route, the filter as is, the event as is, etc, etc.
+>
+> it just might be, for example, that relays expose something like relay1.active_subscriptions() which allows outbox router to check "oh, there's an active subscription for this exact thing already in relay1, I'll choose that one" or "oh, relay1 it's at capacity, no new subscriptions can be created there so I wont even consider that one"
+> …
+> I don't know, just spitballing here
+
+2026-09-10 11:10, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. The first paragraph is a
+direction; relay scoring is an idea, deferred at 11:26.
+
+> can't the routers just call fava.subscribe.... as normal? like I don't get why they can't access everything an app would be able to access
+
+2026-09-10 11:22, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. An agent had proposed that Fava
+supply routers' dependencies at construction through a routing-specific arrangement.
+
+> route only grows, yes, that's fine.
+>
+> ranking relays, something for the future, to keep track of, not to do now at all, just something to consider so our design doesn't completely shut off that possibility
+>
+> outbox could keep a use_cache true, use_relay false for kinds:[10002] -> that way any new 10002 that comes in for whatever reason matches it and it updates its LRU
+
+2026-09-10 11:26, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Answering an agent's
+open questions on the ordered-routers draft, which noted that a relay can never be dropped from a
+route and asked how the outbox router's LRU stays fresh.
+
+> LRU 1000 entries
+>
+> is the attach necessary? if I'm asking for something that demands complexity somewhere else or something like that dont just blindly make things happen, maybe I ask for some sugary DSL that adds a ton of compleixty somewhere else, if I don't know about the tradeoff then I can't assess whether things are worth the trouble.
+>
+> > Warm start timing: does a cache lookup have its first result ready as soon as it's created?
+>
+> whatever, I don't care. whatever is easier or right. …
+
+2026-09-10 11:45, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Answering an agent's
+open questions, among them the LRU's size and a new `Router::attach` for a lookup handle. The map on
+master holds 10,000 entries ([Requested, not met by master](#requested-not-met-by-master)). The warm-start timing was left to the agent.
+
+> … I want to understand the first cost more, because I absolutely dont want that bullshit lookup thing. but why is it needed? I still dont understand, why can't any router just do fava.subscribe() or call whatever fucking bullshit it wants
+
+2026-09-10 11:57, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. After pasting an agent's cost
+table whose first row added a `Lookups` trait so routers could query without Subscriptions.
+
+> "Cost of the watch. When a new relay list arrives, Outbox re-parses only lists newer than the entry it holds. No extra indexing; revisit only if profiling says so."
+>
+> this should be a VERY normal process for ANY subscription; if there's any boilerplate bullshit or any work outbox router has to do just to say "this new event came in on this observation", then we need to fix that on the subscription side, not add fucking bullshit boilerplate in outbox and in ANY OTHER FUCKING THING THAT CONSUMES FUCKIGN EVENTS!
+>
+>
+> I haven't read the items in the table, but the first one already has my hair on fire... "worth it"? are you insane??!?!?! adding some bullshit Lookup method and trait and fucking shit???? NO! that's absolutely insane! we CANNOT do that -- there must be a cleaner solution, but adding that or any kind of artifact code to make a router (or ANY fava crate) need to do ANYTHING special to call onto ANY part of fava is an absolute disaster and we need a better approach.
+
+2026-09-10 11:59, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The first line is the
+agent's text the user quoted. At 12:11 (below) the user set it aside for the routing work only; it was not withdrawn.
+
+> ok, whatever, we'll revisit this shit somewhere else; just keep this out of the pad and have the stupid outbox router do the stupid recomputation internally; I will take how subscriptions actually work somewhere else in a different session
+
+2026-09-10 12:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. An agent had offered a
+channel-shaped change feed on subscriptions for the outbox router. An interim for the routing work
+then being written: the outbox router does its own recomputation. The user took up how subscriptions
+work that evening ([Subscriptions](subscriptions.md)); the 11:59 demand stands.
+
+> 1. `people` is retarded. this are not poeple, these are pubkeys, you fucking moron. routing entries could have like a "covers" that can be set to a bunch of pubkeys or to empty (which means it doesn't cover anyone specific), for example app relay routers could say "this query you asked for, this relay x doesnt cover anyone specific but its to be included anyway".
+
+2026-09-10 12:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The agent's draft put
+a `people` field on each routing entry so the fallback router could see who is covered.
+
+> that sounds good, /opsx:propose
+
+2026-09-10 21:09, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. An agent asked the user
+to confirm three things, among them that a changed request gets a fresh route and REQs it no longer
+needs are closed; the user agreed. *Adjacent* ([Subscriptions](subscriptions.md)).
+
+> … Reusing recent relay checks:
+>
+> KISS. No support for it at the primitive level. Only outbox router locally supports this in some in-memory state it tracks so it’s not constantly asking for 10002 of people. KISS. We might revisit this decision later but for now just build it in the outbox router. …
+
+2026-09-12 09:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Answering an agent's
+question about reusing recent relay checks. This changes the 2026-08-23, 2026-08-24 and 2026-09-07 ideas of a
+query- or scope-level "checked in the past x time": only the outbox router remembers, in memory.
+
+> to be clear, outbox lookup memory should be an LRU map of pubkey<>relays, where a pubkey that EOSEs with no result gets an empty array or something like that indicating the known empty value -- ie. we don't just record the "we know there's nothing for this pubkey", we record all results so we don't need to constantly retrieve 10002, not even from the cache, when we've already loaded a result for that pubkey.
+
+2026-09-13 21:13, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> why would fava-router-* talk to fava-events instead of using fava.subscribe(.... like any other caller???
+
+2026-09-14 16:26, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+
+> like, fucking outbox and routers DO NOT FUCKING TALK TO THE FAVA-EVENTS DIRECTLY, THEY FUCKING USE FAVA.SUBSCRIBE .... CANT YOU USE AT LEAST FUCKING DO THAT??!??!!
+
+2026-09-14 18:37, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent's plan kept
+routers calling `fava.events()`.
+
+> why can't the routers get fava? just change how its fucking built if its necessary....
+
+2026-09-14 18:50, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+
+> … if fava-subscriptions were architected properly with the fucking resource demand thing it would say something like "I need to execute this filter -- what relays do I need?"
+>
+> and the answer should STREAM such that the subscription thing should discover relays with the appropriate filter such that the subscription starts sending the relay.req(\<rewritten-filter-for-this-relay>) …
+
+2026-09-14 19:09, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent*
+([Subscriptions](subscriptions.md)).
+
+> fava-subscriptions should also not have any network machinery; it only places a demand to receive routing, as routes come in with the per-route filter, they are placed as demands on each relay. …
+
+2026-09-15 10:54, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. *Adjacent*
+([Subscriptions](subscriptions.md)).
+
+> … sources.relays = from what relays to add a demand/publish to
+> sources.cache = query the cache?
+> sources.routing = use the router to add relays? (equivalent to what we've called in the past "auto" routing vs "explicit" routing)
+>
+> when setting relays or exclusive_relays routing defaults to false
+> …
+> fava.scoped({ account: bob, sources: { relays: [relay1] } }.publish(...) -> publish as bob in relay1
+> fava.scoped({ account: bob, sources: { relays: [relay1], routing: true } }.publish(...) -> publish as bob in relay1 and in whatever else the routers say to publish to
+> fava.scoped({ account: bob }.publish(...) -> publish as bob in whatever the router say to publish to …
+
+2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. This changes 2026-09-03
+20:47 ("routing is always skipped" with explicit relays) and 2026-09-06 21:17: explicit relays turn
+routing off by default, and an app can turn it on beside them. The full scope design is in
+[Scope](scope.md).
+
+> for item 02, any mix of exclusive relays and demand for routing should simply faily at the scoped() call level -- any invalid combination should immediately fail: …
+
+2026-09-17 15:25, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. *Adjacent*
+([Scope](scope.md)).
+
+> publish with relays=false or empty on_relays and routing false should immediately error out for publication -- i.e. there's no point in saying .publish() when we have guarantee that the publication will never be sent anywhere -- there is "local-only" publication
+
+2026-09-18 14:10, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. *Adjacent*
+([Publications](publications.md)): a publication needs explicit relays or routing.
+
+> … why? why would individual events have any type of routing exception? that should be completely irrelevant -- dig deep on this
+
+2026-09-24 08:05, Claude Code session `7ec41cf4-7041-455e-a0e3-c30728765bf5`. Answering an audit line
+that said replies and reactions are not routed to the author's read relay, and that a stranger's
+relay list can point routing at local addresses.
+
+> * I don't want to filter out 127.0.0.1 relays -- at least not now, maybe later we add some stuff on this space -- update pad
+>
+> * yes, the filter gap on outbox is real and should be addressed; send sonnet agents to review how welshman/ndk/applesauce do this; three sonnet subagents should produce an explanation with references to where this logic is, then another sonnet subagent should re-review to ensure they got the analysis right, then an opus subagent (single opus for all three repos) should receive the investigations with from those subagents including references and should double check that it works in that way and propose the right /cohesive /karpathy-guidelines /simplify design to do this properly. -- use a workflow for this part
+
+2026-09-24 08:17, Claude Code session `7ec41cf4-7041-455e-a0e3-c30728765bf5`. An agent recommended
+dropping a queued filter of local relay URLs and keeping "tagged-read routing" (the outbox router
+routes reads only by their `authors`) parked until an app needs notifications. The first line
+changes the 2026-07-12 and 2026-08-12 local-address and provenance entries: routing does not filter local
+addresses for now. The second rejects parking the tagged-read gap (A21); the research procedure is
+a one-off instruction.
+
+## Assumptions
+
+- A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
+  (`AppRelays`), `fava-router-hints` (`RelayHints`), `fava-router-outbox` (`Outbox`) and
+  `fava-router-fallback` (`Fallback`). The user named the routers and asked for outbox naming; the
+  crate and type names are agent choices.
+- A2. The app lists its routers once, at construction, with `Fava::routers(|fava| Routers::new().with(..))`.
+  The closure receives the otherwise complete `Fava`, so a router is built from ordinary fava
+  handles. A second call panics. `Routing::install` is the engine's door behind it and returns
+  `InstallError::{AlreadyInstalled, Closed}`. The closure departs from the `.routers([ router1,
+  router2... ])` list the user settled on 2026-09-07; see [Fava](fava.md#requested-not-met-by-master).
+- A3. A `Fava` built without routers routes nothing. A route opened before the routers are
+  installed, such as one for a publication recovered from its store while `Fava` is being built,
+  stays empty until they are, then fills like any other.
+- A4. The router contract is two traits. `Router::open(&RouteRequest) -> Box<dyn RouterWork>` starts
+  one request's work and may start lookups. `RouterWork::routes(earlier)` answers from memory only,
+  given what earlier routers picked in the pass. `RouterWork::changes()` returns `Some(Changes)` to
+  ask for another pass, or `None` if the answer never changes. `Router::shutdown` defaults to doing
+  nothing.
+- A5. A pick is `Destination { relay, filters, covers }`: for reads, the filters to send on that
+  relay; `covers`, the pubkeys it serves (authors for reads, the author or `p`-tagged recipients for
+  publications). Empty `covers` covers no one and is still included.
+- A6. A read request carries every filter unsplit and the read's NIP-19 event references
+  (`nevent`, from `Request::event_references`). A publication request carries the retained event's
+  author, kind, tags and content, so it exists before signing; its recipients are its `p` tags.
+  Carrying only `nevent` references is the agent's choice; see Requested, not met by master.
+- A7. The engine runs one pass when a route opens and one each time a router's `changes()` fires.
+  Router calls run outside the engine's locks; a pass overtaken by a newer one is discarded. Picks
+  are added per relay (relay → filters); nothing is removed while the route is held; a pass that
+  adds anything bumps the route's revision. The engine has no relay cap, no request splitting, no
+  fallback role and no read/write difference.
+- A8. `Routing::route(RouteRequest)` returns a retained `Route`; dropping its last handle drops every
+  router's work for it, which releases the lookups that work opened. `WeakRoute` refers to a route
+  without retaining it. `Routing::shutdown` closes every route, drops the routers and awaits their
+  `shutdown`.
+- A9. Consumers see only `RouteState { id, revision, destinations }`, each destination a
+  `SelectedDestination { relay, filters }`: no router identity, count, order, coverage or reason.
+- A10. No reason for a pick is recorded, stored or shown. The user asked, hedged, for a runtime-only
+  "this relay because router X said …" view, cheap and not persisted (2026-09-10 10:31); none
+  exists ([Requested, not met by master](#requested-not-met-by-master)).
+- A11. `AppRelays` puts its relays in every routed read, with all its filters, and every routed
+  publication. It covers no one and never changes.
+- A12. `RelayHints` offers its configured relays, the relay hints in a read's `nevent` references,
+  the relay hints in a publication's `e` and `a` tags, and the relays where the one event level saw
+  the events named by a read's `ids` or a publication's `e` tags. For the last it keeps one
+  relay-free watch whose ids come from one live set shared by all open routes. It asks no relay and
+  covers no one.
+- A13. `Outbox` sends a read to its authors' write relays. Across all of a filter's authors it
+  repeatedly takes the relay serving the most authors still short of two relays (ties to the lowest
+  URL), sends each relay the filter narrowed to the authors it serves (a filter with a `limit` stays
+  whole), and keeps earlier picks. The user asked for intersections, ideally two relays per pubkey;
+  the greedy order, the tie-break and keeping a limited filter whole are agent choices.
+- A14. `Outbox`'s map evicts the entry least recently read by `routes`; an evicted pubkey is looked
+  up again by the next route that names it.
+- A15. `Outbox` fills the map this way. For pubkeys with no entry it first reads what the event level
+  already has, then opens one shared `subscribe` for kind 10002 by exactly the still-unknown
+  pubkeys, on the indexers only, routing off. Later routes naming those pubkeys join that lookup;
+  the last route to drop it releases its REQs. An indexer's EOSE records `NoList` for pubkeys still
+  unfound. A list from any source replaces `NoList`; a newer list replaces an older one by
+  `created_at`. One long-lived relay-free watch over every tracked pubkey's kind 10002 keeps the map
+  current, and the removal of a held list's event drops that entry. A failed lookup leaves the
+  pubkeys unresolved for a later route to retry.
+- A16. `Outbox`'s two handles clear the account and enable the cache whatever the app's defaults, so
+  app defaults cannot hide stored or queued relay lists or attach an account to a lookup.
+- A17. A router's own lookups are never routed: they name their relays (Outbox's indexers) or ask no
+  relay. The built-in routers follow this rule; the engine does not enforce it.
+- A18. `Fallback` covers, on its relays, every pubkey no earlier destination covers: read authors
+  (the filter narrowed to them unless it has a `limit`) and a publication's author and recipients.
+  It also takes an authorless read filter no earlier destination carries. It does so in every pass,
+  without waiting for other routers to finish discovery.
+- A19. Router order is the app's policy and is not checked: a `Fallback` listed before other
+  routers covers everyone.
+- A21. Reads that name pubkeys only in tags (`#p`) or events (`#e`) get no outbox relays; they
+  reach app, hint and fallback relays only. The user said the gap is real and must be addressed
+  (2026-09-24 08:17; [Requested, not met by master](#requested-not-met-by-master)). Open: the
+  design of the fix.
+- A23. There is no route preview. Open: whether fava2 wants the "what will this compute to" preview
+  the user asked of a NIP-17 crate (2026-07-28, NMP).
+- A24. Ranking relays by live relay state is not built. Routers can already read any public fava
+  state, so adding it later needs no new router contract.
+- A25. Relays are not filtered by address: local and private relay URLs route like any other.
+- A26. Only `RelayHints` sends a reply to relays where its parent was seen; `Outbox` reads only `p`
+  tags. An app that lists no `RelayHints` does not publish to the parent's relays.
+
+## Design
+
+A read or publication is routed when its resolved scope has relay work and `routing` on, which is
+the default ([Scope](scope.md)). Explicit `on_relays` turn routing off unless the scope turns it back
+on, in which case the route's relays are added to them; `exclusive_relays` with routing on is
+rejected. Subscriptions ask `Routing` for a route per request and send each routed relay its
+filters ([Subscriptions](subscriptions.md)); Publications ask for a route per implicit publication
+and send to each relay it holds ([Publications](publications.md)). Neither knows which routers
+exist. Local and private relay URLs are routed like any other (A25).
+
+### Routers
+
+The app lists its routers, in the order they run, while building `Fava` (A2):
+
+```rust
+let fava = Fava::new(accounts, events, publications).routers(|fava| {
+    Routers::new()
+        .with(RelayHints::new(fava, []))
+        .with(Outbox::new(fava, [indexer]).expect("outbox opens"))
+        .with(Fallback::new([fallback]))
+});
+```
+
+A router is ordinary fava code. It uses the `&Fava` it is given like an app does
+(`fava.scoped(..)`, `watch`, `subscribe`); no fava operation exists only for routers.
+`fava-router-outbox` and `fava-router-hints` depend on `fava`; `fava` and `fava-routing` depend on
+no router crate outside their tests. A `Fava` without routers routes nothing (A3).
+
+A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>` (A4). The request is the
+whole read or publication as made (A6): `RouteRequest::Read` gives every filter and the read's
+`nevent` references; `RouteRequest::Publication` gives the event's author, kind, tags, content and
+`recipients()`. `RouterWork::routes(earlier)` answers at once from what the router holds, given the
+destinations earlier routers picked, as `Destination { relay, filters, covers }` (A5).
+`RouterWork::changes()` wakes the engine when the answer may differ.
+
+### The route
+
+`Routing::route(RouteRequest)` returns a `Route` (A8). On opening, and whenever any router's
+`changes()` fires, the engine runs one pass in the app's order (A7):
+
+```rust
+let mut earlier = Vec::new();
+for work in &route.works {
+    earlier.extend(work.routes(&earlier));
+}
+route.selected.add(earlier); // relay -> filters; nothing removed
+```
+
+The first pass runs inside `Routing::route`, so a new route already holds every relay the routers
+know from memory. Results stream in: when a router learns something (a relay list arrives, a
+referenced event is seen), its `changes()` fires and the route grows. A route only grows while
+held; a relay added once stays until the route is dropped. Dropping the last `Route` handle drops
+every router's work for it and releases the lookups it opened; a REQ another route or subscription
+still holds stays open.
+
+Consumers read `Route::snapshot()` or `Route::live()`: a `RouteState` with `id`, `revision` and
+`destinations()`, each a `SelectedDestination` with `relay()` and, for reads, `filters()` (A9).
+Router names, order, coverage and reasons are not part of it (A10). A publication exposes its route
+through `Publication::route()` when it is routed.
+
+### Built-in routers
+
+| Router | Picks | `covers` | Lookups | Wakes |
+| --- | --- | --- | --- | --- |
+| `AppRelays::new(relays)` | its relays, with every read filter (A11) | none | none | never |
+| `RelayHints::new(fava, relays)` | its relays, `nevent` hints, `e`/`a` tag hints, relays where named events were seen (A12) | none | one relay-free watch on referenced ids | when a referenced record changes |
+| `Outbox::new(fava, indexers)` | reads: authors' write relays, two per author across all authors; publications: author's write relays and recipients' read relays (A13) | the pubkeys each relay serves | relay-free held watch; one shared indexer lookup per unknown set (A15) | when its map changes |
+| `Fallback::new(relays)` | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | never (reruns with the others) |
+
+`Fallback` is the last router, not a role: listed earlier, it covers everyone (A19). `AppRelays` and
+`RelayHints` cover no one, so they never stop `Fallback`.
+
+`Outbox` holds one bounded map from pubkey to its newest relay list or to "looked up, none found"
+(A14). Once a pubkey has an entry, routing reads only the map for it: no indexer request and no
+cache read. Pubkeys without one are read from the event level and then asked of the indexers
+through one shared, fixed-relay, unrouted subscription (A15, A16, A17). Indexers are asked only
+for relay lists; they never receive a publication. The map holds at most 10,000 pubkeys (A14) and
+is written by hand in the crate. For a publication `Outbox` adds every write relay of the author and
+every read relay of each `p`-tagged recipient, without a cap. The router keeps the map current from one relay-free watch of kind 10002, so a
+relay list that arrives for any reason updates it without relay work.
+
+Example: Alice replies to Bob, with `Outbox` then `Fallback([F])`, Bob's list cached (read relay
+`B1`) and Alice's not.
+
+```text
+pass 1:  Outbox -> B1 covers {bob}      Fallback -> F covers {alice}     route {B1, F}
+Alice's 10002 arrives (write relay A1): Outbox.changes fires
+pass 2:  Outbox -> A1 {alice}, B1 {bob}  Fallback -> nothing             route {A1, B1, F}
+```
+
+Pass 1 needs no network, so offline the publication is queued for `B1` and `F` at once; `A1` is added
+when Alice's list arrives, and `F` stays.
+
+Routers report no "finished" state, so a routed publication is never terminal until it is stopped
+([Publications](publications.md)).
+
+### Requested, not met by master
+
+The user decided these; master does not do them.
+
+- Indexers receive kind 0, kind 3 and kind 1xxxx publications: "indexers: always publish kind:0,
+  kind:3, kind:1xxxx events in them" (2026-08-17, NMP). Firm; no later word changes it. Master asks
+  indexers only for relay lists.
+- The outbox map is an LRU of 1000 entries: "LRU 1000 entries" (2026-09-10 11:45), answering an
+  agent's question on its size. Firm. Master holds 10,000, chosen by an agent's design. Hedged, as
+  a question: use an LRU crate rather than writing one (2026-09-07 09:26); master writes its own.
+- A publication is not sent to all of a recipient's relays, and routers apply the same criteria to
+  reads and writes: "we certainly shouldn't just publish to ALL the relays a 10002 event instructs
+  us to" (2026-08-11, NMP) and "no difference between read/write" (2026-09-10 11:01). Firm. Hedged:
+  "select max 2, prioritizing the relays that we are already connected" ("this is pretty complex,
+  so I leave it to you", 2026-08-11). Master sends a publication to every read relay of each
+  recipient and caps only reads at two per author.
+- A routed publication is done when the routers have a finished result, for the outbox router an
+  EOSE for the recipients' kind 10002 (2026-09-07 10:32). Firm. Master has no router "finished"
+  state; a routed publication is never terminal until stopped.
+- Reads that name pubkeys only in tags get outbox routing: "the filter gap on outbox is real and
+  should be addressed" (2026-09-24 08:17). Firm. Master's `Outbox` routes reads by `authors` only
+  (A21).
+- A runtime-only view of why each relay was picked: "ideally … this stuff is very cherry-on-top and
+  shouldn't add much complexity or code at all" (2026-09-10 10:31). Hedged. Master records no
+  reason (A10).
+- Relay hints in every NIP-19 reference reach routing, and an `naddr` without hints is found
+  through its author's relay list: the user expects the library to "deal with relay hints in the
+  bech32, outbox" for `nevent1`, `naddr1`, `npub1` and `nprofile1` (2026-07-12 18:06, NMP) and
+  describes an `naddr1` with no hints being fetched from its author's relays (2026-07-12 19:28,
+  NMP). Hedged: both were said while designing NMP content rendering, the first as a question
+  ("…, right?"). Master passes only `nevent` references (`Request::event_references`) to routers;
+  `naddr` and `nprofile` hints never reach routing, and `Outbox` routes a read only by its
+  `authors`.

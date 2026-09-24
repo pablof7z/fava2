@@ -1,0 +1,1802 @@
+# Explicit User Request Ledger
+
+What the user asked for, in the user's terms: what holds now, and, where the user changed their
+mind, both statements in order. How this ledger is kept is in `docs/specs/meta/requirements.md`.
+Sections match the files in `docs/specs/`, where each entry's words are quoted with their source.
+
+## Product
+
+- fava2 is a new Rust Nostr library, started 2026-09-03 as a blank repository beside Fava (Rust,
+  Bazel, "only a hello world"), to rewrite the earlier libraries (NMP, Fava) "from a complete MVP
+  standpoint, only focusing on what I wanna be able to do as a consumer of the fucking API". Its
+  requirements are written from an app builder's perspective.
+- The whole point is that building a client with fava is a good developer experience; a blocker is a
+  reason to stop and fix fava, not to build machinery around it or bend the app to it (see
+  End-to-end apps). A design that pushes responsibility to the app is not acceptable (2026-09-03).
+- The library is designed for what is right for all apps, never for a single app such as Mosaico; an
+  app's wish to use something does not bend the soundness of the architecture (2026-07-26,
+  2026-07-28: "you shouldn't design about what mosaico does!", "prioritize around what's RIGHT for
+  all apps").
+- Mosaico MVP, change of direction: the user first asked for an MVP that satisfies Mosaico's
+  requirements: one relay, NIP-29 support, several keys signing events, no NIP-42, reactive queries
+  (2026-09-03). On 2026-09-06 the user asked to remove "the mosaico mvp part (any mention of mosaico
+  should be removed)" from the architecture. The later holds: that list does not scope fava2, and
+  none of its items (one relay, no NIP-42) is a requirement because of it.
+- The user asked for a document exploring "the full range of what a normal nostr application would
+  use": local-first, dynamic routing, simple groups, publishing, reposting, quoting,
+  following/unfollowing, relays requiring authentication, reactive queries, switching accounts
+  (2026-09-07).
+- Platforms: while rewriting NMP the user said to focus only on Rust and let Swift/Kotlin break, and
+  to "even consider completely deleting all ffi/swift/kotlin code" so it can come back in pieces
+  (2026-08-19), and on the same day: "I still want all the stuff, cross platform, delta based
+  publishing" — the deletions were because the code was broken, "not because I dont want the
+  features".
+- Architecture: "favour state machines or some thing that makes state transition very explicit" and
+  "favour signals over cross-domain knowledge"; the user asked, as a question, for local state with
+  clear transitions and single ownership, strong primitives, "possibly state machines … with derived
+  projections?", and growth without state and concerns leaking across domains (2026-09-03). The main
+  thing the architecture protects is containment: no part can grow out of scope, and a part that
+  goes wrong can be rewritten with "the poison … completely contained to that specific
+  module/crate"; things are streams and signals, and an operation such as publishing knows only what
+  it wants and proceeds when the rest of the system allows it, resuming without knowing what stopped
+  it, for example once a relay accepts the authentication (2026-09-04, stated as a goal). The user
+  has asked "like a million times" for state machines and signals (2026-09-01) and for signals,
+  functional programming and locally consistent, clearly owned state over imperative code,
+  "pragmatically, not dogmatically" (2026-08-19).
+- Crates state what they need and react; they present and receive demands, manage their own state
+  and signal readiness. A crate says "I need this" and "things react and propagate" (2026-09-09,
+  2026-09-10). Directional, not literal.
+- Single responsibility and composition: each crate concerns itself with what it does; higher-level
+  crates compose on primitives and stay simple, and do not re-check signatures, ids or tag counts.
+  The rule that a decoder decodes only its protocol, generalized to every crate, and how crates are
+  drawn around concepts rather than NIP documents are in Protocols.
+- Crates: neither one crate doing twenty things nor many crates that are "faking bullshit
+  middle-manager shit"; the right balance, not splitting "out of dogma" (2026-08-15). Big crates
+  mutating state everywhere should be broken into pieces that follow SRP; every time
+  responsibilities moved out, bugs became obvious (2026-08-16, 2026-08-17). Idea, not settled: a
+  crate that only defines a contract "sounds like a bit dogmatic" (2026-08-24); a split with only
+  one implementation was questioned (2026-08-30).
+- One way to do a thing: one way of signing, querying and publishing, exposed as primitives, with
+  flexibility at the composite level (2026-08-19); "(almost) never be two ways of doing the same
+  thing" (2026-09-03). Several "doors" to the same thing are wrong (2026-08-17, 2026-09-14).
+  Anything that consumes events, routers included, uses the same subscriptions an app uses with no
+  special code (2026-07-28, 2026-09-03, 2026-09-10). An agent proposed not carrying two sources of
+  truth for one fact; the user agreed (2026-08-30).
+- Exceptions are "almost always bad design coupling" and a tell of overcomplication (2026-07-26,
+  2026-09-19); nothing is "sanctioned" because a document allowed a hack (2026-07-26, 2026-08-18).
+- Simplicity: the smallest surface that covers most cases; less rigidity, surface, checks and
+  machinery (2026-09-03); bias toward deleting and supporting less (2026-09-03); complexity and
+  indirections must earn their keep, YAGNI over adapters and abstractions "just in case"
+  (2026-08-13), and any complexity is "clearly stated and guarded and extremely earned"
+  (2026-09-03); where a design forks the user wants both the proper and the simpler option
+  (2026-08-18). Some hard things may be abstracted up front; most are not (2026-09-03). Guarantees
+  and "fail safety" machinery are added only after asking the user whether they are worth it, with
+  the context to decide (2026-08-18, 2026-09-10). Fewer lines of code is a side effect of better
+  architecture, not the goal; line counts and pull-request counts are vanity metrics, and the goal
+  is simplification, SRP and less coupling (2026-08-14, 2026-08-15).
+- Design is holistic: if X makes Y awkward, that may mean X is not worth it or that a better design
+  serves both; everything is flexible (2026-09-03). Gaps are filled by proactive research, including
+  what libraries such as NDK, applesauce, Welshman and Quartz do; the user will not state everything
+  (2026-09-03, 2026-09-12).
+- Existing code, tests, docs and consumers have no bearing on what is right: something existing,
+  being "not new", being a workspace member, or its current dependencies are no argument (2026-08-15
+  to 2026-09-03, again 2026-09-10); current tests have "ZERO bearing on what is true and what is
+  right" (2026-09-03).
+- Validation: validate only what is strictly necessary — an event's signature matters, a malformed
+  tag does not; code works with broken events, and editing keeps what it does not understand
+  (2026-09-03). The user then loosened this: a validation or limitation may exist if it makes the
+  design simpler, but not defensive programming that protects the library from the developer using
+  it (2026-09-03). "Rather under validate than over validate. Always" (2026-09-02); no limits made
+  up by agents ("4096 blah blah", a maximum number of tags), and bounds removed where possible: the
+  user would rather have none and accepts one only if Rust requires it (2026-08-26); input from the
+  app is not a threat (2026-08-24). No machinery to protect against bugs in internal code: "LET IT
+  EXPLODE" (2026-08-15).
+- Results report outcomes and do not interpret or label them. About an agent's first API
+  exploration: "I really dislike the Loading/Ready/Incomplete states; we should just report
+  outcomes, not interpret them / label them"; the user's example reports which relays sent EOSE,
+  which are still being connected to and which refused the REQ (2026-09-07).
+- Nothing polls: "if something polls or would be better if it polls, 99% of the time there's a
+  better design to be had" (2026-09-03); a poll is a workaround (2026-08-17, 2026-09-01); remove any
+  polling and any arbitrary limitation (2026-09-02).
+- Local-first: it must be possible to publish offline; the event "becomes immediately visible (as
+  unsigned if the signer is not yet available ...)" in matching observers, and publishing continues
+  when online (2026-09-03). Offline-first is needed; protection against a failing disk is not, and
+  the database is a cache (see Event store).
+- No backwards compatibility ("ZERO backwards compat concerns", 2026-07-26), no legacy, no schema
+  preservation, no migrations, no legacy names or `_v1` suffixes (2026-07-26 to 2026-09-10). Until
+  the user says otherwise the codebase has no database schema changes, legacy support or
+  compatibility code of any kind (2026-09-06). A test that asserts old data is refused is itself
+  compatibility (see Verification); whether an event store's schema check stays is not settled (see
+  Event store). The reason: there are no external consumers (2026-07-28, 2026-08-19, 2026-08-24,
+  2026-09-06, 2026-09-10); but the user also said consumers do not matter either way — "clean design
+  is always the north start regardless of whether there are consumers or not … breaking doesn't
+  expire" (2026-09-03). Both reasons stand unreconciled.
+- A library's callers are apps: having no external consumer is no reason to cut something
+  (2026-08-19, see Protocols); "nothing in production calls" is meaningless for a library
+  (2026-09-14); an unused public API gets an e2e app, not a deletion (see Event store). A test is no
+  reason to keep code (see Verification); dead code is always removed (see Miscellaneous).
+- No feature flags for requested behavior: when asked about Mosaico's rules the user objected to
+  requested work behind a flag such as "enable_bla_bla=1" ("I hate when sometimes agents add
+  something I request behind a feature flag"); an agent agreed to make that explicit in the
+  predecessor's development skill and the user said "ok, add it" (2026-08-13).
+- Names are fundamental: good names for everything, with "nazi level of correcteness" (2026-09-03);
+  names are "the best ROI" for spotting invented concepts and complexity, so every name is approved
+  (2026-08-25); names and each crate's API get extra attention, "the absolute key" (2026-09-12).
+  Never make up names (2026-09-08, see End-to-end apps). No generic names such as "state"
+  (2026-08-23), nor "Evidence" (see Protocols); no repo jargon (2026-07-28); prefer Nostr vocabulary
+  over Fava's own ("receipts") (2026-09-03); internal names leaking into the app are "signs of
+  weakness" (2026-09-03); an app should be able to guess (an agent's principle, agreed 2026-09-03).
+  No special vocabulary where existing types serve (2026-08-23). Idea, not settled: "maybe this is
+  bikeshedding and we can just go with Routing* names?" (2026-08-23). Bech32 is only for people (see
+  Accounts).
+- Name approval: the signing of names, Symbol Gate, and what holds now (see Verification).
+- Crate READMEs: the user asked for a README per crate explaining purpose, responsibilities and
+  owned state, with code samples (2026-09-06); that samples are real code is in Verification. The
+  earlier symbol lists in READMEs were removed (see Verification).
+- No boilerplate on apps: minimal boilerplate and a great DSL, without hiding boilerplate in
+  "standards" packages that take control from developers ("just moves the boilerplate from A to B.
+  We still want developers in control", 2026-09-06, 2026-09-07); apps never need to know internal
+  mechanisms such as a "materializer" (2026-08-29); if a router or anything else needs boilerplate
+  to follow a subscription, subscriptions are fixed (see Subscriptions).
+- Performance: concurrency and performance are weighed in every design (2026-09-03). The main
+  measure and the matching algorithm are in Events; the competing SQLite store is in Event store;
+  the recent-check memory and its LRU are in Routing.
+- Keep things correct even when a defect has no visible effect (2026-08-15). The architecture must
+  be exquisite before higher-level work builds on it (2026-09-09).
+- The user's ideas are turned into idiomatic Rust and one cohesive design (2026-09-03, 2026-09-07);
+  examples and sketches are illustrations (see Miscellaneous).
+
+## Live values
+
+- Queries are reactive: a feed whose input changes (the current account, the follow list, the kinds
+  a user picks) changes by itself ("automatically recomputes"). The user asked this of NMP
+  (2026-08-12, 2026-08-13), of the first fava (2026-08-24, 2026-08-30: "queries get automatically
+  recompiled when the account switches"), and of fava2: "reactive queries" in the MVP (2026-09-03),
+  "shouldn't all queries are reactive queries" (2026-09-06), and again on 2026-09-07 and 2026-09-10
+  ("we still keep the "reactive queries" feature, though, right?").
+- Composable queries, where one query's input is another query's result and the current pubkey, were
+  made "very much for this kind of case" (2026-07-29, NMP); a query's result can feed a field of
+  another query (2026-08-12).
+- Reviewing an agent's draft product specification, the user said it was "completly missing the
+  reactive queries stuff, which is super complex and long" (2026-09-03).
+- The functionality comes from the underlying primitives; the follow/unfollow helpers "inherit it
+  for free" (2026-08-12, NMP).
+- The current account is "just another reactive value like the result of a subscription": both can
+  change and both need their consumer to react (2026-09-04).
+- In the first fava the user asked an agent to "use a reactive $current pubkey" in one example of a
+  demand document (2026-08-24); an instruction for that example, not a standing rule.
+- Naming: an agent proposed `current()` and `watch_current()` for an account's snapshot and live
+  reference; the user preferred ".snapshot() vs .live()", and agreed with the agent's restatement
+  that `snapshot()` reads once and `live()` follows changes (2026-09-06).
+- Signals, in order: in the first fava an agent proposed a per-relay signal that carries the state,
+  so a waiter wakes with the answer; the user agreed ("fucking of course", 2026-09-01). On
+  2026-09-10 an agent explained that a signal only says "something changed" and whoever hears it
+  reads the current value, so a derived value read at the moment of use never mixes two inputs from
+  one source, and asked the user to confirm "Signals only say 'changed'; values are read fresh"; the
+  user agreed ("that sounds good"). The user did not address the difference; the later agreement is
+  what holds.
+- Nothing polls, and state propagates through state machines and signals (see Product); "signals or
+  other primitives" propagate side effects (2026-09-09).
+- Idea, not settled: the output of a live query fed into another needs "more richness", "more like a
+  map/reduce style?", because follow lists contain broken entries (2026-08-12, NMP).
+- In NMP the user recalled an agent keeping a non-closure way of reducing query output, the reason
+  given being performance and "crossing the ffi thing I guess -- I don't know", and asked whether
+  that held; an agent answered that the earlier decision still held, the new work extending it; the
+  user agreed ("perfect 👍", 2026-08-12).
+- The user found `Live` "boilerplaty" and asked why everything must name it, what making it
+  omnipresent would cost, and whether what is reactive could be inferred (2026-09-15). Idea, not
+  settled: inferring which filters are reactive, and `sub.eosed.await`-style direct access to EOSE.
+- An agent offered combinators (`wait_until`, `wait_true`, `stream`) and `eosed()`/`relays()`
+  accessors; the user declined: "no, we can keep the combinators thing out" (2026-09-15).
+- Live relay sets were floated and then removed; the removal holds (see Scope).
+
+## Accounts
+
+- An event is signed with the current account ("the active signer") unless the app names another;
+  the app never has to supply the author itself (2026-07-28, 2026-08-12, 2026-08-17: "apps DO need
+  to say "sign with this fucking signer"", with the current account as default: "nmp.follow(bob)
+  (follow with the current account)"). Protocol crates do not decide the author; one underlying
+  mechanism does (2026-08-17).
+- An explicitly named signer or account is a public key internally, never an npub: bech32 is only
+  for showing to or reading from a person (2026-07-28).
+- Signing goes through one door, and there is one way of signing (2026-08-19).
+- Signers are asynchronous and can take real time (2026-08-12). There can be different types of
+  signers, each in its own crate; signers can take time to answer or be temporarily unavailable
+  (2026-09-03).
+- An account whose signer is unreachable is still known; its signer is "down", nothing more. Remote
+  and hardware signers are no different in this ("runtime-attached" signers were rejected as made
+  up, 2026-08-13). The user's API sketch (illustrative, "don't follow … too blindly") added a
+  private-key signer, a remote bunker signer and a read-only account, removed one on logout, and
+  switched accounts.
+- Removing an account is one `remove()`; there is no separate "remove the signer but keep the key"
+  operation (2026-08-13, rejecting an agent's proposal).
+- A signer is usually stateless: a sent signing request gets a signature back or not; a signing
+  request is ephemeral and is not kept or reattached across restarts (2026-08-18, 2026-09-04).
+- Publishing through a read-only session fails immediately (an agent asked; the user agreed,
+  2026-09-07). An operation needing a capability the signer lacks, such as encryption, is refused at
+  once (2026-08-13).
+- The app must be able to know that an event is failing to be signed, such as when a remote signer
+  is unreachable (2026-08-17). An event waiting for its signer stays visible with the right author
+  (see Subscriptions); its placeholder signature is in Publications.
+- "multiple keys signing events" was one item of the Mosaico MVP (2026-09-03), which the user
+  removed on 2026-09-06; the later holds, so it is no requirement by itself (see Product). Several
+  known accounts rest on the user's other words: switching between accounts (2026-08-13,
+  2026-09-07).
+- Account storage, in order: on 2026-08-12 the user proposed that apps save and restore a session
+  payload through a callback NMP calls on every change, with optional database-backed sugar, and
+  agreed to an agent's rule that session changes take effect only after the app's save succeeds. NMP
+  must not overstep in how sensitive material is stored; that is the developer's choice
+  (2026-08-12). On 2026-09-06 the user changed this: "storing account/session stuff in redb is
+  retarded", apps provide whatever save/load they want. An agent proposed removing the account
+  persistence crate and every session-payload API, keeping account persistence in the app; the user
+  agreed ("do it", "apply it").
+- Queries built on the current account follow an account switch (2026-08-13, 2026-08-30); the
+  current account is a reactive value like any other (see Live values). A switch should recompute
+  only what depends on it: an unneeded recompute is still to be fixed (2026-08-15). An agent
+  proposed that no selected account means no matching authors, never an unrestricted query; the user
+  agreed (2026-09-06).
+- A NIP-46 signer uses the same public subscribing and publishing as any app, nothing custom
+  (2026-09-04).
+- Naming the acting account: `.by(my_public_key)` on publish is "OBVIOUSLY completely unnecessary"
+  for the current account (2026-08-25); builders do not pin an author, and publishing supplies it
+  (2026-08-29: an agent asked how an authorless builder is finalized and the user chose "Only
+  publish finalizes it"; 2026-08-31). How the account is named, from `.with_account` to `.scoped()`
+  as the only way (2026-09-17), is in Scope. Not naming an account still means the current one.
+- The account's use is signing and answering a relay's AUTH (2026-09-11); there is no `req_as` (see
+  Authentication).
+- The scope's account, in order: on 2026-09-17 (08:07) the user said the scope's account is not a
+  `Current` placeholder and "should be a signer or a session". At 08:36, asked whether a new session
+  should govern both signing and relay AUTH, the user said "don't change anything just because I use
+  the wrong name like "Signer" or "Account"", only "the minimal possible change we can ship related
+  to this scoped() thing". The later statement holds: the scope names an account, by its public key
+  (2026-07-28: "internally it should be a pubkey"), and that is the account the AUTH policy receives
+  (2026-09-11).
+- Vocabulary, unresolved: the user dislikes "account" ("Keys are NOT accounts") and preferred
+  sessions with login of a signer or a read-only key and a `withSession` DSL (2026-09-07; an agent
+  proposed "sessions, not accounts" and the user said "converging too"). On 2026-09-17 the user
+  asked not to rename anything because of the user's own wording; whether "account" gives way to
+  "session" is not decided.
+- Signers can have parts that are unavailable, for example no NIP-44 encryption, so per-capability
+  checks such as ".can_<x>?" will be needed (2026-09-07). NIP-04 and NIP-44 encryption as a reusable
+  primitive is in Protocols.
+- A separate signing crate, in order: on 2026-09-10 the user suggested a small `fava-sign` crate
+  that is told a signature is needed and signals when it is ready or rejected; the same morning the
+  user relayed a critique that Accounts already signs, an agent proposed putting waiting for a
+  signature in Accounts instead, with no `fava-sign` crate, and the user said "update the spec". The
+  later holds: waiting for a signature is in Accounts, with no `fava-sign` crate.
+- Signer encryption and NIP-46 support "are not to be done yet" (2026-09-24).
+- An agent called `Fava::log_in` a second door beside Accounts, and the user asked for it to be
+  removed (2026-09-24, see Fava).
+
+## Authentication
+
+- NIP-42 is something the app gets called by when a relay says it needs authentication, not
+  something a write intent says; AUTH is triggered by the relay, not by a publication (2026-08-17);
+  authentication happens where the relay asks for it, through the app's policy, and the publishing
+  code does not determine it (2026-09-03). It is not only for publishing: reads and writes both meet
+  it (2026-08-30).
+- There is no "public" access. A connection is unauthenticated or authenticated; "it's either auth
+  or not auth" (2026-08-17). The unauthenticated state is called "Unauthenticated", "NOT … PUBLIC"
+  (2026-09-01). In between, an agent proposed relay identities `RelayAccess::Public` and
+  `RelayAccess::Authenticated(alice)`, keeping public and Alice-authenticated use of one URL
+  distinct, and the user agreed (2026-08-24); the distinction holds, the name does not.
+- An agent's finding that NIP-42 visibility is connection-scoped: the user agreed (2026-08-17,
+  earlier repository); what it covered is not recorded.
+- One policy, at the engine level ("at the fava engine level"), answers for reads and writes, and
+  the app decides when to say yes; a policy at the query level would mean a separate one for
+  publishing (2026-08-30). There is only one authentication mechanism against a relay, so there is
+  nothing to split (2026-08-30).
+- The app must be able to ask its user, per relay and per case, whether to authenticate
+  (2026-08-11), show a dialog, and act on the answer: no AUTH happens until the user answers, and
+  the moment the user answers it authenticates and the publish goes out, "all as effects/signals"
+  (2026-08-30). The user asked whether rendering the prompt is what the auth policy should do, a
+  callback the app registers, "isn't that what we had decided?" (2026-09-01).
+- An agent proposed a `Defer` decision, a signal for pending authentication demands, and holding the
+  waiting publication; the user agreed ("Yes, fold it in.", 2026-08-30).
+- The app should be able to decide whether to authenticate to a relay, without fava mandating a
+  closure (2026-09-03).
+- The user can accept, reject or ignore. Accepting authenticates and what was pending continues;
+  rejecting finalizes what was pending; ignoring leaves it pending with nothing happening
+  (2026-08-31, directional). The app policy runs even when the app has no signers, since the app may
+  let the user sign in then (2026-08-31).
+- Fava should always listen for auth challenges and apply the app's policy (2026-08-31).
+- An agent restated what the user wanted from authentication in eleven points and the user agreed
+  ("yes, and also …", 2026-08-31): fava handles the proof itself, once per connection, for reading
+  and writing; proving identity is a disclosure, so it never happens automatically and the app
+  decides per relay every time; the app can hand the decision to the person, and nothing is signed
+  until they answer; it works when nobody is signed in, the app offering a sign-in and the new
+  account answering; a message being sent does not fail while the prompt is open and goes out once
+  approved; after approval the query that got nothing resumes and delivers; the app can see which
+  relays are currently asking and answer any of them; the app can tell apart not asked yet,
+  declined, rejected by the relay, and accepted but still refused; one account being refused does
+  not disturb another's reading or writing on the same relay; one way says "do this as this account"
+  for reading and publishing; reconnecting, switching accounts and relays that ask endlessly are
+  handled without leaking identity or spinning. Two parts changed later: "accepted but still
+  refused" is "just rejected with a different reason" (2026-09-01), and fava should ship policies
+  that authenticate automatically (2026-09-03).
+- Idea, not settled: an app-facing relay status such as "connected, authed, reconnecting"
+  (2026-07-13).
+- What triggers the policy: the relay sending `AUTH` at any point, or an `OK` or `CLOSED` with
+  `auth-required:` (2026-08-31, directional).
+- Publishing: if the relay asks for auth to publish, the app's logic runs; if the app decides not to
+  authenticate, that publishing responsibility "is terminated with the auth failure" (2026-08-19).
+  An agent asked whether `auth-required:` makes the relay's delivery rejected; the user: rejected
+  "when the app policy says not to auth to the relay" (2026-09-01). The publish on that relay does
+  not advance until there is a decision; there is no giving up without one (2026-09-01).
+- An observation that meets "you need to auth" receives data once the app chooses to authenticate,
+  without the app doing anything (2026-08-31, 2026-09-01).
+- Signals and state machines: a connection moves from authentication requested to rejected or
+  accepted by the policy, then authenticating, then failed or authenticated as the account; what
+  waited carries on, or fails because authentication was required and did not happen (2026-09-01).
+  The relay connection's state changing is what makes waiting REQs and EVENTs carry on; the
+  authentication code does not know about them (2026-09-01).
+- Reads and writes need not know about authentication; they need to know that authentication stopped
+  them, and may wait for the relay's authentication state the way they wait for it to connect. An
+  agent proposed that the authentication owner expose no connection state; the user agreed
+  (2026-09-01). Earlier, on 2026-08-31, the user had written that reads and writes "CAN see
+  auth-required as a status", independent of what triggers authentication. Which of the two holds is
+  not settled by the user's words.
+- AUTH is written into the existing relay connection, never a new one opened for authentication
+  (2026-09-01). The user first picked an agent's option in which the authentication owner held its
+  own lease on each authenticated relay session (2026-08-30); on 2026-09-01 the user said the
+  authenticator should not connect to any relay.
+- Answering AUTH is sending an event into the relay; it needs nothing separate (2026-09-02). Nothing
+  guards against sending AUTH to the wrong relay or connection: "this should simply not have any
+  protection whatsoever" (2026-09-02).
+- A relay that accepts the AUTH and still answers "restricted:" has "just rejected with a different
+  reason" (2026-09-01). "Authentication denied" is an authentication status, not a publishing
+  outcome or state (2026-09-01).
+- Authentication is told when a new connection comes in (2026-08-31); the word "generation" and a
+  reset connection as a first-class fact are in Relays (see Relays).
+- Who authenticates, in order: for reads, the current account, with an optional signer on the
+  request (2026-08-17); then default to the current account, overridable per call (2026-08-30); then
+  "let the app auth policy determine what pubkey is used to authenticate" (2026-09-01); then the
+  scope's account is used only in case a relay demands auth, with no `req_as`, and when a REQ meets
+  an authentication requirement the policy is enacted with the scope's account as the one it
+  receives (2026-09-11). This last one holds now for a read whose scope names an account. Whether a
+  read that names no account uses the current logged-in account, as the user said of `with_account`
+  ("Not specifying it means it uses the current logged in account", 2026-09-03), is not settled by
+  the user's later words. A publish authenticates as the account it publishes as, which is already
+  known (2026-08-17).
+- Connections and accounts, in order: the user floated associating each connection with the
+  logged-in account, unauthenticated connections belonging to whoever logs in (2026-08-31, idea);
+  then a publish as Bob finds a connection authenticated as Bob or an unauthenticated one, and a
+  connection authenticated as Alice does not match, so a new connection is made (2026-09-01); a
+  publish as the logged-in Alice uses a connection authenticated as Alice or an unauthenticated one,
+  and one as Bob uses Bob's or an unauthenticated one (2026-09-03; a high-level description to be
+  checked against the code, not followed literally). The 2026-09-01 and 2026-09-03 statements change
+  the 2026-08-31 idea and hold now: a publish as Bob never uses a connection authenticated as Alice.
+- `req_as`, in order: an agent planned `req_as(account, ..)` on a relay, giving that account its own
+  connection, authenticating as it, with REQs shared only between the same account; the user
+  rejected it: "No req_as. The use of the account is just in case a relay demands auth so we may
+  auth with that account" (2026-09-11). On 2026-09-18 an agent asked whether to keep separate read
+  connections per relay URL and required account, and the user answered "yes". The later answer
+  holds for reads: reads under different accounts use separate connections, so REQs are shared only
+  between reads under the same account. The user did not ask for a `req_as` method again; the
+  account is named through the scope.
+- A write under an account must reach a connection authenticated as that account: the user demanded
+  that a hard-coded unauthenticated access for writes be fixed, and agreed to an agent's fix that a
+  write keeps the relay access it authenticates under rather than its author (2026-08-30).
+- Alice's REQs on a connection that becomes authenticated as Bob: a corner case the user does not
+  care how it resolves, and it should not delay anything (2026-08-31, 2026-09-01).
+- Idea, not settled, deferred as "very very narrow and can be delayed": publishing as Bob through
+  Alice's authenticated connection (2026-08-31).
+- Results, in order: an agent proposed that a query keep how it accesses a relay and never merge
+  results from a public and an authenticated connection; the user approved (2026-08-24). On
+  2026-09-11 an agent listed that events read over AUTH as one account (for example a private group)
+  are visible to the other accounts' scopes, since every account in one Fava belongs to one local
+  user; the user answered "9. Yes". Only the merging part changed: results read over AUTH as one
+  account are visible to every account's scopes. Separate network work per account for reads still
+  holds (2026-09-18, see «`req_as`, in order…»).
+- Fava should provide policy primitives, such as authenticating to relays in the app user's relay
+  list and never to relays the app user's follows blocked (2026-09-03); the app user's relays are
+  whatever is in that user's NIP-65 list, and what counts is up to the policy (2026-09-07). Policies
+  are constructable, so fava can ship normal ones, and run one by one: the first decision is the
+  result, and an explicit fallback can end the chain (2026-09-07). The user had first floated an app
+  auto-authenticating to relays its user declared instead of asking (2026-08-12); the 2026-09-03 and
+  2026-09-07 statements make it a policy fava ships.
+- No artificial limit on how many accounts authenticate to one relay: "Rather under validate than
+  over validate. Always" (2026-09-02).
+- The Mosaico MVP listed no NIP-42 support; that MVP was removed (see Product).
+- An authentication document should say how authentication works, what triggers it, and how it
+  triggers whatever was waiting on a relay (2026-09-03).
+- No authentication enum defined in the query crate, and never two enums for the same thing; one
+  source of truth for one fact (2026-08-30).
+- The signal that authentication changed is per relay, not one for all relays (2026-09-01).
+- The transport says "this connection just requested auth" (2026-09-01).
+- Idea, not settled: a "Cancelled" state with a reason such as "authentication user rejected" or
+  "relay restricted" instead of "GaveUp" (2026-09-04).
+- A write refused with auth-required is sent again once the relay is authenticated by the event's
+  pubkey (2026-09-10, a coarse example, "not to be taken literally").
+- Authenticating is not a state of a REQ (2026-09-10).
+- A subscription scoped to Bob authenticates as Bob if one of its relays requires auth (2026-09-17).
+
+## Relays
+
+- Entries dated before 2026-09-03 were said in the fava and NMP sessions, the earlier libraries
+  fava2 replaced; the user treats the three as one product.
+- NIP-11: the user asked whether NMP had a reactive way to read relay documents from many consumers
+  without firing "a bunch of relay nip11 queries all the time", by caching and aggregating
+  (2026-07-13), and said "nip11 is a single http call; not a stream" (2026-07-13). NIP-11 belongs to
+  the individual relay, not to a pool or a query crate: "why fava.relay_document(relay) and not just
+  relay.nip11()" (2026-09-10), "its obviously something about an individual relay, not a relaypool"
+  (2026-09-15). Idea, not settled: use a relay's supported NIPs for decisions (2026-07-13).
+- The user wants a relay handle, a relay struct, and objected when none existed: "so we don't even
+  have a relay thing? a relay struct" (2026-09-10).
+- Relay connections follow demand. The user asked whether a relay would reconnect "even if nothing
+  else in the app is demanding connecting to this relay" (2026-08-11). A module says it wants to
+  publish or REQ on a relay; that is a demand for a connection, the work happens once connected, and
+  the demand goes when the work is done or abandoned; "It's up to the relay pool code to decide 'we
+  need to connect', 'we need to disconnect'" (2026-09-09, "not to be taken literally"). "the moment
+  a demand for a relay comes, completely irrespective of its a REQ or whatever, the connection
+  process begins" (2026-09-09). A simple observe creating its relay connection synchronously and
+  blocking the app while the relay is offline was a problem (2026-08-24). The user asked whether the
+  connection subsystem "signals the availability of the relay whenever its connected" (2026-09-09).
+  Anything should be able to know "the connection to this relay was reseted" as a first class
+  citizen (2026-08-31).
+- Crates, in order: the user expected a relay's networking and its query execution to be distinct
+  concerns, as in NDK (2026-08-19); asked to decouple fava-relay (connection, subscription tracking)
+  from fava-relay-pools "where demands/queries for relay connections can be placed" (2026-09-09);
+  said fava-relay-pools should receive the demands for connectivity and objected when it was not
+  split out (2026-09-10); rejected deleting fava-relay-pools, "relay pool should be a separate
+  concern", and said "fava-relay::RelayPool shouldn't exist" (2026-09-15); and agreed with a plan in
+  which "each relay (fava-relay) is in charge of managing its demands" (2026-09-15). The user asked
+  whether the code executing a REQ should live in fava-relays (2026-09-10). The user wondered
+  whether fava-relays had too many responsibilities (2026-09-06).
+- Reconnecting: the user expected a relay's retry to be global, not one per waiting event
+  (2026-08-15). The user asked for designs "to prevent trying to reach a relay forever that's is
+  permanently offline" (2026-08-15). Reconnecting to a relay should resume the publishing and REQs
+  waiting for it (2026-08-15). Giving up on a relay that keeps failing, not hammering relays when
+  the app reopens, and no visibility into backoff are in Publications.
+- REQ sharing happens at the relay level (2026-08-17, 2026-09-09, 2026-09-14), without hashing
+  filters (2026-08-17). The user first put it as checking whether a filter "that is = or a superset"
+  of the new one already exists or is scheduled (2026-08-17), and asked that this be written down
+  (2026-08-17, 2026-09-03). Reusing a completed query is in Routing.
+- Before sending: REQs arriving during a short debounce and compatible with each other execute as
+  one, even though they are independent to the app (2026-08-31, 2026-09-09, 2026-09-14); a pending
+  `a,b` plus `a,b,c` executes as `a,b,c` (2026-09-14). An agent asked whether a later arrival
+  restarts the debounce window; the user answered "original deadline" (2026-09-09). When the
+  connection is ready at the deadline, the REQ is sent at once (2026-09-09). The debounce length is
+  not the user's: "a few millisecond debounce" (2026-09-14); "I think the debounce is one frame,
+  16ms?" was a question (2026-08-31).
+- After sending: a REQ that has executed is never merged, narrowed or replaced: "Once a subscription
+  fucking executed IT IS NOT DUCKING REPLACED" (2026-09-14), no "post-EOSE" merge (2026-09-14), and
+  the user never asked for "regroup" and "wouldn't mind completely dropping" it (2026-08-31). An
+  agent proposed that the relay session mint subscription ids and the regroup machinery be deleted;
+  the user agreed ("yes", 2026-08-31). A new REQ is compared with the compatible subscriptions
+  already open on the relay: `b,c` against an open `a,b` sends `[c]` and adds a reference to the
+  `a,b` subscription (2026-09-14). A new REQ contained in one already executing (`alice` against an
+  open `alice,carol`) does not execute; it adds a reference, and the current state comes from the
+  cache (2026-09-09). A subscription closes when its last taker leaves (2026-09-09). A fallback REQ
+  is not closed when a better route appears (see Routing). Promising that the number of open REQs
+  "SHALL NOT grow" is absurd (2026-09-14).
+- An agent described two unsent REQs of different shapes going out as one REQ with two filters; the
+  user said "no that's wrong" without saying which part (2026-09-03).
+- Subscription ids: with "no strong preference either way", the user thought the one that knows all
+  current ids is better placed to choose them (2026-08-31). An agent proposed plain `fava-<counter>`
+  ids with no label; the user agreed (2026-08-31). An agent found that refusing to open a session
+  against a relay declaring a shorter maximum subscription id could not be built and proposed an id
+  width within NIP-01's 64; the user agreed (2026-08-31).
+- A second in-flight send of the same event to the same relay "shouldn't be rejected at all"
+  (2026-08-31, answering an agent's question whether refusing it was a guard or a rule).
+- What a REQ gives, in order: in an earlier repository the user asked whether whatever opened a
+  relay subscription should receive that subscription's events (2026-08-31). On 2026-09-10 the user
+  said `relay.req()` does not wait for anything and "just needs to stream whatever fucking thing the
+  relay sends back, like the fucking events, or signal when the fucking thing eoses". On 2026-09-14
+  the user changed this: "there should be NO readers of relay.req()", "THERE ARE NO DIRECT
+  CONSUMERS", and a REQ "should send whatever fucking came in the wire so that fava-events processes
+  it". fava-relay must not fan events out, does not store what the relay sends, and must not
+  re-relay events from fava-events; "a store is required" (2026-09-14, see Event store). The later
+  statement holds.
+- A REQ's state: the relay is connected or not; a REQ on a relay that is not connected is pending
+  and is sent when the relay connects; there is no connecting or writing state for a REQ; a relay's
+  closing of a REQ matters (2026-09-10). Whether EOSE is a state or a flag is not settled (see
+  Subscriptions).
+- fava-relay does not verify event signatures: "MUST NOT check signatuer itself" (2026-09-14). The
+  user asked why fava-relays would need to query the store (2026-09-14). It hands the event to
+  fava-events directly, which sends it to the store; the call could be `Events::accept(event,
+  source)` (2026-09-15). A relay's message is not JSON-decoded twice (2026-09-15).
+- Frames: a relay's message is decoded in a single place and routed to what it answers (2026-08-31);
+  keeping the transport ignorant of NIP-01 is pointless because "nip01 IS nostr, and it is
+  MANDATORY" (2026-08-31). Callers do not build envelopes; they call verbs like
+  `relaySession.event(...)` and `relaySession.req(...)` (2026-08-31). An agent asked how much of a
+  transport rework to do; the user chose typed frames plus routing each frame to its consumer
+  (2026-08-31), and then one change in which the session speaks NIP-01 both ways (2026-08-31).
+- Verbs, in order: the user asked for "the other nip01 verbs like relay.count, relay.search"
+  (2026-09-10). On 2026-09-15 the user had NIP-50 search removed completely, everywhere: "it's too
+  early to support that". `count()` stays (see Event store).
+- Sends: if the EVENT was written and the websocket died, the send fires again when the relay
+  reconnects (2026-09-10). What an app sees of a relay's answer, and retrying by publishing again,
+  are in Publications.
+- Which connection serves which account, and answering AUTH on a relay's own connection (see
+  Authentication).
+- Relays are plain relay URLs; canonicalizing, deduping and refusing empty relay lists belong in the
+  lower layer where REQ and EVENT converge, not in every place that takes relays (2026-08-12).
+  Separate read and write relay types are in Scope.
+- Idea, not settled: a gate at connection time that refuses relays on the user's NIP-51 block list,
+  enforced where connections are made, not in routing (2026-08-11, "food for thought"). Local
+  addresses are not filtered (see Routing).
+- Idea, not settled: relays exposing their active subscriptions, or a central place scoring relays
+  for routers (2026-09-10). Settled the same day: ranking relays, such as favouring connected or
+  better-scoring relays, is for the future, "not to do now at all", but the design should not shut
+  it off (2026-09-10).
+- Names: "generation" for which connection is an obscure, meaningless word: "why call it
+  "generation" then if it means connection?", and not using it, "yes I want that done" (2026-08-31);
+  the user disliked "RelayReadPhase", "RelayReadEnd", "RelayDocumentState", "Present" (2026-09-10)
+  and "RelayReplayState" (2026-09-04). On 2026-08-19 the user called "demand" a terrible name; from
+  2026-09-09 the user described relays in terms of demand, without saying whether the objection to
+  the name still stands.
+- The user asked whether NMP's bounded "worker queue" was "very YAGNI" (2026-08-11), said an
+  unbounded inbox is "not a bug" (2026-08-17), and asked why boundedness is needed at all
+  (2026-08-26).
+
+## Event store
+
+- The event cache is its own area, with efficient indexing so it can serve a REQ such as `"#t":
+  ['nostr']` (2026-09-03).
+- How stores are given to Fava when it is built, and the crate folders grouped by purpose, are in
+  Fava (see Fava).
+- Which engine, in order: the user asked not to start the event cache with redb but with "a database
+  adapter that's more flexible, like either a nosql or sqlite" (2026-09-04). An agent then offered
+  keeping Events volatile behind an adapter or making them persistent with SQLite now; the user
+  chose volatile behind an adapter, deferring SQLite (2026-09-04). On 2026-09-11 the user asked for
+  a SQLite store competing with redb, so the store is not coupled to one implementation. On
+  2026-09-14 the user had the redb and memory stores deleted: "sqlite only for now, once things
+  prove to work we'll reintroduce other store engines". SQLite is the only engine now; it is called
+  the "SQLite event cache store", never "the only engine" (2026-09-15).
+- Whether a store is required, in order: the user first said that not providing a storage adapter
+  for events "means no events can be stored" (2026-09-04). On 2026-09-14 the user removed the path
+  for consumers without a store, a relay-side delivery: it "MUST be removed -- a store is required".
+  That holds now.
+- The latest SQLite (2026-09-11).
+- The store and the ingester are separate things, optimized separately. The store owns storage,
+  query running and indexes, and its indexes support every valid NIP-01 filter (ids, single-letter
+  tags, authors, since, until): "PROPER SUPPORT at the store level, not a hack" (2026-09-11). Store
+  queries honour `limit` (2026-07-12, about NMP).
+- Rebuilding the whole database per accepted event is "completely unacceptable" (2026-09-11). Store
+  write speed and the realistic cache size are in Verification.
+- Watches belong in `fava-events`, never in the store; `fava-events`, not the store, matches and
+  delivers events to active subscribers. The store applies expiry itself; no outside caller drives
+  it. The ingester is not coupled to the store (2026-09-11).
+- An agent proposed replacing the "settled" expiry policy and change log with expiry the store
+  applies; the user agreed ("replace whatever policy", 2026-09-11).
+- `count` stays (2026-09-11). An agent proposed dropping `count()` because no app used it; the user
+  refused: a public API without an app gets an e2e app, "a reason to include it in the right e2e
+  app, not to delete it" (2026-09-12).
+- Durability is up to each store; no flush to disk on every commit for SQLite: "It's a cache, if it
+  loses things it's completely irrelevant" (2026-09-11).
+- Storage failures, in order: after a full disk broke NMP's database, the user first said NMP should
+  reopen the store on its own rather than leave it to the app (2026-08-11). On 2026-08-18 and
+  2026-08-19 the user rejected all such machinery: loosening write guarantees is "VERY GOOD", any
+  persistence error "is completely fine to just lose the data", restoring from the database "is not
+  important AT ALL", and "the database is just a fucking cache for the most part.., thats why fault
+  tolerance is not important". Offline-first publishing stays important; "faulty disk protection"
+  does not. The later statements hold.
+- An agent answered the user's question about NMP storage: no particular engine or schema is needed,
+  but an embedded ACID store with transactions and crash durability is, with atomic, crash-safe
+  acceptance; the user agreed ("good answer. Yes.", 2026-08-19). On 2026-09-11 the user made
+  durability each store's choice ("if it loses things it's completely irrelevant"); that holds now.
+- The disk space the database takes is "so far off from being a priority" (2026-08-17).
+- No encryption at rest: the database is on the user's device and "already trusted" (2026-08-12).
+- The database has no protocol-specific awareness: it "shouldn't have any nip29 awareness"
+  (2026-07-13).
+- Stored representation: the user objected to storing events as JSON instead of binary, and to
+  re-parsing JSON on the way out, citing nostrdb's optimizations (no-copy buffers, binary encoding,
+  32 vs 64 bytes) (2026-07-12, 2026-07-13, 2026-08-17, about NMP). On 2026-09-15 the user asked
+  whether fava2's SQLite store keeps events as JSON and ids and pubkeys as strings or bytes. Not
+  settled for fava2.
+- Superseded replaceable versions are dropped immediately (2026-08-19, a ruling an agent asked for);
+  an agent proposed reading or keeping every stored version of a replaceable event, superseded ones
+  included; the user declined ("I dont think we need that", 2026-09-04).
+- An agent listed an open ruling on kind:5 deletion for NMP, without restating the question; the
+  user answered "Leave up to the apps", then said what the library itself still does when it
+  ingests or publishes a kind:5 (next entry) (2026-08-19). What exactly is left to apps is not
+  stated.
+- A kind:5 deletion by the same author marks the deleted event as deleted, so it is not refetched
+  and resurrected later; one author cannot delete another's event (2026-08-19, a ruling an agent
+  asked for). Deleting a post marks it deleted in the events database right away (2026-08-18).
+- The store rejects an older event on the same coordinate when it saves (2026-09-14). Whether the
+  store or `fava-events` applies the Nostr rules, in order: on 2026-09-14 an agent offered a design
+  with a store that only queries and saves, the store saved before observers are told, and
+  `fava-events` applying the rules under one lock; the user chose it. The same day the user moved
+  the rules back into the store ("It obviously belongs to the store implementation to reject an
+  older event on same coordinate during the store.put(event)") and rejected any lock ("What lock?
+  Why is a lock necessary at all?"). Recording a copy's relay belongs to the store, not
+  `fava-events` (2026-09-14). The later statements hold: the store applies the rules, and there is
+  no lock in `fava-events`.
+- When the store is written, in order: on 2026-09-11 the user said events go to `fava-events`, which
+  delivers to matching subscriptions and then gives them to the cache, "fire and forget". On
+  2026-09-14 an agent asked whether to keep that or save before notifying, and the user chose the
+  design in which the store is saved before observers are told. The later choice holds.
+- The store provides `has_event_id`, in order: first "best-effort … no false-negatives, can have
+  false-positives" with an LRU in front (2026-09-14 12:50, the user's own proposal, made when an
+  agent listed where its design pushed storage work into `fava-events`); minutes later, when the
+  answer is unknown "it fucking checks the fucking database for that fucking id" (12:55). The 12:55
+  message holds: an unknown id is checked against the database.
+- What `save` returns, in order: the user rejected making every store report what a save did or a
+  commit number: "DO LESS" (2026-09-14 13:53). An agent then asked whether `save` should return the
+  events it kept and removed; the user answered "sure, whatever" (14:22), then asked why it needs to
+  return `kept` (15:28), and described a model in which `fava-events` keeps the best known version
+  per coordinate in an LRU and asks the store only when it does not know (15:55; see Events). The
+  later question and the LRU model call the 14:22 agreement into question without withdrawing it in
+  words (an agent, not the user, then said `save` returns nothing in that model), so whether `save`
+  returns what it kept, or anything, is not settled. Idea, not settled: the store's save could
+  signal an attempt to store an already-deleted event.
+- Answering an agent's proposal of a `fava-event-store` crate for the store interface, shared rules
+  and planner, the user said it "would probably just be a types thing but no implementation/runtime
+  right?" (2026-09-11).
+- Ephemeral events are never written to the cache (2026-09-11).
+- Only `fava-events` hands events to the store; relays neither store what they receive nor query the
+  store (see Relays).
+- Caches that can should let a subscription start with its results available synchronously, "up to
+  the cache" (2026-09-11, answering an agent's question).
+- The user thinks the store should use the same scope as `fava-events` and publishing (2026-09-11,
+  see Scope). In an example scope the user described loading from the cache "only from events that
+  we know came from relay 1 or 2" (2026-09-07).
+- Schema checks: in the first fava, tests for wrong persisted schemas are "completely pointless
+  code", as is the code that rejects them, when there is nothing to migrate (2026-08-30 17:54). Four
+  minutes later an agent asked what happens to a store's schema check and its mismatch test, which
+  make a stale store refuse to open with a named error; the user chose "Keep it" over "Delete both"
+  (2026-08-30 17:58), which changes 17:54 for that check. On 2026-09-06 the user required the
+  codebase to be free of "any type of code that allows for ANY type of compatibility with prior
+  versions". That goal does not name the check, and a check that refuses an old store allows no
+  compatibility, so whether it withdraws the 17:58 answer is not settled.
+
+## Events
+
+- Every event from a relay is validated on the way in, so a forged event never reaches anything, for
+  any kind (2026-07-12).
+- Ideally the app is able to peek into which relays each event came from; any REQ needs to be able
+  to explain from which relays it received what, and the app can see the different versions each
+  relay provides (2026-07-29).
+- Verification happens once, at ingest: an event seen for the first time is checked before it is
+  stored and before any part of the app receives it; events in the store are known to be good and
+  are not validated again on the way out (2026-08-12, 2026-08-17: "sig verification MUST ONLY HAPPNE
+  ONCE! ONLY AT EVENT INGEST"). A copy of an already-verified event from another relay may be
+  checked by comparing its signature with the stored one; an agent asked how to check such a copy
+  and the user answered "just compare the signatures, if equal then that relay sent a good event, if
+  not equal skip it" (2026-08-17); a mismatch shows the relay is bad (2026-08-12, 2026-08-17, about
+  NMP). On 2026-09-14 the user restated it: "only verify the event and signature if it's going to be
+  ingested because it's a new" event; only a new event is verified, not even its id otherwise. No
+  later words of the user change this.
+- Idea, not settled: a relay that sends a bad signature is flagged in some way, the app told, or the
+  relay banned (2026-08-12, left for later).
+- Deleting a post removes it from the feed at once: the deletion is recorded and every open live
+  query that would match the deleted event is told to remove it (2026-08-18). What the store records
+  for deletions and superseded versions is in Event store.
+- Events matched by one subscription's relay request also reach every other observer whose filter
+  matches, unless that observer asked for results exclusively from one relay; matching incoming
+  events to interested parties must be efficient (2026-09-03).
+- The algorithm matching incoming events to watchers must be properly optimized, "stress tested and
+  with its performance measured"; it must not match naively against every active observer
+  (2026-09-11, 2026-09-14). Every observer whose filter matches receives the event, whatever tag
+  letters its filter uses (2026-09-15). The multiplexing of incoming events from different
+  subscriptions to all relevant observers is the main performance measure (2026-09-14).
+- The user asked when and how the costly JSON parsing, id verification and signature verification
+  are gated, and whether they are gated so none runs unnecessarily (2026-09-15, a question).
+- `fava-events` keeps the best known version of each coordinate in an LRU: a worse event is ignored,
+  a better one goes on to the store and subscribers, and when unknown it asks the store
+  (2026-09-14). It need not keep events in memory for that.
+- `accept` has no duplicate result ("remove duplicate, not needed"); the user questioned its
+  saved-versus-delivered result ("wtf is events.accept saved vs delivered?") and a "refused" result
+  (2026-09-14).
+- An agent recommended removing `Events::query` and `Events::count`, two reading methods only tests
+  used; the user said "remove" (2026-09-14). `Request::from` is not kept because a test uses it
+  (2026-09-11).
+- `fava-events` knows nothing about the network (2026-09-15).
+- The app's own events: on 2026-09-15 the user said something, perhaps `fava-events`, asks
+  Publications for matches as it asks the store, and Publications sends a new publication to
+  `fava-events`' accept even before its signature arrives; the pre-signature value is an Event with
+  an empty signature, and when the signed event is accepted again it is delivered like a better
+  version. The 2026-09-19 agreement on one event level (see Subscriptions) names no path, so the
+  2026-09-15 words, that Publications sends the unsigned Event to `fava-events`' accept, are the
+  user's latest on the path. On 2026-09-15 the user also said `Publications::unsigned` "should
+  definitely not exist".
+
+## Subscriptions
+
+- The app asks for events; the library deals with relay hints, outbox, cache, replaceable versions
+  arriving out of order and deletions, and a newer version "would just replace in the reactive
+  livequery the new version" (2026-07-12, in the earlier NMP work).
+- Queued publications are read through the ordinary read. The user first floated a separate way to
+  query what is waiting in the outbox (2026-07-26 23:12); 23 minutes later the user said a separate
+  reader "creates a second path", that the live query "must already serve stuff from the pending
+  items", and that pending publications behave "exactly like a relay", "just another entity (like a
+  relay) that sends us an event" (2026-07-26, an instinct open to push back). Restated for fava2:
+  "there is no 'pending_projection', there is no 'shiould this publication be shown' -- that's
+  always a YES!", signed or not a publication is "the exact same code", and "there is no special
+  path for watch/query/count.... everything is the same!" (2026-09-19). An agent restated this as
+  one event level that every admitted publication enters at once, which `query` reads, `count`
+  counts, `watch` follows and subscriptions follow while adding relay demand; the user agreed and
+  said to simplify and delete the unneeded machinery ("simplify all this garbage", 2026-09-19).
+- One way of querying (see Product): the only one-off read path serves every caller, a publisher
+  included, with the same semantics as subscriptions (2026-08-15); a live read and a one-off read
+  "should behave in the same way" (2026-08-15).
+- An agent said the next piece to design was what a subscription's current value returns: results
+  easy to use without making the app follow every discovery step, where empty results must not hide
+  loading or failure; the user answered "ok" (2026-09-06). The "ok" accepts that as the next topic;
+  it states no rule of its own.
+- An event waiting for its signer is visible to every matching read with the right author
+  (2026-08-12, 2026-09-03, 2026-09-10: "unsigned publications need to be included"). The
+  pre-signature value "MUST be called Event" (2026-09-15); its placeholder signature is in
+  Publications, and how it reaches observers is in Events.
+- A read never requires a limit: an agent said group content queries require an explicit bounded
+  limit; the user answered "huh?! requires a limit?! why?!" and "this is outright WRONG -- remove
+  it" (2026-08-26, predecessor); remove `.limit()` from examples (2026-08-24).
+- Pagination: asked whether the specification captured feed pagination (2026-09-03); on 2026-09-07,
+  asked what to exclude from the first API contract, the user ruled pagination out of scope. In NMP
+  the user had said an app wanting more backfill sends queries itself, and "let's not do any
+  automatic negentropy, at least not for now"; apps that need a lot of syncing "can explicitly
+  demand negentropy syncing" (2026-08-19).
+- A read that asks no relay still receives whatever other subscriptions bring in: "it should be
+  possible to show a query that never initiates any subscription on a relay but that shows stuff
+  coming in live from other subscriptions" (2026-09-07; again 2026-09-10, 2026-09-11, 2026-09-14,
+  2026-09-17); an app can "passively observe what comes in" without registering REQs (2026-09-07,
+  2026-09-11, 2026-09-15); with relays and cache both off, a subscription still receives new events
+  that other subscriptions bring in (2026-09-17).
+- `watch` is `subscribe` with a scope that places no relay demand: a different code path "is a bug",
+  `watch` "should literally just be syntactic sugar" that just sets the scope to not demand anything
+  from relays (2026-09-15).
+- Per-relay reporting: report outcomes, not labels, including which relays a query maps to and with
+  what a relay rejected the REQ (2026-09-07; see Product). Subscribers, routers included, know when
+  a relay sent EOSE (2026-09-04). An app knows when a subscription has EOSEd or been closed, on
+  which relays it ran and its status on each, "in EOSE" or "waiting for the relay to come online"
+  (2026-09-14), and the filter each relay received (2026-09-14, directional pseudocode
+  `sub.relays[0].filter`). On 2026-09-10 the user said a REQ is sent or pending, with no connecting
+  or writing state, and "did it send EOSE?" "is not a state, that's a flag on the query"; on
+  2026-09-14 the user sketched both `sub.relays[0].status (eosed)` and `sub.relays[0].eosed ===
+  true`, so whether EOSE is a state or a flag is not settled. In NMP the user slightly preferred
+  wire filters as diagnostics only (2026-08-17); the fava2 statements put them on the subscription.
+- The subscription asks "what relays do I need?" and the answer streams in, relay by relay, each
+  with its rewritten filter (2026-09-09, 2026-09-14); a subscription places demand on each relay as
+  routes arrive, each routed relay's filter as a demand on that relay, and releases it when no
+  longer running (2026-09-09, 2026-09-15); cached matches reach the app independently of routing
+  (2026-09-09). The user endorsed an agent's architecture document on relay and REQ demand: "this is
+  how things should work" (2026-09-09).
+- Subscriptions own no network machinery (2026-09-15); the scope says whether relays are used (see
+  Scope). Nothing reads events from a relay REQ directly (see Relays). The only valid architecture:
+  `fava.subscribe(<filter>)` registers with the events owner, is backfilled from the store, then
+  observes and receives what matches while open (2026-09-14).
+- Change feed: noticing what a subscription just received should be "a VERY normal process for ANY
+  subscription", fixed on the subscription side, not with bookkeeping in each consumer (2026-09-10
+  11:59). An agent proposed a `changes_since` revision diff; the user said to remove it, asking "how
+  is that not just a fucking feed that gets drained whenever a subscription emits some fucking
+  signal???" (12:07). At 12:11 the user kept the question out of the routing work then being
+  written: the outbox router was to "do the stupid recomputation internally", and how subscriptions
+  work would be taken up "somewhere else in a different session". The user took it up the same
+  evening ("a good moment to attack how subscriptions should actually work", 20:21), leading to the
+  model agreed at 21:09 (see Live values: «Signals, in order…»). The 12:11 arrangement was an
+  interim for that routing work; the 11:59 requirement was not withdrawn.
+- The user rejected keeping several ways of receiving events (2026-09-14); asked whether a
+  subscription should be only the stream, the user answered that the agent was to make things
+  cohesive, not add hacks, without choosing (2026-09-14).
+- In NMP an agent asked whether `observe()` should hold its subscription as soon as it is called or
+  only once the app starts collecting; the user ruled "the lazy version is wrong" (2026-08-19).
+- "no backwards compat" for the change to queries, routing, subscriptions and relays (2026-09-06).
+- Idea, not settled: observing several queries, each with its own relays, as one feed (2026-08-24);
+  `fava.scoped(..).query(..)` as the request form, "is it a bad idea? maybe it is, I don't know"
+  (2026-09-07); closing an ids-only live read once all ids are held, "very unimportant"
+  (2026-08-15).
+
+## Publications
+
+- Publishing is offline-first and optimistic (2026-07-25, predecessor).
+- A pending publication is read through the one ordinary read path and is always shown, signed or
+  not (see Subscriptions).
+- The user first thought a publication should "probably not even be invoked until a signature has
+  been gathered", unsure (2026-09-04); on 2026-09-10 the user required unsigned publications to be
+  included. The later statement holds.
+- The app says "here is the event, roughly, that I want" and missing fields (created_at, pubkey, id)
+  are filled in (2026-07-28, predecessor). The input is an event builder, not "unsigned" or "draft";
+  it demands the kind; apps can set created_at and arbitrary tags, "ANYTHING" (2026-07-28,
+  predecessor). Apps can bring in any event payload, tags, content and created_at included
+  (2026-09-03, predecessor).
+- Who the author is, and how the account is named, are in Accounts and Scope (see Accounts).
+- An app can publish any exact signed event as it is, including someone else's, to a relay it
+  chooses (2026-07-28, predecessor); a publish takes an event builder or an already signed event
+  (2026-08-17, predecessor).
+- Routing keeps working "at publish time, including after a crash" and when coming back online
+  (2026-07-28, predecessor). By default a publish is routed, and an app can give exact relays (see
+  Routing).
+- Publications does not know about routers: it asks for routes and gets relays, whether 1, 3 or 5
+  routers answer, with or without fallback (2026-09-10); publishing is not concerned with how to
+  route (2026-08-18, predecessor). The user asked about removing stored router reasons and any
+  legacy decoder for them ("I don't want any legacy bullshit", 2026-09-10; "is legacy stuff still in
+  the code?", 2026-09-14); an agent described removing the stored reasons, and the user answered
+  with a proposal command for "the removal" (2026-09-14). What routers may report is in Routing.
+- The publish flow is its own owner ("nmp-publish should become its own crate", 2026-08-18,
+  predecessor; strong pushback against keeping it in an engine, 2026-08-17, predecessor). The user
+  asked "why can't fava.publish() simply call onto fava-publications crate", sketching, as "a
+  gross/coarse example, not to be taken literally", the publications crate asking for routes,
+  demanding each relay and publishing on it (2026-09-10). An agent then proposed redesigning a
+  publication as one complete operation; the user answered "Yes!", with notes (2026-09-10).
+- A publish that can never be sent anywhere errors immediately (see Scope).
+- A publication's persistent work is kept ("of course it should be persisted", 2026-07-28,
+  predecessor). Persistence guarantees can be loosened and progress need not be rescued (2026-08-18,
+  predecessor); what a persistence error may lose, and that offline-first is needed while "faulty
+  disk protection" is not, are in Event store. "The transactional guarantee of 'publish this' is NOT
+  needed" (2026-08-19, predecessor). "I didnt say kill durable publish": items are written somewhere
+  durable but kept in memory; they are a handful (2026-08-19, predecessor). Attempt tracking is
+  "completely yagni" (2026-08-19, predecessor).
+- Where publications are stored: idea, not settled, "just be a json file or something like that"
+  (2026-08-18, predecessor); "something simpler than the redb thing?" (2026-08-19, predecessor);
+  "redb doesnt NEED to go ... it's a research task" (2026-08-19, predecessor). For fava2 the user
+  first answered "no adapter needed for publishing queue storage" (2026-09-04 09:26), then called
+  Publications writing to redb directly "a massive coupling" (2026-09-04 09:34); the later holds:
+  publishing writes through a storage adapter, not to redb directly. On 2026-09-23 the user asked
+  why `fava-publications-redb` is still kept, "if I said that ... shouldn't exist or whatever the
+  fuck I said"; no earlier words of the user say so. Open.
+- Naming the store: "I don't like 'publications store' ... it's more like 'unpublished queue store'"
+  (2026-09-07), then "How about 'PublishQueue'?" (2026-09-07). Open.
+- No schema versions: "just flatten it all to 1" and "it's all version 1 until any of this crap is
+  usable" (2026-09-01, predecessor); no schema changes or compatibility code (see Product). The
+  store's schema check is in Event store.
+- Retention: idea, not settled: a finished write "should be deleted" once executed on all its relays
+  (2026-08-15, predecessor, "I think ... feel free to push back"). An agent's point was that an app
+  can ask what happened to a post after it finished; the user agreed, in the cheap version: once
+  final it "collapses into whatever was the result" (2026-08-18, predecessor). For fava2: keep
+  unpublished items until the app removes them; for published ones "just keep a receipt in memory
+  that doesn't surive restarts"; provide a signal so an app can show a button with events waiting to
+  be published and let the user act on each (2026-09-07; hedged, not reopened later). Decided. How
+  an app removes an item is open.
+- The publish queue's store also serves matching events to subscriptions; the unsigned event is not
+  in the event cache but stays in the unpublished store (2026-09-07).
+- A DM published offline when no DM relay list is known for the recipient is a failure that cannot
+  be known at acceptance time, like a publish to a relay that does not exist; the app must be shown
+  "we were trying to publish to relay X and it didn't work" or "we were trying to route this event
+  but it didn't work" (2026-07-28, predecessor, answering an agent's questions on NIP-17 routing).
+- An app must be able to know which relays accepted and which rejected, and why (2026-07-29,
+  predecessor), see "published to relay 1, 2 thus far" (2026-08-11, predecessor), and simply know
+  what is waiting in the queue and what was published (2026-07-29, predecessor). The simplest
+  design: the app need not care past "accepted", can show the relays routing chose and whether (at
+  first also when) it published to them (2026-08-17, predecessor); the three app uses are: accepted
+  and forgotten, "published!", and "published to x relays" updating live (2026-08-17, predecessor).
+  Apps show exactly what the relay answered, OK true and OK false, accepted or not, with no answer
+  time (2026-08-17, predecessor). A "sent" state is "kinda worthless" (2026-08-17, predecessor); the
+  user asked whether a write that was evicted would be "no found" when looked up (2026-08-17,
+  predecessor). Knowing that signing is failing is in Accounts.
+- A rejected answer is a rejection with the relay's reason, not "waiting" or "stopped" (2026-09-10);
+  `restricted:` is a rejection with a different reason (see Authentication). An agent proposed
+  treating a rejection as permanent; the user agreed (2026-07-29, predecessor).
+- Nothing is attempted forever, not even seemingly temporary failures, and even a relay offline
+  "shouldn't be attempted forver" (2026-07-29, predecessor); an agent proposed that a relay that
+  keeps failing is eventually given up on and that relays are not hammered the instant the app
+  reopens; the user agreed to both ("yes, give up after a while", "yes, obviously", 2026-08-18,
+  predecessor). Earlier an agent pushed back that deleting finished writes needs a relay that stays
+  offline to count as given up eventually; the user agreed, and made that give-up a follow-up rather
+  than part of that effort (2026-08-15, predecessor). Idea, not settled: a write waiting for an
+  unreachable relay becomes "kinda done", counting as done without it (2026-08-15, predecessor).
+  Apps need no visibility into backing off (2026-08-17, predecessor). For fava2: a send the relay
+  never answered stays pending, "whatever is the prior state" (2026-09-10); a write lost with the
+  connection is sent again when the relay reconnects (see Relays). When to give up is open.
+- When a publication counts as "published": a default ("published to 2 relays or 100% of relays
+  ...") and an app-supplied `done_when` (2026-09-07 10:09, "We don't need to overengineer this"); a
+  routed publication is not done until the routers have a finished result (2026-09-07 10:32, see
+  Routing). Earlier, routed and published are different facts ("it's done in terms of routing",
+  2026-07-28, predecessor). Decided. How routers report "finished", and the exact `done_when` shape,
+  are open.
+- Per-relay states: an agent proposed Pending, Attempting, Accepted, Rejected, Failed, Unknown,
+  Cancelled; the user agreed except "Unknown shouldn't be a state" (2026-09-01, predecessor);
+  "Retryable is not a state, it's the lack of finality" (2026-09-01, predecessor); the name should
+  be plain, like `PublishingStatus` (2026-09-01, predecessor). For fava2 the user rejected the name
+  `MaterializationState` ("it means an event is signed") and stored "Stopped" records for
+  non-existent consumers (2026-09-10); an agent then proposed a publication with its event, an error
+  if signing failed and one delivery per relay (waiting, accepted, refused with reason), and the
+  user answered with a proposal command (2026-09-10). The 2026-09-10 statements change the
+  2026-09-01 list: a relay has answered (accepted or refused, with its reason) or not. Types and
+  states must "earn their keep" (2026-08-12, predecessor). An OK true means the relay accepted the
+  event (2026-08-12, predecessor).
+- AUTH while publishing is decided by the app's policy (see Authentication).
+- While waiting for a signer the event carries a placeholder signature; idea, not settled: the user
+  would rather it were null, "" or "signature-pending" than zeros (2026-08-12, predecessor); on
+  2026-09-15 called the value before its signature an ordinary event that "just has an empty sig
+  field" (see Events). Open.
+- An agent asked to confirm that publishing fixes `created_at` so an unsigned event keeps its id;
+  the user agreed (2026-09-10). An event written offline on Monday keeps Monday's `created_at`
+  (2026-08-18, predecessor).
+- An agent asked whether a publication's wait should end once the owner stops, and whether to merge
+  a branch; the user answered "Yes. Merge." (2026-09-11), and the agent took it as approval. The
+  next day the user asked what "reports the owner stopping" means (2026-09-12).
+- Cancelling a publish is KISS: stop sending to new relays and drop unfulfilled demands, nothing
+  special (2026-09-12); there is no cancel after an event was sent (2026-09-01, predecessor). A
+  "Cancelled" state is an idea (see Authentication).
+- An app retries a relay by publishing the signed event again; no retry of the same intent
+  (2026-08-18, predecessor). Publishing the same event twice, even to one relay, giving two receipts
+  "is completely fine" and needs no special machinery (2026-09-10). No app-provided ids and no
+  pagination (2026-08-17, predecessor). A dedup rule treating a rewritten message as the same write
+  is "a completely YAGNI totally hallucinated fucking requirement" (2026-08-17, predecessor).
+- Tagging is a builder primitive: `a`, `e` and `p` tagging and relay hints are not each app's job
+  (2026-07-29, predecessor); consumers tag with a target (`.tag(event)`, `.tag(author)`), with relay
+  hints, `p` after an event, `a`+`e`+`p` for replaceable events, NIP-22 tagging, so tagging an
+  event, an author or an article applies proper tags and consumers do not tag with raw rows
+  (2026-09-04; an agent confirmed where this was said earlier and the user agreed). Reply and repost
+  builders: a NIP-10 reply for kind 1 and NIP-22 otherwise; a kind-6 or kind-16 repost (2026-09-04).
+- Builders, delivery relays on a builder, minimum validation and higher-level builders are in
+  Protocols (see Protocols).
+- Editing replaceable events: first, offline edits of any replaceable event are kept as edits and
+  re-applied on a newer version found later, for every replaceable kind, not only kind 3, kind 3
+  being "JUST AS AN EXAMPLE" (2026-08-12, 2026-08-14, predecessor). Then "kill the semantic
+  operation shit; it's way too soon" (2026-08-19, predecessor), and later that day "I still want all
+  the stuff ... delta based publishing" (2026-08-19, predecessor), with protocol crates'
+  follow/bookmark/relay-list edits built on delta primitives (2026-08-19, predecessor); edits that
+  find a newer event on a relay re-apply and publish again to the intended relays (2026-09-03,
+  predecessor). For fava2: design so it can happen later, but not "out of the gate": "construct the
+  event change on top of the best-known version at the time of publishing and hope for the best"
+  (2026-09-04). The last holds. Lossless list-edit conflicts are out of scope (2026-09-07).
+
+## Routing
+
+- The library, not the app, deals with relay hints in NIP-19 references (`nevent1`, `naddr1`,
+  `npub1`, `nprofile1`) and with outbox when fetching what they name; an `naddr1` without relay
+  hints can be found through its author's kind 10002 on the indexers (2026-07-12, in NMP, said while
+  designing content rendering, the first as a question).
+- By default a publication goes out per outbox; app relays are always read from and published to
+  (2026-08-17). App relays are used when no explicit relay is given (2026-08-17).
+- The user also said "indexers: always publish kind:0, kind:3, kind:1xxxx events in them"
+  (2026-08-17, in NMP). No later statement of the user's changes it.
+- Publishing to a specific relay has many uses besides groups: an app's "publish to this relay"
+  input, a wiki crate using the user's wiki relays, a DM crate using DM relays. An app says "publish
+  this event" and gets outbox by default; a protocol crate supplies its own relays; or the app gives
+  exact relays (2026-07-28; again 2026-09-06). Ideally the app only says "figure it out how to route
+  whatever I'm publishing" or "use these exact relays" (2026-07-28).
+- Idea, not settled: routing might just turn a queued "Auto" item into an "Explicit" one
+  (2026-07-28).
+- Whether an outbox route has everything it will get is knowable: EOSE from the indexers tells
+  whether a pubkey has a kind 10002 ("an outbox can end too", "very knowable", 2026-07-28). Once the
+  relays for the author, the app relays and the recipients that have a relay list are known, the
+  outbox item is consumed (2026-07-28). An agent recommended that a single discovered relay not
+  finish a routed publication early; the user agreed: a publication is not "done publishing" until
+  the routers have a finished result, for the outbox router an EOSE for the recipients' kind 10002
+  (2026-09-07).
+- A routing crate uses the ordinary querying system to fetch what it needs, never a parallel one
+  (2026-07-28). Routing engines that query relays differently from apps are "an immediate tell of a
+  bad design" (2026-09-03).
+- Idea, not settled: a "what will this compute to" preview of the relays a DM would use, so an app
+  can disable sending when a party's relay is unknown; the preview could be one-shot, with an
+  observable variant possible (2026-07-28, for a NIP-17 crate).
+- Publishing does not wait for routing to finish: known relays (app relay, own write relays,
+  recipients' known read relays, the relay where a replied-to event was found) get the event at
+  once, and an unknown recipient's relays are added when they are found, a relay learned later (for
+  example after the indexer answers) being published to when it arrives (2026-08-11 question;
+  2026-08-18 and 2026-09-03 scenarios). Routing results come in stages and are streamed in
+  (2026-09-03, 2026-09-09).
+- Not publishing a reply to the relay where the parent event was read is a bug (2026-08-11).
+- Not every relay in a list is used: a publication is never sent to all the relays a recipient's
+  kind 10002 lists, so apps are not easily DoSed (2026-08-11, in NMP). Idea, not settled, from the
+  same message: at most two relays per tagged pubkey, preferring connected ones; the user called
+  this complex and not critical and left it to the agent. Reads compute the fewest relays covering
+  the authors, ideally two per author, never all of an author's 500 relays (2026-08-19). Which relay
+  to ask depends only on the filter's authors, not on splitting addressable events (2026-08-19).
+- Naming: no NIP numbers in app-facing names ("routing = outbox(indexerRelays)"); the outbox crate
+  is better named after outbox than NIP-65 (2026-08-12). An agent asked whether to use the user's
+  words "outbox", "app relays" and "hints"; the user agreed: favour Nostr vocabulary (2026-09-03).
+  "outbox" is taken by the outbox router, so the unpublished queue is not called that (2026-09-07).
+- Local and private relay addresses, in order: answering a review item whose wording is lost, the
+  user said "#9 needs addressing, localhost, 192.168, tor-relays, relays like nostr.wine/$npub"
+  (2026-07-12, in NMP); then asked that every discovered relay be checked for who named it, e.g. a
+  `ws://localhost` hint (2026-08-12); then said it is not a security issue, only "don't make the
+  user try to publish to ws://localhost because someone left a stupid relay hint" (2026-08-12);
+  called the provenance design YAGNI (2026-08-12); and floated never connecting to local addresses
+  unless the app, an indexer or the user's own lists name them (2026-08-12, an idea). On 2026-09-24
+  the user decided: "I don't want to filter out 127.0.0.1 relays -- at least not now". That holds
+  now.
+- Idea, not settled: when a recipient's chosen relay is unreachable, try another of their relays and
+  give up after a retry (2026-08-15, NMP whiteboarding).
+- Explicit relays and routing: "if there's no `relay` attribute then it's Auto" (2026-08-17).
+  Made-up routing categories ("public", "AuthorOutboxes", "Demand::outboxes", "Demand::open") must
+  not exist (2026-08-17). Separate read- and write-routing types are in Scope.
+- Explicit relays and routing, change of direction: first "routing is always skipped if the
+  read/write is done with an explicit list of relays" (2026-09-03) and "routing is always automatic
+  *unless* the app specifies relays explicitly" (2026-09-06). On 2026-09-17 the user changed this:
+  `sources.routing` says whether routers add relays; setting relays (`on_relays`) or exclusive
+  relays defaults it to false; relays plus `routing: true` publishes to those relays "and in
+  whatever else the routers say". The later statement holds. Which combinations fail is in Scope.
+- The routers: an outbox router, a relay hint router and an app relay router; the outbox router gets
+  the indexer relays (2026-09-03, also at construction, 2026-09-03); the app relay router's relays
+  are always included (2026-09-03). The list was an example, not exhaustive (2026-09-03).
+- Routers are installed when Fava is built (see Fava).
+- Routers are ordinary fava users with access to anything an app uses: "why can't any router just do
+  fava.subscribe()" (2026-09-10); they call `fava.subscribe` like any other caller and never talk to
+  fava-events directly, and if needed "just change how its fucking built" (2026-09-14). No special
+  vocabulary, trait, artifact code or lookup API for routers, or for any fava crate calling fava
+  ("RouterQueries", "Lookups") (2026-08-23, 2026-09-10). Giving routers something special is worse
+  than the public subscription interface (2026-09-04).
+- Routing fragments a request: a filter for alice and bob may go to relay1 for alice and relay2 for
+  bob (2026-09-09, 2026-09-10); routers choose a few relays, not all of each author's (2026-09-09).
+- Fallback, change of direction: the user floated marking a fallback router, composing routers, or a
+  `fallbackRelays` option (2026-09-09, ideas). On 2026-09-10 the user proposed, as a question
+  ("something like that?"), that routers run in order, each synchronously returning what it knows
+  given the routes before it and signalling additions later, with "fallback wouldn't be a special
+  case, it would just be the last router"; later that day the user stated it: "Fallback" is not a
+  special exception, "it's just he last router". The later statement holds. While a request is
+  unchanged its relays only grow: a fallback REQ is not closed when an author's own relays or a
+  better route are found later (2026-09-09). An agent asked about a route that only grows; the user
+  agreed: "route only grows, yes, that's fine" (2026-09-10).
+- No difference between reads and writes in router criteria (2026-09-10). Relay selection algorithms
+  are router-specific: the outbox router picks from intersections, ideally two relays per pubkey
+  (2026-09-10); ranking relays is for the future (see Relays). Routers receive the filter and the
+  event as they are (2026-09-10).
+- Idea, not settled: routing entries could carry "covers": the pubkeys a relay covers, or none, e.g.
+  an app relay that covers no one but is included anyway; "people" is the wrong word, they are
+  pubkeys (2026-09-10).
+- Router reasons: first, the router declares a reason that can be compiled in or out, e.g. source
+  "outbox", reason "pubkey x tagged" (2026-09-10 09:29); then a string, no legacy code, no router id
+  (2026-09-10 09:40); then: router names are not hardcoded anywhere, no special forks based on which
+  router is active, and ideally a simple runtime-only view of why a relay was used, not persisted,
+  "very cherry-on-top" (2026-09-10 10:31). The last holds.
+- Outbox memory, change of direction: the user asked whether queries could accept results checked
+  within some time (2026-08-23 and 2026-09-03, earlier repositories; again 2026-09-10); when an
+  agent proposed reusing an indexer's completion of the exact same filter, the user said a query
+  already run that contains the new one should count, "Should be if a query was contained. No need
+  for exact", e.g. kinds 0 authors [1, 2] covers kinds 0 authors [1] (2026-08-24), and floated a
+  scope option like `LastChecked(3600)`, "hit relays from that list if we haven't checked them for
+  this in the past hour" (2026-09-07), noting the memory cost and that the outbox router needs this
+  for kind 10002 (2026-09-07); the name "freshness" was rejected (2026-09-07). An agent proposed
+  keeping recent checks within a memory budget; the user agreed and asked whether to use an existing
+  LRU crate rather than writing one (2026-09-07). Idea, not settled: the outbox router could keep a
+  cache-only, relay-free subscription to kind 10002 so any new relay list updates its LRU
+  (2026-09-10). Size: "LRU 1000 entries", answering an agent's question on its size (2026-09-10). On
+  2026-09-12 the user decided: "KISS. No support for it at the primitive level. Only outbox router
+  locally supports this in some in-memory state"; "We might revisit this decision later". On
+  2026-09-13: the outbox memory is an LRU map of pubkey to relays, recording an empty result for a
+  pubkey whose lookup ended with EOSE and nothing, so kind 10002 is not fetched again, "not even
+  from the cache". The 2026-09-12 decision, with the 2026-09-13 detail, holds now.
+- Noticing what a subscription just received, which the outbox router needs, is a normal part of
+  every subscription, not bookkeeping in the router (see Subscriptions).
+- An agent asked the user to confirm that a changed request gets a fresh route and REQs it no longer
+  needs are closed; the user agreed (2026-09-10).
+- An audit said replies and reactions are not routed to the author's read relay; the user asked why
+  individual events would have any routing exception (2026-09-24). An agent then recommended keeping
+  routing of reads that name pubkeys only in tags parked; the user said "the filter gap on outbox is
+  real and should be addressed" (2026-09-24).
+
+## Scope
+
+- A set of relays is a plain collection, not a type of its own: "a simple array should be used"
+  (2026-08-17, earlier repository). Restated for fava2: "relays should just be relay urls always"
+  (2026-09-17), and a relay "policy" must stay simple, since "we already have a type for relays"
+  (2026-09-17; the user's words "it should invent a new type" are read, from the sentence around
+  them, as "should not").
+- Explicit relays and routing, and how that changed on 2026-09-17, are in Routing (see Routing).
+- No separate read-relay and write-relay types: an agent said separate read-routing and
+  write-routing types go away if "empty means route it", and the user agreed (2026-08-17, earlier
+  repository); "separating "ReadRelay" and "WriteRelay" as a type is kinda strange" (2026-09-06); a
+  `WriteRelays` symbol has "no fucking reason" to exist (2026-09-17).
+- How the account and relays are named changed. First: relays and signer passed with the publish
+  call (`publish(event, relays?, signer?)`, 2026-08-17, earlier repository); then the user proposed
+  `.with_account(pubkey)` for both publishing and querying, and an agent proposed dropping `.by()`
+  and `.authenticated_as()` for it; the user agreed, and there is no `Query::with_relay_access` at
+  all, "that was the point of with_account" (2026-08-30, earlier repository); "Eliminate ALL other
+  ways of specifying an account other than fava.with_account(bob). Not specifying it means it uses
+  the current logged in account" (2026-09-03, earlier repository); relays named on the builder or
+  query, `builder.with_relays([...])` (2026-09-06). Then, on 2026-09-07, the user proposed
+  `fava.scoped({ .... }).query(....)` "because all combinations are valid", used for reads and for
+  `publish`. On 2026-09-10 the user asked for "a single $cohesive verb" that every operation
+  receives: `fava.scoped({ with_account, use_cache, use_relays, relays })`. The single `scoped` verb
+  holds now: on 2026-09-17 `.scoped()` became "the only way of doing this kind of thing"; its fields
+  were changed on 2026-09-17 (the shape below), and "all combinations are valid" was changed on
+  2026-09-17, when invalid combinations were made to fail.
+- A scope carries: cache use, whether to hit relays, which relays to read and write, whether results
+  come exclusively from those relays, and the account "in case relays are/might need AUTH, or for
+  publishing", and "I think the store should use this same scope, as well as fava-events,
+  fava-publish" (2026-09-11). On reads the account is only for AUTH, with no `req_as`, and reads
+  under different scoped accounts use separate connections (see Authentication).
+- An agent listed that `cache: false` affects reads only and every event is still written to the
+  cache; the user answered "10 no" and added that ephemeral events are never written to the cache
+  (2026-09-11). Asked the same day whether replacements and deletions always reach the cache even
+  with the cache off, the user answered "6 no". So a scope with the cache off does not write to the
+  cache. The user's later definition of `cache` as "query the cache?" (2026-09-17) speaks only of
+  reading and does not withdraw this.
+- An agent asked whether exclusive scopes also show the app's own events; the user answered "3 y"
+  (2026-09-11). This holds now.
+- In the same answers (2026-09-11) the user agreed ("y") that a publication with relays off is
+  accepted locally and sent nowhere (item 4), that one relay set serves reading and writing (item
+  5), and that odd scope combinations get meanings instead of errors (item 7). All three were
+  changed later: separate `on_relays` and `exclusive_relays` (2026-09-17), invalid combinations fail
+  at `scoped()` (2026-09-17), and a publish with no delivery path is an error (2026-09-18).
+- The shape of the scope (2026-09-17): `fava.scoped({ account, sources: { exclusive_relays, relays,
+  cache, routing } })`, with `exclusive_relays` "from what relays to accept events from or to
+  publish to", the relay array "from what relays to add a demand/publish to", `cache` "query the
+  cache?", `routing` "use the router to add relays?". The same day the user renamed the relay array
+  to `on_relays` "to avoid the relays bool vs array"; `relays: false` means no relay work.
+  `exclusive_relays` alone is valid and also supplies `on_relays`; both are given only "for the very
+  very rare case where they are different". An agent explained that `cache: false` skips historical
+  reads and still observes newly accepted events; the user answered "ok" (2026-09-17). An agent then
+  recommended that `on_relays` be a subset of `exclusive_relays` when both are given, and the user
+  told it to update the change; when the user asked whether the proposal deviated from what the user
+  wanted, the agent withdrew the subset rule (2026-09-17).
+- A scope with relay work off still observes (see Subscriptions). There is no "NetworkPolicy": "the
+  scope is "use relays for this or not"" (2026-09-15), and an agent's report that the design still
+  kept `NetworkPolicy`, `VisibilityPolicy` and fetch-stage machinery got "ok, fix it then"
+  (2026-09-15).
+- Idea, not settled: "if it's easy to implement", a no-cache query would not match queued events
+  because the queue "is a store after all", and the setting might be named `from_stores`
+  (2026-09-07); the name became `cache` (2026-09-17).
+- Shorthands: an agent recommended fluent modifiers (`fava.account(bob).only(hosts)`) plus `scoped`,
+  and the user asked for a proposal (2026-09-14); on 2026-09-15 the user said such shorthands are
+  "just syntax sugar" equivalent to `fava.scoped({ only, account })`. Changed on 2026-09-17: "for
+  now I want .scoped() to be the only way of doing this kind of thing. no only, via, account, etc".
+  Idea, not settled: "we might add the syntax sugar later".
+- One code path per operation, scoped or not. The user first said `FavaHandle` methods may only wrap
+  `fava.subscribe`, `fava.publish` and the like, which carry the logic: "there CANNOT be ANY logic
+  in FavaHandle::{subscribe,publish} that is NOT in fava.subscribe" (2026-09-15). On 2026-09-17 the
+  user put it the other way: `fava.publish()` without `scoped()` "literally takes a FavaHandle with
+  the default values", so `Fava`'s own methods are the handle's with the defaults, and operations do
+  not care whether `scoped` was used. The later statement holds; in both, there is one path.
+  `fava.watch` is sugar over subscribe (see Subscriptions). `query`/`count` do not get their own way
+  to restrict sources, which would be a second way of saying the same thing: "isn't that what
+  .scoped() is for?" (2026-09-15).
+- Naming: an agent proposed a cloneable scoped handle called "View" and said the name was open; the
+  user rejected "View" as "such a generic name", the agent recommended `FavaHandle`, and the user
+  chose it (2026-09-14). The account in a scope names an account by its public key (see Accounts).
+- Changeable defaults: the user proposed treating the handle as "current configuration" the app can
+  change (`fava.default.use_relays = false`, 2026-09-17), then asked whether it could be
+  `fava.scoped({ .... }).apply()` or `fava.apply(fava.scoped(...))`. An agent recommended
+  `fava.apply(overrides)` for future defaults and `fava.scoped(overrides)` for an independent
+  handle; the user agreed (2026-09-17). No backwards compatibility for the removed selectors
+  (2026-09-17).
+- Nested queries: an agent said a scope applies to the outer query while nested follow queries keep
+  their own scopes, and the user agreed (2026-09-07). On 2026-09-10 the user wrote that the scope
+  "applies to the two fava.queries inside the subscribe", for example to
+  `fava_nip02::follows_for(bob)` inside a scoped subscribe; this later statement changes the earlier
+  one and holds now; the same message allowed the scoped form to come "in a followup … whatever is
+  simpler".
+- Live relays, in order: the user asked what the downside would be of making `Live` omnipresent,
+  with a `Live<Scope>` that never changes (2026-09-15, a question); floated a live list of relays in
+  the scope, and even "the entire Fava handle itself is live" (2026-09-17 11:21 and 11:40); rejected
+  an agent's exception where finite calls sample a live set: "No exceptions", "if a thing is still
+  running, it reacts to changes in the live relays, if its not live, it doesnt" (2026-09-17 14:44);
+  then removed live relays altogether: "let's remove capability of live changing relays and simple
+  groups should just not support that either" (15:01), "no live relays can be specified" (15:06).
+  The removal holds now: relay inputs are fixed.
+- Any mix of exclusive relays and routing fails "at the scoped() call level" (2026-09-17). This
+  changes the user's 2026-09-11 "7 y" that odd combinations get meanings instead of errors.
+  Normalization keeps no history: "just normalize, the "history" is completely irrelevant"
+  (2026-09-17).
+- Publishing with `relays=false`, or with empty `on_relays` and routing off, errors immediately:
+  "there's no point in saying .publish() when we have guarantee that the publication will never be
+  sent anywhere" (2026-09-18). An agent had recommended keeping both as a local-only publication;
+  this changes that earlier design and the user's own 2026-09-11 "4 y" that a publication with
+  relays off is accepted locally and sent nowhere. Earlier the user had asked that an "explicitly
+  empty relay set" with relay use on, or with `.publish()`, be "a failure, right?" (2026-09-07); for
+  reads it is not settled.
+- Whether `Fava` is one non-cloneable owner or stays cloneable beside `FavaHandle`: the user called
+  it "an implementation detail" and asked for the agent's recommendation (2026-09-24). The agent
+  recommended keeping `Fava` cloneable, as on master; the user agreed ("ok", 2026-09-24).
+
+## Fava
+
+- The entry point does not grow into owning things. Said first of the engine in nmp and the first
+  fava, which fava2 replaced: the user hates "the engine growing and growing in responsibilities",
+  because moving responsibilities into separate modules or crates made bugs "immediately obvious"
+  (2026-08-17); keeping something in the engine needs "a very bounded way of not getting state and
+  responsiobilities intermigneld all over" (2026-08-17); god-objects, god-structs and god-crates are
+  to be broken apart (2026-08-19); the design favours "thin composition" of interfaces with clear
+  boundaries and state ownership (2026-08-19). For fava2: the `fava` crate is "an absolute terrible
+  place to put all ownership" and would grow into "a massive god thing that manages everything"
+  (2026-09-03), and must not orchestrate work (2026-09-10); "no single part of Fava can grow out of
+  scope and derail things" (2026-09-04).
+- The entry point knows no protocol (see Protocols).
+- The app configures routing and storage when it builds Fava, in app terms (AUTH policies at
+  construction appear only in the 2026-09-07 sketch below): routing configured like
+  `outbox(indexerRelays)` without leaking NIP names into app code (2026-08-12); the user asked
+  whether a sketch like `Fava::at(path)` implies a single type of cache, and construction does not
+  imply a single kind of storage (2026-09-03); construction sketched as `Fava::new().cache(..)` and
+  `.cache(FavaSomeCacheAdapter())` (2026-09-03), as `.storage({ event_cache:
+  Storage::EventCache::Sqlite.new(...) })` and `Fava::new(..).routers([..]).storage({ event_cache
+  }).auth_policies([..])` (2026-09-07), then `.routers([..]).stores({ event_cache, unpublished_queue
+  })` (2026-09-07 08:34); an agent agreed to `.routers(..)` and `.stores(..)` and to crate
+  directories grouped by purpose (like `crates/routers/outbox/` or
+  `crates/stores/event-cache-sqlite`), and the user settled both ("2/3. Perfect. We're in
+  convergenace on that point", 2026-09-07 08:58). The sketches are pseudocode by the user's own
+  words ("just wild ideas"); apart from the `.routers(..)` and `.stores(..)` grouping and the crate
+  directories the user settled, the syntax is not settled.
+- `fava` does not orchestrate work between owners or translate between them: "why is `fava`
+  orchestrating work at all?" (2026-09-10); `fava.publish()` should simply call the publications
+  crate (see Publications). A relay's operations belong to a relay, not to the `fava` crate
+  (2026-09-10).
+- Routers are installed at construction, like `Fava::new().routers([ router1, outbox, whatever ])`,
+  with no separate install step (2026-09-07 sketch, 2026-09-10). How routers use Fava is in Routing.
+- `Fava`'s own methods are the handle's with the default values, one path for both (see Scope).
+- Shutdown: the user never asked for anything about shutdown and does not care about it
+  (2026-09-24). An agent had attributed to the user a design in which a non-cloneable `Fava` owns
+  shutdown and shuts down when dropped; the user said it was not the user's. The agent recommended
+  keeping master's shape (`Fava` cloneable, shutdown explicit) and dropping its proposed shutdown
+  follow-ups; the user agreed (2026-09-24).
+- An agent called the `Fava::log_in` passthrough "a second door" beside Accounts and dropped the e2e
+  REPL's log-in command that would use it; the user answered "remove the seocnd door, fine"
+  (2026-09-24). The user did not say whether this also removes `Fava`'s other account passthroughs.
+
+## Protocols
+
+- Protocol support belongs to the library, not to app code: there should be "a simple "follow"
+  action" from the library, and a button "mustn't own the logic" (2026-07-13, of NMP).
+- Protocol meaning stays in its protocol crate, and the entry point knows no protocol: NIP-29
+  wording leaking out of the NIP-29 crate into the engine "would be a travesty" (2026-07-26); what
+  removing a user from a group means is known to the NIP-29 crate, not the core (2026-07-28); the
+  core must not depend on the crates that provide replaceable-event behaviour, "that's the opposite
+  of the design we want" (2026-08-13); "fava shouldn't know simple groups crate exists"
+  (2026-08-29). The database has no NIP-29 awareness (see Event store).
+- The user wants NIP-29 support (2026-07-28), and does not want it cut: "I want nip29, don't fucking
+  cut it"; "just because something doesn't have, seemingly, external consumers, doesn't mean it
+  should be cut" (2026-08-19). The user then listed NIP-29 support in an MVP that must satisfy
+  Mosaico (2026-09-03), and on 2026-09-06 asked to remove the Mosaico MVP and every mention of
+  Mosaico; the later holds, so the MVP list scopes nothing here, while the earlier wish for NIP-29
+  support stands (see Product).
+- What every event needs (filling in what is missing, such as `created_at`, pubkey or id, and the
+  app saying "use the active signer" or "use this explicit signer") is not a protocol crate's
+  concern: "this is not particular to nip29 in anyway" (2026-07-28). Protocol crates do not pick the
+  author (see Accounts); builders must not pin an author: an invite need not carry one (2026-08-29),
+  "eventbuilder shouldn't pin any fucking author on new()" (2026-08-29), and the NIP-02 and bookmark
+  crates should not pin one either (2026-08-29).
+- A protocol crate may supply where its events go: a NIP-17 crate the DM relays, a wiki crate the
+  wiki relays, the NIP-29 crate the group's `h` tag and relays (2026-07-28). Without the NIP-17
+  crate there is no DM routing: "no table; if the crate isn't linked the app isn't sending DMs"
+  (2026-07-28). Idea, not settled: a drafts crate provides its own routing (2026-07-28).
+- An app may build any protocol's events by hand without its crate: "if a developer wants to shoot
+  themselves on the foot we need to let them do that" (2026-07-28).
+- Crates are drawn around concepts, not NIP documents. Kind 10009 is the NIP-29 crate's; NIP-51 is
+  "a dumping ground of completely unrealted concepts", so mutes, follow sets, bookmarks and pinned
+  events would be independent crates "whenever we want to support them" (2026-08-12). "there MUST
+  NOT BE A NIP-51 CRATE" (2026-08-24). An agent wrote "NIP document numbering does not define crate
+  boundaries"; the user adopted it as a rule and said to record it in the agent rules (2026-08-24).
+  Simple groups alone should say "10009 edits? I got them", even without a composition crate above
+  `fava` (2026-08-29).
+- How a protocol encodes its data (such as kind 0's JSON content, or a long-form article's title) is
+  its crate's knowledge, not the shared layers' (2026-08-12). Idea, not settled: each crate
+  implements its own conflict resolution for its edits (2026-08-12).
+- Protocol crates are simple: NIP-29 "is so big" for something "pretty simple" (2026-08-13); on good
+  primitives simple groups "should literally be a couple of lines of code" (2026-08-14); a reactions
+  crate "should be an insanely straightforward thing" (2026-07-29).
+- Publishing from a protocol crate: the user first said `nip25::react` and the others "should be
+  able to take the engine and do the publishing" (2026-08-17 21:09); minutes later the user said
+  these events must also come as a primitive "that only constructs the event and returns it", with
+  publishing "just a nice wrapper" on it (2026-08-17 21:34), and that "Every capability publishes"
+  is "not to be taken literally". The later statement holds. A publish wrapper on top stays allowed:
+  the user asked for `group.publish` (2026-07-28, 2026-08-17) and sketched `reactions.react(event,
+  "👍").as(mySigner).publish()` (2026-08-19); on 2026-08-28 the user said simple groups "should
+  return the event builder", "likely the norm", without saying whether a wrapper stays.
+- A reactions crate "wouldn't roll it's own functionality", only package the primitives (2026-08-19,
+  pseudocode); one way of signing, querying and publishing is in Product.
+- The user wants crates that provide actions such as `nip02.follow(bob)`,
+  `nip29.bookmark_group(...)`, `nip65.add_read_relay()`, `blossom.add_media_server(...)` and their
+  opposites, the names being examples (2026-08-19). Idea, not settled: higher-order builders like
+  `fava_article::new()`, an article with title and content set and then published (2026-09-03).
+- Apps should not have to pass the engine into every protocol call: "we want to avoid having to pass
+  around engine = ... in a million places beyond nip29 obviously" (2026-08-12).
+- Registering a protocol crate's edit handling (first Fava): the user first selected
+  self-registration when the crate is linked; later that day an agent proposed an explicit
+  `with_simple_groups()` builder call and the user agreed ("Yes."); the user asked whether
+  forgetting it could fail loudly, and agreed that compile-time enforcement is not worth it
+  (2026-08-29). The later statements hold. Ideas, not settled: simple groups says "when a 10009
+  event is edited, call these functions"; an edit records the kind it affects so the right handler
+  applies it after a restart (2026-08-29).
+- An app using a protocol crate buys into what the crate owns and should not need to know its
+  internals (2026-08-29).
+- Protocol values compose through ordinary queries: an app uses "the normal live query shape" rather
+  than a special group-discovery demand, which should be killed ("kill group_discovery_demand
+  obviously", 2026-07-29) (idea, not settled: `nip29::query([relay1, relay2])` with
+  `groups_where(nip29::member_is(...))`, same day); protocol crates build ordinary queries with
+  typed wrappers on top, and a group observation is "mostly, a wrapper around" the ordinary observe
+  (2026-08-12). The design should allow crates like simple groups to provide a DSL that turns into
+  queries, for example groups saved by the people the current account follows, and map events to
+  values such as `metadata.name` (2026-09-03). Examples of the minimal boilerplate wanted: a
+  subscription whose authors are `fava_nip02::followed_by(current account)` (2026-09-06,
+  pseudocode), reactive follows of several people (2026-09-07). The user asked whether following
+  someone new re-subscribes a subscription fed by the follow set (2026-09-10). Mapping one live
+  query's output into another is an idea in Live values.
+- An agent asked the user to confirm that normal apps use friendly domain helpers while advanced
+  apps can compose the underlying live query; that asking for the groups some people saved
+  authorizes reading the relays in their kind-10009 entries, subject to relay policy; that malformed
+  values are left out of typed results but stay visible through diagnostics; and that who
+  contributed a value, such as who saved a group, is kept and exposed; the user agreed to each
+  (2026-08-12).
+- Follow and list edits, first reapplied on newer versions and then built on the best-known version
+  at publish time (see Publications).
+- A follow made offline shows in the app's follow list at once (2026-08-12).
+- Adding a follow to an existing list is pushing a new `p` tag onto it (2026-08-15).
+- Lists may mix public and encrypted items; existing encrypted content may use NIP-04 or NIP-44,
+  both are supported, and a list is re-encrypted with NIP-44 when saved; encrypting event payloads
+  is a reusable primitive beyond lists (2026-08-12). Signer encryption is not to be done yet (see
+  Accounts).
+- The first list, when none exists, is "just an empty event" with the addition, encoded by the crate
+  (2026-08-14).
+- Recording an edit whose protocol code is unavailable is "a stupid requirement that IS NOT NEEDED";
+  this "should be so simple" (2026-08-13).
+- A public edit to a list with encrypted content does not read the content: "we just add the fucking
+  tag" (2026-08-13).
+- An agent recommended dropping a follow-specific action wrapper and returning the ordinary
+  publication result; the user agreed (2026-08-15).
+- For list-edit primitives: "let's not go too into YAGNI territory; let's produce a properly
+  architected, properly scoped, reusable/composable set of primitives" (2026-08-12).
+- Naming: "remembered/forgotten groups is a terrible name" (2026-08-12); an error type per event
+  type such as `ContactListError` is wrong, and "anything "Evidence" is a terrible name"
+  (2026-08-23); the user recalled agreeing to call things `FollowList` and to ban `Evidence` as a
+  name anywhere (2026-08-26). Simple groups use simple-groups terms only, not plain "groups", with a
+  clean break (2026-08-24), and remaining uses of "Group" were to be checked (2026-08-24).
+- A typed read of a list (such as a bookmark list) is the obvious DSL (2026-08-25). Bookmarking
+  takes an event object, one function whatever the kind; add and remove are enough; an app never has
+  to register internals; a `.by(my_public_key)` is unnecessary (2026-08-25).
+- NIP-29 group events carry the `h` tag before signing, and ideally apps carry neither the `h` tag
+  nor the target relay (2026-07-28); a group object's publish adds the `h` and publishes to the
+  right relay (2026-07-28, 2026-08-17: `groups.publish(...)` in the group crate). There are no
+  "foreign" kinds (2026-07-28); no content kind is special in a group (2026-08-28); preparing an
+  event for a group works for any kind: an agent asked, the user agreed (2026-08-25).
+- The NIP-29 crate must provide publishing, removing users and join requests; it is in scope
+  (2026-07-28). The group moderation events (kinds 9xxx) need BDD scenarios (2026-07-28).
+- A group can be on several relays: "I want to be able to provide multiple relays as part of a
+  single group" (2026-07-29). An agent asked whether a group value may lack relays or must have at
+  least one by construction; the user chose at least one (2026-08-24), for the group value, after
+  saying that refusing empty relay lists belongs in a lower layer (2026-08-12, see Relays). An empty
+  group id is refused at construction: the user selected that option (2026-08-25). The user asked
+  how a user says what defines "group1" from their perspective (2026-09-03).
+- Relay-signed group state may differ between relays; surface each relay's version and let apps
+  navigate divergence (2026-07-29).
+- A group's relays are a plain array, not a wrapper type (2026-08-12, 2026-08-17). Canonicalizing
+  and deduplicating relays belong in a lower layer (see Relays); collapsing duplicate relays in the
+  group value is "kinda yagni" (2026-08-25).
+- An event can be in several groups; a design that cannot do that is broken (2026-08-26). Idea, not
+  settled: simple groups extend the event builder (`.simple_group(group1).simple_group(group2)`) so
+  publishing reaches the right relays without naming them (2026-08-26). After adding groups it must
+  remain an event builder, not a wrapper (2026-08-26). An agent explained that relays added to a
+  builder are kept as local delivery data outside the signed event; the user agreed (2026-08-26). A
+  caveat that relays may not honour several `h` tags "shouldn't be said either yes or no"
+  (2026-08-27). An agent proposed that adding a group to a builder return the builder or the
+  existing generic relay-route error, with no simple-groups error of its own; the user agreed
+  (2026-08-26).
+- Simple groups return the event builder, mutable until signing, and protocol helpers in general
+  keep returning an event builder (2026-08-26, 2026-08-28); NIP-29 appends its relays to the event
+  builder, and naming relays at publish time "must not be necessary", so no `.to(relays)` is needed
+  at publish; the builder should also take a raw unsigned payload (2026-08-28). Later, of publishing
+  in general: relays named explicitly go with the builder,
+  `fava.publish(builder.with_relays([relay1, relay2]))`, routing being automatic otherwise
+  (2026-09-06); idea, not settled: `fava.scoped({ relays: [1, 2] }).publish(builder)` (2026-09-07);
+  scoping is "a single cohesive verb" for publishing and subscribing, one scoped call carrying
+  account and relays (2026-09-10, 2026-09-17). None of these withdraws the 2026-08-28 wish; which
+  holds for a protocol crate's relays is not settled.
+- One public path per function, not both a module path and a root re-export (2026-08-27);
+  `from_relays` should be `new`, fixed completely with no backwards compatibility (2026-08-27).
+- Group relays: the user asked whether Fava could follow a live relay list instead of simple groups
+  (2026-09-17 11:41); simple groups do not support live relays either, since live relays were
+  removed (see Scope).
+- NIP-29 `previous` tags are skipped for now (2026-09-07).
+- A protocol crate decodes its protocol and checks nothing else: no signature verification, id
+  construction, event size or tag counts in a simple-groups crate (2026-08-24); "ANYTHING THAT IS
+  NOT WITHIN THE CONCERN OF FUCKING NIP29 IS OUT OF THE FUCKING CONCERN OF THIS FUCKING CRATE"
+  (2026-08-24); an agent's rule that decoders decode only NIP-29 meaning and verify no trust, ids,
+  signatures or bounds was to be generalised "to ANY other crate" (2026-08-24). The NIP-29 crate
+  sees an event only after ingestion verified it (2026-08-12). "always err on the side of validating
+  LESS than OVER-validating" (2026-08-26). Empty or oversized inputs go to the relay as given,
+  sending what the developer built: "minimum validation" (2026-08-28). Broken events still work:
+  fava-follows reads the valid `p` keys of a kind 3 with junk rows, and adds a key by keeping the
+  event as-is and appending the tag (2026-09-03).
+- A protocol crate has no error for things it does not own: simple groups has nothing to do with
+  validating queries (2026-08-24); a query cap is not the crate's, which forwards a query error
+  "as-is to the app" (2026-08-26). A required limit on group content queries is rejected (see
+  Subscriptions). Read and write limits an agent added are "made up and arbitrary", though the user
+  was "ok with that" if some limit is needed as a shortcut (2026-08-24).
+
+## End-to-end apps
+
+- An e2e app is a real app the agent itself runs to validate things end to end; one that is never
+  run has no point (2026-08-16, about NMP's single consumer test app). An agent then said it does
+  run the app; the user answered that that app's UI did not matter as long as it is actually run.
+- An app that publishes shows the event id, the relays routing chose, and the relays it published to
+  with their status and OK message verbatim (2026-08-17, for that app).
+- The e2e app drives the library's design: make the consumer surface sleek, put corner-case features
+  into the app, and "build towards what a really good interace would look like", not towards the
+  library's current surface (2026-08-19). An agent proposed keeping both the new Rust app and the
+  existing test app; the user agreed ("yes, we should keep both"), adding that the test app's 13k
+  lines "kinda of points at the problem" (2026-08-19).
+- The point of an e2e app is to prove the library's direction and that building a client with it is
+  a good developer experience; any blocker is an immediate stop, with no machinery built around
+  library problems (2026-08-24). The app is "just a DX tester": if something in the library "sucks",
+  stop and fix the library, never bend the app around it (2026-08-26, 2026-08-27).
+- The user asked whether the REPL app had been exercised for real: connecting to a relay, creating a
+  group, publishing and reading events (2026-08-24). An agent admitted it had run only automated
+  tests with in-memory test doubles and asked whether to run it against a real relay; the user
+  answered "of course! that's the whole point of this thing!" and told it to start a local croissant
+  relay and use it (2026-08-24).
+- That single test app was to be "a full e2e real app, with no hacks, that is actually run for
+  real", whose goals include finding poor DX, APIs that need to be better, less boilerplate and
+  better DSLs (2026-08-24).
+- The live test must not be opt-in: that is the test that makes the app worth something
+  (2026-08-26). There is a croissant relay the agent can run at any time; generate the nsec (with
+  fava, or `nak` to prove an existing nsec works); create the group with fava itself: "we are
+  FUCKING TESTING THINGS!" (2026-08-26). Those run instructions belong in the app (2026-08-26).
+- The simple-groups app should live in `examples/simple-groups`, with a README for someone building
+  an app on NIP-29 (2026-08-27). Changed on 2026-09-03: example apps go under `examples/e2e`, one
+  per thing an application does, e.g. publishing, each README showing how it is done.
+- When the library changes, the user repeatedly asked for the e2e apps to be updated and extended
+  with new functionality (2026-08-27, 2026-08-29), each time for one change.
+- E2E apps "do real things": usable by real users, barebones but usable, probing all or almost all
+  the public functions and methods of the crates they probe (2026-08-27).
+- An e2e app is a REPL a person can use to do something meaningful and experience the API, not an
+  app without user input; it has a proper REPL crate, "not hand rolled garbage"; when arguments are
+  missing it asks for them (2026-08-27). It can also run scenarios as a sequence of REPL commands,
+  with some way to check results; the user illustrated `=> $variable` capture and a `dump` of the
+  captured variables for an outside script to check against the relay it launched, and said the
+  commands were "completly made up" (2026-08-27). So one app is at once a way to try a feature, an
+  e2e test, and a way for agents to debug fava for real without mocks (2026-08-27).
+- DX failure is as bad as a crate that does not work: apps check that nothing needs ceremony,
+  bending over backwards, or doing what fava should provide. "This is absolutely fundamental." The
+  README showcases, to an external developer, how the app does things with fava (2026-08-27).
+- Idea, not settled: the harness is the REPL receiving a list of commands and running them with no
+  pty, so a command that would need input fails and the script is known broken (2026-08-27).
+- An idea from the user: with dozens of similar apps, build the REPL, replay, UX and common commands
+  (login, relays) once in a reusable crate, e.g. under `examples/crates/`, so each app keeps only
+  its core ("just an idea", 2026-08-27); the user asked again whether login, relays and other common
+  primitives should be shared crates all REPLs use (2026-08-28). An agent then proposed shared REPL
+  infrastructure that each app composes, started as its own slice; the user agreed ("I agree with
+  your approach") and asked why it had not started (2026-08-28).
+- In the simple-groups REPL, the kind of a group post is not optional with a default: "no content
+  kind should be treated special" on NIP-29 groups (2026-08-28). An agent proposed that a required
+  argument is prompted for interactively when omitted and fails in replay; the user agreed
+  (2026-08-28).
+- Automated runs use made-up keys; no-echo-only secret entry is no reason not to automate ("just
+  make up some stupid nsec and use it!", 2026-08-28).
+- The REPL has a nice UI with colours: a polished REPL (2026-08-28). An agent showed concept
+  screenshots; the user agreed to build them (2026-08-28).
+- E2E apps are testing surface: all their data, private keys included, is test data ("ALL of these
+  data will be testing including the fucking private keys"), and no security guardrails are added to
+  them (2026-08-28, 2026-08-29). The user rejected the agent's premise that private keys must never
+  enter output, and later called such guardrails "YAGNI" (2026-08-30).
+- The user first asked for one app for "everything account related" (2026-08-30). Changed the same
+  day: that is too big for one app; an account app covers the account and what is immediately
+  related, such as publishing with the right account and queries recompiled when the account
+  switches for a filter using the current pubkey. An agent proposed removing profiles, contacts,
+  relay lists, NIP-05/NIP-11, bookmarks and HTTP work entirely; the user agreed and told it to apply
+  the revised plan (2026-08-30).
+- Keeping an eye out for poor DX is the main goal of e2e apps (2026-08-30).
+- The single test app should be replaced by many e2e apps (2026-08-30), first by breaking it into
+  logical apps and migrating its scenarios (2026-08-31). An app talks only to the boundaries app
+  developers normally use, never directly to a relay; the single test app was deleted (2026-08-31).
+  Changed on 2026-09-02: e2e apps are built from scratch and the old test app is ignored.
+- E2E rule (MUST): never bend the e2e app to accommodate bad DX; fix the library. Questions to ask:
+  could the library offer something better; does the app artificially reduce what the feature allows
+  (e.g. a limit on logged-in accounts); is there boilerplate (e.g. the app remembering the current
+  account to pass it on every call) (2026-09-01).
+- An app or a test using a stopgap API is no reason to keep it (2026-09-02).
+- For fava2: gather the API shapes the user described as a consumer into example apps in
+  `examples/e2e/<vertical>` whose READMEs show how an application does each thing, and bring the
+  REPL harness over from fava (2026-09-03); at first the apps were "not going to build against
+  anything". Changed on 2026-09-08 (below): the sketches must be made real. The user asked a
+  recurring review to write e2e app proposals showcasing proposed API shapes and get DX feedback on
+  them (2026-09-03).
+- Told that the apps remained "API targets, not runnable apps", the user asked why runnable apps
+  could not be made (2026-09-05). The user asked for e2e demo apps with real data to be built
+  whenever possible alongside implementation (2026-09-07).
+- Names in apps are proper: no invented names such as a "public" read; the explorer's option is just
+  `--relay` (2026-09-08).
+- An agent proposed moving non-runnable sketches out of `examples/e2e`; the user answered that they
+  must be fixed and made real (2026-09-08).
+- Scenarios run commands, capture results into variables and use them for assertions; the commands
+  shown were examples (2026-09-09). Idea, not settled: `=> [variable]`, or `bobPubkey = /command`
+  (2026-09-09).
+- Real e2e apps with a REPL that allows automation, so agents and users test real e2e across
+  verticals; a recurring review builds a REPL or checks whether fava2 imposes a subpar API or makes
+  apps own what the library should (2026-09-12).
+- A public API with no app using it gets included in the right e2e app, not deleted (see Event
+  store).
+- An agent proposed rewording the `e2e-account-repl` plan to use `FavaHandle`; the user agreed
+  (2026-09-24). Asked whether to start building `e2e-account-repl`'s first part, the user told the
+  agent to build it all the way, not just part 1 (2026-09-24); that answered when to build, not the
+  plan's scope.
+
+## Verification
+
+- Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like
+  that", not a thousand (2026-07-13, in the predecessor repository, during an evaluation of NMP's
+  store).
+- Idea, not settled: measure the outbox router's results against established algorithms such as
+  NDK's, applesauce's and Welshman's (2026-07-12).
+- Expected behavior is written from the intended design, "NOT what currently exists in code", before
+  implementation, so agents cannot skip it and retrofit tests to whatever they built; implementers
+  must not "later choose what their scenarios are" (2026-07-28). The user suggested writing the full
+  scenarios now but marking them not active, and was fine with that (2026-07-28).
+- A test that asserts an old stored format can no longer be read is still backwards compatibility,
+  "Positive or negative awareness are both awareness"; delete legacy handling instead (2026-07-28).
+  In the predecessor the user was "in favour of the extreme _compat _legacy, deprecated gate"
+  (2026-07-28); whether that gate survives the user's 2026-08-15 demands to delete CI checks is not
+  settled. The store's schema check and its mismatch test are not settled either (see Event store).
+- No CI. The user had CI jobs, their scripts and API-surface checks deleted, not disabled: "I DONT
+  WANT A SINGLE FUCKING CI FUCKING BULLSHIT TO RUN UNTIL I FUCKING SAY SO!" (2026-08-13 to
+  2026-08-15). Governance checks are agents' to decide pragmatically, not the user's to review, and
+  the user does not want to hear about gates (2026-08-15). The user asked whether any scripts "earn
+  their keep" (2026-08-15).
+- A red build does not stop work: "it's completely acceptable if master's CI is red/broken for a
+  while" (2026-08-13); an agent asked to leave a failing check red on a work-in-progress branch and
+  the user answered "so what, red is expected, this is a wip effort" (2026-08-24); no manual
+  migration just to keep a build unbroken between steps, "be pragmatic", and code about to be
+  deleted is not migrated just to keep a build green while a change lands (2026-09-14).
+- Test fixtures do not go inside production code behind a feature flag (2026-08-15, as a rejection).
+- Running the real app end to end against a live relay, and test data carrying no security guards,
+  are in End-to-end apps (see End-to-end apps).
+- Build: fava2 starts as a Bazel build (2026-09-03). In the predecessor the user asked for Bazel
+  with `rules_rust` and Crate Universe as the authoritative build, Cargo manifests kept for
+  metadata, and as the critical requirement that worktrees build concurrently with "one shared Bazel
+  disk cache without cross-worktree artifact contamination" (2026-08-17); the point of Bazel is that
+  worktrees reuse build caches instead of each using gigabytes (2026-08-25).
+- A measurement recorded without its conditions "is probably either completely useless or actively
+  harmful" (2026-08-19). The user asked
+  for a report pad whose performance section says what makes sense to measure under load and why,
+  and, for what was already measured, the results and how it was measured (2026-09-15).
+- Public symbol list: the user first asked for a script listing every public symbol in each crate's
+  README, CI gated (2026-08-24), because agents keep adding things nobody needs, and a flat list of
+  every public item was better for spotting problems (2026-08-24). On 2026-08-30 the user had that
+  checker and the README symbol lists removed from every README, and on 2026-09-02 asked for its
+  tool to be deleted. For fava2 the user asked for Symbol Gate: "a list of public symbols and be
+  able to sign acceptance of them", "no limits in terms of CI and stuff like that" (2026-09-06).
+  That Symbol Gate request holds now.
+- Name approval, in order: the user asked that every vocabulary entry carry a signature from the
+  user's pubkey so agents cannot fake approval (2026-08-23, in the predecessor Fava), for every
+  name, answering an agent's proposal to sign only concepts, because names are the best signal that
+  something is wrong (2026-08-25); then "stop bothering me with the symbol signing -- merge without
+  the approval" (2026-08-26); "No need to wait on symbol gate to merge. I’ll do that when I get to
+  it" (2026-08-31); "no need for the symbols to be signed yet" (2026-09-02); then Symbol Gate for
+  fava2 (2026-09-06, above). What holds now: the user signs names when getting to it, and unsigned
+  names do not hold up a merge.
+- Falsifier test workspaces: the user first had them deleted and restated that in a goal
+  (2026-08-27), then reversed that and had the deletion reverted the same day, then said "I just
+  don't need/want any of those tools" (2026-09-02). That holds now.
+- The user had a flaky timing test fixed (2026-08-30). A test using something is no reason to keep
+  it (2026-09-02, 2026-09-11). Current tests have no bearing on what is right (see Product).
+- Each experiment gets a README with its rationale, success/failure criteria and evaluation metrics
+  (2026-09-04); an agent proposed a shared discipline for three experiments and the user left the
+  layout to it ("your call"). Then build and test real infrastructure and real things, "Slowly and
+  carefully and methodically" (2026-09-04).
+- README code samples are real code, not hallucinated, that works when the setup is added
+  (2026-09-06); at least 90% of the public interfaces have documentation with examples (2026-09-06).
+- Stress test the API so it does not hide large performance costs (2026-09-07); an agent proposed
+  starting with snapshot copying, shared-query fan-out and pending-item matching, with results
+  allowed to change the API; the user agreed and had it planned and built. Store write speed is a
+  bottleneck assessed on its own, independent of the API shape (2026-09-07).
+- Deadlines and kept output belong in the tests and tooling, not in agent-side wrapper scripts: "how
+  about fucking improving the tooling instead of working around limitations" (2026-09-09).
+- The user asked whether matching incoming events had been stress tested with real data
+  (2026-09-11); the matching algorithm and the main performance measure are in Events.
+- Benchmark data: an agent said a real ~1M-event relay dump could only come from the user; the user
+  answered to sign a million events with fava using real payloads, or fetch real samples from Damus
+  and Primal relays (2026-09-11).
+
+## Miscellaneous
+
+Entries dated before 2026-09-03 were said in the predecessor repositories (NMP, Fava) and are kept
+as directions on how agents work with the user.
+
+### Asking and deciding
+
+- Lean on what the user already settled over asking "10000 questions"; ask through spoken
+  (text-to-speech) messages when a question needs the user (2026-07-14).
+- Never ask the user to decide something without its context: "you give me zero context and you tell
+  me that I have to decide?" (2026-07-27, again 2026-08-24). Questions are asked clearly, with
+  examples (2026-07-28).
+- Do not ask whether to merge finished work: "just fucking merge! don't even ask" (2026-07-27).
+  Agents run commands themselves, not the user (2026-08-12).
+- A brainstorming request is not a request to implement: the user asked for two draft guides to
+  discuss and the agent opened pull requests (2026-08-12).
+- Agents hold and defend their own view instead of agreeing with whatever the user says (2026-08-12;
+  in fava2 2026-09-06 and 2026-09-15), and say when the user's idea is bad or a better approach
+  exists (2026-08-24).
+- Agents do not send subagents to change things before the design has converged with the user's
+  buy-in (2026-08-17).
+- Mechanical questions are the agent's to decide: "stop asking mechanical stupid questions that YOU
+  should decide" (2026-08-17); the user is not the one to order work (2026-08-17); "I don't give two
+  fucks! do it in whatever is the right order" (2026-09-23).
+- Ask the user only about features to support, with the minimal design (2026-08-18); asking before
+  adding safety machinery is in Product.
+- The user's questions ("what is this?") are real questions: an agent checks them, for instance
+  whether something is idiomatic Rust, and explains (2026-08-24; in fava2 2026-09-10).
+- Architecture questions the user cannot answer are researched by a subagent and answered with the
+  agent's guidance, not put to the user (2026-08-24).
+- Never stall on "authority": send an agent to sort out and commit (2026-08-28).
+- A new architectural boundary requires explicit checking with the user; an agent created a new
+  crate from a small naming request without asking (2026-08-29). The user asked for the general
+  rule, not one fitted to that example.
+- When the user casually asks for something that adds complexity elsewhere, say what it costs before
+  building it; otherwise advise and keep the design simple (2026-09-10).
+- Subjective questions that earlier decisions cannot answer go on the pad with context, no jargon,
+  examples and a code sample or two; everything else: "Make the call." (2026-09-12).
+- Continue without stopping midway or asking permission before investigating (2026-09-23). Obvious
+  questions need no human attention; everything the user said to delete is deleted (2026-09-23).
+
+### Reporting and explaining
+
+- Spoken high-level updates through text-to-speech (from 2026-07-11); one goal objective asked for
+  hourly 60 to 90 second updates that assume the listener does not know issue numbers (2026-07-23).
+  Too high level is also wrong: "explain the recommendations" (2026-07-15).
+- Skimmable parts first, expanded explanation below (2026-08-13); "avoid internal NMP jargon in the
+  skimmable parts, its ok to use nostr jargon though"; the expanded parts may use internal names but
+  define each "in one or two sentences" (2026-08-13).
+- Explain in English, not internal jargon (2026-08-14, repeated through 2026-09-23); no change slug
+  names without saying what they are (2026-09-23, 2026-09-24).
+- A status update covers the product work that matters, not process or governance (2026-08-15).
+- Status reports: understandable without internal names, skimmable, record assumptions and their
+  rationale; keep a high-level map of every crate touched since the user last reset it, so
+  architectural drift shows; not a changelog, only what is relevant (decisions, fixes, what works,
+  what is in flight, what blocks); every word earns its keep (2026-08-16). The report reflects the
+  current state on every update rather than being compressed every few runs, and keeps the log of
+  decisions and their rationale (2026-08-16). It is updated whenever something relevant happens; a
+  30-minute timer only reminds (2026-08-16).
+- No apologies, always context, always say what to do (2026-08-17); every answer carries the entire
+  context needed to understand it (2026-08-17); report what changes the user's action or waits on
+  the user, not findings that change nothing or the agent's own edits and mistakes (2026-08-17).
+- Announce by voice (`say`) when work is done and ready to read (2026-08-17, 2026-08-18).
+- Be specific, use real concepts, no analogies (2026-08-17).
+- Words the user does not want: "load bearing", "invariant"; speak in simpler terms (2026-08-17).
+- The laconic rules in the user's `~/.claude/CLAUDE.md` apply (2026-08-19, 2026-08-30); a reminder
+  to use laconic mode at every turn end (2026-08-30). On 2026-09-01, answers still padded ("1000
+  words for what could have been said in a single sentence"), the user asked for the fix in the
+  harness or system prompt, not for the user to remind the agent when it drifts.
+- Do not talk about tests when the subject is design (2026-08-29, 2026-08-31).
+- Do not hide defects in a list inside a sentence (2026-09-15).
+- Use code samples whenever possible; a brief pad per thing explored (2026-09-17).
+
+### Checking before claiming
+
+- Check what documentation claims instead of trusting it (2026-07-14); read the code, not only
+  issues that may be stale (2026-08-12, 2026-08-15).
+- Claims about repository state are true: a file "removed" was still on the branch that was never
+  merged (2026-08-13).
+- Check whether something was already decided and recorded before presenting it again (2026-08-14);
+  validate before presenting anything already documented or built, and fix the process rather than
+  "trying harder" (2026-08-17).
+- Documents are read, not grepped, to avoid partly hallucinated content; the user was tired of
+  re-explaining after claims made without reading the code or documentation (2026-08-18).
+- README code samples must be real, not hallucinated (see Verification).
+
+### Delegation and agents
+
+- Agents are skeptical and grounded and need strong arguments before following an idea (2026-07-12).
+- The session the user talks to only orchestrates; subagents do the work (2026-07-26, 2026-07-28,
+  2026-08-24, 2026-09-09); use subagents in parallel whenever possible (2026-08-12, repeated to
+  2026-09-19). Protect the context window and always delegate; take over stalled work after 45
+  minutes (2026-08-13).
+- An agent's own brief-writing rules said to ask a premise rather than state it, and to name the
+  command that would check it; the user called the first "correct" and the second "wrong": ask, "but
+  not mandate what's the way to answer" (2026-08-14); apply delegate-minimal (2026-08-24); a brief
+  states the question, the goal and the current approach (2026-08-25); tell the agent what, never
+  how (2026-08-31); do not use the prompt-optimizer skill (2026-08-25, in fava2 2026-09-04); pass
+  the user's instructions for a delegate as the user said them (2026-09-15).
+- Sonnet for coding and searching, Opus for thinking (2026-08-15); a fast model did poorly on a
+  judgment task (2026-08-24).
+- Never conduct research yourself (2026-08-31). "fix x" means delegate it and track it; before
+  ending a turn ask "what would pablo say?" and act when reasonably confident: "ask for forgiveness,
+  not permission" (2026-08-31). Idea, not settled: a written delegation procedure in the agent's
+  system prompt (2026-08-31).
+- Steer the agent that already has the context instead of starting a new one (2026-08-31).
+- A session told not to write code only delegates and merges, asks no questions, and gets second
+  opinions from strong models (2026-09-02).
+- Scope a multi-agent workflow to one thing first and show results early (2026-09-03).
+- Channel messages are terse, bullet points for several things, tag or reply only when needed,
+  otherwise ACK (2026-08-13).
+- Wait to be woken when an agent finishes instead of polling (2026-09-19).
+
+### Reviews
+
+- Review deeply and fix leaked bad design properly and completely (2026-07-26).
+- Proposals are reviewed by an Opus subagent through the cohesive and simplify lenses (2026-08-17);
+  a 30-minute loop reviews whether work is sound and simple, not self-justified YAGNI (2026-08-18).
+- Agents validate their own proposals before the user sees them; the user should not have to catch
+  the errors (2026-09-14).
+- Code is reviewed by an agent, not the user: no bike-shedding, follows the intended design,
+  pragmatic, SRP and YAGNI (2026-09-23).
+
+### Loops and the loose-ends pad
+
+- A watcher stays silent unless work goes seriously wrong, checks its thinking with an Opus subagent
+  before acting, and does not over-index on ceremony (2026-08-13); a red build is acceptable (see
+  Verification).
+- Hourly clean-up of abandoned work and temporary files (2026-08-25); close idle agents (2026-08-25,
+  2026-08-28, 2026-09-01).
+- Periodic checks that work moves forward when completion notices do not arrive: every 20 minutes
+  (2026-08-28), every 30 minutes (2026-08-30).
+- Items are removed from a pad once merged; a pad whose items are addressed is empty (2026-08-30).
+- A 30-minute loop kept refining the architecture pad (2026-09-03).
+- A list of every unsettled topic with context and the user's quotes (2026-09-11); a three-hourly
+  loop keeps a loose-ends pad of what is in flight and removes what lands (2026-09-12); an hourly
+  anti-stall loop, full autonomy, an Opus review of every design decision primed with the user's
+  directives, and two-hourly loops on client-library capabilities and on the developer experience of
+  real e2e apps (2026-09-12); the pad is reachable over ngrok with no authentication (2026-09-12);
+  only the pad is kept, not a separate web page (2026-09-12); the pad is `fava2/loose-ends`
+  (2026-09-14).
+
+### Landing work
+
+- No huge pull request of unrelated fixes (2026-07-26); do not let a pull request grow, land it and
+  fix in a follow-up, "land IT EVEN if there's something to fIx!" (2026-08-13); land first, fix
+  afterwards (2026-07-29).
+- Clean up worktrees that are no longer needed (2026-07-27); the end state of cleanup is no
+  worktrees, with work worth resuming kept as draft pull requests (2026-08-17); merged or superseded
+  branches, local and remote, are cleaned too, without losing work still to finish (2026-08-17);
+  that day's documentation cleanups were new commits, not a history rewrite (2026-08-17).
+- Merging, in order: the user asked for two pull requests to be left unmerged but ready (2026-08-13
+  06:18); three hours later, "if they are ready fucking merge!". Ready work is merged.
+- Pull request size, in order: small, contained pull requests that each do one thing (2026-08-13);
+  the user then asked whether agents were overfitting that and should be more ambitious
+  (2026-08-14); on 2026-08-19, "you are trying to do too many PRs -- start scoping PRs more broadly;
+  particularly for deleting things". The last holds.
+- Work is useful only once committed and merged, not sitting in a worktree (2026-08-24); "anytihng
+  you don't merge to main is not finished" (2026-08-28); unmerged work that accumulates is less and
+  less likely to ever merge (2026-08-25).
+- "commit all that works" (2026-08-24); a red build does not stop work (see Verification).
+- Work happens in a worktree and never switches the shared checkout to another branch (2026-08-24,
+  2026-08-29, 2026-08-30, in fava2 2026-09-14).
+- An agent asked how Mosaico should pin fava2, which has no git remote (push fava2 to a remote,
+  vendor it, keep the local path, or publish its crates); the user chose "Keep the local path for
+  now" (2026-09-05).
+- Committing and pushing, in order: an agent claimed a rule forbade commits; the user: "I never said
+  that!" (2026-08-25); "you can always push -- remove that annoying restriction" (2026-08-25);
+  committing and merging is the agent's job, "if fucking shit is not committed/merged its on fucking
+  you to do it!" (2026-09-09).
+- "just in case" is pollution: keep nothing without a reason, and finish and merge what has one
+  (2026-08-26).
+- Minimal changes that land; do not widen scope because the user used a wrong name (2026-09-17); do
+  not let bureaucracy stop work, "I DEMAND COMPLETE FUCKING EXECUTION" (2026-09-19).
+
+### Architecture and implementation
+
+- The conventions document should say there are no external consumers and that clean architecture is
+  the absolute priority (2026-07-28); hacks, exceptions and backwards compatibility are in Product.
+- Remove surface: agent-invented generators, scripts and CI jobs go (2026-08-13); indirections and
+  abstractions must earn their keep (see Product).
+- No dogmatism or needless bureaucracy: no issue for a one-file fix (2026-08-13); rules and
+  conventions in the repository are agent-written and suspect, even when committed by the user
+  (2026-08-19); governance is the agent's to make pragmatic (see Verification).
+- Handling for edge cases that would never happen is unnecessary (2026-08-15, a review request).
+- Remove dead code, always, without asking (2026-08-29).
+- Read the predecessor codebases for intent, with skepticism, since they failed; compare how other
+  Nostr libraries handle the same thing (2026-09-03).
+- Defend natural idioms and gather high-level guidance for an unfamiliar technology (2026-09-03);
+  for fava2, Rust (2026-09-03).
+- Edit files with the editing tool, not Python (2026-08-17, 2026-08-19); fixing tooling instead of
+  working around it is in Verification.
+
+### How the user's words are read
+
+- Agents invented requirements in issue trackers beyond what the user said (2026-08-15).
+- Examples are examples: extrapolate from them (2026-08-19, 2026-08-23); examples and code sketches
+  the user gives are illustrations, not settled API ("just pseudocode", "not to be taken literally",
+  "wild ideas", 2026-08-19 to 2026-09-10); a design sketch is checked against the code, not followed
+  blindly (2026-09-03); the user points in a direction, "not to be taken literal" (2026-09-09); a
+  new direction does not drop the user's earlier instructions (2026-09-09).
+- A rule the user never stated is not the user's rule (2026-09-24, about shutdown).
+
+### Names
+
+- The signing of names and Symbol Gate, and what holds now (see Verification); what names should be
+  (see Product).
+
+### Documentation and the record of the user's words
+
+- Record the user's exact words, "Typos and all" (2026-07-13); miss nothing the user taught
+  (2026-07-13); keep no document describing an old architecture (2026-07-25).
+- A behavior document in plain English, the behavior first; its architecture part is volatile
+  (2026-08-13, said of one document); documents for agents save tokens rather than read as prose
+  (2026-08-13); a handoff records the mental model and corrections, not a to-do list (2026-08-17).
+- Everything the user says is written somewhere durable and committed (2026-08-17); decisions that
+  converge are recorded, generalized by research, and applied across the codebase (2026-08-24);
+  capturing results in pads is the orchestrator's job (2026-08-24); a pad records what has been
+  converged on (2026-09-09).
+- A spec states the target design, not a changelog or narration; history goes in notes and open
+  questions in comments (2026-08-18); a requirements document holds no process commentary
+  (2026-08-19); requirements are behavior, not implementation shape (2026-08-19); a spec does not
+  carry current implementation decisions (2026-09-03).
+- Descriptions of public symbols are laconic and do not restate what the surrounding context already
+  says (2026-08-24). Rules for agents are written in laconic mode (2026-08-24); rules that can be
+  enforced are enforced by the system, and agent rules cover only judgment (2026-08-26); the
+  repository's agent rules must forbid invented security guardrails, test data being test data
+  (2026-08-29).
+- Where design is recorded, in order: Idea, not settled at the time: OpenSpec to persist design
+  conclusions (2026-08-24, in the predecessor Fava); for fava2, a single product specification file,
+  built iteratively (2026-09-03), mined from the predecessors' transcripts with the user's direct
+  quotes, typos included (2026-09-03); no flowery prose (2026-09-03); an architecture pad
+  (2026-09-03); OpenSpec approved (2026-09-04); architecture documents committed to master
+  (2026-09-09); OpenSpec changes grew and nothing was built, so what is known is implemented right
+  away (2026-09-14); new changes are independent and minimal (2026-09-17); a tracked item is done
+  only when reported on the pad, decided by the user, proposed by a subagent, checked not to exceed
+  what the user agreed, implemented, checked for debt and compatibility code, committed to master,
+  and cleaned up (2026-09-17). On 2026-09-24 the user asked fava2 to store and produce specs exactly
+  as DigDig does, with each spec written by a dedicated agent and its provenance rechecked. That
+  message does not mention OpenSpec, which the user had used daily until then; whether OpenSpec goes
+  is not settled.

@@ -1,0 +1,415 @@
+# Fava
+
+The `fava` crate: how an app builds fava2 and the one entry point it then calls. What the shared
+defaults and `FavaHandle` carry is in [Scope](scope.md); each owner behind the entry point has its
+own spec: [Accounts](accounts.md), [Events](events.md), [Publications](publications.md),
+[Subscriptions](subscriptions.md), [Routing](routing.md), [Relays](relays.md) and
+[Authentication](authentication.md). Rules that span every crate are in [Product](product.md).
+
+## Requested
+
+The first quotes were said of the engine of nmp and of the first fava, the codebases fava2
+replaced; the `fava` crate is their successor as the app's entry point.
+
+> … So, what is this "NMPEngine.groupMessageIntent" ? because that sounds a lot like nip29 wording/concerns are leaking out of the nip29 crate; which would be a travesty
+
+2026-07-26 01:20, Codex session `019f9bfc-235d-7272-93d9-4fc4b020a4fe`. Protocol concerns stay in
+their protocol crate and out of the entry point.
+
+> … 4. I wish we wouldn't leak terms line nip65 into app-facing code, can't we call it like NMPConfig(routing = outbox(indexerRelays)) or something like that? …
+
+2026-08-12 11:08, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`, one of several questions on
+an agent's app-integration guides. Routing is configured when the engine is built, in words an app
+understands.
+
+> oh, no, you'r saying that nmp would need to depend on ALL crates that provide this replaceable event functionality??? nah, that's not gonna fly -- obviosuly! that's the opposite of the design we want!
+
+2026-08-13 06:24, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`, answering an agent that
+offered a design in which the engine calls each capability crate's handler. The entry point does
+not depend on the crates built on it.
+
+> … 4. that's your job to propose to me; all I can tell you is that I hate the idea of the engine growing and growing in responsibilities and that every single time we moved responsibilities into separate modules or crates, bugs have become immediately obvious -- send an opus subagent to decide …
+
+2026-08-17 16:38, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`, item 4 of the user's answers
+to an agent's list of open publishing decisions, which the user had asked for at 16:32. The agent's list
+is not in the archive; the user's 15:37 and 17:12 messages in the session are about which crate
+publishing lives in.
+
+> let me be clear; I will push very hard against a "just fucking keep it in nmp-engine" -- if that's the call there better be a good defense on how it will have a very bounded way of not getting state and responsiobilities intermigneld all over
+
+2026-08-17 17:12, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`.
+
+> … another heuristic to look out for is structs doing a bunch of things, I know I had talked about the engine struct or something and the idea of breaking apart that shit into more clearly defined crates to prevent god-objects/structs/crates …
+
+2026-08-19 08:55, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`.
+
+> … the design should seriously fight against accepting huge crates or modules that expand multiple responsibilities and instead, when necessary, favor thin composition of carefully design external interfaces with clear repsonsibilities boundaries and state ownership. …
+
+2026-08-19 20:50, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. *Adjacent* (product): the
+rule is quoted in full there; here it is why `fava` is thin composition.
+
+> to be clear, even without fava-standard or anything like that, fava-simple-groups should be the only one in control of saying "10009 edits? I got them" …
+
+2026-08-29 18:42, Codex session `01a04e9c-f69c-7da0-b62c-259ffffc2e6c`. An agent had described a
+composition crate that knows and installs the shipped protocol crates.
+
+> … well this is obviously stupid and makes fava aware of fucking simple groups... fava shouldn't know simple groups crate exists or shit like that
+
+2026-08-29 19:06, Codex session `01a04e9c-f69c-7da0-b62c-259ffffc2e6c`, answering an agent's sketch
+in which the `fava` crate lists the materializers of three protocol crates. The mechanism
+(materializers) does not exist in fava2; the rule that `fava` does not know its protocol crates
+does.
+
+> … the execution of a policy at the query level is kinda weird; that means we'd have a separate policy for the publishing path -- I think the policy should be something at the fava engine level and the app decides when to say yes
+
+2026-08-30 16:02, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Adjacent*
+(authentication): the AUTH policy belongs to the whole engine, so it is given where the engine is
+built.
+
+> … * Fava::at(path) -- doesn't that imply a single type of cache/eventstorage/etc? …
+
+2026-09-03 08:50, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`, reviewing a
+specification draft. Construction does not assume one kind of storage.
+
+> … the rust code should be more rust pseudocode -- it's borrowing from current fava words and decisions way too closely
+>
+> 1. more like
+>
+> let fava = Fava::new()
+>    .cache(FavaSomeCacheAdapter())
+>    .someOtherStorageConcern(FavaSomeOtherStorageAdapter()) …
+
+2026-09-03 09:13, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. Pseudocode by the user's own
+words: the storage is chosen by the app at construction, the syntax is an example (A1, A2).
+
+> `fava` as a crate is an absolute terrible place to put all ownership; it will grow into owning everything, peaking into everything -- its going to grow into being a massive god thing that manages everything instead of the design being a spontaneous build up of locally consistent states and responsibilities.
+
+2026-09-03 20:32, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`, answering an agent's
+architecture outline with an ownership table. This is the first fava2 statement on the crate.
+
+> the main thing I want to ensure with the overall architecture is that no single part of Fava can grow out of scope and derail things; all prior attempts at building this have resulted in massive complexity coupling everything together, and making state completely impossible to decouple, with leaks everywhere; that is the MAIN thing I want this architecture to protect
+> …
+> advice on this, again, just an example, this methodology needs to apply to the whole system
+
+2026-09-04 11:32, Codex session `01a06c15-d2ba-7101-8760-294407e415b6`, a goal objective (resent
+at 11:38 in the same session). *Adjacent* (product): quoted in full there.
+
+> … optimize for a great DX/DSL with minimal boilerplate (but without recurring to packages that just pack the boilerplate, for example in fava v1 the agents just build a fava-*-standards packages that just packages the boilerplate so that it wouldn't show up, but just because we put all the boilerplate in a single place that forces the dev's hand completely, that just moves the boilerplate from A to B. We still want developers in control.
+> …
+> When any app initializes it creates the Fava engine that will provide all the services the app needs for nostr:
+>
+> ```rustc
+> let fava = Fava::new(......)
+>  .routers([
+>    Router::AppRelay.new({ relays: [ 'wss://relay1.com' ] })
+>  ])
+>  .storage({
+>     event_cache: Storage::EventCache::Sqlite.new('./db.sqlite'),
+>  })
+>  .auth_policies([
+>    AuthPolicy::AcceptUsersRelay.new(),
+>    AuthPolicy::RejectUsersBlockedRelays.new(),
+>    MyTUIApp::AuthPolicy.new()
+>  ])
+> ``` …
+
+2026-09-07 07:46, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, asking for an API
+exploration document; the sketch is what the user imagined the document's first section to look like.
+Routers, storage and AUTH policies are all given when the app builds `Fava` (A1–A4).
+
+> 1. I don't like "publications store", it's not so precise; it's more like "unpublished queue store"
+>
+> 2. I think I prefer .routers([ router1, router2... ]).stores({ event_cache: ...., unpublished_queue: .... })
+>
+> 3. I don't know if it's idiomatic to organize crates this way, but wouldn't it be nicer to have crates/routers/outbox/ which defines Fava::Routers::Outbox.new(), for example? or crates/stores/event-cache-sqlite which defines Fava::Store::EventCacheSqlite.new()
+>
+> 4. authentication policy as a constructable thing would be useful so that fava can ship some normal policies like "auto accept user's relays, etc. etc") and they are executed one by one, if a decision is returned by a policy that's the result, if no decision is made it continues to the next one, if none match it could have an explicit Fava::RelayAuthPolicy::Fallback({ always: 'reject' })
+> …
+> IMPORTANT: these are just wild ideas, and perhaps completely NON rust idiomatic, so don't try to humor me at the expense of creating something that feels unnatural, or that will have bad architectural consequences down the line in anyway or bad performance implications or anythig like that. …
+
+2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, notes on the first version of
+that document. Item 4 is *adjacent* (authentication), where the requested policy chain is recorded
+as not built; `Fava` takes one policy (A4).
+
+> 1. `outbox` doesn't work because it conflicts with the outbox router. Outbox is a well-known term in nostr. How about "PublishQueue"?
+>
+> 2/3. Perfect. We're in convergenace on that point. Mark this part as settled in a file of … so we track the things we've agreed on. …
+
+2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. On the user's items 2 and 3 the agent
+had said "yes to `.routers(...)` and `.stores(...)`. nested directories are fine", with Rust
+modules instead of `Fava::Routers::…` and factory functions so different routers fit in one list;
+it also proposed "outbox" as the store's name. The user settled items 2 and 3 (A2, A13) and rejected
+that name. The name of the publication store is [Publications](publications.md)' concern.
+
+> tell me more about all this, including all the outcome states "fava-relays" can report", what "the fava wiring translates that into Stopped"... whast does that mean? fava? which crate is that? fava itself? what other "translations" does it do? why is that crarte in the way at all? …
+
+2026-09-10 07:57, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. An agent had said the
+`fava` crate turned a relay's result into a publication's delivery state.
+
+> ALL of this could be MASSIVELY simplified; this is ALL still MASSIVELY glued together.
+>
+> * why is `fava` orchestrating work at all? why does fava need to pass around delivery messages, translate things at all???
+>
+> why can't fava.publish() simply call onto fava-publications crate
+> …
+> This is just a gross/coarse example, not to be taken literally.
+> …
+> A crate says "I need this" (e.g. a route to publish, a route to REQ) and things react and propagate!!!! …
+
+2026-09-10 08:21, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`, after the agent's answer
+listed every adapter the `fava` crate held. `fava` passes a call to its owner and translates
+nothing between owners (A4, A10).
+
+> I wanted that installing routers should be done at fava construction, no "install_routers" thing just like Fava::new().routers([ router1, outbox, whatever ])
+>
+>
+> is there a reason why it's proposing that approach where it creates some "subscriptions" thing and pases it to routers?
+
+2026-09-10 10:49, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`.
+
+> can't the routers just call fava.subscribe.... as normal? like I don't get why they can't access everything an app would be able to access
+
+2026-09-10 11:22, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`, answering an agent that said
+`fava` should construct the routers and supply their dependencies.
+
+> … I want to understand the first cost more, because I absolutely dont want that bullshit lookup thing. but why is it needed? I still dont understand, why can't any router just do fava.subscribe() or call whatever fucking bullshit it wants
+
+2026-09-10 11:57, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`, on an agent's table whose
+first row gave routers a one-method `Lookups` trait because routers are listed before `Fava`
+exists.
+
+> … I haven't read the items in the table, but the first one already has my hair on fire... "worth it"? are you insane??!?!?! adding some bullshit Lookup method and trait and fucking shit???? NO! that's absolutely insane! we CANNOT do that -- there must be a cleaner solution, but adding that or any kind of artifact code to make a router (or ANY fava crate) need to do ANYTHING special to call onto ANY part of fava is an absolute disaster and we need a better approach.
+
+2026-09-10 11:59, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, on the same table.
+*Adjacent* (routing, subscriptions).
+
+> "Why fava.relay_document(relay) instead of relay.nip11(): fava-relays has no relay handle. Relays offers operations that take a URL argument: read(relay, filters), send(relay, event), document(relay) (crates/fava-relays/src/autonomous.rs:699, :746, :802). I searched fava-relays for a public Relay type and found none, and Fava just passes those calls through. nip29.md:25 even refers to "the Relay handle", which doesn't exist publicly."
+>
+>
+> well that's fucking retarded! so we don't even have a relay thing? a relay struct or some shit like that? and you want to put it in the fava crate??!?!?!??!? WHY!??!?!?! YOU FUCKING LAZY PIECE OF FUCKING SHIT!
+
+2026-09-10 20:08, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The first paragraph
+is the agent's text, which the user pasted. A relay's operations belong on a relay, not on `Fava`.
+
+> Don’t drop count() these are public APIs, just because it has no app using it is a reason to include it in the right e2e app, not to delete it …
+
+2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, rejecting an agent's
+proposal to drop `count()` because no app used it. *Adjacent* (product, subscriptions, e2e-apps):
+`Fava::count` is one of the entry point's public methods (A8).
+
+> why would fava-router-* talk to fava-events instead of using fava.subscribe(.... like any other caller???
+
+2026-09-14 16:26, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+
+> like, fucking outbox and routers DO NOT FUCKING TALK TO THE FAVA-EVENTS DIRECTLY, THEY FUCKING USE FAVA.SUBSCRIBE .... CANT YOU USE AT LEAST FUCKING DO THAT??!??!!
+
+2026-09-14 18:37, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+
+> why can't the routers get fava? just change how its fucking built if its necessary....
+
+2026-09-14 18:50, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, after an agent
+reported router crates still calling `fava.events()`. How `Fava` is built bends so routers get
+`Fava` (A3).
+
+- An agent proposed a cloneable scoped handle next to `Fava`, called `View`, and said the name was
+  open ("`View` is not essential—it could be `ScopedFava`, `Handle`, or another clearer name"). The
+  user asked "and why "View"? it's such a generic name"; the agent recommended `FavaHandle`, and
+  the user answered "FavaHnalde" (2026-09-14 20:06 and 20:10, Codex session
+  `01a09f37-cf44-76f1-8504-9f8ecbf5a87b`). The user chose the name. The agent's proposal also made
+  `Fava` the only owner of shutdown; the user did not answer that part, and on 2026-09-24 said the user
+  never asked for anything about shutdown (below).
+
+> … 2.
+>
+> fava.watch being a different code path, and specifically having good justification for being a different code path is a bug; what fava.watch provides should be directly equivalent to fava.subscribe() when the scope says to not create any relay demands. The fact that it's different hides an underlying problem in subscribe()
+>
+> I', not opposed to having fava.watch() but it should literally just be syntactic sugar that just sets the scope to not demand anything from relays. …
+
+2026-09-15 07:36, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent* (scope,
+subscriptions): `Fava::watch` is one of the entry point's methods.
+
+> no, nothing special should be in FavaHandle methods! it should all just fucking call fava.subscribe() -- ideally FavaHandle::subscribe doesn't even exist and fava.scoped({ use_relays: false }) produces some thingy that carries that whatever is called next (ie.. fava.scoped.....{subscribe,publish,sign,...} executes with whatever options were choosen in the scoped() call.
+>
+> but if that's not possible because rust doesn't support something like that then favaHandle::subscribe() would need to just be a wrapper that ALL it does is call fava.subscribe(...., self) so that fava.subscribe receives the fava handle choices.
+>
+> but there CANNOT be ANY logic in FavaHandle::{subscribe,publish} that is NOT in fava.subscribe. i.e. fava.subscribe or .sign or .publish, etc is what carries the logic …
+
+2026-09-15 11:43, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. The operation's logic lives in
+one place; a scoped call and an unscoped call take the same path. Changed by the next entry as to
+which of the two carries it.
+
+> ok, for now I want .scoped() to be the only way of doing this kind of thing. no only, via, account, etc.... we might add the syntax sugar later
+>
+> Like the way I imagine this is that if I do fava.publish() (i.e. no .scoped()) then publish literally takes a FavaHandle with the default values, but .pbulish, sign, query, subscribe, etc, etc don't need to think about whether .scoped() or non-scoped() was used -- it's the same thing.
+
+2026-09-17 07:59, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. This changes the 2026-09-15
+11:43 statement: `fava.publish()` is the handle's publish with default values, so the handle
+carries the logic and `Fava`'s method uses it (A8). The one-path rule holds. The agent then
+proposed that `Fava` hold a default-valued handle privately with no `default_handle()` API; the
+user asked "what's default_handle() here? is it necessary?" (08:02) and went on to what the
+default scope carries ([Scope](scope.md)).
+
+> I don't know what's the right call this is an implementation detail and I dont know what any of this means -- what you do reocmmend?
+
+2026-09-24 09:13, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. An agent had said
+master did not follow "the design you settled on Sep 14": a non-`Clone` `Fava` owner that shuts
+everything down when dropped plus a cloneable `View`. It offered building that split, keeping
+master's cloneable `Fava` with explicit `shutdown`, or shutting down when the last clone drops.
+It then recommended keeping master's shape and called the Sep 14 rule "your rule".
+
+> I never said anything about "shutdown" because I don't give a fuck about it -- so that "its your rule"... I dont know why you think that it's my rule /wtf
+
+2026-09-24 09:15, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. The owner-and-view
+split and drop-to-shutdown were an agent's design, not the user's: agents introduced it on 2026-09-13
+around 22:02 in Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, with no message of the user's
+asking for it.
+
+- An agent found no words of the user's behind that rule, recommended keeping master's shape (`Fava`
+  cloneable, shutdown explicit), dropping the shutdown follow-ups it had proposed, deleting the
+  rule from the standing-rules pad and rewording an e2e plan to say `FavaHandle` instead of
+  `View`; the user agreed ("ok", 2026-09-24 17:44, Claude Code session
+  `79136afc-dd51-4119-a299-5ab0699429c6`). Shutdown semantics stay an agent choice (A5).
+
+> remove the seocnd door, fine ,and yes, start building that e2e-account-repl thing; all the way, not just part 1
+
+2026-09-24 19:55, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. An agent had dropped
+the e2e REPL's `/account log-in` command, because it "would call the `Fava::log_in` passthrough, a
+second door, or need a two-step command", and recommended keeping it dropped until the library
+gets `Accounts::log_in`. Whether "remove the second door" also asks for `Fava`'s account
+passthroughs to go is open (A7). *Adjacent* (e2e-apps, accounts).
+
+### Requested, not met by master
+
+The user decided these; master does not do them.
+
+- Stores and routers given as calls when `Fava` is built: "I think I prefer .routers([ router1,
+  router2... ]).stores({ event_cache: ...., unpublished_queue: .... })" (2026-09-07 08:34), settled
+  with "2/3. Perfect. We're in convergenace on that point" (2026-09-07 08:58) after an agent said
+  "yes to `.routers(...)` and `.stores(...)`". Firm on the shape; the syntax is hedged ("just wild
+  ideas", 08:34). Master takes prebuilt owners, `Fava::new(accounts, events, publications)`, and
+  lists routers through a closure (A1, A2, A3).
+- Crate directories grouped by purpose, like `crates/routers/outbox/` and
+  `crates/stores/event-cache-sqlite` (2026-09-07 08:34, item 3), settled in the same "2/3.
+  Perfect" (08:58) after the agent said "nested directories are fine". Firm; the user asked it as "I
+  don't know if it's idiomatic". Master keeps them flat under `crates/` (A13).
+
+## Assumptions
+
+- A1. The app builds the owners that hold its storage and passes them in:
+  `Fava::new(accounts, events, publications)`. It picks the event store by building `Events` over
+  it and the publication store by building `Publications` over it. `fava` builds Subscriptions,
+  Routing, the relay pool and the WebSocket transport. The user's sketches (`.cache(..)`,
+  `.storage({ event_cache })`) were examples, and `.stores({ event_cache, unpublished_queue })` is
+  a shape the user settled on 2026-09-07 08:58 (A2); this shape is an agent's.
+- A2. Construction takes prebuilt owners (A1) and a second constructor for the AUTH policy (A4),
+  not the `.routers(..)` and `.stores(..)` calls the user settled on 2026-09-07 08:58
+  ([Requested, not met by master](#requested-not-met-by-master)). Open: only how the AUTH policy
+  is given at construction, which the user sketched (`.auth_policies([..])`) but did not settle.
+- A3. Routers are listed with `routers(|fava| Routers::new().with(..))`, a closure that receives
+  the otherwise complete `Fava`, so a router is built with the same `Fava` an app uses. It is
+  called once; a second call panics. The user asked for `.routers([..])` at construction; the
+  closure replaces the list because a router needs `Fava` before `Fava` is finished.
+- A4. Two constructors. `Fava::new` uses the WebSocket transport and declines every AUTH
+  challenge. `Fava::with_transport_and_authentication` takes another transport and one
+  `AuthenticationPolicy`. In both, an AUTH event is signed through Accounts by an adapter inside
+  `fava`: it builds the kind-22242 event with `relay` and `challenge` tags and waits for the
+  account's signer. That adapter is the only adapter `fava` keeps; `FavaHandle` also maps its
+  scope onto the owners' options (`PublishOptions`, subscription options).
+- A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `shutdown()`
+  stops admission at once and returns a future that finishes when Subscriptions, Publications,
+  the relay pool, Routing and Accounts have shut down; Events shuts down synchronously. `Fava` has
+  no drop behaviour of its own (an owner may release its own work when its last clone drops, as
+  Accounts does), and a `Fava` never shut down keeps its store and connections alive. The user
+  does not care about shutdown and agreed to keep this shape.
+- A6. `Fava` exposes `accounts()` and passes twelve account methods through to Accounts:
+  `log_in` (add a signer, then select its account), `switch_account` (select), `log_out`
+  (remove), `current_account`, `account_state`, `add_account`, `add_signer`, `replace_signer`,
+  `remove_account`, `select_account`, `clear_current_account` and `can_sign_as`. Three of them
+  name, in a second vocabulary, transitions the others already offer.
+- A7. On master, `Fava` exposes `accounts()` and still forwards all twelve account methods of A6
+  (`crates/fava/src/lib.rs:191-231`). The user's "remove the seocnd door, fine" (2026-09-24 19:55)
+  answered an agent that used "a second door" for one thing only: an e2e REPL `/account log-in`
+  command would call the `Fava::log_in` passthrough beside Accounts, so the agent dropped the
+  command. That agent said nothing about the other passthroughs (`switch_account`, `log_out`,
+  `add_signer`, `remove_account`, `select_account`, …). The user's words ask for `Fava::log_in` to go
+  ([Accounts](accounts.md#requested-not-met-by-master)). Open: whether the other passthroughs go,
+  leaving `accounts()` as the one door; the user has not said ([Accounts](accounts.md) A18).
+- A8. `sign`, `publish`, `query`, `count`, `watch` and `subscribe` on `Fava` each snapshot the
+  shared defaults into a `FavaHandle` and call the same method on it; the handle calls the
+  owners. There is no public `default_handle`.
+- A9. `accept(event)` hands one event to Events as `Source::Local`. `publications()` and
+  `publication(id)` return Publications and one publication's handle, if it is retained.
+  `relays()` returns the relay pool.
+- A10. At assembly, Subscriptions is built over Events and Publications with Routing and the
+  relay pool, and Publications is given the relay pool and Routing (`install_relays`,
+  `install_routing`). After that the owners use each other directly; `fava` runs no loop between
+  them.
+- A11. `fava` re-exports the owner types an app names in ordinary calls, so an app can import
+  them from `fava`.
+- A12. `Fava<P: PublicationStore>` is generic over the publication store's type.
+- A13. Router and store crates sit flat under `crates/` (`crates/fava-router-outbox`,
+  `crates/fava-event-store-sqlite`), not grouped by purpose (`crates/routers/outbox/`,
+  `crates/stores/event-cache-sqlite`) as settled on 2026-09-07 08:58
+  ([Requested, not met by master](#requested-not-met-by-master)).
+
+## Design
+
+`fava` gives the app one entry point to every owner. It builds the owners it needs, connects
+them once, and then passes each call to the owner that answers it. It holds no domain state: its
+only field of its own is the shared defaults, which [Scope](scope.md) specifies. It depends on no
+router crate and no protocol crate; `fava-router-outbox`, `fava-router-hints`, `fava-follows` and
+`fava-simple-groups` depend on `fava` and use it as an app does.
+
+### Building
+
+```rust
+// Illustrative, after the crate README; `indexer` and `fallback` are relay URLs.
+let accounts = Accounts::new();
+let events = Events::new(SqliteEventStore::create("events.sqlite", Default::default())?);
+let publications = Publications::new(MemoryPublicationStore::new(), accounts.clone(), events.clone())?;
+let fava = Fava::new(accounts, events, publications).routers(|fava| {
+    Routers::new()
+        .with(RelayHints::new(fava, []))
+        .with(Outbox::new(fava, [indexer]))
+        .with(Fallback::new([fallback]))
+});
+```
+
+The app chooses its stores by building Events and Publications over them (A1, A2).
+`Fava::new` builds Routing, the relay pool over the WebSocket transport, and Subscriptions over
+Events and Publications, and gives Publications the relay pool and Routing (A10). It declines
+every AUTH challenge; `Fava::with_transport_and_authentication` takes a transport and one
+`AuthenticationPolicy` instead, and signs AUTH events through Accounts (A4). What a policy
+decides is in [Authentication](authentication.md).
+
+`routers` lists the app's routers, in the order they run, while `Fava` is being built. Its
+closure receives the otherwise complete `Fava`, so a router that reads, such as `Outbox`, uses the
+same `watch` and `subscribe` an app uses ([Routing](routing.md)). It is called once (A3).
+
+### Using
+
+`Fava` is cloneable; clones share everything (A5).
+
+- Events: `subscribe`, `watch`, `query`, `count` ([Subscriptions](subscriptions.md)); `accept`
+  for an event the app itself originates (A9).
+- Publishing: `sign`, `publish`, `publications`, `publication` ([Publications](publications.md)).
+- Context: `apply` changes the shared defaults; `scoped` returns a `FavaHandle` with one
+  snapshot of them ([Scope](scope.md)). `Fava`'s own `sign`, `publish`, `query`, `count`, `watch`
+  and `subscribe` are the handle's with the current defaults, so a scoped and an unscoped call run
+  the same code (A8).
+- Relays: `relays()` returns the pool; a relay's own operations (REQ, COUNT, NIP-11) are on the
+  `Relay` it hands out ([Relays](relays.md)).
+- Accounts: `accounts()`, and twelve passthroughs to Accounts (A6, A7;
+  [Accounts](accounts.md)).
+
+`fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`, `ScopeError`),
+the subscription types (`Subscription`, `Request`, `LiveFilter`, `Item`, `Results`,
+`RelayReply`, `RelayStatus`, `SubscribeError`), the relay types (`Relay`, `Req`, `ReqState`,
+`Count`, `Sent`, `RelayDocument`), `RelayPool`, `EventRecord`, `Source`, `AcceptError`,
+`EventInput` and `PublishOptions` (A11).
+
+### Shutdown
+
+`shutdown()` stops admission at once and returns a future that completes when every owner's
+tasks have ended. `Fava` itself does nothing on drop; a `Fava` never shut down keeps its store and
+connections alive (A5).

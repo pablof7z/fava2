@@ -1,0 +1,756 @@
+# Events
+
+How fava2 takes in Nostr events and hands them to everything watching for them: the `fava-events`
+crate, and the shared event values in `fava-event-model`. How a store keeps events and applies the
+Nostr rules is in [Event store](event-store.md). What an app observes, the one event level, is in
+[Subscriptions](subscriptions.md). How events arrive from relays is in [Relays](relays.md), and
+how the app's own events are published is in [Publications](publications.md).
+
+## Requested
+
+> "forged kind 10002" -- we already addressed that; all events MUST be validated on the way in from the relays so "forged" should NEVER reach anything, not on 10002 or on ANY event kind. …
+
+2026-07-12 14:55, Claude Code session `d39dcb3c-b90d-4866-8b0a-331d69a0a26c`. Said in an NMP
+session; fava2 replaced that work, and the rule is the one this area implements: every event from a
+relay is checked before anything else sees it.
+
+> the reason why I think reading from the outbox via a separate thing creates a second path of what should already be being served through one path; livequery must already serve stuff from the pending items, otherwise if I publish something we need to fake the optimistic publishing synthethically, but if the "pending publications" behaves exactly like a relay it's just another entity (like a relay) that sends us an event.
+>
+> I might be persuaded that my thinking here is not correct, so feel free to push back, it's more of an instinct that I have
+
+2026-07-26 23:35, Claude Code session `d736eb69-e133-4baa-a046-666d7e0bb2ec`. NMP session.
+*Adjacent* (publications, subscriptions): the app's own pending events reach observers through the
+same path as relay events. The user called it an instinct, open to pushback; the 2026-09-15 entries below
+restate it for fava2.
+
+> … 2. ideally the app is able to peek into what events came from what relays, again, just as something that engine.observe or livequery or whatever, already provides apps (again, this is also required regardless of nip29; any REQ needs to be able to explain from which relays we receie different things). …
+
+2026-07-29 11:10, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. An agent listed
+implications of NIP-29 groups on several relays; this is the user's answer to its second item. It is why an
+accepted event records every relay it came from.
+
+> … when relayA sends us event 1, and its the first time we see event 1, we validate the event signature to ensure it's not forged *before* storing in the database and before relaying it to any part of the app that wants this event.
+>
+> when relayB sends us event 1 after we have already verified event 1's signature (because relayA already sent it or because it was already in our database somehow) we skip signature verification but we byte-for-byte check that the signature is what we expect.
+>
+> when relayA or relayB sends us a bad signature (because it fails schnorr validation or because its byte-for-byte != of what we expected) we flag that relay as evil in some way and we, in some way, let the app know, or ban the relay or something like that (I don't know if this is designed anywhere in NMP yet, if it's not, let's just add it as a gh issue withe BDD scenario to tackle later)
+
+2026-08-12 18:11, Codex session `019ff728-c799-71e3-89b8-ef6f008c98a5`. NMP session. The first
+two paragraphs are rules; flagging a relay that sends a bad signature is an idea the user left for later,
+not settled.
+
+> "l JSON is signature re-verification" > idiotic; if the event is in the database we have already verified it's signature -- and even if we hadn't we can keep the signature already parsed anyway
+
+2026-08-17 15:14, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. NMP session.
+
+> whatever the fuck 1782 or anything else says: sig verification MUST ONLY HAPPNE ONCE! ONLY AT EVENT INGEST -- THAT'S IT
+
+2026-08-17 15:15, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> … why do you think that's a violation?
+
+2026-08-17 15:24, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. An agent had said
+that comparing an incoming copy's signature with the stored one ("accept on match,
+reject-as-misbehavior on mismatch, schnorr only for unknown ids") only looked like a violation of
+verify-once; the user asked why anyone would think it was one.
+
+> jesus fucking christ, write in some fucking internal fucking document about the fucking database the following:
+>
+> * events are fucking validated fucking once via schnorr when their event id is first seen coming from a relay and they need to be fed into the database
+> * events in the db are KNOWN to have the right fucking signature
+> * when a relay sends us an event for which we alrady have the fucking signature checked via schnorr we *can* do a string comparison to validate its good; if it's not good we know the relay is evil and can do something about it
+> * events going out from the database MUST NOT BE FUCKING VALIDATED …
+
+2026-08-17 15:30, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d` (sent a minute
+earlier without its last line, which asks for a check of corner cases).
+
+> 1. then just compare the signatures, if equal then that relay sent a good event, if not equal skip it …
+
+2026-08-17 15:47, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. An agent asked how to
+check a copy whose signature is already stored; the user chose a plain comparison.
+
+> delete a post => delete from the feed instantly.
+>
+> and no, it doesn't cost a bunch of fucking checks -- you mark it as deleted in the events database right away, you find active live queries that would match the deleted event and tell them to remove that event from their live query.
+
+2026-08-18 21:06, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. NMP session; it is
+the rule behind streaming a deletion's removals to open watches.
+
+> REQ-evt-006: Leave up to the apps; but when we ingest a kind:5 (or when we publish one from the app itself), the ingestion of the kind:5 that deletes events (assuming they are deleted by the same owner, i.e. pubkey1 can’t delete pubkey2’s event), the kind:5 event is ingested and the deleted event is marked as deleted (such that the same event is not refetched and resucitated later)
+>
+> req-evt-008: when a replaceable event is superseded the superseded one must be immediately dropped. Auto-cancel. …
+
+2026-08-19 19:10, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. An agent asked the user to rule on
+candidate requirements for a rewrite; these are the user's rulings on the two about events. *Adjacent*
+(event-store): keeping the deletion so the event is not resurrected is the store's.
+
+> … This is SO fucking obvious, you better fucking generalize the fuck out of this to ANY other crate; yes, I want fucking SRP and composition and proper fucking software engineering, not fucking every single crate reinventing electricity, atoms, the sun. Each fucking crate should concern itself with what it fucking does, not with the rotation of the axis of the fucking earth!!!
+
+2026-08-24 13:40, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. Answering an agent's line that
+protocol decoders "do not verify trust, ids, signatures, or generic bounds". *Adjacent* (protocols):
+checking ids and signatures is this area's job alone; no other crate repeats it.
+
+> btw, there's a ton of invented "checks" that are totally made up, 4096 blah blah, 4kb of blah blah -- maximum amount of tags -- you've mentioned a bunch of this shit. if those stupid limits are there because of some stupid rust thing that requires having some limits, I'm fine with keeping them I would rather we don't but ok, whatever, if we must keep them, we keep them -- but if we can get rid of them that would be a lot better. …
+
+2026-08-26 13:30, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. Session in the earlier fava
+repository. *Adjacent* (product): it bears on the fixed sizes in this area, the 4,096-entry memories
+of A5 and A8 and the 30-event relay batches of A18.
+
+> this is a terrible design, isn't it? should a single crate decode the relay's message and route it to the right consumer of that message?
+>
+> for example if a subscription on relay1 was created with id sub1, shouldn't whatever receives subscriptions' events receive the payloads it cares about?
+>
+> or if I try to publish something shouldn't the thing that is doing the publishing receive whatever comes back for that [ "EVENT" ] it ends up publishing?
+>
+> this current design sounds like a free-for-all
+
+2026-08-31 12:40, Pi session `01a057cb-16cb-7fc6-a799-0df50038e4de`. Session in the earlier fava
+repository, reacting to several crates each decoding relay frames; the user re-sent it to two other agents
+within minutes. Its second paragraph, that whatever opened a subscription receives that
+subscription's events, is changed by the 2026-09-14 18:30 and 18:35 entries below: nothing reads
+events from a relay subscription, and every event goes through `fava-events`.
+
+> absolute bias towards validating what is strictly necessary.
+>
+> validating if an event has the right nostr signature is important for the protocol.
+> validating if an event has a malformed tag is not; almost all code should allow for completely broken events and still work with them …
+
+2026-09-03 08:14, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. So an event is refused
+only for a bad id or signature.
+
+> … it should be perfectly possible to be offline, publish a kind:1 p-tagging someone's pubkey
+>
+> the event becomes immediately visible (as unsigned if the signer is not yet available because we're offline) in observers that have filters matching the new event. …
+
+2026-09-03 20:55, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`, asking for a local-first
+document. *Adjacent* (publications, subscriptions): the app's own event, signed or not, reaches the
+observers whose filters match it (A19).
+
+> … * how do we efficiently multiplex such that a subscription that executed in relay1.com for a certain filter ends up being matched if another subscription retrieves events that match from another relay (assuming the first subscription didn't say *exclusively* from relay1.com) …
+
+2026-09-03 21:22, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`, one of several topics the user asked
+to be investigated.
+
+> I also wonder where do we put a reconcilier to efficiently multiplex events.
+>
+> for example
+>
+> an observation starts for kinds:[1111] in one part of the app, stuff is read from the event cache and handed over to that observation, another observation starts asking for kinds:[1111], authors:[1] which causes fava to connect to 1's outbox relay r1.com, we find some new kind:1111s from author 1. Data comes in from the relay into fava, the first observation's filter matches the incoming event so it receives it.
+>
+> How should this work so that we are constantly evaluating, efficiently, filters from the distinct sources that can come in and multiplexing them to all the interested parties?
+
+2026-09-03 21:59, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`.
+
+> I dont think we need that
+
+2026-09-04 05:26, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An agent proposed
+`EventVersions::{Current, Retained}`, where `Retained` keeps superseded versions of a replaceable
+event; the user declined it.
+
+> 1
+
+2026-09-04 09:25, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An agent asked whether the
+first version's events should stay in memory behind an adapter (1) or be made persistent with SQLite
+(2); the user chose 1.
+
+> no adapter needed for publishing queue storage; the lack of providing a storage adapter for events means no events can be stored
+
+2026-09-04 09:26, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. Events could then run without a
+store. Changed by the 2026-09-14 15:18 entry below: a store is required.
+
+> … also, when you say the logical query maintains "its current results", does that mean that we literally keep in memory the result (i.e. the full event) for each observation?
+>
+> so for example if we have two observations with alice's kind:0 we would have the event mapped in memory twice?
+
+2026-09-09 21:09, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. A question; it bears on
+whether observers of the same event share one copy of it.
+
+> remove "changes_since" thats absolutely insanely hrorible! how is that not just a fucking feed that gets drained whenever a subscription emits some fucking signal???
+
+2026-09-10 12:07, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent*
+(subscriptions): said of subscriptions; a watch in this area works the same way, a queue drained
+after a wake-only signal.
+
+> unsigned publications need to be included (i.e. I should be able to publish something while offline and see it as an unsigned event because my signer is not available right now) …
+
+2026-09-10 20:28, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent*
+(publications, subscriptions).
+
+> … A subs starts for filter kinds 1 use cache only and says to not hit any relay so whatever comes from other subscriptions should match it
+>
+> Then a sub starts for kinds 1 for Alice and bob
+>
+> How does the first sub get the events that assess streaming in? What’s the big o of how we match these things? Have we stressed tested with real data?
+
+2026-09-11 09:27, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, arguments of an
+`/explain` command.
+
+> … The rebuild the whole db per accepted event is obviously completely unacceptable and must be properly designed.
+>
+> An algorithm to match incoming events with watchers obviously needs a properly optimized algorithm that’s stress tested and with its performance measured.
+>
+> What algorithms can you come up with?
+
+2026-09-11 12:06, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> There are two separate things that need to be optimized:
+>
+> The event cache adapters (redb, SQLite)
+> The event ingester that matches incoming events with active observers
+>
+> These need to be separate things.
+>
+> fava-events is the thing (i think) that matches incoming events from relays with active observers.
+>
+> things like fava-event-cache-{redb,sqlite} need to be optimized on storage, query running, indexes, etc. indexes for event cache stores should support the valid nip-01 filters such that it can search over the cache based on any filter like ids, #\<single-letter-tag>, authors, since, until, etc
+>
+> This needs PROPER SUPPORT at the store level, not a hack. /opsx:propose
+
+2026-09-11 12:21, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> Watch doesn’t belong in the store; it belongs in fava-events
+>
+> Expire shouldn’t be something an outside caller calls; the store should apply expiring events
+>
+> The ingester shouldn’t be coupled to event store.
+>
+> Events come from relays, they are sent to fava-event which multiplexes the event to interested observers, and sends it to the event cache.
+
+2026-09-11 13:38, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent's
+list of decisions on splitting the store from `fava-events`. The order in the last line, deliver and
+then store, is changed by the 2026-09-14 11:05 entry below.
+
+> I had talked to you many times about the concept of using fava.scoped(…) as a way to set stuff like
+>
+> Cache use true/false
+> Hit relays bool
+> Which relays to read/write
+> Exclusively get results from those relays or any
+> Account to be used (in case relays are/might need AUTH, or for publishing
+>
+> I think the store should use this same scope, as well as fava-events, fava-publish
+
+2026-09-11 14:10, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (scope):
+a watch takes whether it reads stored history from this scope.
+
+> Request::from shouldn’t be kept because of a fucking test! /cohesive ! /simplify
+> …
+> 2. “Under its lock”? What lock? Giving events to the cache store should come after sending it to matching active subscriptions. As a fire and forget.
+> …
+> 10 no. Also, ephemeral events should never be written to the cache. One ray REQ serves several subscriptions but it’s not the event cache the one that multiplexes to active observers like I said a million times! It’s fava-events the one that matches and delivers to active subscribers. Event cache is completely separate responsibility!!!
+
+2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent's
+numbered questions on the store and scope design. "10 no" answers the agent's item 10, "`cache:
+false` affects reads only, and every event is still written to the cache": a scope with the cache
+off does not write to the cache ([Requested, not met by master](#requested-not-met-by-master)).
+The first line is about `Request::from`: it is not kept
+because a test uses it. Storing after delivering, fire and forget, is changed by the 2026-09-14 11:05 entry
+below.
+
+> … 8 caches that can support it should allow starting the subscription with results sync; up to the cache (send a sonnet subagent to see how ndk’s NDK.subscribe() supports bringing in results synchronously as well as emitting them async afterwards depending on cache adapter)
+
+2026-09-11 18:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering the eighth
+of an agent's questions.
+
+> The main performance measure im interested in is the multiplexing of incoming events from different su subscriptions to different observers
+
+2026-09-14 06:09, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (product,
+verification).
+
+> … Adopt side-thread design …
+
+2026-09-14 11:05, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, an answer to an
+AskUserQuestion. An agent asked whether to keep the planned design (deliver first, store fire and
+forget, Nostr rules in the stores) or adopt a design from a side thread: store before notifying,
+a store that only queries and saves, and `fava-events` applying the Nostr rules under one lock. The
+user chose the side-thread design. This changes the 2026-09-11 13:38 and 15:42 order: an event is
+saved before it is delivered. The same afternoon the user put the Nostr rules back in the store and
+removed the lock (entries below); saving before delivering still holds.
+
+> … Isn’t it fucking obvious that this fucking belongs on the event store individual implementation???? Why on earth would fava-events absorbe responsibility of WHAT the fucking store needs to do to update the event source????! Why???! It’s SO obviously a COMPLETE violation of boundaries! I don’t understand how you can think this belongs in fava-events. …
+
+2026-09-14 12:42, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, about an agent's
+item "Repeat copies cost one store query" placed in `fava-events`: recording another relay for a
+stored event is the store's work.
+
+> Yes. We can demand from event cache a best-effort (meaning, doesn’t need to be perfectly accurate, no false-negatives, can have false-positives) O(1) has_event_id(id) function. A simple LRU at each event cache store gating that would get 99% of the performance benefits.
+
+2026-09-14 12:50, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent had listed
+six places where its design pushed storage work into `fava-events`, among them that `fava-events`
+only needs to know whether an event is new, and that skipping signature checks by reading the store
+couples verification to storage; the user agreed and proposed the presence check the user.
+*Adjacent* (event-store): `fava-events` uses it to tell a copy from a new event.
+
+> Jesus Christ you’re so stupid. The has event id function would return null or something when false/true is unknown. Ffs. If needed the function could accept a “force check” to check the actual db to get a final decision. Or even without that a simpler, when unknown it fucking checks the fucking database for that fucking id. Even if its not o(1) on those rare fucking checks you piece of shit
+
+2026-09-14 12:55, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, rejecting an agent's
+"`false` means definitely not stored and `true` means maybe". *Adjacent* (event-store).
+
+> What lock? Why is a lock necessary at all? Are you fucking kidding me???
+>
+> “Take the lock. Ask again. Hand the copy…” what on fucking earth is wrong with you????
+>
+> Even verify the ID is retardedly wrong; only verify the event and signature if it’s going to be ingested because it’s a new fucking event!!! …
+
+2026-09-14 13:16, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Verifying only a new
+event is not met by master (A3; [Requested, not met by master](#requested-not-met-by-master)).
+
+> It obviously belongs to the store implementation to reject an older event on same coordinate during the store.put(event) …
+
+2026-09-14 13:36, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent asked how to
+handle two versions of one coordinate arriving at once: a lock, or converge after writing. *Adjacent*
+(event-store).
+
+> can you, for the love of fucking god stop overcomplcating things???!?! why on earth would event-cache-stores' save FORCE implemetnations to return a result of what happened, return a commit number, why? DO LESS. BE LESS FUCKING MIDWID-CLEVER-- WHY ARE YOU ADDING ALL THIS SHIT I NEVER ASKED FOR!?!?!??!??!?!?!?!?!
+
+2026-09-14 13:53, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. *Adjacent*
+(event-store): what `save` hands back to `fava-events`.
+
+> wtf is events.accept saved vs delivered?
+>
+> remove duplicate, not needed.
+>
+> why is "refused" there?
+>
+> all your shit always feels so yanig man
+
+2026-09-14 14:03, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, about an agent's
+`accept` result that told saved from delivered and reported duplicate and refused events.
+
+> huh? I dont understand.... this all sounds completely stupid to me.... a fucking filter is added from a subscription... fava.subscribe({ kinds:[0], authors:[alice]}).... while the fucking subscription is kept open the fucking thing gets the right event.... I don't understand your retarrded monday vs tuesday question, but it smells like this is more of your retarded overcomplciation shit
+
+2026-09-14 14:07, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent asked whether
+watches should apply replacement, deletion and expiry themselves, or `save` should return the ids it
+removed.
+
+> fava-relay is fanning-out????!
+
+2026-09-14 14:07, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, on learning that `fava-relay`
+also matched filters and handed events to its own readers.
+
+> what??? so you want to keep multiple ways of receiving events.... why? what's the fucking point of this shit you want to keep? what fucking "current state" views???? MAN IM SO FUCKING PISSED OFF AT YOU
+
+2026-09-14 14:09, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent had asked
+whether fava keeps yielding "removed" items for replaced and deleted events, or whether "current
+state" views such as follows keep only the newest version themselves while fava just streams
+events.
+
+> that's supposed to fucking happen on fava-events, isn't it ???
+
+2026-09-14 14:09, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, about the relay's own fan-out
+loop.
+
+> I DONT CARE YOU ARE NOT PROPOSING THEM! YOU ARE SUPPOSED TO MAKE THINGS /cohesive NOT ADD HACKS ON TOP OF FUCKING HACKS YOU FUCKING PIECE OF WORTHESSS SHIT!
+
+2026-09-14 14:10, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent asked whether
+a subscription should be only the stream of events the store kept, with no "removed" items. The user did
+not choose; the user told the agent to make it cohesive.
+
+> sure, whatever
+
+2026-09-14 14:22, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent asked whether
+`save` should return `Changes { kept, removed }`, with watches applying only what it lists; the user
+agreed. The 15:28 and 15:55 entries below question it; what `save` returns is not settled (see
+[Event store](event-store.md#requested-not-met-by-master)).
+
+> no, the only valid architecture is
+>
+> app says smoething like fava.subscribe(\<filter>)
+>
+> for the event filling part (i.e. not for the "use these relays in this way, execute these filters in this way, etc ,etc"), that subscription is registered into fava-events to get the backfill of whatever fucking matches the filter on the event store and then registers the observer shit
+
+2026-09-14 14:25, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, rejecting a relay-level
+fan-out kept beside `fava-events`.
+
+> it MUST be removed openspec-propose -- a store is required
+
+2026-09-14 15:18, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. An agent had defended the relay
+fan-out as a contract for consumers without a store. This changes the 2026-09-04 09:26 entry: Events
+always has a store.
+
+> what I want to be able to do is for an app to be able to say "let sub = fava.subscribe(\<filter>)" and be able to know when the subscription has EOSEd or been closed, events are received by the sub observer in some way, but certainly fava-relay mustn't re-relay the events from fava-events. …
+
+2026-09-14 15:23, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent* (subscriptions,
+relays).
+
+> in this design, doesn't fava-events hold a list of all events that any subscriber has loaded in memory?
+
+2026-09-14 15:25, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+
+> why does save() need to return `kept`?
+
+2026-09-14 15:28, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+
+> I'm still not following....
+>
+> app does app.subscribe(\<filter>)
+>
+> the observer is registered on fava-events with the filter and backfilled with whatever matches from the cache.
+>
+> so now we know "this observer has event with id 1,2,3 and 4" which means that someone has an interest in the event payloads with id 1,2,3,4.
+>
+> the relay sends on the wire, via fava-relay a new event 5 that replaces event id 1 (same coordinate) and a new event with id 6 and event id 7, which deletes event with id 2. They go into events::accept().
+>
+> Without knowing anything about the store, fava-events can know, at the time of receiving each event:
+>
+> event id 1 is the best version of alice's kind:0 -> send it to any active subscribers' with that filter
+> 2,3,4,6 events are just streamed into the subscription
+> event id 5 becomes the best known version of alice's kind:0 -> send it as the current best known version of that coordinate to active subscribers
+>
+> event kinds, all authored by alice:
+>
+> 1,5 = event kind 0
+> 2,3,4,6 = event kind 1
+> 7 = event kind 9 (deletes event id 2)
+> …
+
+2026-09-14 15:43, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. The rest of the
+message is a design the user pasted from ChatGPT "in case its useful"; it is not the user's. At 15:55 the user
+corrected kind 9 to kind 5.
+
+> I don't know if we need to keep the event in memory on fava-events, I thought that you said that was the case to avoid two subscribers of the same event from having to duplicate the memory to hold both events; my simplified version also works without holding the event; simply whenever there's a replaceable event coming in we check in an LRU "what's the currently known best version of coordinate X" if what comes in is worse we ignore, if its better we update the LRU and proceed (i.e. send to the store + subscribers), if we don't know we ask the store what's the created_at of that coordinate.
+>
+> 1. I made a mistake on kind 9<>5... fucking obviously....
+>
+> 2. whatever, I don't care. if it comes to it fava event store's put can emit a signal so that we know when an event that has already been deleted was attempted to be stored, so we can send a signal to all subscribers "event id is actually dweleted" -- doesn't matter much really
+
+2026-09-14 15:55, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, answering an agent's
+questions on holding events in memory and on a deleted event sent again. Together with 15:28 it
+questions the 14:22 agreement without deciding it: the user asked why `save` needs to return kept
+events and described `fava-events` knowing the best version of a coordinate from its own memory,
+asking the store when it does not know. That `save` then returns nothing was an agent's reading, not
+the user's; what `save` returns is not settled. Item 2 is an idea, not
+settled.
+
+> what's "Events::{query,count}" for?
+
+2026-09-14 16:23, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+
+> remove
+
+2026-09-14 16:24, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent recommended
+removing `Events::query` and `Events::count`, because only tests used them, leaving `fava-events`
+with `new`, `accept`, `watch` and `shutdown`; the user agreed. They are back on master (A13; [Requested, not met by master](#requested-not-met-by-master)).
+
+> why would fava-router-* talk to fava-events instead of using fava.subscribe(.... like any other caller???
+
+2026-09-14 16:26, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. *Adjacent* (routing):
+only Subscriptions reads `fava-events`.
+
+> why does fava-relays need to query the store???
+
+2026-09-14 16:38, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. *Adjacent* (relays).
+
+> no, fava-relay MUST NOT check signatuer itself, not a fucking chance you moron
+
+2026-09-14 18:29, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent asked whether
+`fava-relay` should verify events before handing them to its readers.
+
+> there should be NO readers of relay.req() -- it doesnt send events to consumers -- they go through fava-events always
+
+2026-09-14 18:30, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. This changes the
+2026-08-31 entry's second paragraph.
+
+> did you write on the spec that relay.req() is not something that consumers use to receive events directly and that events go through fucking fava-events?
+
+2026-09-14 18:30, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> YOU JUST FUCKING LOVE ADDING DOORS TO DO THINGS IN A MILLION DIFFERENT WAYS DONT YOU MOTHERFUCKER?!?!??!?!?!
+
+2026-09-14 18:31, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent had listed a
+separate search path and another way for events to reach readers.
+
+> THERE ARE NO DIRECT CONSUMERS, FUCKING NONE!
+
+2026-09-14 18:35, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. An agent asked yes or no:
+should low-level consumers read events straight from a relay subscription?
+
+> like, fucking outbox and routers DO NOT FUCKING TALK TO THE FAVA-EVENTS DIRECTLY, THEY FUCKING USE FAVA.SUBSCRIBE .... CANT YOU USE AT LEAST FUCKING DO THAT??!??!!
+
+2026-09-14 18:37, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. *Adjacent* (routing).
+
+> a req stores what the relay sends??? no... that's totally wrong... a REQ should send whatever fucking came in the wire so that fava-events processes it in whatever way it sees fit
+
+2026-09-14 18:47, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> once all this lands, how will the event matcher work? we can't naively match against all active observers, we need an algorithm to narrow down the search field intelligently
+
+2026-09-14 21:14, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> … fava.query/count having the "restricted to sources" -- isn't that what .scoped() is for? that sounds like a different way of expressing the same thing which is something we explicitly dont want …
+
+2026-09-15 07:36, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent* (scope,
+subscriptions): said of the facade's query and count; it also bears on source-restricted reads in
+this area (A12, A13).
+
+> explain how does the event<>observers multiplexer algorithm work? I'm assuming we don't walk all the observers for all events, right?
+
+2026-09-15 08:55, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
+
+> why would e and p be special in any way? I could have a filter for "#I" or "#n" or whatever.
+>
+> and also, just because it matches on "#p":[alice] doesn't mean it won't match other observers, right? like maybe I have many observers:
+>
+> 1. authors:[bob]
+> 2. "#p":[alice]
+> 3. "#e":[id1]
+> 4. "#H":["monkey"]
+> 5. "#t":["yup", "yap", "yyy"]
+>
+>
+> an event with { pubkey: bob, tags: [ [ p, alice],[e,id1],[H,monkey],[t,yyy] ] } must match ALL 5 observers.
+
+2026-09-15 09:10, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, while an agent explained the
+matcher.
+
+> ok, and the hashing part, kind 3s with thousands of p tags is completely normal, if we, for example, retrieve a WoT calculation, that would get hairy very fast in terms of performance with all the hashing? …
+
+2026-09-15 09:14, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. A question; it names a load the
+matcher must handle.
+
+> json parsing, signature verification, id verification, all that stuff is costly -- I want to understand when and how we are gating these expensive operations.
+> …
+> * do we properly gate when we do sig verification so we don't sig verify unnnecessarily?
+> * do we properly gate event id so we don't cerify it unnecessarily?
+
+2026-09-15 09:30, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`.
+
+> … fava-events should literally not know anything about 'network' -- the fact that there is code that says "network" is already wrong. and this is just an example -- not the only wrong thing in all the stuff you listed.
+
+2026-09-15 10:42, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> … you say unsigned publications dont belong in fava-events -- where would you put them? …
+
+2026-09-15 10:54, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`, a question in a longer message
+about subscriptions and scope.
+
+> … `Publications::unsigned` should likely not exist -- no, it should definitely not exist.
+>
+> someone, perhaps fava-events, just asks to fava-publications, in the same way it asks to whatever event cache exists "hey, I have this new observation thingy with this filter, what events do you have stored that match it?" it also asks fava-publications "hey, do you have a filter that matches this thing?" and when a new fava-publication happens fava-publications sends it to fava-events accept() thing, yes, even before its fucking signature arrives. …
+
+2026-09-15 11:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. *Adjacent* (publications,
+subscriptions). Open for this area (A19): master keeps the unsigned Event out of `fava-events`.
+
+> … fava-events doesn't have "pending rows" -- it just has no rows. the pre-signature value MUST be called Event -- it's fucking literally a fucking event, it just has an empty sig field you fucking motherfcuker, stop inventing bullshit that's not needed! its a fucking event!!!!! When a signature fucking arrives and the signed event is .accept(signedEvent) again, it would just be fucking delivered to the fucking observers that are interesetd in something that matches its fucking filter!!! in the exact same fucking way that a repleaceable event arrives and observers receive "this is a better version", when a signature arrives its just sent again with the fucking signature. …
+
+2026-09-15 11:43, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. Open for this area (A19).
+
+> both EventAcceptor and RelayContext sounds insanely bad -- it smells like a grab bag of bullshit that shouldn't exist
+> …
+> -- fava relay should just send the event to fava-events directly and fava-events is the one that sends it to the event cache store -- I think this could all be simplified too but the part identified on problem 1, regardless of this other stuff, makes sense, we shouldn't be json-decoding the same thing twice …
+
+2026-09-15 12:46, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. "Problem 1" was an agent's
+finding that the relay path decoded an event's JSON twice.
+
+> … or it could simply be Events::accept(event, source) …
+
+2026-09-15 13:23, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`, answering an agent's claim that
+a `Delivery` wrapper must stay because the relay URL is a real input fact.
+
+> completely remove from everything anything related to nip-50 search; it's too early to support that …
+
+2026-09-15 15:06, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. *Adjacent* (relays,
+subscriptions).
+
+> … fava.publish(event_builder) -> goes into the publishing queue -- the event might be signed, might not be signed, regardless, it's literally the exact same code and the same structure and everything is the same
+>
+> there is no "pending_projection", there is no "shiould this publication be shown" -- that's always a YES!
+
+2026-09-19 07:25, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. *Adjacent* (publications,
+subscriptions).
+
+> there is no special path for watch/query/count.... everything is the same! exceptions are ALWAYS a tell that you are overcomplicating things
+
+2026-09-19 07:26, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> well simplify all this garbage, delete unneeded machinery -- don't leave shit behind openspec-propose
+
+2026-09-19 07:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. An agent proposed one event
+level that every admitted publication enters at once, with signing and acceptance updating that same
+entry, and called the separate unsigned-publication machinery compensation; the user agreed and asked
+for it to be simplified.
+
+## Assumptions
+
+- A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
+- A2. `Events::accept(events, source)` takes an ordered batch and one `Source` for the whole batch and
+  returns one result per event, in order. The only errors are `AcceptError::BadId`, `BadSignature`,
+  `Closed` and `Store`. An event that changes nothing (a stale replaceable, a seen ephemeral event)
+  returns `Ok(())`; there is no "duplicate", "refused" or "saved versus delivered" result.
+- A3. A copy of an event the store already holds (`has_event_id` is true) is fully verified, id and
+  signature, before the store records its relay as a source. This contradicts the user's words: a
+  copy may be checked by comparing its signature with the stored one (2026-08-12, 2026-08-17), and
+  only an event that will be ingested because it is new is verified (2026-09-14 13:16). An agent
+  chose full verification on 2026-09-15 so a forged copy cannot add a false relay source; the user
+  did not answer that. Not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+- A4. After a copy is saved, `fava-events` reads the event back from the store by id and delivers the
+  record with its added source as an `Added` change to the watches whose filters match it; a watch
+  already holding it gets the record replaced, not a second event.
+- A5. A version of a replaceable or addressable event is newer when its `created_at` is later, or equal
+  with the lower id. The best known version per coordinate is kept in memory for 4,096 coordinates;
+  on a miss `fava-events` asks the store. An event that is not newer is ignored before verification.
+- A6. When a newer version is saved, the removal of the version it replaces goes to every watch whose
+  filters could match that old version by id, author, kind, `created_at` and `d` tag, even when the
+  new version does not match that watch.
+- A7. A deletion's targets are the stored events its author wrote that it names by id, and the stored
+  versions of an address it names with `created_at` at or before its own, plus earlier events of the
+  same batch that it deletes. They are found by store queries before the save. The deletion itself
+  is delivered like any event; each target's removal goes to the watches whose filters match it.
+- A8. An ephemeral event is verified once, remembered among the last 4,096 ephemeral ids, delivered
+  once as an `Added` change that never enters a watch's current records, and never saved.
+- A9. Delivery follows the store's `Retention` for each input: only a `Held` event is delivered. A
+  failed save fails every saved event of the batch and delivers nothing.
+- A10. No lock spans verification, saving and delivery. Two batches carrying competing versions of one
+  coordinate at the same moment can reach a watch in either order; the store keeps the winner.
+- A11. An event that expires while a watch holds it produces no removal; later openings do not see it
+  because the store excludes it. Open: whether open watches must be told when an event expires.
+  What the app observes is told: Subscriptions removes an expired record from every open
+  subscription at its expiration ([Subscriptions](subscriptions.md) A18). On 2026-09-14 14:05 an
+  agent proposed an expiry timer in `fava-events`; the user did not choose it (14:07 entry).
+- A12. A watch opens with `WatchOptions { include_history, sources }`. `include_history: false` skips
+  the stored history at opening and at refiltering. `sources` restricts a watch to records with at
+  least one allowed source; no production caller passes one (searched `WatchOptions` in `crates` and
+  `examples`: outside `fava-events` it is built only at `fava-subscriptions/src/lib.rs:1208` and
+  `:1215`, both with `sources: None`; the other hits are `fava-events/tests/watch.rs`). The scope's
+  exclusive relays restrict what an app observes one level up instead: `fava` sets
+  `SubscribeOptions.sources` from `Scope::exclusive_relays` (`fava/src/lib.rs:366`) and Subscriptions
+  applies it ([Subscriptions](subscriptions.md)). Kept as built; by the user's 2026-09-11 words that
+  `Request::from` is not kept because of a test, and the user's 2026-09-15 07:36 objection to
+  source-restricted reads besides the scope, it is a candidate for deletion.
+- A13. `Events::query` and `Events::count` exist and forward to the store with `search` removed. Only
+  `fava-events`' own tests call them (searched `events.query(`, `Events::query`, `store.query(`
+  across `crates` and `examples`). The user said "remove" on 2026-09-14 16:24; an agent added them
+  back on 2026-09-15. Not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+- A14. A watch registers before it reads the store, so nothing accepted in between is lost, and its
+  opening records are returned together with it.
+- A15. Each watch keeps its filters, the records it currently holds and its undrained changes. The
+  records share one `Arc` of each event, so two watches holding an event do not copy it. `drain`
+  returns the net changes since the last drain (additions, then ephemeral events, then removals)
+  with the current records they lead to. `live()` only wakes; it carries no events.
+- A16. Watches with the same filter, ignoring `limit`, `since` and `until`, share one matcher entry.
+  An entry is filed under its most selective values: ids; otherwise the smallest set among `e`, `p`,
+  `a` and `q` tag values; otherwise authors; otherwise the smallest other tag set; otherwise kinds;
+  otherwise it is checked for every event. `e` and `p` values are keyed as 32-byte values, other tag
+  values as text. Every tag letter is indexed, so the user's 2026-09-15 09:10 event reaches all five
+  of the user's observers; preferring `e`, `p`, `a` and `q` is an agent choice that the user's question "why would
+  e and p be special in any way?" did not settle.
+- A17. `fava-events` drops `search` from every filter it is given, so no watch, query or count that
+  goes through it searches. The store still searches: the SQLite store applies a filter's `search`
+  through `Filter::match_event` with default options, and the store conformance suite and benchmark
+  test it ("search limit 20"); see [Event store](event-store.md). This does not meet the user's
+  2026-09-15 removal of NIP-50 search ([Requested, not met by master](#requested-not-met-by-master)).
+- A18. `fava-relay` hands `fava-events` at most 30 events of one relay subscription per call, in
+  arrival order, and ignores the results; see [Relays](relays.md).
+- A19. The app's signed publication event is accepted through `Events::accept` with `Source::Local`.
+  The Event a publication shows before it is signed never enters `fava-events`; the one event level in
+  [Subscriptions](subscriptions.md) merges it. This differs from the user's 2026-09-15 words that
+  Publications sends it to `fava-events` before its signature arrives and accepts it again once
+  signed. Open: whether the unsigned Event goes through `fava-events`.
+- A20. A relay that sends an event with a bad id or signature is not recorded or flagged; that event is
+  refused alone (searched `evil|misbehav` in `fava-relay`, `fava-events` and `fava` sources: no hit).
+  Open: the user's 2026-08-12 idea of flagging such a relay.
+- A21. `Fava::accept(event)` accepts one event with `Source::Local`; the facade has no way to name a
+  relay as an event's source.
+- A22. After `shutdown`, `accept` returns `Closed` for every event and every watch's signal closes;
+  a watch keeps its last records readable. Dropping a watch unregisters it.
+- A23. `Clock`, `SystemClock` and `ManualClock` live in `fava-event-model` because stores share them;
+  `fava-events` itself reads no clock.
+- A24. Stored events are handed to watches without being checked again. Outside this area,
+  Publications checks a repost target's id and signature again before building the repost
+  ([Publications](publications.md)); the user's 2026-08-17 rule that events coming out of the
+  database are not validated bears on that check.
+- A25. `Watch::refilter(filters)` changes a watch's filters in place: records the new filters no
+  longer match are removed, and the store is read only for what the new filters add (nothing when
+  `include_history` is false). If that read fails, the watch keeps its old filters.
+
+## Design
+
+`fava-events` owns taking Nostr events in and delivering them to watches. Every event from a relay,
+and every event the app accepts, goes through `Events::accept`, which is where their ids and
+signatures are checked; `fava-relay` checks none, and nothing reads events from a relay subscription
+directly. The store behind it keeps events and applies
+the Nostr rules ([Event store](event-store.md)); `fava-events` holds no events of its own beyond what
+its open watches hold.
+
+### Shared values (`fava-event-model`)
+
+- `Source` is where an event came from: `Source::Local` (the app, or its publishing queue) or
+  `Source::Relay(url)`.
+- `EventRecord` is one current event with every source it was received from.
+- `VerifiedEvent` is an event whose id and signature were checked; it is the only input a store's
+  `save` takes. `VerifiedEvent::new` checks the id, then the signature.
+- `Retention::{Held, Dropped}` is whether each saved input is still held after the whole batch.
+- `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
+- `Clock`, `SystemClock` and `ManualClock` are the time source the stores share (A23).
+
+### Accepting events
+
+`Events::new(store)` builds the owner around one store (A1). `Events::accept(events, source)`
+takes a batch with one source and returns one `Result<(), AcceptError>` per event (A2). `fava-relay`
+passes each relay subscription's events in small ordered batches with that relay as the source
+(A18); `Fava::accept(event)` passes one event as `Source::Local` (A21); Publications passes its
+signed events the same way (A19).
+
+For each event of a batch:
+
+- **Ephemeral**: an id seen recently is ignored; otherwise the event is verified and delivered once,
+  and never saved (A8).
+- **Held copy**: when `has_event_id` says the store holds it, the copy is verified (A3), saved so the
+  store records its source, and the updated record is delivered to the matching watches (A4).
+- **Replaceable or addressable**: compared with the best known version of its coordinate (A5). An
+  event that is not newer is ignored without verification. A newer one is verified, saved and
+  delivered, and the replaced version's removal goes to the watches that could hold it (A6).
+- **Deletion**: verified; its targets are found (A7); saved; delivered, followed by each target's
+  removal.
+- **Anything else**: verified, saved, delivered.
+
+An event with a bad id or signature is refused on its own; the rest of the batch goes on. Malformed
+tags or content are never a reason to refuse. All verified events of a batch go to the store in one
+`save`, in order, with the batch's source; only events the store reports `Held` are delivered, and
+only after the save (A9). No lock covers this sequence (A10). Expiry is the store's (A11).
+
+### Watches
+
+`Events::watch(filters)` returns a `Watch` and the stored events that match now;
+`watch_with_options` also takes `WatchOptions` (A12). The watch is registered before the store is
+read (A14). After that, a `Watch` receives every matching event as it is accepted:
+
+- `live()` wakes the holder when changes are waiting; `drain()` returns them as `Drained { changes,
+  current }`, each change `Change::Added(record)` or `Change::Removed(id)` (A15).
+- `current()` returns the records the watch holds now.
+- `refilter(filters)` swaps the filters, drops records that no longer match and reads only what the
+  new filters add (A25).
+- `close()`, or dropping the watch, unregisters it.
+
+Delivery never waits for a watch to be drained. A matcher indexes every open watch's filters (A16),
+so an incoming event is checked only against the watches its id, tags, author and kind can match;
+each candidate is checked once with its full filter, and every matching watch receives it however
+many relays sent it. How this fan-out is measured is in [Verification](verification.md).
+
+Subscriptions is the only reader of watches ([Subscriptions](subscriptions.md)); routers and apps
+observe through `fava.subscribe`. `Events::query` and `Events::count` also exist (A13).
+`Events::shutdown()` closes the owner (A22).
+
+### Requested, not met by master
+
+The user decided these; master does not do them.
+
+- A copy of an event the store already holds is not verified again; only a new event is: "only
+  verify the event and signature if it's going to be ingested because it's a new fucking event"
+  (2026-09-14 13:16). Firm. The copy's signature is compared with the stored one instead: "byte-for-byte
+  check that the signature is what we expect" (2026-08-12, NMP) and "then just compare the signatures"
+  (2026-08-17 15:47). Firm. Master verifies a held copy's id and signature in full before the store
+  records its source, an agent's choice of 2026-09-15 (A3).
+- `Events::query` and `Events::count` are removed: "remove" (2026-09-14 16:24), answering an agent's
+  recommendation to remove both. Firm; no later word changes it. Master has both (A13).
+- A scope with the cache off does not write what it brings in to the cache: an agent listed "`cache:
+  false` affects reads only, and every event is still written to the cache" and the user answered
+  "10 no" (2026-09-11 15:42). Firm. Master saves every accepted non-ephemeral event whatever a
+  scope's cache setting: `Events::accept(events, source)` takes no scope, and its one `store.save`
+  call runs for every batch; the cache setting reaches `fava-events` only as a watch's
+  `include_history`, which controls reads (A12). See [Scope](scope.md) and
+  [Event store](event-store.md).
+- NIP-50 search is removed from everything: "completely remove from everything anything related to
+  nip-50 search; it's too early to support that" (2026-09-15 15:06). Firm. `fava-events` drops
+  `search`, but the event store still applies it and its conformance suite and benchmark test it
+  (A17; [Event store](event-store.md)).

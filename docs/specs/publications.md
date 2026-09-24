@@ -1,0 +1,1407 @@
+# Publications
+
+How an app publishes an event: admission of one exact event, signing that may wait, destinations
+from explicit relays or routers, each relay's answer, stopping, and restart. `fava-publications`
+owns this; `fava-publications-redb` persists it. Which account, relays and routing one operation
+uses is in [Scope](scope.md); signers and signing are in [Accounts](accounts.md); how a retained
+publication shows in reads is in [Subscriptions](subscriptions.md); how routers choose relays is in
+[Routing](routing.md); how a relay sends, resends and answers `OK` is in [Relays](relays.md), and
+its AUTH in [Authentication](authentication.md). How protocol crates build their events is in
+[Protocols](protocols.md).
+
+## Requested
+
+Messages marked *predecessor* were typed in sessions of the earlier repositories (nmp, fava) that
+fava2 replaced. They are quoted where they state a publishing direction that still holds, or one a
+later message changed. Names in them (`nmp`, `WriteIntent`, receipts, `EngineCore`) are the
+predecessors' own. Three topics with changes of direction follow the main list in their own
+subsections: [signing before publishing](#signing-before-publishing),
+[storage and retention](#storage-and-retention), and
+[editing replaceable events](#editing-replaceable-events).
+
+> another thing the agent should know, offline-first and optimistic publishing; I know ../nampplets made a mistake wrt to optimistic publishing recently; check its logs and add responsibility of guiding apps towards these things
+
+2026-07-25 00:37, Claude Code session `5a26b3fa-037a-450e-baf4-cac419bbe8dc`. *Predecessor.*
+
+> the reason why I think reading from the outbox via a separate thing creates a second path of what should already be being served through one path; livequery must already serve stuff from the pending items, otherwise if I publish something we need to fake the optimistic publishing synthethically, but if the "pending publications" behaves exactly like a relay it's just another entity (like a relay) that sends us an event.
+>
+> I might be persuaded that my thinking here is not correct, so feel free to push back, it's more of an instinct that I have
+
+2026-07-26 23:35, Claude Code session `d736eb69-e133-4baa-a046-666d7e0bb2ec`. *Predecessor.* The
+first statement that pending publications are read through the one ordinary read path; restated
+for fava2 on 2026-09-07, 2026-09-15 and 2026-09-19 (below).
+
+> literally all events, nip29 or not, have the same problem; obviously nmp should allows for the creation and signing without having to specify pubkey, created_at; there should be something that allows apps to say "here is the event, roughly, that I want" and nmp would fill in whatever is missing (i.e. no created at? add it. no pubkey? add it. no id? add it) the app should just say "use the active signer" or "use this explicit signer" (for when it wants to publish with a signer that is not the currently logged in one)
+>
+> this is not particular to nip29 in anyway and should be resolved by nmp but not in a way that nip29 is concerned about; it's the same for everything
+
+2026-07-28 15:47, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.*
+
+> … I dont think unsigned should exist nor draft; I think "event builder" is a better name for what this is?
+>
+> it should demand the kind
+> …
+> about identity: it should default to using the identity active with an optional signer; whether it's on the call to creating the event builder or a .with().. I don't have a strong preference one way or the other; whatever is more ergonomic.
+
+2026-07-28 16:08, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.* The
+publish input is an event builder; the author defaults to the current account.
+
+> 1. obviously nmp needs to allow apps to set the created_at..., arbitrary tags, it should be able to provide ANYTHING.
+> …
+> 3. bare. It is not only overengineering; it's wrong for many other reasons; it's not just nip29 that should say "publish event x to relay y", an app might offer a "publish this event to relay: [_user_input_here_]" -- there are many many reasons to publish to a specific relay instead of outbox. …
+
+2026-07-28 20:16, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor*,
+answering an agent's questions on which fields an app may set and how a destination relay is
+given.
+
+> … the app should be able to say "publish this event" and it would default to using outbox.
+> …
+> Or the app might say "publish this event to this exact relay I'm giving you". It just might be, for example, that the user sees a cool event from someone they follow and they right click in their app and decide to publish that exact signed event, as-is (i.e. signed by the user they follow) to their own personal archive relay.
+
+2026-07-28 20:23, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.* An
+already signed event, by any author, can be published as it is. *Adjacent* (routing): the default
+destinations come from routers.
+
+> … at publish time, including after a crash, when the app is restarted or whatever and we decide that we want to publish the stuff or when the app comes back online and the unpublished event queue starts getting drained calculations according to whatever routing has been decided is performed
+> …
+> I don't know if these "nip17" or "nip29" or "drafts" label are even needed or not, ideally that's not something the app has to concern itself with and it's either "figure it out how to route whatever I'm publishing" or "use these exact relays"; but the idea is that at publish time things just work
+
+2026-07-28 20:46, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.*
+Routed or explicit, and routing keeps working across a restart.
+
+> about 3. remember these events, by the time they are attempted to be sent are already signed, so they are idempotent at the relay level; publishing to relay1 event with id 1 twice is completely harmless.
+> …
+> Perhaps that's what routing actually is, just a way to turn an item that has Auto in the queue to something that has Explicit on the queue.
+> …
+> I don't know, these are just ideas, not sure what's the right approach …
+
+2026-07-28 20:56, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.* The
+"Auto into Explicit" view of routing is an idea.
+
+> an outbox can end too; for example, if the user is p-tagging 3 users and only one of them has a 10002 and we know the other two don't have one, once we have the relays we'll publish to for the author's own relay + any app relay + some of the 1-p-tagged-user that did have a 10002 then the outbox item is consumed.
+
+2026-07-28 21:00, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.* A
+routed publication's routing can finish; restated for fava2 on 2026-09-07 10:32 (below). On master
+a routed publication is never terminal unless stopped
+([Requested, not met by master](#requested-not-met-by-master)).
+
+> update your notes; because yes, this stuff is needed too
+>
+> and "do we have a 10002 for these three users" is very knowable: the moment we receive EOSE from the indexer relays we use we know, one way or another, whether we have a 10002 or not.
+
+2026-07-28 21:03, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.* When
+routing has finished is knowable (A13).
+
+> … 3. yeah, once we know "this event goes in relay 1, 2 and 3" it's been routed; it might have not been published and it sits on the publishing queue, but it's been routed. Whether you consider that "done" it depends on your position; it's done in terms of routing.
+>
+> 4. Yeah, a DM that's been published while we were offline and we didn't know a dm relay list for that user doesn't exist it's a failure; there's no way to know that at acceptance time in the same way that we can't know if the user says "when you go online publish this to wss://non-existent.com"
+> …
+> This way of popping up a "we were trying to publish to relay X and it didn't work" or "we were trying to route this event but it didn't work" needs ato exist because there are many ways we'll find ourselves there …
+
+2026-07-28 21:19, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor*,
+answering an agent's questions on NIP-17 routing. Being routed and being published are different
+facts; failing to reach a relay is shown to the app, not decided at acceptance.
+
+> … Sure, that write-plane design, I don't know what you mean, but yes, of course it should be persisted. …
+
+2026-07-28 21:29, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.*
+Publishing work is persisted.
+
+> 1. yes, but the app needs to be able to know about this; this is not unique to nip29 in anyway nor should require any nip29 machinery; this is something that must be present throughout any publishing flow. I.e. if I try to publish a kind:1 which routing says that should have published to relay 1, 2, 3 and 4, the app needs to know which relays accepted it, which relays rejected it and why (i.e. relay unreachable (temporary, might be retried), "this user is not allowed to write to this relay" (permanent)) …
+
+2026-07-29 11:10, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor*,
+answering an agent's list of implications of multi-relay groups.
+
+> btw, tagging events should be a primitive that the eventbuilder provides, so that Nmp can provide proper tagging, like "a" tagging, "e" tagging, tagging the "p" author of the previous event, leaving relay hints; all that stuff shouldn't be up to each app to figure out …
+
+2026-07-29 13:27, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.*
+Restated for fava2 on 2026-09-04 (below).
+
+> yes, that's good; treat it as permanent.
+>
+> no, obviously I don't want things that are rejected permanently to be retried forever; and even things that are seemingly temporary like a relay offline or a rate-limit shouldn't be attempted forver!
+
+2026-07-29 13:37, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.* An
+agent proposed treating a relay's rejection as permanent; the user agreed and added that nothing is
+attempted forever. On master a refusal is final, but an unanswered destination is never given up
+(A12; [Requested, not met by master](#requested-not-met-by-master)).
+
+> "Route resolution parks and never abandons." => it's important that apps have very simple way of checking this kind of thing; anything in the durable publishable queue and acutally published events  should be able to be known
+
+2026-07-29 13:41, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.*
+
+> … this is also grossly insufficient; is there no module associated with sending the event to the app relay? who says "lane queued"? where is this queue, like in what part of NMP? what state can the app see throughout this process if it wants to inspect what's happening with the event (i.e. if it wants to say "it was published to relay 1, 2 thus far"). …
+
+2026-08-11 11:13, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. *Predecessor*, about an
+agent's visualization of the publishing flow.
+
+> … this is incorrect; we already put sig: "0000000..." while the remote signer responds; I'm very confident this is something you told me you had already done somewhere else (although I wish the sig wasn't a bunhc of 0000 but rather either null or "" or something like that or even explicitly "signature-pending")
+
+2026-08-12 10:17, Codex session `019ff524-d366-7402-9195-71d530f8ebb8`. *Predecessor*, answering
+an agent's claim that an event waiting for an unavailable signer cannot be shown. The waiting event
+is shown; the user would rather its signature were empty than all zeros. Master uses all zeros
+(A4).
+
+> … 10. group.publish, also taking engine, and authorPubkeyKey is stupid, same concept: should just use the active signer by default or accepts a signer when it will be signed with something else.
+> 11. kind of an addendum, but perhaps it would be better if EventBuilder allowed receiving a signer, and by consequence anything build on top of it like chat() or hwatever -- instead of group.publish(). What I'm thinking is, that we currently (I think) if we are offline and we attempt to publish an event and we are using a nip46 signer, we need to distribute the unsigned event (we don't have a signature from the remote signer until we go online, but if I say "hello" in a chat, while offline, it should show up on anything that has an nmp.observe() that matches it. But, obviously, it must carry the right pubkey, even though I don't have a signature yet. …
+
+2026-08-12 11:08, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. *Predecessor.*
+
+> … 10. ok. The NIP46 support is WIP, but we want to architect considering that signatures are async and can take actual real time.
+
+2026-08-12 11:37, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. *Predecessor*, accepting an
+agent's answer to item 10 above.
+
+> … and I'm kinda confused, not saying is wrong, but I want to ensure we are not making this more complex than it needs to be and that we don't violate YAGNI too much, agian, not saying we are violating it, but let's ensure that the types, states and all that earn their keep.
+> …
+> yes, if a relay says OK true means that they accepted the event (i.e. they didn't have a newer version of that same coordinate)
+
+2026-08-12 19:33, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. *Predecessor*, about an
+agent's split of a relay's acknowledgement from a later read-back.
+
+> ok, that makes sense; the GaveUp will have to include an offline relay forever, but once that's fixed the deletion of old write intents that are properly terminated will be automatically fixed in that case too.
+
+2026-08-15 09:29, Codex session `01a004ac-cef7-7510-9b86-60f16261e891`. *Predecessor*, agreeing
+with an agent's pushback that deleting finished writes only works once a relay that stays offline
+eventually counts as given up. At 09:35 the user made that give-up "a follow up, not something we'll do in
+this effort", which schedules it and does not withdraw it. Not on master (A12, A19;
+[Requested, not met by master](#requested-not-met-by-master)).
+
+> we need to have a way to kick out writes that are waiting for a relay to show up; i.e. if a write intent wants to publish to r1,r2,r3 and r3 has been unreachable for a month, we can't let that write intent feel "incomplete" -- there should be a point where that write intent says "yeah, kinda done, we couldn't publish to r3"
+> …
+> this is fresh design, we're $whiteboard ing
+
+2026-08-15 11:24, Codex session `01a004c2-081b-7292-832b-14358e906033`. *Predecessor.* An idea;
+the rest of the message sketches swapping an unreachable recipient relay for another of that
+recipient's relays. Not built (A12, A13).
+
+> the app shouldn't provide any stupid made up ID OBVIOUSLY
+> there should be no stupid pagination either
+
+2026-08-17 11:06, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor*, about
+an agent's list of receipt-lookup calls taking app-made tokens and paging. The publication's
+identity comes from fava (A1).
+
+> … this is such a completely YAGNI totally hallucinated fucking requirement!
+
+2026-08-17 11:39, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor*,
+answering an agent's explanation that a republished message with a fresh timestamp was being
+treated as the same write. A republish is a new publication (A25).
+
+> show me real code examples:
+>
+> 1. an app publishes, doesn't care about status, just that nmp says "yeah, ok, I'll handle it"
+> 2. same but the app wants to say "published!" (whatever that means)
+> 3. same but the app wants to show "published to x relays" where x is updating as relays respond OK=true
+
+2026-08-17 15:00, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.* The
+three uses an app has for a publication.
+
+> what the fuck are you checking??!?!?!?!?!? WHAT?! FUCKING ASK ME WHAT ARE THE FUCKIGN REQUIREMENTS AND I ALREADY FUCKING TOLD YOU THAT I WANT THE SIMPLEST DESIGN THAT ACCOMPLISHES AN APP NOT HAVING TO CARE PAST "NMP ACCEPTED THE FUCKING PUBLISHING" AND AN APP BEING ABLE TO SHOW THE RELAYS THE EVENT SHOULD BE PUBLISHED TO PER WHARTEVER FUCKING ROUTING WAS DECIDED, AND WHETHER/WHEN IT PUBLISHED TO THOSE FUCKING RELAYS --- STOP TALING ABOUT "WHAT'S ARELADY THERE" WHAT'S THE EASIEST FOR YOUR FUCKING LAZY ASS, WHAT SOME FUCKING OTHER FUCKING AGENT SAID I NEED YOU TO ACTUALLY WORK
+
+2026-08-17 15:35, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
+
+> the app also needs to fucking know if the event is failing to be signed (i.e. a remote signer is not reachable) so that's also something we need to know -- this is what you should be doing, help me go through the corner cases to idnetify what's not captured from my requirements you piece of shit
+
+2026-08-17 15:38, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.* On
+master the app reads the signer's availability from [Accounts](accounts.md) (A6).
+
+> 1. apps need to be able to show exactly what the relay responded both with ok=true and ok=false
+> 2. no need for ack time on when the relay answered …
+
+2026-08-17 15:52, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
+Changes the "when" of the 15:35 message: no answer time is kept.
+
+> 1. Sent is kinda worthless to be honest, so let's do whatever is the simplest about it
+> …
+> 5. I don't know, what's engine.write() for? is it to get a status on the write intent thing? if that's the case and the thing was evicted it would be "no found" or something right?
+
+2026-08-17 16:38, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor*,
+numbered answers to an agent's questions on publishing that the archive does not keep. No "sent"
+state is kept (A9); a finished publication may be gone when looked up (A19;
+[Requested, not met by master](#requested-not-met-by-master)).
+
+> via a subagent: add this to the canary: when it publishes it should be able to show: event id, relays where the routing has decided to send and the relays where it has published to with their status / ok message verbatim
+
+2026-08-17 16:44, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
+*Adjacent* ([E2E apps](e2e-apps.md)): the `publication-progress` app shows these.
+
+> 1. yeah, I don't need so much visibility into backing off, I don't care, whatever is easiest …
+
+2026-08-17 17:11, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor*, first
+of two numbered answers to agent questions the archive does not keep. Apps see no backoff (A9, A12).
+
+> let me be clear; I will push very hard against a "just fucking keep it in nmp-engine" -- if that's the call there better be a good defense on how it will have a very bounded way of not getting state and responsiobilities intermigneld all over
+
+2026-08-17 17:12, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
+Publishing is its own owner, not part of an engine.
+
+> … the app says groups = nip29::group.on(['relay1', 'relay2'] (or whatever the actual code is)
+> groups.publish(\<some-event-goes-here>)
+>
+> groups.publish is nip29 code, underlying the crate will add whatever h tag, and say "nmp, publish this event to relay1 and relay2" …
+
+2026-08-17 20:02, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. *Predecessor*,
+answering whether a group's destination is automatic or explicit. *Adjacent* (protocols): a
+protocol crate names the relays its events go to; how it does so on master is in
+[Scope](scope.md) (A15 there).
+
+> yeah, WriteIntent should be able to take the relay list to publish to like nmp.publish(eventBuilderOutput, ['relay1', 'relay2']) -- right?
+
+2026-08-17 21:11, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
+
+> publish(event, relays?, signer?) ?
+
+2026-08-17 21:16, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
+Relays and signer given with the publish call; changed for fava2 to one scoped call
+(2026-09-10 and 2026-09-17, below, and [Scope](scope.md)).
+
+> … apps DO need to say "sign with this fucking signer"!!!! jesus christ!
+>
+> capabilities (if by that you mean nip29, nip02) shouldn't be determining the author themselves, that's not DRY, nor SRP, it should be the underlying mechanism (event builder I guess?) that does that; not redoing the same fucking code in a million places. like on swift it could be nmp.follow(bob, as: alice) or nmp.follow(bob) (follow with the current account) …
+
+2026-08-17 21:24, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
+
+> by default: publish per outbox
+> app relays ALWAYS FUCKING READ AND FUCKING WRITE IN THEM
+> indexers: always publish kind:0, kind:3, kind:1xxxx events in them
+
+2026-08-17 21:28, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
+*Adjacent* (routing): which relays a routed publication reaches is the routers' job
+([Routing](routing.md)).
+
+> "Reacting inside a NIP-29 group breaks." => THAT'S TRUE -> WE NEED THESE EVENTS TO ALSO PROVIDE A NON-BATTERIES-INCLUDED-WE-WILL-PUBLISH-FOR-YOU. The publish function should be just a nice wrapper on the primitive that only constructs the event and returns it.
+
+2026-08-17 21:34, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
+Constructing an event and publishing it are separate; protocol helpers return builders.
+
+> app relays get read/published to when no explicit relay is provided
+
+2026-08-17 21:34, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
+*Adjacent* (routing).
+
+> that's completely the wrong injection point -- nip42 should be (and I'm pretty sure already is) something the app gets called by when a relay says "I need you to auth" -- not something that a write intent says
+
+2026-08-17 21:45, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
+*Adjacent* (authentication): a publication does not carry AUTH choices.
+
+> WritePayload "build me an event" ? isn't that event builder?
+> "run this replaceable operation" isn't that WriteIntent?
+> "publish this already-signed event." => isn't that nmp.publish(\<some-event-json>)
+
+2026-08-17 21:47, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.* A
+publish takes a builder or an already signed event, with no third input kind.
+
+> although when we're publishing we already know the pubkey we're publishing as so asking the code to also send us the pubkey through some other means it's kind of dumb
+
+2026-08-17 21:49, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
+*Adjacent* (authentication): the publishing author is known from the event.
+
+> … nmp-publish should become its own crate.
+>
+> author_route_needs or anything like it should not be part of it -- that's routing concern, publish is not concerned with how to route. …
+
+2026-08-18 19:02, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor*,
+answering an agent's crate-split question.
+
+> here's a scenario that I think should capture every piece of it:
+>
+> 1. user is offline
+> 2. publishes an event using a remote signer that's not reachable => but the user still is able to see the event (although the app can mark that it hasn't been signed yet nor published anywhere)
+> 3. the event p-tags 3 pubkeys, for 2 of them we know the relay we need to publish too, for the other we don't. THe app is also configured with one app relay.
+> 4. the user exits the app.
+>
+> 5. the next day the user opens the app and goes online.
+>
+> what needs to happen:
+>
+> the unpublished event is seen as unpublished, the signer is contacted and a signature received, publishing to the known relays (app relay, p-tagged pubkeys' relays we have their relays for, the user's own relays, etc) begins. The p-tagged pubkey without a known relay is queried for its relays and, when/if resolved, published to that relay.
+
+2026-08-18 20:47, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.* The
+offline scenario the design must satisfy; restated for fava2 on 2026-09-03 (below).
+
+> created_at stamped on monday *is* right …
+
+2026-08-18 20:52, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor*,
+answering whether an event written offline on Monday and sent on Tuesday keeps Monday's
+`created_at`. It does (A3).
+
+> A relay that keeps failing eventually gets given up on: yes, give up after a while
+> Don't hammer relays the instant the app reopens: yes, obviously …
+
+2026-08-18 21:01, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor*,
+answering an agent's design points; both lines quote the agent's point, then the user's answer. Not on
+master (A12; [Requested, not met by master](#requested-not-met-by-master)).
+
+> "a signer has it" is meaningless, we sent it for signature and we're going to receive a signature back, or not -- there is no "the signer has it and it will answer next week", the signer is usually stateless …
+
+2026-08-18 21:04, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.* A
+signing request is not state to keep; restated for fava2 on 2026-09-04 (below).
+
+> "app can ask what happened to a post after it finished." => yes, cheap version, once it achieves finality it collapses into whatever was the result (published to x, y and z, couldn't publish to r1, error: "we dont want your events in this relay" …
+
+2026-08-18 21:27, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor*,
+quoting an agent's point that an app can ask what happened to a post after it finished; the user
+agreed, in its cheap form.
+
+> an app can retry a specific relay later just by sending a new publish of the raw (signed) payload, exactly like they are able to publish someone else's event to a relay they want -- no need to "retry" the same write intent. …
+
+2026-08-18 21:40, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
+There is no retry call on a publication (A25).
+
+> … REQ-ID-009: if the relay asks for auth to publish, the app's logic of how to handle should be ran; if the app decides we dont auth then that publishing responsibility is terminated with the auth failure. …
+
+2026-08-19 19:10, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. *Predecessor*, ruling on a
+candidate requirement an agent listed. *Adjacent* (authentication).
+
+> … let's ensure that, just because today's it's not implemented in this way (SPECIALLY because its not implemented this way!) that the spec does gather that we want signing to go through one door instead of being something that each part has to figure out. …
+
+2026-08-19 20:50, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. *Predecessor.* The same
+message's delta-publishing part is under
+[editing replaceable events](#editing-replaceable-events).
+
+> as another important note; we must be dilligently sure that there's one way of doing things; one way of signing, one way of querying, one way of publishing; all religiously exposed as primitives, flexibility is at the composite level, but primitives should be carefully designed instead of, for example, having many different ways of construting an event.
+> …
+> .content("hello {}", bob) // this makes the bob user get replaced with hello nostr:nprofile1.... and bob's pubkey to get properly p-tagged
+> .tag(event) // this makes nmp tag the event properly, including automatically adding relay hints, pubkey hints, etc.
+> …
+> but this react function wouldn't roll it's own functionality, all it would be doing is packaging the right primitives
+> …
+> again - this is all just pseudocode, I'm just making a few points
+
+2026-08-19 21:01, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. *Predecessor.* One way to
+publish; the code is pseudocode. Tagging from a target event exists on master (A22); replacing
+`{}` in content with a mention does not.
+
+> … 2. let write = fava.by(my_public_key).publish(edit)?; => the `.by(my_public_key)` is OBVIOUSLY completely unnecessary, right???? …
+
+2026-08-25 15:48, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. *Predecessor.* Publishing as
+the current account needs no author argument.
+
+> can't simple-groups like "extend" the EventBuilder thingy?
+> …
+> obviously this doesn't mean that eventbuilder crate knows about simple groups -- the simple groups crate would like "add" functionality to event builder crate -- I don't know if there is such a concept in rust.
+>
+>
+> these are just ideas
+
+2026-08-26 12:20, Codex session `01a03df0-3ebc-7b82-97f3-f660b1d179e4`. *Predecessor.* An idea.
+
+> no, after simple_groups it must remain an event builder -- why does it need to turn into a wrapper? what other alternatives can you think of?
+
+2026-08-26 12:26, Codex session `01a03df0-3ebc-7b82-97f3-f660b1d179e4`. *Predecessor.*
+
+- An agent explained that relays chosen on a builder are local delivery data, not part of the
+  signed event, so adding a relay leaves the event id unchanged; the user answered "ok, yes, that's
+  what I want" (2026-08-26 12:39, Codex session `01a03df0-3ebc-7b82-97f3-f660b1d179e4`,
+  *predecessor*). On master the relays travel in the scope, never in the event input (A16).
+
+> 1. Event builder should have a way of taking a raw unsigned payload. That’s for sure but independent of this.
+> 2. Simple groups should return the event builder. Yes. That should likely be the norm. Mutation is normally desirable until the very last moment where we need to sign the event
+> 3. Nip29 should be appending the relays it wants to publish to and have those in the event builder. The .to(relays) at publish time must not be necessary.
+
+2026-08-28 04:23, Pi session `01a044cb-c1e4-7be3-86c3-2674ef5df3ea`. *Predecessor*, typed in
+Telegram, answering an agent's description of what the simple-groups constructor returns. Point 3
+is not withdrawn: the user's later words make one scoped call carry the account and relays
+(2026-09-10 08:57, 2026-09-17 07:59, below) but do not say whether a protocol crate's relays must
+still be named when publishing. On master the group crate returns a `Scope` the app publishes
+with; the question stays open in [Protocols](protocols.md) (A13 there).
+
+> … this violates the "don't over-validate things" -- if the developer calls it like that just send it to the relay like that --- minimum validation
+
+2026-08-28 12:57, Pi session `01a044cb-c1e4-7be3-86c3-2674ef5df3ea`. *Predecessor*, rejecting an
+agent's check that refused empty or oversized group edits before publishing. *Adjacent*
+([Product](product.md)).
+
+> so invite could perfectly not include it and it would be picked up like any normal event builder when it publishes, right? I'm pretty sure it doesn't belong there
+
+2026-08-29 18:30, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`. *Predecessor*, about
+an `author` parameter on a group-invite builder.
+
+> of course eventbuilder shouldn't pin any fucking author on new() -- it should work exactly like on ReplaceableEventEdit -- there's literally zero reason for it to behave differently -- is there?
+
+2026-08-29 18:33, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`, typed as the argument
+of a `/opsx:propose` command. *Predecessor.*
+
+- An agent asked how a builder without an author gets finalized; the user picked "Only publish
+  finalizes it (Recommended)", the agent's option that publishing is the one place the author is
+  set (2026-08-29 18:37, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`,
+  *predecessor*).
+
+> None of they should pin the author; at least I don’t think either should do that. Is there a reason they are pinning the author explicitly?
+
+2026-08-29 23:54, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`. *Predecessor*, about
+the follow-list and bookmark builders.
+
+> … It should just be account and stuff immediately related to it like publishing publishes with the right account, queries get automatically recompiled when the account switches if it’s using a $currentPubkey reactive in the filter, stuff like that.
+
+2026-08-30 11:46, Pi session `01a044cb-c1e4-7be3-86c3-2674ef5df3ea`. *Predecessor*, typed in
+Telegram. *Adjacent* ([E2E apps](e2e-apps.md)): the account app shows that publishing uses the
+right account.
+
+> yes => .with_account()
+>
+> the publish as x on a connection owned by y could just be let evt = EventBuilder::new().by(x); fava.with_account(x).publish(evt) -- right?
+
+2026-08-30 16:11, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Predecessor*,
+answering an agent's offer to fold `.with_account()` in place of `.by()` and `.authenticated_as()`.
+Changed for fava2 by `scoped` being the only way (2026-09-17, below).
+
+> No, an app needs to be able to show the user a dialog and let the user answer and once the user answers something happens.
+>
+> For example if a user tries to send a message and it needs to be published and when we connect we see the relay says the user needs to auth before they can publish no auth should happen until the user ajswers and the moment the user answers it auths and publishes. (Obviously all as effects/signals, not by imperatively coupling everything together) …
+
+2026-08-30 18:34, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Predecessor.*
+*Adjacent* ([Authentication](authentication.md)): a send waiting on AUTH continues when the app's
+policy answers.
+
+> … About author, yes, with_account and yeah, the removing author being required from event builder is wanted.
+>
+> If I remember correctly we had an idea of allowing an app to say “publish this as bob, send it through Alice’s authed relay connection” though that kind of stuff is very very narrow and can be delayed if it’s hard to do
+
+2026-08-31 21:26, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor.* The
+second paragraph is an idea the user allowed to be delayed.
+
+> The retry must NOT complete until there is a finality on the decision; so the publish on that relay shouldn’t advance unti there’s either a reject or an accept. There’s no giving up because there’s no retry because there’s no decision. …
+
+2026-09-01 13:24, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor*, about a
+send waiting for the app's AUTH decision. *Adjacent* ([Authentication](authentication.md)).
+
+> Authentication denied is not a valid state of relay delivery outcome (which could just be called PublishingResult); authenticationdenied is about authentication status, not publishing
+>
+> What is CancelledBeforeHandoff?
+>
+> Why Ackonledgwd instead of just “success”?
+>
+> Retryable also sounds stupid; did it achieve finality on the relay or not? Retryable is not a state, it’s the lack of finality. Am I misunderstanding what you’re saying here? That number of enums for this sounds insane to me
+
+2026-09-01 13:49, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor.*
+
+> Unknown shouldn’t be a state.
+>
+> Other than that ok let’s go with that
+
+2026-09-01 13:55, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor.* An
+agent proposed per-relay states Pending, Attempting, Accepted, Rejected, Failed, Unknown and
+Cancelled; the user agreed except for Unknown. Changed for fava2 on 2026-09-10 (below): a relay
+either answered or not.
+
+> 1. auth-required = Rejected when the app policy says not to auth to the relay
+> …
+> 3. there's no cancel after it's been sent to the relay, obviously
+> 4. there should be no schemas.... just flatten it all to 1, this is stupid, there is no need to do schemas until things start getting built on this shit! …
+
+2026-09-01 14:24, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor*,
+answering an agent's open decisions. Item 4 also bears on storage (A18).
+
+> 2. OH my fucking god!!! this should be SIGNALS! the connection moved from a state where the authentication was requested to a point where the authentication is either rejected by the policy or accepted by the policy, when it's accepted by the policy changes into authenticating and it either fails or succeeds, if it succeeds the connection is now authenticated as alice; the publishing resumes because the connection moved on to the state it wanted; if the connection had moved to state authentication rejected (by the policy) or authentication failed (by the relay) then the publishing goes into failed because authentication was requested to publish and the authentication didn't happen
+>
+> basically the publisher receives ok, failed, auth-required and goes into "I need to see a change in this connection's authentication state" and carries on from there.
+>
+> this is not so hard; it's a state machine with signals. …
+
+2026-09-01 14:30, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor*,
+answering what wakes a send parked on AUTH. *Adjacent* ([Authentication](authentication.md)).
+
+> that's just rejected with a different reason
+
+2026-09-01 14:39, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor*, about
+a relay's `restricted:` refusal after AUTH.
+
+> didnt I say not to name the shit RelayDeliveryOutcome? why is it not just PublishingStatus or something like that? is that not what it is?
+
+2026-09-01 14:49, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor.*
+
+> … If there were fucking REQs or fucking EVENTs waiting for a relay to go into state authenticated(bob) then fava-auth doesn't give two fucks, it doesn't know about that, the relay connection changing state is what fucking makes those things that were waiting to carry on. …
+
+2026-09-01 15:05, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor.*
+*Adjacent* ([Authentication](authentication.md)).
+
+> … like a publish() might say, "I been told I need to publish to relay1.com, so I need to know when when relay1.com is in CONNECTED state", it just happen that it's already in connected state, but all publish() needs to know is "when relay1.com is in CONNECTED state transition state machine to send connection.event(\<payload>)" and the publish state machine has a thing that flips when it receives auth-required so that it goes back to "I been told I need to publish to relay1.com, so I need to know when when relay1.com is in CONNECTED state and in Authenticated(Bob)" and when/if relay1.com is in connected + authenticated(Bob) -> sends connection.event(\<payload>) again, if it goes into connected + authenticated_{failed,rejected} -> goes into terminal state "failed to publish because of xxx"
+
+2026-09-01 22:07, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor*,
+agreeing that the AUTH owner exposes no state for publishing to consult. On master the relay's
+send carries this wait and ends in its `OK` answer ([Relays](relays.md)).
+
+> This shit is unnecessarily complicated. Eliminate ALL other ways of specifying an account other than fava.with_account(bob). Not specifying it means it uses the current logged in account.
+>
+> Logged in as Alice
+>
+> fava.publish(builder) signs builder’s event and publishes using relay1:authenticated(Alice) if one of exists, or relay1:unauth
+>
+> fava.with_account(bob).publish(builder) signs/publishes with bob’s account on relay1:auth(bob) or relay1:unauth
+>
+> Let evt = fava.with_account(bob).sign(builder)
+> Fava.publish(evt) signs builder’s event with bob and publishes on relay1:auth(Alice) or relay1:unauth …
+
+2026-09-03 06:11, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. *Predecessor.* One way
+to name the account; no account means the current one. `with_account` was later replaced by
+`scoped` ([Scope](scope.md)).
+
+> I truly don't understand what the complication is. If I say publish an event using Bob's account, how is it so fucking difficult? The moment it gets to publish, whatever fucking crate says, here are the relays. Here is the relay pool. Oh, I see that you wanna publish as Bob in relay one dot com. Okay. I'm gonna fucking give you the relay one dot com that is authenticated as fucking Bob. Oh, I don't have one. Oh, but I have a relay one dot com that is un authenticated. Okay. I will fucking use that. Oh, the recent one. Okay. The recent connection to really one dot com. Okay. I'm gonna start a demand for connecting with the really one dot com. And the moment the fucking thing changes state from disconnected to connecting, and it reaches connected, then publication can carry on. …
+
+2026-09-03 06:23, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. *Predecessor*,
+dictated. *Adjacent* ([Relays](relays.md), [Authentication](authentication.md)): which connection
+carries a send is the relay's. A minute later (06:24) the user said this was a rough high-level
+description to be checked against the code base, not followed literally.
+
+> add a part about signers
+>
+> there can be different types of signers, each in their own crate, signers can take time to answer or they might be temporarily unavailable
+
+2026-09-03 07:45, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Predecessor.*
+*Adjacent* ([Accounts](accounts.md)): publishing waits for a slow or unavailable signer (A6).
+
+> mention in spec the idea of higher level order builders like
+>
+> let article = fava_article::new()
+> article.title = 'my article'
+> article.content = 'nice one'
+>
+> fava.publish(article)
+
+2026-09-03 08:21, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Predecessor.* An
+idea; no such builder exists on master.
+
+> add that apps hsould be able to bring in any event payload into the fold like let evt = EventBuilder.new({ tags: [ "boobs" ], content: "sdsdsd", created_at: 4032432434 })
+> fava.publish(evt)
+
+2026-09-03 08:27, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Predecessor.*
+
+> we DO want nostr concepts on the … -- we want to favour that vocabulary, we want to avoid current-fava bullshit vocabulary (e.g. "receipts")
+
+2026-09-03 08:44, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Predecessor*,
+answering an agent's question whether to use the user's own Nostr words in the spec. *Adjacent*
+([Product](product.md)): fava2 has no receipt type.
+
+> we need a document on local first too
+>
+> it should be perfectly possible to be offline, publish a kind:1 p-tagging someone's pubkey
+>
+> the event becomes immediately visible (as unsigned if the signer is not yet available because we're offline) in observers that have filters matching the new event.
+>
+> Once we go online the publishing continues. Which might include all kinds of things like retrieving the p-tagged pubkey kind:10002 to get their list of relays (but this kind:10002 is just triggered by the outbox relay, not that publishing does anything to get it), connecting to the relay to publish it, handling relay authentication via the app policy if that's necessary, or handling connectivity failures with the destination relay, etc, etc. Again, all these things are not determined by the publishing code, they just might be triggered in their different local points that end up producing these types of effects.
+
+2026-09-03 20:55, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`.
+
+> not sure if it's captured, but routing results can come at different stages
+>
+> for example I might publish an event p-tagging 3 pubkeys
+>
+> app-relay router says "publish it to r1"
+> outbox relay says "publish it to the author's relay r2"
+> outbox relay subscribes to the 3 pubkeys' 10002, but the app is offline, so we only find the cached 10002 of the first one, outbox says "publish to r3"
+> all this happens basically immediately since its all reading from local sources, a queue to publish the event in r{1,2,3} is preserved.
+> the app goes online, but the indexer relay is unreachable, but publushing to known r1,r2,r3 go through.
+> when the indexer relay becomes reachavble later the subscription for the missing 2 pubkeys complete (i.e. EOSE on the indexer relays) and we receive the 10002 of the second pubkey, the third pubkey doesn't have a 10002 in this indexer relay.
+> the event is published to the new known relay.
+
+2026-09-03 21:31, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. Destinations arrive over
+time, and each is sent to as it arrives (A10).
+
+> would it be better to have like a "Cancelled" state instead of GaveUp? it could be Cancelled + reason like "user cancelled" or "attempts exhausted" or "authentication user rejected" or "relay restricted" or something like that?
+
+2026-09-04 07:10, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An idea. Master has a
+reasonless stop (A14) and no attempt limit (A12).
+
+> the main thing I want to ensure with the overall architecture is that no single part of Fava can grow out of scope and derail things
+> …
+> i.e. if a publish fails because of X that should be of no concern to publish() [this is just ONE example of MANY], when whatever prevented the rest of the system from being in a state where a publish() can succeed, publish() should resume without it having to have ANY awareness of what was happening, all it knows is that it wants to publish eventX to relay1, anything outside that is completely irrelevant to it, but when eventX becomes publishable to relay1 then things proceed automatically (i.e. eventX gains a signature because the signer that was offline comes in and accepts signing it, or relay1 comes online, or we go online, or relay1 accepts our authentication, etc, etc)
+>
+> Again, this is just ONE example, but in prior attemtps publish() had gained knowledge of "is the relay autheenticated?" "do we need authentication from the relay?" "is the relay connected", "is the signer present?" etc etc etc …
+
+2026-09-04 11:32, Codex session `01a06c15-d2ba-7101-8760-294407e415b6`, typed as a `/goal`
+objective (resent unchanged at 11:38). *Adjacent* ([Product](product.md)): the rule is general;
+publishing is its example.
+
+> the replaceable updates thing is something that is ok to design now so we have the flexibility to make that happen at some point; but it's not something we need to support out of the gate -- we can just construct the event change on top of the best-known version at the time of publishing and hope for the best
+
+2026-09-04 14:48, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. See
+[editing replaceable events](#editing-replaceable-events).
+
+> EventBuilder::new(1).tag(["p", bob]) =>
+>
+> consumers shouldn't tag things this way -- see if you find in tmp/ conversations how I explained that we want stuff like .tag(event) or .tag(author) or .tag(article) such that proper tagging can be applied (i.e. relay hints, p-tagging after tagging an event, a+e+p tagging when tagging a replaceable event, nip-22 tagging, etc, etc
+
+2026-09-04 19:21, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980` (A22).
+
+- An agent reported that the tagging directions were found in earlier sessions and that nmp had
+  one builder `tag` call over taggable values and raw tags; the user answered "yes, that's correct"
+  and had it recorded (2026-09-04 21:11, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`).
+
+> we also need support for stuff like EventBuilder.reply(some_other_event) which prepares either a nip-10 reply for kind:1 or nip-22 reply for non-kind:1 events.
+>
+> as well as EventBuilder::repost(some_other_event) which produces a kind:6 or kind:16 repost event
+
+2026-09-04 21:19, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. Built as `reply` and `repost`
+(A22).
+
+> no, that's stupid, a signing request is ephemeral,. it either succeeds almost immediately or it doesnt mean anything
+
+2026-09-04 21:30, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`, rejecting an agent's plan to
+persist a signing request's id and generation across restart. Nothing about signing is persisted
+beyond the event itself (A20).
+
+> that surface DX is too verbose, leaks too many details to app-level
+> …
+> fava.with_account(\<some-logged-in-pubkey>).publish(eventbuilder)
+>
+> or
+>
+> fava.with_account(\<my pubkey>).sign(eventBuilder)
+> …
+> * routing is always automatic *unless* the app specifies relays explicitly: fava.publish(builder.with_relays([relay1, relay2])) or fava.subscribe(Query(\<filter>....).with_relays([relay1, relay2]))
+> * separating "ReadRelay" and "WriteRelay" as a type is kinda strange; doesn't the context tell us if we're reading or writing already? why separate it? …
+
+2026-09-06 21:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The code is pseudocode.
+Routed unless relays are given; how relays are given is [Scope](scope.md).
+
+> 1. let's allow publishing to define what "published" means in some explicit way, and we default to "published to 2 relays or 100% of relays (in case only one relay was provided) and we publish to at least one relay" but maybe an app can say that published=done means "must be published to relay1, relay2 and some other relay".
+>
+> We don't need to overengineer this at all, it could be a simple as fava.publish().done_when(some_app_provided_function)
+>
+> or Fava::new().publish_settings({ done_when: some_app_provided_function })
+>
+> and simply we call some_app_provided_function with the current publishing state and the app decides when to say "yup, ok, this was published, thanks"
+>
+>
+> 2. "explicitly empty relay set" => error -- empty relay set and a use_relays: true or .publish() is a failure, right?
+> …
+> 4. we don't need to overengineer this, but, if it's easy to implement, we could say that if an event will be published to relay 1 and the query could include results from that relay, the unpublished/unsigned event should be shown (i.e. publish to r1, query is NOT explicitly events form r2). If the query is no cached items then the event doesn't match (i.e. the publish queue store is a store after all) -- perhaps the name shouldn't be scoped({ use_cache: bool }), maybe it should be `from_stores: bool` …
+
+2026-09-07 10:09, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, answering an agent's list of
+open points. Item 1 is not met by master
+([Requested, not met by master](#requested-not-met-by-master)). Item 2 is (A17). Item 4 is floated "if it's easy";
+it is open in [Scope](scope.md) (A8 there); the user's later "that's always a YES!" (2026-09-19 07:25,
+under [signing before publishing](#signing-before-publishing)) bears on it.
+
+> 1. lossless list-edit conflicts => out of scope
+> 2. group timeline refs => tell me more, what do you mean?
+> 3. pagination => out of scope
+
+2026-09-07 10:12, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, answering an agent's
+remaining points. Merging concurrent list edits is out of scope (A24).
+
+> "should publishing through a read-only session fail immediately" => yes, agreed. …
+
+2026-09-07 10:22, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An agent asked whether
+publishing as an account that cannot sign fails at once; the user agreed (A6).
+
+> … 2. yes, we don't say "its done publishing" until we have a finished result from the routers, for example, in the case of outbox router it would be once we have an EOSE for the 10002 of the people we wanted to deliver to …
+
+2026-09-07 10:32, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, confirming an agent's contract
+point. A routed publication is not done while routers are still looking. Not met by master
+([Requested, not met by master](#requested-not-met-by-master); [Routing](routing.md)).
+
+> shouldn't modules or crates or whatever just say "I want to publish to relay A" that means there's a demand for a connection to relay A, whenever it's satisfied the publishing happens as a side effect of that relay being connected. When the publishing is done or abandoned for some reason (e.g. the user cancels the publishing) the demand for that connection is removed.
+>
+> It's up to the relay pool code to decide "we need to connect", "we need to disconnect"
+> …
+> I'm speaking in very course, directionally correct ways, what I'm saying is not to be taken literally, it's just how very very high level it should work. …
+
+2026-09-09 12:30, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent*
+([Relays](relays.md)): a pending send is a demand on its relay, released when answered or stopped
+(A12, A14).
+
+> … why can't fava.publish() simply call onto fava-publications crate
+>
+> then fava-publications says
+>
+> fava.route(event) -> this returns something like a thing that emits results as they are signaled by the routing engine
+>
+> [on new route for the event publication] -> fava-publications does something like `let relay = fava.get_me_relay(destination_relay)` -> (which signals a demand for the relay, i.e. if we are not connected to it we might try to connect to it)
+>
+> [on relay becomes available (whether because it was already connected or because it became connected) -> fava-publications does something like `let publishOnRelay1 = relay.publish(signed_event)` -> returns a things that emits signals when the relay publication status changes
+>
+> might change to Success -> we mark that route of publication as successful
+> might change to AuthRequired -> we mark that route of publication as "auth-required" and adds a [on relay becomes authenticated by event.pubkey] -> relay.publish(signed_event) again
+> might change to Rejected -> we mark that route of publication as failed with whatever reason came back
+>
+>
+> This is just a gross/coarse example, not to be taken literally.
+>
+> I'm just saying that RelayDocumentState, RelayReadPhase, RelayReadEnd, AccountsAuthenticationSigner, PublicationRouting, MaterializationState, PublicationsCondition ... pretty much NONE of this shit needs to exist!!!!!
+>
+>
+> A crate says "I need this" (e.g. a route to publish, a route to REQ) and things react and propagate!!!! …
+
+2026-09-10 08:21, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`, about an agent's account
+of how the `fava` crate then translated relay outcomes into publication states. Publications calls
+routing and relays itself; `fava` translates nothing (A10, A12).
+
+> Yes!
+>
+> Notes:
+> …
+> 3. "  If two publications need the same event on the same relay with compatible access, they could retain one relay-publish resource and consume the same acceptance receipt. Different durable intentions do not necessarily require different network executions." => this is so irrelevant and so uncommon (i.e. publish event with id 1 twice on relay1 is idempotent) -- that this shouldn't be managed in anyway, KISS. No code needs to handle this since it literally has no effect. Whatever is easier, if we do fava.publish(event1) and get a receipt 1 and then 5ms or 5 days later we do fava.publish(event1) and we get receipt 2, it's completely fine. Again, doesn't require ANY special machinery. …
+
+2026-09-10 08:35, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`, accepting an agent's
+redesign of a publication as one complete operation (A25). The user's note 1 is under
+[signing before publishing](#signing-before-publishing).
+
+> $openspec-propose capture all these things we've defined. let's also $simplify and make things in a single $cohesive verb that fava-sign, fava-publications and all this shit receives for scoping things like:
+>
+> fava.scoped({ with_account: 'bobsPubkey' }).publish() …
+
+2026-09-10 08:57, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent*
+([Scope](scope.md)).
+
+> … fava.publish(....) -> fava_publications -> asks to receive routes on where to publish the event -> the router engine crate starts executing, ONE of the routers *MIGHT* (up to the app developer to choose which routers are used) use fava-router-outbox. This is a normal crate that DOES have access to ANYTHING an app uses, the event cache, ability to create subscriptions and execute them, receive info back, etc, etc. fava-router-outbox signals "I found a new route", the routing engine or whatever is called (if necessary, myabe fava-router-outbox just does something like routerInstance.new_route(\<route details>) and fava_publications adds that route to the list of relays where things are demanded to be published. …
+
+2026-09-10 09:17, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+
+> to be clear, publications doesn't name ANY router, it just says that it needs routes for the event, it doesn't know, but there could be 3 or 5 or 1 routers sending it results. publications knows NOTHING about whether there is 1 router or 5, whther there are fallbacks or not. it's completely irrelevant to it.
+
+2026-09-10 09:20, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, clarifying an agent's
+routing-engine proposal (A23).
+
+> … I want you to pay particular attention to the "one leak breaks your rule" part.
+
+2026-09-10 09:25, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`, typed after pasting
+an agent's report as a `/prime-context` argument. The part the user pointed to: Publications stored why
+each relay was chosen from a fixed list of router kinds. Removed (below, 2026-09-14).
+
+> send a opus subagent to fix that hardcoded router types; the router should just declare the reason, which we should be
+>   able to compile in/out (i.e. we might enable for debugging, and remove otherwise).
+>
+>   for example the outbox router might send, when it sends "publish x to relay1" something like source: "outbox" (i.e. the
+>   name of the router), reason: "pubkey x tagged"
+
+2026-09-10 09:29, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`. The user resent it at 09:30
+as a draft to discuss first.
+
+> 1. does this need a `Reason` type? can't it just be a string?
+> 2. why that _legacy thing? I don't want any legacy bullshit
+> 3. does it really need a RouterId? I thought this would a little thing, not something so complex, can't we keep this a lot more simple?
+
+2026-09-10 09:40, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`, answering an agent's
+proposal of a reason type, a legacy decoder for stored reasons, and router ids.
+
+> … * router names shouldn't be hardcoded anywhere
+> * no special forks should exist based on which router is active/inactive or providing results
+> * ideally we would be able to have a very /simplify way of building in a way that allows us to see "this query had this part of its filter executed in this relay because router X said the following", or "we published this event because router X said that ....." -- no need to persist that information beyond runtime. ------ this stuff is very cherry-on-top and shouldn't add much complexity or code at all …
+
+2026-09-10 10:31, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`. A publication keeps
+no router names or reasons (A23); a runtime "why this relay" view is [Routing](routing.md)'s.
+
+> "chose to keep them for now."? why?
+>
+> "Delivery policy. An unconfirmed send still ends as Stopped, and refusal reasons still aren't saved; DeliveryState has no field for them." => that would mean it's still unsent, pending, or whatever is the prior state. …
+
+2026-09-10 17:53, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. A send the relay never
+answered stays pending (A12).
+
+> "Resending those just repeats the same failure." => if the relay rejects the deliver it's not "waiting" its not "stopped", it's rejected... and with a reason (whatever the relay said)
+>
+> "resend path" => simple, if we tried to write the "EVENT" into the websocket and the websocket died or whatever, whenever the relay reconnects that would fire off the sending in the exact same way. …
+
+2026-09-10 18:35, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. A refusal is kept with
+the relay's words; a lost write is sent again on reconnect (A9, A12).
+
+> " Old Stopped records read" -- there are no old stopped records! there are no consumers of this shit you fucking retard!!!!
+> …
+> MaterializationState => WHAT??!?!?!?! FFS! this is completely irrespective of fucking publication! and oh my god what an insane bad name!!!!!! "materialization state", what does it mean? wow, that must be some quantum physics shit, right? no, it means an event is signed... aah, ok... great …
+
+2026-09-10 18:52, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The rest of the
+message is about relay read states ([Relays](relays.md)).
+
+- An agent then proposed a publication with its event, an error if signing failed, and one
+  delivery per relay (`Waiting`, `Accepted`, `Refused` with its reason), with signer waiting in
+  Accounts and local storage in Events, and no stopped delivery or owner-condition state; the user
+  answered with `/opsx:propose` (2026-09-10 18:55, Claude Code session
+  `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`). On master waiting is the absence of an answer (A9); a
+  failed store still stops the owner (A17).
+- An agent asked to confirm that publishing fixes `created_at` so an unsigned event keeps its id;
+  the user answered "that sounds good" (2026-09-10 21:09, Claude Code session
+  `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`) (A3).
+- An agent asked whether a publication's change wait should end once the owner stops, since
+  otherwise a screen waiting on one publication after a store failure waits forever, and also
+  whether to merge a branch; the user answered "Yes. Merge." (2026-09-11 12:06, Claude Code session
+  `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`), and the agent took the "Yes" as approving the change.
+  On 2026-09-12 09:19 the user asked what "Publication::changed()reports the owner stopping" means
+  (A15).
+
+> I had talked to you many times about the concept of using fava.scoped(…) as a way to set stuff like
+>
+> Cache use true/false
+> Hit relays bool
+> Which relays to read/write
+> Exclusively get results from those relays or any
+> Account to be used (in case relays are/might need AUTH, or for publishing
+>
+> I think the store should use this same scope, as well as fava-events, fava-publish
+
+2026-09-11 14:10, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent*
+([Scope](scope.md)): publishing reads the same scope.
+
+> … Also, cancelling a publish should be kiss. Stop sending to new relays (ie remove whatever demands etc that are not fulfilled yet) no need to do anything fancy or special
+
+2026-09-12 09:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent's
+loose-ends list that named cancelling a queued publication as agreed but not designed (A14). The
+same message asks what the `Publication::changed()` item means.
+
+> is legacy stuff still in the code?
+
+2026-09-14 07:40, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`, about a decoder for
+the removed relay reasons (asked again at 07:44).
+
+- An agent then described removing the stored reasons, after which any store written before the
+  change fails to load; the user answered with `/openspec-propose` "the removal" (2026-09-14 16:12,
+  Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`) (A18, A23).
+
+> … you say unsigned publications dont belong in fava-events -- where would you put them? …
+
+2026-09-15 10:54, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. Answered by the user at 11:27
+and 11:43, under [signing before publishing](#signing-before-publishing).
+
+> ok, for now I want .scoped() to be the only way of doing this kind of thing. no only, via, account, etc.... we might add the syntax sugar later
+>
+> Like the way I imagine this is that if I do fava.publish() (i.e. no .scoped()) then publish literally takes a FavaHandle with the default values, but .pbulish, sign, query, subscribe, etc, etc don't need to think about whether .scoped() or non-scoped() was used -- it's the same thing.
+
+2026-09-17 07:59, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. *Adjacent*
+([Scope](scope.md)). Changes the 2026-08-30 16:11 `.with_account()` answer and the 2026-09-03 06:11 message.
+
+> … fava.scoped({ account: bob, sources: { relays: [relay1] } }.publish(...) -> publish as bob in relay1
+> fava.scoped({ account: bob, sources: { relays: [relay1], routing: true } }.publish(...) -> publish as bob in relay1 and in whatever else the routers say to publish to
+> fava.scoped({ account: bob }.publish(...) -> publish as bob in whatever the router say to publish to …
+
+2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. *Adjacent*
+([Scope](scope.md)): the publishing examples of the user's scope sketch.
+
+> … NO!
+>
+> No exceptions; this is simpler, stop trying to be so fucking clever! if a thing is still running, it reacts to changes in the live relays, if its not live, it doesnt; stop trying to be so clever and adding exceptions to things
+
+2026-09-17 14:44, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`, rejecting an agent's rule that
+a publish samples a live relay set once. *Adjacent* ([Scope](scope.md)): on master relay sets are
+fixed values (A16 there), so a publication has no live relay input.
+
+> … btw, I see your code sample has an WriteRelays -- if that symbol actually exists then we need to add another tracking item like the others and ensure that shit gets removed; there's no fucking reason for a fuckign symbol for "WriteRelays" vs "Readrelays" or something like that...
+
+2026-09-17 15:25, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. Removed; a publication keeps
+its relay URLs and whether routing may add more (A10).
+
+> publish with relays=false or empty on_relays and routing false should immediately error out for publication -- i.e. there's no point in saying .publish() when we have guarantee that the publication will never be sent anywhere -- there is "local-only" publication
+
+2026-09-18 14:10, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`, answering an agent's audit
+finding. `PublishError::NoDeliveryPath` (A17).
+
+> * signer encryption, nip46 support are not to be done yet
+> * send an opus subagent to design publications+restart
+> …
+
+2026-09-24 08:25, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. *Adjacent*
+([Accounts](accounts.md)): no remote signer yet; publishing still treats signing as something that
+may wait.
+
+### Signing before publishing
+
+> * publication should probably not even be invoked until a signature has been gathered; I guess that means there's a distinction between "I want you to publish this" (fava accepts taking care of publishing either an event or an event edit --> no signature needed, not even the full even might be knonw) -- and "publish this to relay x" (signature already provided) ---- not sure how to think about that part -- just instinct.
+> …
+> I do think Publication::current() saying "WaitingForSigner, Signing" is probably wrong and perhaps whatever state machine is taking care of "getting signature" can be exposed through Publication.
+> …
+> ok, maybe this is a pretty bad idea actually --- help!!!!
+
+2026-09-04 12:25, Codex session `01a06c15-d2ba-7101-8760-294407e415b6`, reviewing an agent's
+architecture. Unsure; changed by the messages below.
+
+> … 1. "S[Digning-job phases belong inside Publications; retain intent, signed event and meaningful outcome" => I would say this belongs in a new fava-sign small simple crate that all it does is receive "a signature for this event is needed" and it signals when the signature is ready or rejected …
+
+2026-09-10 08:35, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`.
+
+- An agent then proposed revisions including that waiting for a signer and signing belong to
+  Accounts rather than a new crate; the user answered "update the spec" (2026-09-10 09:21, Codex
+  session `01a084f9-a50f-7081-bf8f-e82609065468`). This changes the `fava-sign` crate idea: master
+  has `Accounts::wait_and_sign` (A6).
+
+> unsigned publications need to be included (i.e. I should be able to publish something while offline and see it as an unsigned event because my signer is not available right now) …
+
+2026-09-10 20:28, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. This changes the
+2026-09-04 instinct: a publication exists before its signature.
+
+> … `Publications::unsigned` should likely not exist -- no, it should definitely not exist.
+>
+> someone, perhaps fava-events, just asks to fava-publications, in the same way it asks to whatever event cache exists "hey, I have this new observation thingy with this filter, what events do you have stored that match it?" it also asks fava-publications "hey, do you have a filter that matches this thing?" and when a new fava-publication happens fava-publications sends it to fava-events accept() thing, yes, even before its fucking signature arrives. …
+
+2026-09-15 11:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> … fava-events doesn't have "pending rows" -- it just has no rows. the pre-signature value MUST be called Event -- it's fucking literally a fucking event, it just has an empty sig field you fucking motherfcuker, stop inventing bullshit that's not needed! its a fucking event!!!!! When a signature fucking arrives and the signed event is .accept(signedEvent) again, it would just be fucking delivered to the fucking observers that are interesetd in something that matches its fucking filter!!! in the exact same fucking way that a repleaceable event arrives and observers receive "this is a better version", when a signature arrives its just sent again with the fucking signature. …
+
+2026-09-15 11:43, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. The unsigned event is an
+ordinary `Event`. On master Events stores only the verified signed copy; the unsigned event reaches
+reads through [Subscriptions](subscriptions.md) (A21).
+
+> why is there such a thing? "should this publication be shown locally as a not-yet-accepted Event"? that should NEVER be a question; why is that even a thing? unsigned_of? UnsignedEvent? Match:Unsigned? what is all this crap? why is any of this shit needed?
+
+2026-09-19 07:24, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> I don't understand why all this is so complex; this should be a lot simpler, here is what I have in my mind:
+>
+> fava.publish(event_builder) -> goes into the publishing queue -- the event might be signed, might not be signed, regardless, it's literally the exact same code and the same structure and everything is the same
+>
+> there is no "pending_projection", there is no "shiould this publication be shown" -- that's always a YES!
+
+2026-09-19 07:25, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+> there is no special path for watch/query/count.... everything is the same! exceptions are ALWAYS a tell that you are overcomplicating things
+
+2026-09-19 07:26, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
+
+- An agent agreed there is one event level that every admitted publication enters at once, which
+  signing and acceptance update in place and which `query`, `count`, `watch` and `subscribe` all
+  read; the user answered "well simplify all this garbage, delete unneeded machinery -- don't leave
+  shit behind" (2026-09-19 07:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`) (A21).
+
+### Storage and retention
+
+> once the write intent has been executed across the relays it was meant to go to (including a GaveUp because one of the relays was not reachable, etc) it should be deleted
+>
+> I think
+>
+> but feel free to push back
+
+2026-08-15 09:24, Codex session `01a004ac-cef7-7510-9b86-60f16261e891`. *Predecessor*, answering an
+agent's recommendation to keep an edit only while its write is unresolved. Floated ("I think …
+feel free to push back"): a finished write is deleted; on master nothing is (A19; [Requested, not met by master](#requested-not-met-by-master)).
+
+> about persistence_fault => tbh, you are spending so much time, and so much machinery, around designing when there's a write issue in the database -- to be honest, I don't care about any of this -- if the design, any design, can be simplified by loosening these "write" guarantees, that would be VERY GOOD. /simplify
+
+2026-08-18 20:16, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
+
+> this is 100% not needed. 100%. Complete deletion. Any type of "persistence error" is completely fine to just lose the data.
+
+2026-08-18 20:29, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.* On
+master a store failure after admission stops the owner (A17, open).
+
+> … none of that is important to be retained or rescued or any of this shit -- simplification would be a lot better rather than complexity to not lose "on which relays do we need to publish this event?" or something like that
+
+2026-08-18 20:35, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor*,
+answering an agent's point that progress after acceptance can be derived again.
+
+> no, the offline-first part *is* needed, stuff like that *is* important, what we dont need to obsess over is this "faulty disk protection" and shit like that
+
+2026-08-18 20:35, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
+Narrows the message before it: surviving offline and restart is needed; protection against a
+faulty disk is not.
+
+> I honestly think NONE of the publish queue should be on a database, it should literally just be a json file or something like that where we keep the events that still haven't achieved "terminality" -- I don't know, it should just be simple
+
+2026-08-18 20:36, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.* An
+idea.
+
+> … and before adding a bunch of crap like all these "fail safety" bullshit, I want to be asked whether it's worth it or not (with enough context to actually make the call)
+
+2026-08-18 20:39, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
+
+> can't we keep the unpublished events in something simpler than the redb thing? usually its just a handful of events, not this massive database of indexed things, lmdb and all that shit
+
+2026-08-19 08:34, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.*
+
+> … The transactional guarantee of "publish this" is NOT needed.
+
+2026-08-19 08:37, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.*
+
+> … I didnt say kill durable publish; I'm saying I don't think it MUST be stored in a redb if something simpler would ddo the job  -- all we need is to write it somewhere durable, but those items should always just be in memory; unpublished items should typically be very very little, even if the user is offline for a week they won't publish more than a handful of events anyway …
+
+2026-08-19 08:41, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.*
+Publishing stays durable.
+
+> redb doesnt NEED to go -- I'm just saying that I dont know if its justified -- it's a research task.
+
+2026-08-19 08:44, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.* Whether
+the durable store is redb is open (A18).
+
+> all those attempt tracking for publishing, most of that is completely yagni that doesn't need to be tracked either
+
+2026-08-19 08:50, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.* Master
+keeps no attempts (A9).
+
+> ok, the only thing I'd push back is those malformed shape tests -- they a pretty pointless -- there's literally nothing to be migrated so what's the point of testing how they perform under seeing a schema that will never be seen? those tests and, if there is any, the code that ensures that seeing a wrong schema fails, is completely pointless code
+
+2026-08-30 17:54, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Predecessor*, about
+the durable write store. At 17:58, answering an agent's question on what happens to the store's
+schema check and its mismatch test, the user picked "Keep it (Recommended)" over "Delete both". This
+changes the 17:54 message for that check. The 2026-09-01 messages below drop schema versions and
+the 2026-09-06 goal forbids compatibility code, but neither names the schema check, and a check
+that refuses an old store allows no compatibility; whether "Keep it" was withdrawn is not settled
+(A18, open; [Verification](verification.md) A16).
+
+> … I said no more schema versions -- it's all version 1 until any of this crap is usable! very far from it
+
+2026-09-01 14:49, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor*,
+answering an agent's plan to bump the stored receipt format with a read path for the old one.
+
+> no adapter needed for publishing queue storage; the lack of providing a storage adapter for events means no events can be stored
+
+2026-09-04 09:26, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`, answering an agent's question
+whether events persist in the first version; the agent then wrote that Publications owns redb
+directly.
+
+> "Publications owns redb directly—no publication storage adapter" ?
+>
+>
+> does that mean that they are publishing queue always writes to redb directly? that's a massive coupling
+
+2026-09-04 09:34, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. This changes the 09:26 answer:
+publishing writes through a storage adapter, not to redb directly (`PublicationStore`, A18).
+
+> this is an entirely new codebase with NO consumers -- until I explicitly say so, this codebase MUST remain completely free of database schema changes, legacy support, or any type of code that allows for ANY type of compatibility with prior versions of fava.
+
+2026-09-06 13:16, Codex session `01a07332-94ab-7980-830b-cc984a9a8d65`, typed as a `/goal`
+objective. *Adjacent* ([Product](product.md)): the stored publication format has no version and no
+migration (A18).
+
+> and what happened to fava-publications-redb?
+
+2026-09-06 19:13, Pi session `01a0770e-b399-77cf-b8bc-16f98cb29cad`, after an agent reported
+deleting the account persistence crate at the user's request. It was kept.
+
+> 1. I don't like "publications store", it's not so precise; it's more like "unpublished queue store"
+>
+> 2. I think I prefer .routers([ router1, router2... ]).stores({ event_cache: ...., unpublished_queue: .... }) …
+
+2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, reviewing an agent's API
+exploration. At 08:58 (below) the user proposed "PublishQueue" instead. Master still says
+`PublicationStore` (A18, open). How stores are passed to `Fava` is
+[Fava](fava.md)'s.
+
+> 1. `outbox` doesn't work because it conflicts with the outbox router. Outbox is a well-known term in nostr. How about "PublishQueue"?
+> …
+> to settle:
+>
+> * the publishing storage doesn't need to keep perfect delivery history forever, we wantt to keep the stuff that is unpublished (until the app explicitly removes it for example), and for stuff that has been published we can just keep a receipt in memory that doesn't surive restarts. We should probably provide a signaling interface or something like that so the app can show a button that shows events that are waiting to be published and an itnerface for the user to go in and see what's going on with the publishing of the events and do soemthing about each event.
+
+2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, answering an agent that had
+proposed the name "outbox". Master keeps every publication durably and has no removal (A19;
+[Requested, not met by master](#requested-not-met-by-master)); the list and its change signal exist (A16).
+
+> … * publish queue's store adapter should also serve as a cache, i.e. if I publish a kind:1 while offline and I have an active subscription, my unpublish kind:1 shouldn't be in the event cache because it might not even be signed yet (remote signer for example), but it should be in the unpublished store so that the store can also provide matching events for a subscription
+
+2026-09-07 09:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56` (A21).
+
+> … 3. nothing that was indicated to be deleted should remain with an exception, just fucking delete whatever is there, if I said that "fava-publications-redb." shouldn't exist or whatever the fuck I said, then why are you still keeping fava-publications-redb somewhere? /wtf …
+
+2026-09-23 11:21, Claude Code session `f677fbe3-70c9-4a05-9801-1e9b246d8e95`, answering an agent
+whose check for deleted event-store crates exempted `fava-publications-redb` by name. No earlier
+message of the user's says `fava-publications-redb` should not exist: a search of every fava2 and
+predecessor message for `publications?-redb` finds two questions (2026-09-06 14:11 and 19:13, the
+second quoted above), this message, and three messages whose mention is inside pasted agent text.
+The crate remains on master (A18, open).
+
+### Editing replaceable events
+
+> … 1. ALL replaceable events:
+>
+> a. all of them (kind 0, 3, 1xxxx, 3xxxx), I think, have some kind of "dont fuck it up in case we find that we were editing old data"
+> …
+> which makes the followlist automatically support action-based item addition/removal, meaning, even if we go online later and find that there's a newer version of the kind:3, we would  not publish our version (which would destroy state published somewhere else while we were offline), it would just add the atomic edits.
+> …
+> (obviously there's nothing SPECIAL about the kind:3, all this functionality must be provided by the underlying primitives, the follow/unfollow stuff just inherits it for free).
+>
+> I'm using "save()" as stand-in, I don't know if that should be publish() or something else; all of this is just pseudocode, use your own judgement, don't overfit to my pseudocode.
+
+2026-08-12 09:35, Codex session `019ff524-d366-7402-9195-71d530f8ebb8`. *Predecessor.* Offline edits
+of any replaceable event are kept as edits and applied again to a newer version found later.
+
+> I want to kill the semantic operation shit; it's way too soon to have that complex machinery
+
+2026-08-19 08:31, Claude Code session `ac763faa-e424-46bd-98ec-be824f7ac4aa`. *Predecessor.* This
+changes 2026-08-12: no edit machinery now.
+
+> no, delete the semantic shit -- I changed my mind and already told the other agent and it has already been deleting semantic shit
+
+2026-08-19 09:03, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.*
+
+> I still want all the stuff, cross platform, delta based publishing (i.e. "follow bob" example), but the current codebase is severly broken
+
+2026-08-19 19:35, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. *Predecessor.* The same day:
+edits are still wanted as a product feature.
+
+> … Let's ensure that the spec also captures that we want stuff like a crate that is able to provide this nip02.follow(bob) or nip29.bookmark_group('groupid', ['relay1']) / nip29.bookmark_relay('relay2') and the antagonist .unfollow, .unbookmark_...() and other fucntions like that, or nip65.add_read_relay() or blossom.add_media_server('https:///...') and that building this functions should be built using primitives of the delta publishing thing that captures the intent and then each module (nip02, nip65) can navigate *how* to apply these deltas.
+
+2026-08-19 20:50, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. *Predecessor.*
+
+> add the edit parts where we can save stuff like let follow = bob.follow(alice); fava.publish(follow) and if we find in relay3.com a newer kind:3 bob had published we can add alice's pubkey to THAT newer event and publish it again to all the relays we had intended to publish, including the created_at mgmt stuff
+
+2026-09-03 08:24, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Predecessor.*
+
+> the replaceable updates thing is something that is ok to design now so we have the flexibility to make that happen at some point; but it's not something we need to support out of the gate -- we can just construct the event change on top of the best-known version at the time of publishing and hope for the best
+
+2026-09-04 14:48, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. This is what holds now: an
+edit is built on the best version known when publishing and published as an ordinary event (A24);
+rebasing onto a newer version found later is wanted eventually and not built.
+
+### Unsourced
+
+These appear in the agents' standing-rules list as the user's decisions, but no words of the user's were
+found for them: a search of every fava2 and predecessor message for `first answer`,
+`never sent again`, `sent again`, `depend on the cache` and `cache keeping` finds only an
+unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stand as agent decisions (A11, A21) until the user confirms them.
+
+- A relay's first answer settles a delivery; it is never sent again.
+- Publications never depend on the cache keeping an event.
+
+## Assumptions
+
+- A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
+  plus a counter), distinct from the event id; the app supplies no id. It is allocated before any
+  check, so a refused publish names an id that nothing retains.
+- A2. A builder's author is the scope's account, else the current account; with neither, the
+  publish returns `PublishError::NoCurrentAccount`. An input `Event` keeps its own author.
+- A3. Admission fixes the event: a builder without `created_at` gets the current time, then its id
+  is computed. Signing may change only the signature, so an event written offline keeps its
+  authoring time and its id.
+- A4. Until it is signed, the retained event carries an all-zero Schnorr signature. Open: the user
+  wished the pending signature were null, empty or "signature-pending" (predecessor, 2026-08-12)
+  and called the pre-signature value an event with "an empty sig field" (2026-09-15); the `nostr`
+  `Event` type has no empty signature, and the user has not ruled on the all-zero form.
+- A5. An input `Event` whose signature is all zeros is signed like a builder. Any other input
+  `Event` goes straight to Events acceptance and is never signed again; its signature is not
+  checked at admission (Events checks it).
+- A6. A builder or all-zero `Event` whose author has no signer attached in Accounts is refused
+  before admission with `PublishError::NoSigner`, so publishing as an account that cannot sign fails
+  at once. An attached signer that is unavailable is admitted and waits: Publications asks
+  `Accounts::wait_and_sign`, which signs once the signer is available. A publication exposes no
+  signing state of its own: waiting shows as the all-zero signature, and whether the signer is
+  available is read from [Accounts](accounts.md).
+- A7. The signer's result replaces the all-zero signature only when author, id, `created_at`,
+  kind, tags and content are unchanged. A different event, or a signing error, ends the
+  publication with `PublicationError::Signing(message)`.
+- A8. A signed event is given to `Events::accept` with `Source::Local` before any send. A bad id,
+  a bad signature or a store failure there ends the publication with
+  `PublicationError::Event(message)`, and nothing is sent.
+- A9. A publication's delivery facts are its destination relay URLs and a map of the answers
+  received, each `Sent::Accepted { message }` or `Sent::Refused { message }` with the relay's exact
+  message. A destination with no answer is waiting; waiting, attempts, reasons for a destination
+  and answer times are not stored.
+- A10. Destinations only grow. An explicit publication's destinations are exactly its
+  `on_relays`. A routed one starts from `on_relays` and adds every relay of each `Route` level it
+  observes, keeping a relay that a later level omits. A destination is sent to as soon as the
+  event is accepted and the destination is committed.
+- A11. A destination's first answer settles it: the event is not sent to that relay again, and a
+  later answer changes nothing (see Unsourced).
+- A12. Each unanswered destination of an accepted, unstopped publication holds one `Relay::send`
+  future, which keeps that relay wanted and connected; the answer or a stop releases it. The relay
+  writes the event again after a dropped connection or a reply timeout and settles only on `OK`
+  ([Relays](relays.md)). Publications keeps no attempt count, backoff or deadline, and never gives
+  a destination up. The user asked that nothing be attempted forever and that a failing relay
+  be given up "after a while" (predecessor, 2026-07-29, 2026-08-15 09:29 and 2026-08-18;
+  [Requested, not met by master](#requested-not-met-by-master)) and
+  floated a "kinda done" write (predecessor, 2026-08-15 11:24); for fava2 the user said a send the relay
+  never answered stays pending rather than stopped (2026-09-10 17:53). Open: when it is given up
+  and what the publication then shows; on master an unreachable destination waits until the
+  publication is stopped.
+- A13. `is_terminal()` is true when the destination set is closed (routing off, or stopped) and
+  the publication is stopped, has failed, or is accepted with every destination answered. A routed
+  publication that is not stopped is never terminal. `all_destinations_accepted()` requires routing
+  off and a non-empty set whose every answer is `Accepted`. This is master's behavior; the user's
+  decisions on when a publication is done are not met
+  ([Requested, not met by master](#requested-not-met-by-master)). Open: the mechanism. The user did
+  not say how routers report "finished" (the pad's direction: a router-lookup-pending fact in
+  `fava-routing`, [Routing](routing.md)), nor the exact shape of `done_when`.
+- A14. `Publication::stop()` records the stopped fact, then ends signing, routing and unanswered
+  sends; stopping again changes nothing. The event, destinations and answers stay; an unanswered
+  destination stays unanswered, and an answer arriving after the stop is not recorded. A stop has
+  no reason.
+- A15. `Publication::changed()` waits for that publication's next committed change, each clone
+  tracking its own, and returns false once the owner has closed or failed and the handle has
+  reported its last change. Dropping a handle changes nothing durable.
+- A16. An app lists publications through `Publications::current()`, a revisioned
+  `PublicationsSnapshot`, and wakes on `Publications::subscribe_changes()`; there is no separate
+  pending list. The event input (`EventInput`) carries only the event; relays and account come from
+  the scope ([Scope](scope.md)).
+- A17. A publish needs a delivery path, relay work on and either a non-empty `on_relays` or routing
+  on; otherwise it returns `PublishError::NoDeliveryPath` before anything is retained. Admission
+  commits the whole new owner state: `Aborted` returns `PublishError::Aborted` with nothing
+  retained, and `Indeterminate` returns `PublishError::Indeterminate` and fails the owner. After
+  admission, a commit that is not `Committed` fails the owner: its snapshot stays readable, its
+  work stops, later calls return `PublishError::Failed` or `ProgressError::Failed`, and recovery is
+  a new `Publications` over the reopened store. Open: the user said a persistence error may simply
+  lose the data and asked to be asked before any fail-safety machinery (predecessor, 2026-08-18).
+  The failed-owner rule was never asked of the user as a decision: it appeared inside agent text the user
+  pasted as "all this insanity" (2026-09-10 08:26), and the user's "Yes. Merge." of 2026-09-11 (A15)
+  answered a question that presumed it without ruling on it.
+- A18. `PublicationStore` reads and commits the complete owner state as one opaque value.
+  `MemoryPublicationStore` is volatile, for tests and examples (`push_outcome` queues a commit
+  result). `RedbPublicationStore` keeps the value, JSON from `encode_store_state`, under one key of
+  one redb table, committed with immediate durability. The format has no version; a value in any
+  other layout fails to decode and is never migrated. `fava-publications-redb` has tests that five
+  earlier layouts, and a stored publication with no delivery path, are refused and left unmodified
+  (`*_refused_without_modification`); a new record is also asserted to lack the old `"reasons"` field. Open: whether
+  these tests should exist. The user called tests of how a wrong stored layout is refused, and the
+  code that makes it fail, "completely pointless code" (predecessor, 2026-08-30 17:54), then chose
+  "Keep it (Recommended)" for the store's schema check and its mismatch test (17:58); later the user
+  dropped schema versions ("it's all version 1", 2026-09-01) and on 2026-09-06 forbade "any type of
+  code that allows for ANY type of compatibility with prior versions", without naming the check.
+  Refusing an old store allows no compatibility, so whether the 17:58 answer still holds is not
+  settled ([Verification](verification.md) A16, [Product](product.md) A9). Also open: the user wants unpublished items "just
+  in memory" and written "somewhere durable", and called redb "a research task" (predecessor,
+  2026-08-19); on 2026-09-23 the user asked why `fava-publications-redb` is kept. The store's name is
+  also open: the user preferred "unpublished queue store" and then "PublishQueue" (2026-09-07); master
+  says `PublicationStore`.
+- A19. Every publication is kept durably, whatever its state, until the store is discarded;
+  there is no call that removes one. This is master's behavior against the user's 2026-09-07 decision
+  ([Requested, not met by master](#requested-not-met-by-master)). Open: only what the user left undecided, such as how an app
+  removes an unpublished item and what "finished" means for dropping a publication from
+  persistence (tied to A12, A13).
+- A20. On restart, `Publications::new` reads the store and resumes: a publication still waiting
+  for its signature asks Accounts to sign again (no signing request is persisted); a signed one not
+  yet accepted is offered to Events again; an accepted one sends to its unanswered destinations; a
+  routed one asks Routing again and keeps adding destinations. A destination answered before the
+  restart is not sent again; one whose answer was not recorded is sent again.
+- A21. Every retained publication's event, signed or not, is part of the one event level that all
+  reads see, as a record with `Source::Local`, for as long as the publication is retained; signing,
+  failure, answers and stop do not remove it. [Subscriptions](subscriptions.md) reads it from
+  Publications; Events stores only the verified signed copy. The user described the unsigned
+  event being handed to Events' `accept` before its signature (2026-09-15); the one-event-level
+  design the user agreed to (2026-09-19) does not say which path, and master reads it from Publications.
+  Open: whether the unsigned event goes through `fava-events` ([Events](events.md) A19).
+  Publications does not depend on the event cache keeping an event (see Unsourced).
+- A22. Tagging and derived builders live in `fava-publications` and return ordinary
+  `nostr::EventBuilder` values. `EventBuilderExt::tag_value` adds the tags of a `TagValue`: a `Tag`
+  as it is, a `PublicKey` as `p`, an `EventReference` as `e` and `p` plus `a` for a replaceable or
+  addressable target, optionally with a NIP-10 `ThreadMarker`. `reply(&EventTarget)` builds a
+  NIP-10 kind-1 reply to a kind-1 target and a NIP-22 kind-1111 comment to anything else.
+  `repost(&RepostTarget)` builds a kind-6 repost of a kind-1 target and kind 16 otherwise, and needs
+  a relay hint. `EventTarget::from_record` takes the relay hint from a record with exactly one relay
+  source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target with a valid id and
+  signature, so a repost never embeds an unsigned event. They are free functions and a trait, not
+  methods of a fava builder type. No mention substitution in content exists.
+- A23. For a routed publication, Publications gives [Routing](routing.md) the author, kind, tags
+  and content (`RoutedPublicationDescription`, through `RouteRequest::publication`) and reads back
+  relay URLs only. It stores nothing about which router chose a relay or why.
+- A24. An edit of a replaceable event is a complete builder made from the best version known at
+  the time (for example `fava_follows::follow`) and published like any event; a newer version
+  found later is not merged into it. Merging concurrent edits is out of scope.
+- A25. Publishing an event again, including an already signed event of any author, is a new
+  publication with a new id and its own sends. There is no retry call on a publication.
+- A26. `Publications::advance_signing()` and `advance_event_acceptance()` are public and drive
+  pending work once; the owner calls both itself after every change, so an app never needs them.
+- A27. `Publications::install_relays` and `install_routing` connect the relay pool and the shared
+  routing engine; `Fava::new` calls both. Publications retained before installation start their
+  sends or routes when installed.
+- A28. `Publications::shutdown()` stops admission, ends signing, routing and send work, and keeps
+  the durable state; the returned future waits for its tasks. Afterwards `publish` returns
+  `PublishError::Closed` and progress calls, `Publication::stop` included, return
+  `ProgressError::Closed`.
+
+## Design
+
+### Publishing
+
+An app publishes with `Fava::publish` or `FavaHandle::publish`, giving an `EventInput`: an
+`EventBuilder` (the usual case) or a complete `Event`. The handle's resolved scope becomes
+`PublishOptions { relay_work, on_relays, routing, account }` ([Scope](scope.md)), and the call goes
+to `Publications::publish` in `fava-publications`. Publishing checks the delivery path (A17) and
+the author's signer (A2, A6), fixes the event (A3, A4, A5), commits it (A17), and returns a
+`Publication` handle at once. Nothing on the network is needed for that: publishing works offline.
+
+```rust
+// Illustrative.
+let publication = fava.publish(EventBuilder::text_note("gm"))?; // accepted; nothing else needed
+
+while publication.changed().await {
+    let state = publication.current().expect("retained");
+    let sent: Vec<_> = state.answers().collect(); // relay -> Accepted/Refused { message }
+    let all: Vec<_> = state.destinations().collect();
+    // "published to sent.len() of all.len() relays"
+}
+```
+
+### One publication
+
+`PublicationState` is everything a publication is: `id()`, `author()`, `routing()` (whether
+routers may still add relays), `event()`, `error()` (`PublicationError::Signing` or
+`PublicationError::Event`), `destinations()`, `answers()` and `answer(relay)` (A9),
+`routed_description()` (A23), `is_terminal()` and `all_destinations_accepted()` (A13). The event
+exists from admission; before signing it has an all-zero signature (A4). Its progress (signing,
+accepting, accepted, failed) is private.
+
+### Signing and acceptance
+
+For a builder or all-zero event, Publications asks `Accounts::wait_and_sign` and keeps waiting
+while the signer is unavailable (A6). A matching signed event replaces the placeholder (A7). The
+signed event goes to Events; only an accepted event is sent (A8). An event already signed at
+admission skips signing (A5). The owner drives signing and acceptance itself on every change
+(A26).
+
+### Visibility
+
+A retained publication's event is visible in every matching read from the moment `publish`
+returns, unsigned or signed, whatever its delivery state (A21). Signing replaces it in place:
+same id, new signature. The event level and how reads combine it with stored events are
+[Subscriptions](subscriptions.md)'.
+
+### Destinations and answers
+
+With routing off, the destinations are exactly `on_relays`. With routing on, Publications asks the
+shared `Routing` for a `Route` and adds each relay the route names, keeping any relay it has taken
+(A10, A23). Publications knows neither how many routers there are nor which chose a relay.
+
+For each destination without an answer, Publications holds `relays.relay(url).send(event)`, which
+keeps the relay connected, writes the event again after a lost connection, handles AUTH through
+the app's policy, and completes with the relay's `OK` as `Sent::Accepted { message }` or
+`Sent::Refused { message }` ([Relays](relays.md), [Authentication](authentication.md)). The first
+answer is recorded with its exact message and settles that destination (A11). A relay that never
+answers leaves its destination waiting (A12).
+
+### Stop, wait and list
+
+`Publication::stop()` ends a publication's remaining work and keeps what it has (A14).
+`Publication::changed()` wakes on that publication's changes (A15). `Publication::route()` returns
+the retained `Route` of a routed publication once routing is installed and until it is stopped, and
+`None` for an explicit one (A23). `Fava::publication(id)` returns
+a handle for a retained id; `Fava::publications()` gives the owner, whose `current()` lists every
+publication and whose `subscribe_changes()` wakes on any change (A16). Retained publications are
+never removed and all survive restart, finished or not (A19).
+
+### Storage and restart
+
+Publications commits its complete state through a `PublicationStore` on every change (A18):
+`RedbPublicationStore` in `fava-publications-redb` for apps, `MemoryPublicationStore` for tests. A
+new `Publications` over the same store resumes signing, acceptance, routing and unanswered sends
+where they stood (A20). A store failure stops the owner (A17). `shutdown()` ends work without
+changing durable state (A28).
+
+### Building events
+
+Apps and protocol crates build ordinary `nostr::EventBuilder` values, setting any kind, tags,
+content and `created_at`. `fava-publications` adds `EventBuilderExt::tag_value` with `TagValue`,
+`EventReference` and `ThreadMarker` for correct tagging, and `reply` and `repost` from an
+`EventTarget` or `RepostTarget` (A22). A replaceable-event edit is an ordinary builder from the
+best version known (A24). Protocol crates return builders and a `Scope`, and the app publishes
+them ([Protocols](protocols.md), [Scope](scope.md)).
+
+### Crates
+
+Among fava crates, `fava-publications` depends on `fava-accounts`, `fava-events`, `fava-event-model`, `fava-live`,
+`fava-relay`, `fava-relay-pools` and `fava-routing`; `Fava::new` installs the relay pool and the
+routing engine into it (A27). `fava-publications-redb` depends only on `fava-publications` and
+`redb`.
+
+### Requested, not met by master
+
+The user decided these; master does not do them.
+
+- A routed publication is not done until its routers have a finished result, for the outbox
+  router an EOSE for the recipients' kind 10002 (2026-09-07 10:32; earlier "an outbox can end
+  too", 2026-07-28, predecessor). Firm. Master has no router "finished" state; `is_terminal()` stays
+  false for a routed publication until it is stopped (A13). The same item is in
+  [Routing](routing.md#requested-not-met-by-master).
+- Publishing defines what "published" means: by default "published to 2 relays or 100% of relays
+  (in case only one relay was provided)", with an app-provided `done_when` (2026-09-07 10:09, "We
+  don't need to overengineer this"). Firm on the default; hedged on the shape ("could be a simple
+  as"). Master has only `is_terminal()` and `all_destinations_accepted()` (A13).
+- A destination whose relay keeps failing is given up: "shouldn't be attempted forver!"
+  (2026-07-29 13:37, predecessor) and "yes, give up after a while" (2026-08-18 21:01, predecessor);
+  at 2026-08-15 09:35 the user made it "a follow up, not something we'll do in this effort". Firm, with no stated limit. Master
+  never gives a destination up (A12). The same item is in
+  [Relays](relays.md#requested-not-met-by-master).
+- Only unpublished items persist, until the app removes them; a published one is kept as a result
+  in memory that does not survive restart: "to settle: … we wantt to keep the stuff that is
+  unpublished (until the app explicitly removes it for example), and for stuff that has been
+  published we can just keep a receipt in memory that doesn't surive restarts" (2026-09-07 08:58).
+  Hedged ("for example", "we can just"); no later word reopens it; earlier, a finished write
+  "should be deleted" (2026-08-15, predecessor). Master persists every publication and has no
+  removal (A19). The user's "should probably" signal for a waiting-to-publish button is met by
+  `Publications::current()` and `subscribe_changes()` (A16).

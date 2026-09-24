@@ -1,0 +1,986 @@
+# Protocols
+
+The crates that turn one Nostr protocol into values, decoders and event builders an app uses:
+`fava-follows` (NIP-02) and `fava-simple-groups` (NIP-29). They use `fava` the way an app does.
+Live values are in [Live values](live-values.md), subscriptions in
+[Subscriptions](subscriptions.md), publishing in [Publications](publications.md), operation
+contexts in [Scope](scope.md), and the rules every crate follows in [Product](product.md).
+
+## Requested
+
+In time order within each part. Most words before 2026-09-03 were said about NMP or the first
+Fava, the libraries fava2 replaces; they are quoted where the direction still holds for fava2.
+
+### Protocol crates and their boundaries
+
+> there should be a simple "follow" action from nmp itself; the button mustn't own the logic
+
+2026-07-13 05:11, Codex session `019f5703-cb80-7b81-9d6e-95a7d708057a`. An agent planned a follow
+button around a NIP-02 live resource. The follow action belongs to the library's NIP-02 support,
+not to app code.
+
+> room-query? wait, did you literally just worked on nip29 stuff? the database shouldn't have any nip29 awareness specifically; what have you been working on??
+
+2026-07-13 07:14, Codex session `019f57fd-e2a9-74e3-a70b-f807bab3d9df`. *Adjacent* (event store):
+the store knows no protocol; NIP-29 meaning stays in the NIP-29 crate.
+
+> … Exceptions are almost always bad design coupling with things that shouldn't have any concern with other modules. …
+>
+> So, what is this "NMPEngine.groupMessageIntent" ? because that sounds a lot like nip29 wording/concerns are leaking out of the nip29 crate; which would be a travesty
+
+2026-07-26 01:20, Codex session `019f9bfc-235d-7272-93d9-4fc4b020a4fe`.
+
+> I fucking obviously don't want you to say "its not supported, go fuck yourself" I obviously want to work in adding fucking ip29 support!!! jesuss christ!
+
+2026-07-28 15:12, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> you shouldn't design about what mosaico does!
+
+2026-07-28 15:33, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`, after asking an agent for
+example shapes of publishing into a NIP-29 group (15:27) and to propose them to another agent
+(15:32).
+
+> you should prioritize around what's RIGHT for all apps; not a fucking SINGLE app, are you insane?
+
+2026-07-28 15:33, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> literally all events, nip29 or not, have the same problem; obviously nmp should allows for the creation and signing without having to specify pubkey, created_at; there should be something that allows apps to say "here is the event, roughly, that I want" and nmp would fill in whatever is missing (i.e. no created at? add it. no pubkey? add it. no id? add it) the app should just say "use the active signer" or "use this explicit signer" (for when it wants to publish with a signer that is not the currently logged in one)
+>
+> this is not particular to nip29 in anyway and should be resolved by nmp but not in a way that nip29 is concerned about; it's the same for everything
+
+2026-07-28 15:47, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Adjacent*
+(publications): filling in what an event lacks and choosing its signer belong to publishing, for
+every event; a protocol crate does not do them.
+
+> … 3. bare. … there are many many reasons to publish to a specific relay instead of outbox. … Or a nip-17 crate should publish to the user's DM relays. …
+>
+> 4. that OBVIOUSLY belongs in the nmp-nip29 crate! nmp doesn't know about ANY of this, but the nip29 crate does!
+
+2026-07-28 20:16, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`, answering an agent's
+questions on the relay type for explicit publishing (3) and where group logic lives (4).
+
+> … the app should be able to say "publish this event" and it would default to using outbox. "publish this dm" and it would use nip17 routing, without the app having to say which are the nip17 relays that should be used -> the nip17 crate provides the relays that need to be used for communication between two pubkeys. "publish this wiki" and nmp-wiki would provide an overridable relay that respects the underlying user's wishes. "publish this kind:1 to this nip29 group" and the nmp-nip29 crate would route to which group (h tag and relays) it belongs to. Or the app might say "publish this event to this exact relay I'm giving you". …
+
+2026-07-28 20:23, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Adjacent* (routing):
+a protocol crate supplies where its events go.
+
+> I think it's absolutely not required, all that should we might say is what routing to use: "nip17", "outbox", "nip29", "explicit" (meaning the app says explicitly which relays to use and that is that no matter what else happens),  "draft" (yes, nmp-draft should provide its own routing)... …
+
+2026-07-28 20:46, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Adjacent* (routing): an idea
+that a drafts crate, like the NIP-17 and NIP-29 crates, supplies its own routing. The rest of the
+message is about the publishing queue ([Publications](publications.md)).
+
+> … 1. no table; if the crate isn't linked the app isn't sending DMs …
+
+2026-07-28 21:19, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. Item 1 of the message
+quoted under [Simple groups](#simple-groups): without the NIP-17 crate there is no DM routing,
+and the core keeps no table of protocol routes for it.
+
+> I don't understand your warning about "no linked crate → no DMs," -- are you saying that an app could hand roll their own giftwrap and yolo it? Yes, of course! preventing that would require making nmp impossible to work with! if a developer wants to shoot themselves on the foot we need to let them do that … I meant that any routing crate should use the querying system to retrieve the data they need! …
+
+2026-07-28 21:29, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. An app may build any
+protocol's events itself, without its crate.
+
+> the more I think about it the more I think that dropping a bunch of nip-related things that happen to be lists into nmp-nip51 crate is not the right way.
+>
+> For example, if I want to view/edit the 10009 kind, the nmp-nip29 crate should be sufficient; just because the kind is defined in nip51 doesn't mean that the conceptual concern is bounded to the nip51 crate -- thoughts?
+
+2026-08-12 08:45, Codex session `019ff524-d366-7402-9195-71d530f8ebb8`.
+
+> ok, this is exactly why I asked you for the nip51 examples. ALL of those are WRONG. NONE of those belong in nip51. NIP-51, as it stands, is a dumping ground of completely unrealted concepts (mute list, followsets, bookmarks, pinned events) and all they have in common is that the semantics are the same.
+>
+> ALL those examples should be independent crates, whenever we want to support them, that provide that functionality like nmp-bookmarks, nmp-followset, nmp-mutes, etc, etc
+
+2026-08-12 10:20, Codex session `019ff524-d366-7402-9195-71d530f8ebb8`.
+
+> … a kind:0 would say something like profile = currentUser.profile; profile.setName("pablo") -- ok, so that tells the whatever specific crate, like nmp-profile or whatever "set the name to pablo".
+>
+> that crate knows that the encoding happens in json content in a kind:0
+>
+> but the json edit thing you wrote in this document-edit crate makes the underlying infrastructure aware of different encoding semantics, what if later we have a replaceable event that is for example nmp-long-form and I write article = nmp::long_form....; article.set_title("new title") …
+
+2026-08-12 21:42, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. How a protocol encodes its
+data is its crate's knowledge, not the shared layers'.
+
+> what if the conflict resolution was implemented by each crate that wants to? for example nmp-profile would call under profile.setName("pablo"); profile.setNip05("_@f7z.io"); profile.save() -> new event edit with "profile set name to 'pablo' and set nip05 to '_@f7z.io' -- on nip02.follow("\<pubkey1">); nip02.unfollow(pubkey2); nip02.save() would encode "follow pubkey1 and unfollow pubkey2" …
+
+2026-08-12 21:53, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. An idea, not settled; later
+edits are not rebased at all (2026-09-04, under [Follows and list edits](#follows-and-list-edits)).
+
+> oh, no, you'r saying that nmp would need to depend on ALL crates that provide this replaceable event functionality??? nah, that's not gonna fly -- obviosuly! that's the opposite of the design we want!
+
+2026-08-13 06:24, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`.
+
+> send subagents to analyze all of these worst offenders, let's see what's happening, why these things are so big -- even nip29 at 2.4LOC ofr something that is, pretty simple, really, is so big.
+
+2026-08-13 11:31, Codex session `019ffad2-d4c5-7901-9e34-17ebc862225f`.
+
+> but stuff like the nip29 groups -- if the primitives have been built properly anf the nip02 stuff is already done, that stuff should literally be a couple of lines of code, right? that should be absolutely trivial
+
+2026-08-14 17:30, Claude Code session `40665f42-8c2b-490e-84f9-835e5efe2bbd`.
+
+> ok, that makes sense; why wasnit it done that way from the get-go? why was nmp base crate involved in crate-specific stuff?
+
+2026-08-15 09:37, Codex session `01a004b7-ae07-70c1-8e50-c0e5714eed3e`. An agent had explained that
+protocol features were moving out of the base crate into their own packages.
+
+> it's an implementation difference that should be fucking ironed out! nip25::react and all the other shit should be able to take the engine and do the publishing for the full experience
+
+2026-08-17 21:09, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. Changed by the entry
+below.
+
+> … capabilities (if by that you mean nip29, nip02) shouldn't be determining the author themselves, that's not DRY, nor SRP, it should be the underlying mechanism (event builder I guess?) that does that; not redoing the same fucking code in a million places. like on swift it could be nmp.follow(bob, as: alice) or nmp.follow(bob) (follow with the current account) …
+
+2026-08-17 21:24, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> "Reacting inside a NIP-29 group breaks." => THAT'S TRUE -> WE NEED THESE EVENTS TO ALSO PROVIDE A NON-BATTERIES-INCLUDED-WE-WILL-PUBLISH-FOR-YOU. The publish function should be just a nice wrapper on the primitive that only constructs the event and returns it.
+
+2026-08-17 21:34, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`, answering an agent
+that found a reaction published by a reactions crate could not also carry a group's `h` tag. This
+changes the 21:09 entry: the primitive only builds the event; publishing it may be a wrapper on
+top.
+
+> "Every capability publishes" => jesus, that's not to be taken literally....
+
+2026-08-17 21:35, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
+
+> I want nip29, don't fucking cut it
+
+2026-08-19 09:08, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`.
+
+> just because something doesn't have, seemingly, external consumers, doesn't mean it should be cut
+
+2026-08-19 09:08, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`.
+
+> … let's ensure that, just because today's it's not implemented in this way (SPECIALLY because its not implemented this way!) that the spec does gather that we want signing to go through one door instead of being something that each part has to figure out.
+>
+> Let's ensure that the spec also captures that we want stuff like a crate that is able to provide this nip02.follow(bob) or nip29.bookmark_group('groupid', ['relay1']) / nip29.bookmark_relay('relay2') and the antagonist .unfollow, .unbookmark_...() and other fucntions like that, or nip65.add_read_relay() or blossom.add_media_server('https:///...') and that building this functions should be built using primitives of the delta publishing thing that captures the intent and then each module (nip02, nip65) can navigate *how* to apply these deltas.
+
+2026-08-19 20:50, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. The "delta publishing" part is
+changed on 2026-09-04 (see [Follows and list edits](#follows-and-list-edits)).
+
+> as another important note; we must be dilligently sure that there's one way of doing things; one way of signing, one way of querying, one way of publishing; all religiously exposed as primitives, flexibility is at the composite level, but primitives should be carefully designed instead of, for example, having many different ways of construting an event.
+> …
+> or perhaps, for example, nmp-reactions crate provides a nice: reactions.react(event, "👍") with perhaps an optional `, as: mySigner` and with automatic publishing or it could also be reactions.react(event, "👍").as(mySigner).publish()
+>
+> but this react function wouldn't roll it's own functionality, all it would be doing is packaging the right primitives
+> …
+> again - this is all just pseudocode, I'm just making a few points
+
+2026-08-19 21:01, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`.
+
+> "Kind 10009 belongs to NIP-51, not this crate"
+>
+>
+> NO! bullshit! there MUST NOT BE A NIP-51 CRATE
+
+2026-08-24 13:43, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`, rejecting an agent's move of
+kind 10009 out of the simple-groups crate.
+
+> "NIP document numbering does not define crate boundaries." => fucking tattoo this shit on the fucking agents.md
+
+2026-08-24 13:45, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. The quoted sentence is an
+agent's; the user adopted it as a rule.
+
+> you said "because it is a replaceable provider contract"
+>
+> but if the app chooses to use this crate, they are buying into the crate owning that replaceable provider stuff; so they shouldn't need to know about the internals of how the crate works inside of fava
+
+2026-08-29 16:45, Codex session `01a04e64-7a70-7f03-b3bf-963ee14d6b69`.
+
+> but why can't simple groups say "when a 10009 event is edited, call these functions" or something like that? I don't get it
+
+2026-08-29 18:21, Codex session `01a04e9c-f69c-7da0-b62c-259ffffc2e6c`. An idea for the first Fava's
+edit handlers, not settled.
+
+> to be clear, even without fava-standard or anything like that, fava-simple-groups should be the only one in control of saying "10009 edits? I got them" -- is that what you're saying or are you just saying "move the coupling from fava-builtin-codecs to fava-standard"?
+
+2026-08-29 18:42, Codex session `01a04e9c-f69c-7da0-b62c-259ffffc2e6c`.
+
+- An agent asked, for the first Fava's edit handlers, whether an app enables a protocol crate's
+  handling explicitly or the crate registers itself when it is linked, and whether registration
+  takes an opaque value; the user selected "Self-registration on link" and "Opaque capability
+  value" (2026-08-29 19:05, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`). Changed by
+  the 23:22 entry below.
+
+> … well this is obviously stupid and makes fava aware of fucking simple groups... fava shouldn't know simple groups crate exists or shit like that
+
+2026-08-29 19:06, Codex session `01a04e9c-f69c-7da0-b62c-259ffffc2e6c`, answering an agent's sketch
+in which the `fava` crate listed the protocol crates it ships.
+
+> Ok? I still don’t quite get it; can’t when the app calls something like save_simple_group()… the edit intent save the kind number that function affects? …
+
+2026-08-29 23:08, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`. An idea, not settled:
+an edit records the kind it affects, and the handler for that kind applies it, also after a
+restart.
+
+> Yes. Should we have some way of making simple groups fail loudly when something attempts to use it but the fava builder hasn’t called that with_thing? Such that if an app forgets that part it becomes obvious that things won’t work?
+
+2026-08-29 23:22, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`, agreeing to an
+agent's proposal that an app enable simple groups' edit handling with
+`Fava::builder().with_simple_groups()`. This changes the 19:05 selection of self-registration.
+
+- An agent said enforcing a forgotten `with_simple_groups()` call at compile time was not worth a
+  type parameter on the builder; the user agreed: "No, not worth it." (2026-08-29 23:24, Claude
+  Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`).
+
+> mention in spec the idea of higher level order builders like
+>
+> let article = fava_article::new()
+> article.title = 'my article'
+> article.content = 'nice one'
+>
+> fava.publish(article)
+
+2026-09-03 08:21, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. An idea, recorded as
+one.
+
+> … The MVP should be able to satisfy the requirements of ~/Work/mosaico project
+>
+> * 1 relay
+> * nip-29 support
+> * multiple keys signing events
+> * no nip42 support needed
+> * reactive queries …
+
+2026-09-03 21:52, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. Sent again on 2026-09-04 07:06. Changed on 2026-09-06,
+when the user asked to remove the Mosaico MVP and every mention of Mosaico ([Product](product.md)):
+the list scopes nothing; NIP-29 support stays wanted for its own sake (2026-08-19).
+
+> … optimize for a great DX/DSL with minimal boilerplate (but without recurring to packages that just pack the boilerplate, for example in fava v1 the agents just build a fava-*-standards packages that just packages the boilerplate so that it wouldn't show up, but just because we put all the boilerplate in a single place that forces the dev's hand completely, that just moves the boilerplate from A to B. We still want developers in control. …
+
+2026-09-07 07:46, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The same message asks for a
+design covering "simple groups support" and "following/unfollowing".
+
+> * signer encryption, nip46 support are not to be done yet …
+
+2026-09-24 08:25, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. *Adjacent*
+(accounts): parked. It constrains protocols: nothing can yet read or write a list's encrypted
+items (see the 2026-08-12 09:35 entry below).
+
+### Composing protocol values
+
+> why wouldn't an app just use the normal live query shape as it does for everything else instead of using group_discovery_demand ? I'm not sure I follow
+
+2026-07-29 11:44, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> can't the crate provide like a demand filter or something like: engine.observe(nip29::discover(... some conditions ...)
+>
+> the reason I ask this is that we made composable queries very much for this kind of case, for example a normal approach would be "give me all nip29 groups where I'm a member of" …
+
+2026-07-29 11:48, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> couldn't we do like group_query = nip29::query([ relay1, relay2 ]) and then use the LiveQuery(group_query.groups_where(nip29::member_is($currentPubkey))  etc etc?
+
+2026-07-29 11:54, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. An idea, not settled.
+
+> kill group_discovery_demand obviously
+
+2026-07-29 11:55, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> this is obviously nonsensical, right? https://github.com/pablof7z/nmp/issues/155 why would nip-25 have too many requirements? is a fairly straightforward eventbuilder, right?
+
+2026-07-29 13:26, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> I mean that crate can provide some syntatic sugar on top, sure, but it should be an insanely straightforward thing, right?
+
+2026-07-29 13:26, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> btw, tagging events should be a primitive that the eventbuilder provides, so that Nmp can provide proper tagging, like "a" tagging, "e" tagging, tagging the "p" author of the previous event, leaving relay hints; all that stuff shouldn't be up to each app to figure out …
+
+2026-07-29 13:27, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Adjacent*
+(publications): a protocol value is tagged through the builder's one tagging door.
+
+> … 6. can't NMPRelayScope get its own engine somehow? instead of having to pass `engine = nmp` around all the time couldn't we do something like NMPRelayScope(nmp).on(....)
+> …
+> 10. group.publish, also taking engine, and authorPubkeyKey is stupid, same concept: should just use the active signer by default or accepts a signer when it will be signed with something else. …
+
+2026-08-12 11:08, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`, reading an agent's
+Android and iOS guides.
+
+> … 6. Wouldn't nmp.groups() mean that we need to make nmp aware that there's such a thing called "groups"? Or because we are packaging the binary with the features we want during`nmp prepare` (or whatever it ends up being called) we can actually do that without coupling nmp core with nip29 (and other crates, nip29 is just an example; we want to avoid having to pass around engine = ... in a million places beyond nip29 obviously) …
+
+2026-08-12 11:37, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. A protocol crate's calls
+should not each need the engine passed in ([Requested, not met by master](#requested-not-met-by-master)).
+
+> … 8. I think we are still not aligned here; the groups.observeAll() should just be, mostly, a wrapper around nmp.observe(), using the LiveQuery stuff. …
+
+2026-08-12 15:00, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`.
+
+> what if we want to do a list of all the group's metadata of the people I follow's that have saved the group (with relay) in their 10009 event? how could that be constructed by an app? the tag in 10009 is [ "group", \<group-id>, \<relay> ]
+
+2026-08-12 15:34, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`.
+
+> yeah, I think the output of a live query that gets fed into another reactive query needs more richness than just "extra tag x" -- more like a map/reduce style? for example kinds:[3], authors:[$currentPubkey] might come (and does come) with broken pubkeys like [ "p", "_@f7z.io" ] from broken clients
+
+2026-08-12 15:52, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. *Adjacent* (live values).
+
+- An agent asked the user to confirm five choices: normal apps use friendly domain helpers while
+  advanced apps can inspect and compose the underlying live query; asking for the groups some
+  people saved authorizes reading the relays in their kind-10009 entries, subject to normal relay
+  policy; malformed values are left out of typed results but stay visible through diagnostics;
+  who contributed a value is kept and exposed where meaningful, for example who saved a group;
+  and a session change becomes active only after the app's save succeeds. The user answered "YES"
+  to each (2026-08-12 16:00, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`). Who saved a group and the
+  diagnostics are not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+
+> the design should allow for crates like fava-simple-groups to provide DSL that turn into Query, for example simple_groups::bookmarked_groups_by(fava_follows::followed_by(fava.current_pubkey())) subscription that says "give me metadata, admin list and members list for those groups"
+>
+> and simple groups would be able to provide some form of wrapper so that the events can be mapped like I think fava v1 had some way of mapping a kind 39000 (nip29 metadata event) so that the app can do on the resulting metadata stuff like print(metadata.name) …
+
+2026-09-03 22:04, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`.
+
+> EventBuilder::new(1).tag(["p", bob]) =>
+>
+> consumers shouldn't tag things this way -- see if you find in tmp/ conversations how I explained that we want stuff like .tag(event) or .tag(author) or .tag(article) such that proper tagging can be applied …
+
+2026-09-04 19:21, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (publications).
+
+> … I want the minimal boilerplate possible for an app to be able to do stuff like the following (pseudocode!)
+>
+> fava.subscribe(Query({ kinds:[9999], authors:[ fava_nip02::followed_by([ fava.session.current_account() ])])
+>
+> or something like
+>
+> fava.subscribe\<nip29-kind-39000-class>(fava_simple_groups::group_query(kinds: [MetadataEventKind], authors: fava_nip02::followed_by([fava.session.current_account()]))) …
+
+2026-09-06 21:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Pseudocode, as the user says.
+
+> and this DSL still allows for the reactive queries pattern, right?
+>
+> let sub = fava.subscribe(fava.query().kinds([1], authors: [ nip02::follows_of(fava.currentPubkey()), nip02::follows_of('someotherpubkey') ])
+
+2026-09-07 09:48, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`.
+
+> … let's also $simplify and make things in a single $cohesive verb that fava-sign, fava-publications and all this shit receives for scoping things like:
+>
+> fava.scoped({ with_account: 'bobsPubkey' }).publish()
+>
+> fava.scoped({ with_account: bob, use_cache: true, use_relays: true, relays: [relay1, relay2] }).subscribe(fava.query({ kinds:[0], authors: [fava_nip02::follows_for(bob)] }) (this scope applies to the two fava.queries inside the subscribe (i.e. fava.query kinds:0 and fava_nip02::follows_for. …
+
+2026-09-10 08:57, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent* (scope): a
+scope reaches the query a protocol crate builds inside a subscription; scoping, relays included,
+is one verb shared by publishing and subscribing (A13). The parenthesis changes the user's
+2026-09-07 09:53 agreement that nested queries keep their own scopes (quoted in
+[Scope](scope.md)); the later statement holds and master does not meet it ([Requested, not met by master](#requested-not-met-by-master)).
+
+> … does that mean that in something like
+>
+> let follows = fava_follows::follows(&fava, me);             // Live\<BTreeSet\<PublicKey>>
+> let reactions = fava.subscribe(Filter::new().kind(Kind::Reaction)).authors(follows);
+>
+>
+> if I follow someone new the subscription for reactions does not get resubscribed automatically?
+
+2026-09-10 21:02, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (live
+values): a follow set feeding another subscription follows every change.
+
+### Follows and list edits
+
+> so there's a few primitives that compose into reading/editing a 10009 event, which obviously shouldn't live in nip29 crate, nip29 crate should just be able to very easily construct them in whatever API it exposes.
+> …
+> 2. many 1xxxx events allow for using encrypted payloads, for example, keep my list of muted people in the encrypted content) and, importantly, mixing them  (i.e. I might have some encrypted muted people and some public muted people). …
+> few caveats:
+>
+> * existing events can be encrypted using nip04 or nip44 -- I believe both are supported; we should default to supporting both and upgrading any event we find into nip44 (i.e. if we find an old event that has nip04 encryption, when the user .save()s it it uses nip44 encryption).
+> * encrypting event payloads is, on its own, a recurring primitive that goes beyond "lists" and should be a reusable primitive (i.e. nip-60 and nip-61 also uses it outside the context of lists).
+>
+>
+> the same primitive should be what following/unfollowing is baked on?
+> …
+> Obviously, while the app is offline, if I tap "follow", the kind:3 that the app sees (while offline) is the current kind:3 with the new followed person, for the entire app that kind:3 with the new followed pubkey is the best version of that event, it just happens to be that, once we go online we find a newer one, we apply our new followed person to whatever state is there and then publish and that newer state is what the app immediately sees.
+> …
+> (obviously there's nothing SPECIAL about the kind:3, all this functionality must be provided by the underlying primitives, the follow/unfollow stuff just inherits it for free).
+>
+> I'm using "save()" as stand-in, I don't know if that should be publish() or something else; all of this is just pseudocode, use your own judgement, don't overfit to my pseudocode.
+
+2026-08-12 09:35, Codex session `019ff524-d366-7402-9195-71d530f8ebb8`. Reapplying an edit to a
+newer list is changed on 2026-09-04 below; seeing the followed person at once while offline
+still holds.
+
+> just fyi, remembered/forgotten groups is a terrible name -- that sneaked in into some issue, but don't use it -- I hate that naming.
+>
+> let's not go too into YAGNI territory; let's produce a properly architected, properly scoped, reusable/composable set of primitives. …
+
+2026-08-12 09:53, Codex session `019ff524-d366-7402-9195-71d530f8ebb8`.
+
+> … One thing I should point out; we are using kind:3 JUST AS AN EXAMPLE; there's nothing special about it though and we shouldn't only do this for kind:3 -- this is for any replacable event. You keep talking about NIP-02 as if it were special; let's start using a different replaceable event as an example going forward so you really take in that this is a primitive that's underlying to kind:3, kind:0, kind:1xxxx and kind:3xxxx …
+
+2026-08-12 19:03, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`.
+
+> "accept the operation even when its event-composing code is unavailable." --> this is a stupid requirement that IS NOT NEEDED.
+>
+> revise the 841 shit to ensure there's not fucking retarded YAGNI things that explode the scope and implementation cost. This shit should be so simple! …
+
+2026-08-13 15:56, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. The quoted requirement was
+an agent's, for recording an edit whose protocol code is not available; the user rejected it.
+
+> … This is a made up thing, if editing an event that has encrypted content and the app says "add this encrypted tag to it" and the signer has no encryption support fucking obviously we can reject immediately, if the app says "add this tag unecrypted" we dont fucking need to read whats in the content; we just add the fucking tag and that's it …
+
+2026-08-13 16:16, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. A public edit leaves the
+content as it is.
+
+> … just an empty event (i.e. in the case of a .follow() it's just a new "add [ "p", .... ]" on top of an empty set) -- obviously that's encoded by the nip02 crate (i.e. each crate decides what "theres no event yet, add "follow \<pubkey>" to that" -- if later we find that there actually was an event in that coordinate in the relay just the normal path works so it adds the follow in that new best-known version.
+>
+>
+> Just as a reminder, kind:3 is just ONE example, this is NOT just about kind:3. …
+
+2026-08-14 07:02, Codex session `019ffd16-bba9-78e0-a3b3-3cca78affd60`, answering an agent's open
+question: how the very first contact list or group list is created when none exists yet. Not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+Adding the follow to a newer list found later is changed on 2026-09-04 below.
+
+> reconciling an existing kind:3 with adding a follow (i.e. a new p-tag) is literaly not more than pushing a fucking new item into an array and perhaps walking the previous array or something; spawning an os thread for what should basically be a existingTags.push(...) IS FUCKING RETARDED!
+
+2026-08-15 07:01, Codex session `019ffcc9-3998-74f0-871d-50085de385d7`.
+
+- An agent recommended deleting a follow-specific action wrapper and its own statuses, and returning
+  the ordinary publication result from `follow`; the user agreed: "ok, so I guess this is a good
+  idea and I agree with it?" (2026-08-15 09:39, Codex session `01a004ac-cef7-7510-9b86-60f16261e891`).
+
+> I still want all the stuff, cross platform, delta based publishing (i.e. "follow bob" example), but the current codebase is severly broken
+
+2026-08-19 19:35, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. Changed on 2026-09-04 below.
+
+> ContactListError is absolutely retarded: "A typed refusal for an invalid event-level boundary before NIP-02 row decoding begins."
+>
+> so it's an error at the event level BEFORE nip-02 decoding starts... ok? so it's an event level error? and how is that remotely related to contact list/nip-02 then? that would be at a lower level type of error... or are we going to literally have a single error for every event type? GroupMetadataError, ShortTextError???? this is absolutely stupid
+>
+> anything "Evidence" is a terrible name. Super generic bullshit. like "state" …
+
+2026-08-23 21:34, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`.
+
+> ok, but why wouldn't the BookmarkList not already have that -- isn't that like an obvious DSL that would improve DX?
+
+2026-08-25 15:39, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. An agent had shown that a
+bookmarks crate offered typed edits but no typed read of the list, so apps walked raw tags.
+
+> 1. anything that requires an app calling `.materializers` is a failure -- just fyi.
+>
+> 2. let write = fava.by(my_public_key).publish(edit)?; => the `.by(my_public_key)` is OBVIOUSLY completely unnecessary, right????
+>
+> 3. `bookmark_event` should just receive an event object, from like an observer or something -- only a single fucntion, regardless of replaceable or not.
+>
+> 4. no to `BookmarkListEdit` -- I think the add/remove is good enough I think.
+
+2026-08-25 15:48, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`, on an agent's bookmarks API
+proposal.
+
+> ContactListRowEvidence? huh? didn't we say we were going to call things FollowList and that `Evidence` was completley banned as a name anywher?
+
+2026-08-26 12:22, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. Also typed in Claude Code
+session `918a383f-7ed5-4cce-a9c6-395c7915c3d4` at 13:25.
+
+> add the edit parts where we can save stuff like let follow = bob.follow(alice); fava.publish(follow) and if we find in relay3.com a newer kind:3 bob had published we can add alice's pubkey to THAT newer event and publish it again to all the relays we had intended to publish, including the created_at mgmt stuff
+
+2026-09-03 08:24, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. Changed by the next
+entry.
+
+> the replaceable updates thing is something that is ok to design now so we have the flexibility to make that happen at some point; but it's not something we need to support out of the gate -- we can just construct the event change on top of the best-known version at the time of publishing and hope for the best
+
+2026-09-04 14:48, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. This changes the reapplying of
+an edit to a newer list (2026-08-12, 2026-08-14, 2026-08-19, 2026-09-03): an edit is built on the best-known
+list when published, and not rebased later. This holds now.
+
+> 1. lossless list-edit conflicts => out of scope …
+
+2026-09-07 10:12, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, answering an agent's list of
+remaining wrinkles.
+
+### Simple groups
+
+> obviously it needs to have the h tag before its signed; and ideally apps don't need to carry the h tag and the target relay where it needs to publish; ideally it's integrated into however apps read from the livequery for a groups's messages
+
+2026-07-28 15:37, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> 'foreign kinds'???? there are no "foreign" kinds …
+
+2026-07-28 15:39, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. A group carries
+events of any kind. The rest of the message is a paste placeholder.
+
+> about nip29: sure, at the gate level, but for the app this needs to happen automatically; i.e. the app shouldn't say "publish to group x, relay y", it should create a "group" object like we've seen before and group.publish(event_builder_stuff) would take care of adding the h and publishing to the correct relay. …
+
+2026-07-28 21:19, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> … 3. nmp doesn't know what 'remove user from group means', but nmp-nip29 crate does and must provide the group.publish.... group.remove_user.... group.join_request... -- and no, it's not "additive" in the sense that we can avoid shipping it during this current effort; it's IN SCOPE. …
+
+2026-07-28 21:46, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> yes, file both, for sure, and the 9xxx group ops need BDD scenarios for the nmp-nip29 crate, right? …
+
+2026-07-28 22:43, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Adjacent*
+(verification): the group moderation and membership events are covered by scenarios.
+
+> yeah, one thing though; I want to be able to provide multiple relays as part of a single group, since a group can, sharing the same h group id, be present in two relays. …
+
+2026-07-29 11:00, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. Not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+
+> … 2. ideally the app is able to peek into what events came from what relays … nip29 has special mechanics here though because the 39000 metadata event, for example, is "replaceable" but would be signed by different pubkeys, so the app would receive both; I think we can just let it up to apps to navigate divergences here on this stuff; we just surface the different versions each relay provides and let the app navigate it.
+
+2026-07-29 11:10, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
+
+> … 7. this is wrong; al that sounds just like an array with extra steps. The distinct meaning of what the relay array means is given by the context (nmp.groups(on: ...) vs nmp.publish(to: ...)) …
+> Refusing emptiness, canonicalizing & deduping should belong in lower layers (i.e. it doesn't make sense to canonicalize and dedup both at the nmp.groups() and at the nmp.publish() and everywhere else that takes an array of relays; it belongs in a lower level primitive where REQing and EVENTing converge). …
+
+2026-08-12 15:00, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`, on an agent's proposed
+wrapper type for a group's relays. The 2026-08-24 20:07 choice below makes a group value hold at
+least one relay by construction.
+
+> … nip29 crate wouldn't even see the event until all those things are true, right? so why even mention them explicitly? are you expecitng to need to do ANY of all that shit explicitly to implement this? …
+
+2026-08-12 21:16, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. An agent had said a kind
+10009 is used only after ingestion verified it and the store chose it as current. The NIP-29 crate
+does not repeat those checks.
+
+> nip29 shouldn't have a RelayScope -- we had already concluded that RelayScope was basically just an array so a simple array should be used -- didn't we agree on that? …
+
+2026-08-17 18:50, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`.
+
+> … the app says groups = nip29::group.on(['relay1', 'relay2'] (or whatever the actual code is)
+> groups.publish(\<some-event-goes-here>)
+>
+> groups.publish is nip29 code, underlying the crate will add whatever h tag, and say "nmp, publish this event to relay1 and relay2" …
+
+2026-08-17 20:02, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`, answering whether
+NIP-29 destinations are automatic or explicit.
+
+> We currently have the simple groups, the name that it uses for symbols is just groups. And I think that's too confusing. Um, I think we should exclusively use simple groups terms. …
+
+2026-08-24 08:08, Claude Code session `cce992c3-cea6-4ec2-8bd3-19499ef52426`. See A10.
+
+> Obviously, clean break, no backwards compatibility, bullshit, or anything like that
+
+2026-08-24 08:09, Claude Code session `cce992c3-cea6-4ec2-8bd3-19499ef52426`.
+
+> I've heard there are still things using "Group" incorrectly; so you didn't catch it all?
+
+2026-08-24 09:29, Claude Code session `cce992c3-cea6-4ec2-8bd3-19499ef52426`.
+
+> you should send haiku agents to grep for 'Group' | grep -v 'SimpleGroup' or something like that and ensure that any matches are not wrong (if there are any)
+
+2026-08-24 09:30, Claude Code session `cce992c3-cea6-4ec2-8bd3-19499ef52426`.
+
+> … SAME MISTAKE?! Again?!!! The simple group crate has NOTHING to do with validating queries!!! So why would it have an error for it?!!
+
+2026-08-24 18:40, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`, on a reviewer's approval of a
+simple-groups error that wrapped a query error.
+
+> yeah, B is the OBVIOUS answer.
+>
+> btw, the read and write limits are compltely made up and arbitrary; not that I have anything against them other than the fact that they are made up; if it's kind of a shortcut because there needs to be some limit then I'm ok with that, but they are quite made up.
+
+2026-08-24 20:07, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. An agent asked whether a
+group value may have no relay (A) or must have at least one relay by construction, taking a first
+relay and any further ones (B). Not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+
+> … 2. its kinda yagni tbh
+> 3. kind-blind prepare, yeah, I guess so -- if you mean that it's able to "prepare" any event kind to publish in the relay …
+
+2026-08-25 16:53, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`, answering an agent that asked
+whether a group value should collapse duplicate relays (2) and whether preparing an event for a
+group should work for any kind (3).
+
+> A2. B1, C2
+
+2026-08-25 18:38, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. The options were in a pad; the
+session's agent messages show A1/A2 as accepting an empty group id versus refusing it at
+construction, so the user selected refusing it. B and C are not recoverable. See A11.
+
+> that 4096 query cap; that's not part of simple-groups crate, is it?
+
+2026-08-26 11:51, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`.
+
+> then it shouldn't be in this document -- it has nothing to do with simple-groups -- simple-groups wouldn't even know about it, it just knows that Query might fail with QueryError and that it will forward it as-is to the app, correct?
+
+2026-08-26 11:52, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`.
+
+> huh?! requires a limit?! why?!
+
+2026-08-26 12:04, Codex session `01a03dec-d687-7db3-a93b-0530618ea07d`, on an agent's statement that
+a group content query needs an explicit result limit.
+
+> no, no hash out -- this is outright WRONG -- remove it
+
+2026-08-26 12:04, Codex session `01a03dec-d687-7db3-a93b-0530618ea07d`.
+
+> that's a broken design then -- an event should be able to exist in multiple groups -- how could the dsl/api/architecture support that? $high-level
+
+2026-08-26 12:06, Codex session `01a03df0-3ebc-7b82-97f3-f660b1d179e4`, answering an agent that said
+one event goes to one group, so two groups need two events.
+
+> can't simple-groups like "extend" the EventBuilder thingy?
+>
+> like I imagine:
+>
+> let group1 = simple_groups::new('group1', [relay1])
+> let group2 = ...
+> let myPost = EventBuilder::new(kind(1))
+>    .simple_group(group1)
+>    .simple_group(group2)
+>
+>
+> and perhaps then to publish it'd be:
+>
+> simple_groups::publish(myPost)
+>
+> and the two group1, and group2 objects would be seen and pbulished to the right relays? obviously simple_groups::publish() would call to fava::publish but it would use the .to_relays() thing.
+>
+> or perhaps even better if .simpleGroup() in EventBuilder would force an append of "publish to relay1" and then the second one the same, append a "publish to relay2"
+>
+> such that fava::publish(myPost) would not even require the .to_relays()
+>
+>
+> obviously this doesn't mean that eventbuilder crate knows about simple groups -- the simple groups crate would like "add" functionality to event builder crate -- I don't know if there is such a concept in rust.
+>
+>
+> these are just ideas
+
+2026-08-26 12:20, Codex session `01a03df0-3ebc-7b82-97f3-f660b1d179e4`. An idea, as the user says.
+
+> no, after simple_groups it must remain an event builder -- why does it need to turn into a wrapper? what other alternatives can you think of?
+
+2026-08-26 12:26, Codex session `01a03df0-3ebc-7b82-97f3-f660b1d179e4`, answering an agent that said
+a simple-groups wrapper was needed because the builder dropped delivery relays. Sent twice.
+
+> ok, yes, that's what I want …
+
+2026-08-26 12:39, Codex session `01a03df0-3ebc-7b82-97f3-f660b1d179e4`. An agent explained that
+relays added to a builder (`builder.publish_to(relay1)`) are kept by the library as delivery data,
+outside the signed event, so the same signed event goes to each relay; the user agreed.
+
+- An agent proposed that adding a simple group to an event builder return the builder or the
+  existing generic relay-route error, with no simple-groups error of its own, since that bound is
+  its only refusal; the user agreed: "yes" (2026-08-26 14:08, Codex session
+  `01a03df0-3ebc-7b82-97f3-f660b1d179e4`).
+
+> or maybe should the other modules be public and not re-exported? or maybe a mix? definitely having both fava_simple_groups::management::create_group and fava_simple_groups::create_group isn't right. …
+
+2026-08-27 11:12, Codex session `01a042e6-f7e8-7b51-a63c-b95bc82ec1cb`.
+
+> ok -- what about from_relays? shouldn't that just be new or something? or is there no standard on this things?
+
+2026-08-27 11:22, Codex session `01a042e6-f7e8-7b51-a63c-b95bc82ec1cb`. An agent answered that the
+spec then in force named `from_relays`; the user set the goal:
+
+> fix it completely (no backwards compat)
+
+2026-08-27 11:30, Codex session `01a042e6-f7e8-7b51-a63c-b95bc82ec1cb`.
+
+> … whatever registers that as a caveat should get rid of it -- it shouldn't be said either yes or no.
+
+2026-08-27 17:55, Codex session `01a0430e-a61c-7293-b617-04218a21b214`. The caveat, quoted by the
+user from an agent: that repeated `h` tags are the library's publication contract and a
+third-party NIP-29 relay may not treat one event as admitted to two groups.
+
+> 1. Event builder should have a way of taking a raw unsigned payload. That’s for sure but independent of this.
+> 2. Simple groups should return the event builder. Yes. That should likely be the norm. Mutation is normally desirable until the very last moment where we need to sign the event
+> 3. Nip29 should be appending the relays it wants to publish to and have those in the event builder. The .to(relays) at publish time must not be necessary.
+
+2026-08-28 04:23, Pi session `01a044cb-c1e4-7be3-86c3-2674ef5df3ea`, on what a simple-groups
+constructor returns. See A13. Point 2 does not say whether the earlier `group.publish` wrapper
+(2026-07-28, 2026-08-17) stays on top of the builder; see A1.
+
+> … => NO
+>
+> this violates the "don't over-validate things" -- if the developer calls it like that just send it to the relay like that --- minimum validation
+
+2026-08-28 12:57, Pi session `01a044cb-c1e4-7be3-86c3-2674ef5df3ea`. An agent asked approval for a
+check refusing empty user lists and oversized inputs before building or publishing; the user
+refused.
+
+> `group post \<content> [--kind \<kind>] => kind can't be optional -- otherwise we're giving preference to some content kind on nip29 groups when no content kind should be treated special
+
+2026-08-28 13:01, Pi session `01a044cb-c1e4-7be3-86c3-2674ef5df3ea`. Said of a REPL command; it
+holds for the crate: no content kind is special in a group.
+
+> so invite could perfectly not include it and it would be picked up like any normal event builder when it publishes, right? I'm pretty sure it doesn't belong there
+
+2026-08-29 18:30, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`, on an invite builder
+that took the author's key.
+
+> of course eventbuilder shouldn't pin any fucking author on new() -- it should work exactly like on ReplaceableEventEdit -- there's literally zero reason for it to behave differently -- is there?
+
+2026-08-29 18:33, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`, as a proposal
+command's arguments.
+
+> None of they should pin the author; at least I don’t think either should do that. Is there a reason they are pinning the author explicitly?
+
+2026-08-29 23:54, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`, about the NIP-02 and
+bookmark crates' builders.
+
+> … does it talk about precisely how nip29 publishing can go and be part of multiple groups such that a user can say what defines "group1" from their perspective? …
+
+2026-09-03 11:22, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`.
+
+> … * routing is always automatic *unless* the app specifies relays explicitly: fava.publish(builder.with_relays([relay1, relay2])) or fava.subscribe(Query(\<filter>....).with_relays([relay1, relay2])) …
+
+2026-09-06 21:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. *Adjacent* (publications):
+relays named for a publication travel with the builder. See A13.
+
+> … if we stick to Query::new() regardless, can't we do like Query::new().scoped( { relays: [1, 2] })
+>
+> so that we can do like
+>
+> fava.scoped({ relays: [1, 2] }).publish(builder) ?
+>
+> I'm just suggesting stuff, I'm not saying these are good ideas
+
+2026-09-07 09:41, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An idea, not settled.
+
+> … about nip29 previous tags -- skip them for now entirely.
+
+2026-09-07 10:22, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`.
+
+> can't the scope have a live list of relays instead?
+
+2026-09-17 11:21, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. A reviewer had found that a
+planned change of Scope would drop the live relay sets simple groups used, so a group list's
+relay demand would no longer follow the list. Changed by the entries below.
+
+> Simple groups crate would have to listen for changes on the list, on the on the handler or whatever. Couldn't just fava handle do that, and that's it?
+
+2026-09-17 11:41, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`.
+
+> … No exceptions; this is simpler, stop trying to be so fucking clever! if a thing is still running, it reacts to changes in the live relays, if its not live, it doesnt; stop trying to be so clever and adding exceptions to things
+
+2026-09-17 14:44, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. *Adjacent* (scope), rejecting
+an agent's timing rules for live relays.
+
+> ok, this is not fucking worth it; let's remove capability of live changing relays and simple groups should just not support that either
+
+2026-09-17 15:01, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`, after an agent asked the user
+to approve a reversal rule for applied defaults. This changes the three entries above: relays given
+to an operation are fixed, and simple groups do not follow a changing relay list. This holds now.
+
+> I want the simple version; whatever is the simplest, no live relays can be specified, do you fucking understand?
+
+2026-09-17 15:06, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`.
+
+### What a protocol crate checks
+
+> THE AAMOUNT OF COMPLETE BULLSHIT CHECKS THAT YOU ARE TRYING TO BAKE IN INTO A SINGLE CRATE THAT SIMPLY SHOULD IMPLEMENT "SIMPLE GROUPS" LIKE SIGNATURE VERIFICATION, ID CONSTRUCTION, FULL EVENT SIZE, NUMBER OF TAGS, CURRENT PHASE OF THE MOON, WEHETHER THE MOON LANDING IS REAL OR STAGED, WHETHER HTERE'S A REALITY OR WE LIVE IN A SIMULATION, FOR FUCK'S SAKE THIS IS AN ABSOLUTE DISASTER OF SRP VIOLATIONS!!!!
+
+2026-08-24 13:34, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`.
+
+> the whole point of composition is that these higher level crates compose on the primitives and are SIMPLE! they dont need to reinvent the fucking wheel!!! if an even comes to them that's fucking it, it should be decoded, we are not going to check in this crate "is this signature fucking valid?", oh what's the hash of the event, oh no! it doesnt match what I expected! Oh no! it has 6 tags, oh my god, the humanity! we can't have more tha 4 tags!!!! …
+
+2026-08-24 13:37, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`.
+
+> ANYTHING THAT IS NOT WITHIN THE CONCERN OF FUCKING NIP29 IS OUT OF THE FUCKING CONCERN OF THIS FUCKING CRATE ARE YOU FUCKING INSANE?!?!? HOW IS THAT NOT FUCKING OBVIOUS!??!?!??!?!?!!
+
+2026-08-24 13:38, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`.
+
+> … This is SO fucking obvious, you better fucking generalize the fuck out of this to ANY other crate; yes, I want fucking SRP and composition and proper fucking software engineering, not fucking every single crate reinventing electricity, atoms, the sun. Each fucking crate should concern itself with what it fucking does, not with the rotation of the axis of the fucking earth!!!
+
+2026-08-24 13:40, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`, answering an agent's rule:
+"Public family decoders may accept ordinary Event/EventValue primitives and decode only NIP-29
+meaning; they do not verify trust, ids, signatures, or generic bounds."
+
+> tkae a fucking look at the insane state of this pad dude, … realize the INSANITY of how complex something that should be simple has become due to the INSANE AMOUNT of fucking bullshit, complete harmful stupid validations …
+
+2026-08-24 13:53, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`.
+
+> … shit validating stuff that is outside that crates' domain and stuff that is completely yagni validations -- always err on the side of validating LESS than OVER-validating …
+
+2026-08-26 12:52, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`.
+
+> absolute bias towards validating what is strictly necessary.
+>
+> validating if an event has the right nostr signature is important for the protocol.
+> validating if an event has a malformed tag is not; almost all code should allow for completely broken events and still work with them (i.e. if a kind:3 has tags [ ["p", "pubkey"], [ "chocolate is nice!" ], [ "p", "relay1.com" ], [ "p", "pubkey2" ] ] and content "I like fruit", if we need to read from the crate that implements support for follows (fava-follows) the list of pubkeys followed by that event we would see "pubkey", "pubkey2"; if we need to add a new puybkey3 we would write the event as-is, with all the stuff we don't understand or that is broken and just append the pubkey3 p-tag.
+
+2026-09-03 08:14, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`.
+
+### Requested, not met by master
+
+The user decided these; master does not do them.
+
+- A scope applies to the protocol queries nested in the operation it scopes: "this scope applies
+  to the two fava.queries inside the subscribe (i.e. fava.query kinds:0 and
+  fava_nip02::follows_for" (2026-09-10 08:57), changing the 2026-09-07 09:53 agreement. Firm.
+  Hedged, as a question: apps should not pass the engine into every protocol call ("we want to
+  avoid having to pass around engine = ... in a million places", 2026-08-12). Master's
+  `follow_lists`, `follows`, `saved_by`, `events_in` and `state_of` take `&Fava` and run under the
+  shared defaults; a scope made with `Fava::scoped` does not reach them.
+- Who saved a group is kept and exposed, and malformed values stay visible through diagnostics: an
+  agent's choices the user answered "YES" to (2026-08-12, NMP). Firm. Master's `saved_by` returns
+  the groups only and drops malformed rows without reporting them.
+- The first list, when none exists, is "just an empty event" with the addition, encoded by the
+  protocol crate (2026-08-14). Firm; the 2026-09-04 change is about rebasing only. Master's
+  `follow` needs an existing list as its base.
+- A group can have several relays: "I want to be able to provide multiple relays as part of a
+  single group" (2026-07-29), and a group value holds at least one relay, taking further ones
+  ("B is the OBVIOUS answer", 2026-08-24). Firm. Master's `SimpleGroup` holds one host relay, and
+  equal ids at different relays are different groups.
+
+## Assumptions
+
+- A1. A protocol crate keeps no state of its own and is not a dependency of `fava` or of any
+  owner crate. It depends on `fava` and opens subscriptions through it as an app does; its
+  builders return a plain `nostr::EventBuilder` that the app publishes itself, so a protocol crate
+  never opens a connection or signs. Neither crate has a publishing wrapper. Open: the user asked
+  for `group.publish` that adds the `h` tag and publishes (2026-07-28, 2026-08-17), said a publish
+  function may be "a nice wrapper" on a builder-only primitive (2026-08-17) and sketched
+  `reactions.react(event, "👍").as(mySigner).publish()` (2026-08-19); on 2026-08-28 the user said simple
+  groups "should return the event builder", "likely the norm", without withdrawing the wrapper.
+- A2. The current account reaches a protocol crate as an ordinary live set of keys that the app
+  derives from accounts. No crate offers its own "current account" input.
+- A3. `events_in` and `state_of` add the fixed group hosts, with routing off, to the defaults they
+  run under. How protocol reads meet the user's scope requirement is in
+  [Requested, not met by master](#requested-not-met-by-master).
+- A4. `followed_keys` decodes kind 3 only. Any other kind gives no keys, so a `p` mention in a note
+  never becomes a follow. A `p` row whose second value is not a hex key is skipped.
+- A5. `follow` and `unfollow` take the list the app passes, as an `EventRecord`, and return a
+  builder with no timestamp; publishing sets it. `follow` compares keys already present
+  semantically and adds only new ones; `unfollow` removes only readable matching rows. Content,
+  unreadable rows, unrelated tags and their order are kept. Nothing rebases the edit onto a newer
+  list later.
+- A6. A follow list published but not yet signed counts at once, because it enters the event level
+  with an all-zero signature and `Source::Local` ([Subscriptions](subscriptions.md)).
+- A7. `saved_by` reads the `group` rows `["group", id, relay]` of kind 10009 and skips rows with an
+  empty id or an unparsable relay. It ignores every other row and the list's content.
+- A9. Open: what defines a group from a user's perspective beyond its relays, which the user
+  asked on 2026-09-03 and never settled. The relay count is decided
+  ([Requested, not met by master](#requested-not-met-by-master)).
+- A10. The NIP-29 types are named `SimpleGroup`, `SimpleGroupState` and `GroupId`,
+  `GroupReference`, `GroupMetadata`, `GroupUser`, `GroupRole`, `GroupPin`, `ReferenceError`,
+  `GroupIdError`, with functions `create_group`, `delete_group`. Open: whether the `Group…` names
+  break the user's 2026-08-24 direction to use simple-groups terms only.
+- A11. A `GroupId` is any non-empty string; an empty one is refused with `GroupIdError::Empty`.
+  The user's selection "A2" on 2026-08-25, as recovered from the agent's options, chose refusing an
+  empty id at construction.
+- A12. `GroupReference` encodes as a NIP-19 `naddr` of kind 39000 with the relay key, the group id
+  and the host as its one relay hint, plus an optional `?invite=` suffix, percent-encoded. `decode`
+  accepts an optional `nostr:` prefix. The relay key in a reference is a hint.
+- A13. Publishing to groups is two separate parts: `apply(&group, builder)` adds the `h` tag, and
+  `scope(groups)` gives a `Scope` the app publishes under. The builder carries no relays. Open: the
+  user said on 2026-08-28 that NIP-29 should put its relays in the event builder and that naming
+  relays at publish time must not be necessary; on 2026-09-06 that explicit relays go with the
+  builder (`builder.with_relays(...)`); and on 2026-09-07 and 2026-09-10 floated
+  `fava.scoped({ relays: ... }).publish(builder)` as the one scoping verb, which is what master
+  does. Which of these holds for a protocol crate's relays is the user's decision.
+- A14. `scope(groups)` sets `on_relays` to the union of the groups' hosts, which resolves with
+  routing off. With no groups it is empty, and publishing under it is refused with
+  `PublishError::NoDeliveryPath`.
+- A15. `apply` works on any kind, adds one `h` tag per distinct group id, and keeps one tag when a
+  group with the same id is applied twice, so equal ids at different hosts share one `h` tag.
+- A16. `events_in` and `state_of` take a plain group set when they start. They ask only those
+  groups' hosts, and never change their relays; the app starts new work from a later snapshot to
+  change the set.
+- A17. Group state counts kinds 39000 to 39005 whose `d` tag is the group id and whose author is the
+  `self` key in the host's current NIP-11 document, wherever the event was seen, including a local
+  publication not yet signed. The hosts are asked with no author filter, so they are asked before
+  their key is known. A group with no key or no state yet is left out. When the host's key
+  changes, the state follows the new key.
+- A18. Decoders keep the first `name`, `picture`, `banner`, `about`, `livekit` and `parent` row, read
+  flags by presence, and skip rows they cannot read. `members: None` means the members event is
+  not there, not an empty list.
+- A19. Management builders exist for kinds 9000, 9001, 9002, 9005, 9007, 9008, 9009, 9010, 9021 and
+  9022, each with the group's `h` tag and no author. `put_users` keeps each user's roles,
+  `update_pin_list` replaces the whole list, and `edit_metadata` writes a complete metadata edit.
+  None refuses empty input.
+- A20. `SimpleGroup` implements `TagValue` as its `h` tag, so it goes through the builder's one
+  tagging door ([Publications](publications.md)).
+- A21. Open: which further protocol crates to build. None exists besides the two; the user has
+  named bookmarks, follow sets, mutes, profiles, reactions, articles and long-form, relay lists,
+  media servers, NIP-17 direct messages, wikis and drafts as ideas. A list with encrypted items also waits on signer encryption, which is parked.
+- A22. A protocol crate needs no registration or startup configuration: using it is calling its
+  functions. The user's words on registration concern the first Fava's edit handlers, which fava2
+  does not have (2026-08-29: self-registration, then an explicit builder call).
+- A23. A protocol crate spells its own kinds and tag layouts (management kinds, the `h` tag,
+  kind-10009 rows), so the app writes none of them for what the crate covers. The app still gives
+  the kind of what it posts to a group, since no content kind is special there (2026-08-28), and
+  may add any tag of its own.
+
+## Design
+
+### What a protocol crate is
+
+A protocol crate knows one protocol: its kinds, how its data is encoded in tags or content, and
+what its events mean. It turns that into live values, decoders, and event builders. Everything
+else belongs to the owners it uses: verification, storage, relays, routing, signing, publishing
+and their lifecycles. It checks nothing those owners check, and adds no limit of its own; a query
+error or publish error reaches the app unchanged, as the user said of query errors on 2026-08-26.
+
+A protocol crate uses `fava` the way an app does. `fava` does not depend on it, and knows no
+protocol. It keeps no state: its live values are subscriptions it opened through `fava`, mapped to
+protocol values ([Live values](live-values.md)). An app can always build any protocol's events
+itself.
+
+A crate is drawn around one concept, not around the NIP document that defines its kinds: kind
+10009 belongs to simple groups, not to a lists crate, and there is no NIP-51 crate.
+
+Two protocol crates exist: `fava-follows` and `fava-simple-groups`. Other protocols are open
+(A21). Whether fava2 will have a UI or content-rendering layer above these crates is unspecified;
+it is a product question ([Product](product.md)).
+
+### fava-follows
+
+NIP-02 follow lists.
+
+- `follow_lists(&fava, authors)` is a `Subscription` to the kind-3 lists of `authors`, a
+  `Live<BTreeSet<PublicKey>>`. It follows every change of `authors` and of their lists (A2). It runs under Fava's shared
+  defaults; a scope made with `Fava::scoped` does not reach it.
+- `follows(&fava, authors)` is the live set of keys those lists follow: a
+  `Live<BTreeSet<PublicKey>>` that changes when a list or `authors` changes. It can feed another
+  subscription's authors, so a feed of followed people follows every follow and unfollow.
+- `followed_keys(&event)` decodes the followed keys of one event (A4). Malformed `p` rows and
+  unrelated tags are skipped, never refused.
+- `follow(&base, keys)` and `unfollow(&base, keys)` edit the list `base`, keeping everything they
+  do not change, and return an `EventBuilder` the app publishes (A5). The edit is built on the
+  best-known list when the app makes it. A list the app published counts at once, signed or not,
+  so following someone offline shows them straight away (A6). Following from no list is not
+  possible: `follow` needs an existing list as its base.
+
+```rust,ignore
+// Illustrative.
+let following = fava_follows::follows(&fava, me.clone())?;
+let lists = fava_follows::follow_lists(&fava, me)?;
+if let Some(list) = lists.live().snapshot().events.values().next() {
+    fava.publish(fava_follows::follow(list, [dave]))?;
+}
+```
+
+### fava-simple-groups
+
+NIP-29 simple groups.
+
+**Values.** A `SimpleGroup` is a `GroupId` and its one host relay (A11); equal ids at different relays are
+different groups, each with its own state. `GroupReference` holds a
+group, the relay's key and an optional invite code, and encodes and decodes the shareable address
+(A12). The kinds 39000 to 39005 are the constants `METADATA`, `ADMINS`, `MEMBERS`, `ROLES`,
+`PARTICIPANTS` and `PINS`.
+
+**Saved groups.** `saved_by(&fava, authors)` is the live set of groups `authors` saved in their
+kind-10009 lists (A7), without who saved each, and it drops malformed rows without reporting them. It composes with `fava-follows`: the groups the current account's follows
+saved change when the account, a follow, or a saved list changes.
+
+**Group content and state.** Both take a plain group set and ask only its hosts, bypassing routing
+(A16). A group operation's relays never change after it starts; to follow a changed group list,
+the app starts new work from a later snapshot.
+
+- `events_in(&fava, groups, filter)` is a subscription to events matching `filter` with one of the
+  groups' ids in `h`. It takes any filter, of any kind and with any limit or none. Matching events
+  already cached show at once, wherever they were seen.
+- `state_of(&fava, groups)` is a `Live<Vec<SimpleGroupState>>`: each group's metadata, admins,
+  members, roles, participants and pins, each with the relay-signed event it came from (A17, A18).
+  Its results and each host's NIP-11 document stay live.
+
+**Publishing to groups.** `apply(&group, builder)` adds the group's `h` tag to an event of any kind
+the app chose (A15, A23). An event can be in several groups: apply each group, then publish once under
+`scope(groups)`, which gives every distinct host as a destination (A13, A14). The same signed event
+goes to each host, and each host's answer is recorded ([Publications](publications.md)).
+
+```rust,ignore
+// Illustrative.
+let event = apply(&b, apply(&a, EventBuilder::text_note("hello both rooms")));
+fava.scoped(scope([&a, &b]))?.publish(event)?;
+```
+
+**Management.** `put_users`, `remove_users`, `edit_metadata` (with `MetadataEdit`), `delete_event`,
+`create_group`, `delete_group`, `create_invite`, `update_pin_list`, `join_request` and
+`leave_request` build the NIP-29 moderation and membership events (A19). None of them takes an
+author: the account that signs is chosen when publishing ([Accounts](accounts.md)).
+
+**Not built.** Changing a saved-group list, NIP-29 `previous` tags, and LiveKit work.
+
+How the simple-groups app exercises this crate is in [E2E apps](e2e-apps.md).
