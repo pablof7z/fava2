@@ -27,5 +27,4 @@ and gives the pool out as `fava.relays()`.
 `pool.shutdown()` closes every relay made from it. Awaiting the future proves
 their tasks finished.
 
-See [relays](../../docs/architecture/relays.md) and
-[resource demand](../../docs/architecture/resource-demand.md).
+See [relays](../../docs/specs/relays.md).

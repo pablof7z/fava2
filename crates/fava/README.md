@@ -105,5 +105,5 @@ publication.
 
 `Fava` is cloneable. Awaiting `fava.shutdown()` stops all owners and proves
 their tasks have finished; a `Fava` that is never shut down keeps its store and
-connections alive. See [the architecture](../../docs/architecture/README.md)
-and [the API](../../docs/architecture/API.md).
+connections alive. See [fava](../../docs/specs/fava.md)
+and [product](../../docs/specs/product.md).

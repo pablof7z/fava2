@@ -68,4 +68,4 @@ owns the transport execution, event ingress, AUTH policy/signer, NIP-11 state,
 deadlines, and shutdown for its `(URL, required account)` identity.
 `channel_transport` is a transport for tests.
 
-See [relays](../../docs/architecture/relays.md).
+See [relays](../../docs/specs/relays.md) and [authentication](../../docs/specs/authentication.md).

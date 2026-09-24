@@ -50,4 +50,4 @@ let results = reactions.live().snapshot(); // events, per-relay filters/status, 
 
 `Subscriptions::new(events, publications).with_relays(routing, pool)`
 builds the owner; `Fava` does this. See
-[subscriptions](../../docs/architecture/subscriptions.md).
+[subscriptions](../../docs/specs/subscriptions.md).

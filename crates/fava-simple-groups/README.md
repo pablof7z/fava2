@@ -71,4 +71,4 @@ no groups returns an empty scope, and publishing under it is refused with
 `PublishError::NoDeliveryPath`.
 
 This crate keeps no state of its own. It opens subscriptions through `fava`
-like any app. See [NIP-29](../../docs/architecture/nip29.md).
+like any app. See [protocols](../../docs/specs/protocols.md).
