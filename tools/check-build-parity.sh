@@ -27,7 +27,8 @@ for package in \
   crates/fava-simple-groups \
   crates/fava-subscriptions \
   crates/fava-transport-websocket \
-  examples/e2e/live-identities \
+  examples/crates/e2e-repl \
+  examples/e2e/account \
   examples/e2e/publication-progress \
   examples/e2e/publish-as-account \
   examples/e2e/reactive-feed \
@@ -63,8 +64,9 @@ if grep -R -n -E 'path = "/|/Users/' \
   "$workspace/Cargo.toml" \
   "$workspace/fixtures/nostr-rs-relay/Cargo.toml" \
   "$workspace"/crates/*/Cargo.toml \
+  "$workspace"/examples/crates/e2e-repl/Cargo.toml \
   "$workspace"/examples/crates/e2e-support/Cargo.toml \
-  "$workspace"/examples/e2e/live-identities/Cargo.toml \
+  "$workspace"/examples/e2e/account/Cargo.toml \
   "$workspace"/examples/e2e/publication-progress/Cargo.toml \
   "$workspace"/examples/e2e/publish-as-account/Cargo.toml \
   "$workspace"/examples/e2e/reactive-feed/Cargo.toml \

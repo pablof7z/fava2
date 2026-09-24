@@ -1,0 +1,49 @@
+# e2e-repl
+
+The command engine every fava2 end-to-end REPL shares. A person types command
+lines and a script feeds the same lines. Nothing in fava2 depends on this crate.
+
+```text
+# a comment
+$bob = /key generate
+$me = /account add-signer $bob.secret_key
+/expect $me.public_key $bob.public_key
+/expect-failure /account select $nobody.public_key
+```
+
+## Behaviour
+
+- **Lines.** `/command words`, `$name = /command words`, `#` comments, blank lines.
+  A word in double quotes keeps its spaces (`\"` and `\\` escape). Only a whole
+  unquoted word `$name(.field|.N)*` or `$env.NAME` is replaced, by a scalar.
+- **Modes.** A terminal runs interactively (line editing, session history, a
+  missing required argument is asked for). Any
+  other input is a script: each command line is echoed as `> line`, the run stops
+  at the first failure with `line N: message` on stderr and exit status 1.
+- **Results** are one JSON value on stdout: public keys as `npub`, event ids as
+  hex. Keys are test data and print in full. Errors name the fava2 error's `Debug` form.
+- **Built-ins.** `/expect <actual> <expected>`, `/expect-failure <line>`,
+  `/shutdown` (shuts the app's `Fava` down; lines keep running so closure can be
+  read), `/help`.
+- **Deadline.** Every command ends within 30 s or fails naming the deadline.
+- **Account watches.** `/account watch` keeps a live view past its line and
+  returns its number; `/account changed <n>` waits for its next change.
+
+## Modules
+
+| Module | Holds |
+| --- | --- |
+| `line` | words, binding, references |
+| `output` | `Output`, `CommandError`, JSON rendering |
+| `input` | the input thread: `Terminal` (reedline, crossterm), `Script`, one request at a time |
+| `run` | modes, prompting, the deadline, `Session`, the built-ins |
+| `account` | `KeyCommand`, `AccountCommand` |
+| `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share |
+
+## Public surface
+
+`run`, `Commands`, `Session` (`fava()`), `Output`, `CommandError`,
+`KeyCommand`, `AccountCommand`, `PublishArgs`, `ReadArgs`. An app defines one clap `Subcommand` enum that mounts
+`KeyCommand` and `AccountCommand` beside its own commands, implements
+`Commands::run` and calls `e2e_repl::run::<App>()`. See
+`examples/e2e/account/src/main.rs`.

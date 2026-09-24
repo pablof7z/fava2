@@ -1,0 +1,50 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "account",
+    crate_name = "fava2_account",
+    srcs = ["src/main.rs"],
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True) + ["//examples/crates/e2e-repl:lib"],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    compile_data = ["Cargo.toml"],
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "accounts",
+    crate_name = "fava2_account_accounts",
+    crate_root = "tests/bazel_accounts.rs",
+    srcs = [
+        "tests/bazel_accounts.rs",
+        "tests/scenarios.rs",
+    ],
+    edition = crate_edition(),
+    data = [
+        ":account",
+        "scripts/accounts.txt",
+        "scripts/watch.txt",
+    ],
+)
+
+rust_test(
+    name = "e2e",
+    crate_name = "fava2_account_e2e",
+    crate_root = "tests/bazel_e2e.rs",
+    srcs = [
+        "tests/bazel_e2e.rs",
+        "tests/scenarios.rs",
+    ],
+    edition = crate_edition(),
+    data = [
+        ":account",
+        "scripts/profile.txt",
+        "//:nostr-rs-relay",
+        "//examples/crates/e2e-support:nip01-wire",
+        "//examples/crates/e2e-support/live:fixture_files",
+    ],
+    env_inherit = ["PATH"],
+    timeout = "long",
+)

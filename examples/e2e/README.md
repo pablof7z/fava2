@@ -8,7 +8,7 @@ the shared [fixture instructions](../crates/e2e-support/live/README.md) describe
 
 | Directory | What the app does |
 | --- | --- |
-| [`live-identities/`](live-identities/) | exercises live account snapshots, signer attachment, selection, signing, removal, and observer closure. |
+| [`account/`](account/) | the account vertical's REPL on the shared `e2e-repl` engine: generates keys, adds, selects, removes, watches and signs as accounts through `Accounts`, and sets and reads a profile on an owned fixture relay, driven by checked-in scripts. |
 | [`relay-query-routing-explorer/`](relay-query-routing-explorer/) | observes NIP-11, performs a disposable signed-event round trip through an owned local relay, and optionally performs bounded read-only relay reads. |
 | [`publish-as-account/`](publish-as-account/) | Publishing and accounts. Publishes with the current or one-call account, signs directly without creating work, and publishes signed Events without changing their authors—including an author absent from Accounts. |
 | [`reactive-feed/`](reactive-feed/) | Subscribing: account, follow-list, and saved-list composition stays live. After each saved-list level settles, the app drops the prior group-dependent `state_of` operation and starts a replacement from a fixed snapshot; subscription results and captured hosts' NIP-11 documents remain live. |
@@ -21,7 +21,7 @@ the shared [fixture instructions](../crates/e2e-support/live/README.md) describe
 
 these notes preserve the original survey of 190 `fava` sessions, not current callable Rust API signatures. current foundation contracts and the implemented apps describe the accepted API; the earlier illustrations below remain provenance, not compatibility promises.
 
-the harness convention was recovered at line 34407 of the corpus: the runner "simply receives ordinary repl command lines and executes sequentially without a pty; any omitted promptable input fails, proving the script broken. […] no separate scenario format, terminal automation, or prose assertions."
+the ordinary-command-line harness convention is met by the shared REPL engine in [`../crates/e2e-repl/README.md`](../crates/e2e-repl/README.md); the account vertical's REPL, [`account/`](account/), is its first app.
 
 ### superseded shapes
 

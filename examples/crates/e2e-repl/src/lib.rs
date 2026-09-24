@@ -1,0 +1,17 @@
+//! The command engine every fava2 e2e REPL shares.
+//!
+//! One line grammar serves a person and a script. An app implements
+//! [`Commands`] with one clap `Subcommand` enum, mounts [`KeyCommand`] and
+//! [`AccountCommand`], and calls [`run`].
+
+mod account;
+mod args;
+mod input;
+mod line;
+mod output;
+mod run;
+
+pub use account::{AccountCommand, KeyCommand};
+pub use args::{PublishArgs, ReadArgs};
+pub use output::{CommandError, Output};
+pub use run::{Commands, Session, run};

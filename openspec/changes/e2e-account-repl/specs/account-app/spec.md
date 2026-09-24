@@ -1,11 +1,11 @@
 ## Purpose
 
-The account vertical's one REPL: generate keys, add and manage accounts, watch accounts across lines, sign, and publish and read an account's profile and relay list on named relays, all through fava2's public API. It replaces `examples/e2e/live-identities`.
+The account vertical's one REPL: generate keys, add and manage accounts, watch accounts across lines, sign, and publish and read an account's profile on named relays, all through fava2's public API. It replaces `examples/e2e/live-identities`.
 
 ## ADDED Requirements
 
 ### Requirement: Keys are generated in the REPL
-`/key generate` SHALL create a new key pair and return `{ public_key, secret_key }`, with the public key as `npub` and the secret key as a secret.
+`/key generate` SHALL create a new key pair and return `{ public_key, secret_key }`, with the public key as `npub` and the secret key as `nsec`. Keys are test data and print in full.
 
 #### Scenario: Two generated keys differ
 - **WHEN** a script runs `$a = /key generate` and `$b = /key generate`
@@ -53,7 +53,7 @@ Every account transition and read SHALL act through `Accounts`, reached through 
 - **Numbers.** A `<watch>` with no account watch SHALL fail as the `e2e-repl` requirement "An account watch is kept across lines by number" says.
 
 #### Scenario: Two watches see a burst of transitions
-- **WHEN** a fresh app runs `$one = /account watch` and `$two = /account watch`, then `/account add-signer $alice.secret_key`, `/account select $alice.public_key`, `/account add-signer $bob.secret_key`, `/account select $bob.public_key`, `/account clear-current`, `/account select $alice.public_key` and `/account sign "hello from alice" --as $alice.public_key`, then binds `$c1 = /account changed $one.watch` and `$c2 = /account changed $two.watch`
+- **WHEN** a fresh app runs `$one = /account watch` and `$two = /account watch`, then `/account add-signer $alice.secret_key`, `/account select $alice.public_key`, `/account add-signer $bob.secret_key`, `/account select $bob.public_key`, `/account clear-current`, `/account select $alice.public_key` and `/account sign "hello from alice" --kind 1 --as $alice.public_key`, then binds `$c1 = /account changed $one.watch` and `$c2 = /account changed $two.watch`
 - **THEN** `/expect $one.revision 0`, `/expect $c1.revision 6`, `/expect $c1.current $alice.public_key`, `/expect $c2.revision 6` and `/expect $c2.current $alice.public_key` succeed
 
 #### Scenario: A watch sees an added account
@@ -67,22 +67,26 @@ Every account transition and read SHALL act through `Accounts`, reached through 
 - **AND** `/expect-failure /account changed $one.watch` succeeds
 
 ### Requirement: Signing uses the current account or the one named
-`/account sign <content> [--kind <number>] [--as <public_key>]` SHALL sign a new event and return `{ id, author, kind, created_at, content }`.
-- **Kind.** Kind 1 when `--kind` is absent.
+`/account sign <content> --kind <number> [--as <public_key>]` SHALL sign a new event and return `{ id, author, kind, created_at, content }`.
+- **Kind.** `--kind` is required, like any other content field; a script that omits it fails naming `kind`.
 - **Account.** It SHALL sign as the `--as` account, or the current account without `--as`, and SHALL NOT change which account is current.
 - **Nothing else.** It SHALL create no publication and no relay work.
 - **No signer.** Signing as an account with no signer SHALL fail naming `SignerUnavailable`.
 
 #### Scenario: Signing as another account
-- **WHEN** `$alice` is current, `$bob` has a signer added, and a script runs `$e = /account sign hi --as $bob.public_key` and `$l = /account list`
+- **WHEN** `$alice` is current, `$bob` has a signer added, and a script runs `$e = /account sign hi --kind 1 --as $bob.public_key` and `$l = /account list`
 - **THEN** `/expect $e.author $bob.public_key` and `/expect $l.current $alice.public_key` succeed
 
+#### Scenario: Signing without a kind fails
+- **WHEN** a script runs `/account sign hi`
+- **THEN** the line fails naming `kind`
+
 #### Scenario: Signing with no current account fails
-- **WHEN** a script runs `/account clear-current` and then `/account sign hi`
+- **WHEN** a script runs `/account clear-current` and then `/account sign hi --kind 1`
 - **THEN** the line fails naming `NoCurrentAccount`
 
 #### Scenario: Signing as an account without a signer fails
-- **WHEN** a script runs `/account add $carol.public_key` and `/account sign hi --as $carol.public_key`
+- **WHEN** a script runs `/account add $carol.public_key` and `/account sign hi --kind 1 --as $carol.public_key`
 - **THEN** the line fails naming `SignerUnavailable`
 
 #### Scenario: A signed event is not published
@@ -129,10 +133,3 @@ Every reading command SHALL take zero or more `--relay <url>` and an optional `-
 - **WHEN** a script runs `$r = /profile show $carol.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache` for a key that never published
 - **THEN** the line returns once the relay has sent EOSE, and `/expect $r null` succeeds
 
-### Requirement: An account's relay list is set and read
-- **`/relay-list set [--read <url>]... [--write <url>]...`** SHALL be a publishing command. It SHALL publish a NIP-65 relay list of exactly the URLs given; a URL given to both SHALL be listed for reading and writing.
-- **`/relay-list show [<public_key>]`** SHALL be a reading command. It SHALL return the newest relay list as `{ public_key, relays: [{ url, read, write }] }` with relays in URL order, or `null`, with the same account rule as `/profile show`.
-
-#### Scenario: A relay list round trip through the relay
-- **WHEN** a script with `$bob` added and selected runs `/relay-list set --read wss://r.example --write wss://r.example --read wss://s.example --relay $env.FAVA_E2E_RELAY_URL`, then `$l = /relay-list show $bob.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache`
-- **THEN** `/expect $l.relays.0.read true`, `/expect $l.relays.0.write true`, `/expect $l.relays.1.read true` and `/expect $l.relays.1.write false` succeed

@@ -1,0 +1,40 @@
+# Publishing and reading against the ordinary fixture relay. Each run is a fresh process.
+
+$dave = /key generate
+$bob = /key generate
+$carol = /key generate
+
+# A signed event is not published.
+/account add-signer $dave.secret_key
+/account select $dave.public_key
+$e = /account sign "{\"name\":\"Dave\"}" --kind 0
+$c = /profile show
+$r = /profile show $dave.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
+/expect $e.author $dave.public_key
+/expect $c null
+/expect $r null
+
+# A script that names no relay fails, and publishes nothing.
+/account add-signer $bob.secret_key
+/account select $bob.public_key
+/expect-failure /profile set --name Bob
+$none = /profile show $bob.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
+/expect $none null
+
+# Publishing to the fixture relay returns every answer.
+$p = /profile set --name Bob --about "Builds relays" --relay $env.FAVA_E2E_RELAY_URL
+/expect $p.accepted true
+/expect $p.answers.0.accepted true
+/expect $p.destinations.0 $p.answers.0.relay
+
+# A profile set is shown at once, and the relay holds it.
+$s = /profile show
+/expect $s.name Bob
+/expect $s.about "Builds relays"
+$r = /profile show $bob.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
+/expect $r.name Bob
+/expect $r.public_key $bob.public_key
+
+# An account with no profile on the relay.
+$nobody = /profile show $carol.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
+/expect $nobody null

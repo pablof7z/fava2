@@ -31,7 +31,7 @@ State the design depends on:
 
 **Non-Goals:**
 - routed publishing, routers, NIP-42 authentication: the REPL's `Fava` installs no routers and declines AUTH;
-- contacts and NIP-05 in this first cut. Both are owed to the account app as follow-up changes: contacts once fava2 can build a list for an account that has none, and NIP-05 once fava2 owns HTTP (decision 10);
+- contacts and NIP-05: outside this vertical's scope, and fava2 lacks the surface for both (decision 10);
 - migrating or deleting the other eight existing apps (decision 11);
 - a plugin system, a command registry, dynamic loading, a scenario format, or history files.
 
@@ -42,7 +42,7 @@ State the design depends on:
 - **`examples/crates/e2e-repl`** (package and lib `e2e-repl` / `e2e_repl`, `publish = false`) is the engine plus the plumbing every vertical shares.
   - **Modules:**
     - `line`: words, binding, references;
-    - `output`: `Output`, `Secret`, rendering;
+    - `output`: `Output`, rendering;
     - `run`: modes, prompting, the deadline, `Session` and its account watches, and the built-in `/expect`, `/expect-failure`, `/help` and `/shutdown`;
     - `account`: `KeyCommand`, `AccountCommand`;
     - `args`: `PublishArgs`, `ReadArgs`, added in part 2 (decision 13);
@@ -50,7 +50,7 @@ State the design depends on:
   - **Why it sits beside `e2e-support`:** it is the second example-only shared crate. `e2e-support` stays the fixture owner, because launching relays and driving an app are different jobs.
   - **One crate, not one per concern** (the user's 2026-08-28 question). Every piece is used only by an app, and always together; separate `login`, `render` and `replay` crates would each have the same single consumer.
   - **"Replay"** is running recorded command lines, which scripted mode does. The account app needs no event replay, so none is built.
-- **`examples/e2e/account`** (package `fava2-account`, binary `account`) holds only the account vertical's own commands: `/profile`, `/relay-list`.
+- **`examples/e2e/account`** (package `fava2-account`, binary `account`) holds only the account vertical's own commands: `/profile`.
 - **Nothing lives in fava2.** No crate under `crates/` depends on either crate, and no fava2 API is added for the REPL. Where the REPL needs something fava2 lacks, it is decision 10's finding, not REPL code.
 ### 2. reedline + clap still fit
 
@@ -59,11 +59,10 @@ Re-checked on 2026-09-14 against the crates.io index cache and `~/.cargo/registr
 | Crate | Latest | Cached | Role |
 | --- | --- | --- | --- |
 | `clap` | 4.6.6 | yes, with `clap_builder` 4.6.6, `clap_derive` 4.6.4, `clap_lex` 1.1.0, `anstream` 1.0.0, `anstyle` 1.0.14, `strsim` 0.11.1, `heck` 0.5.0 | turns one command's words into the command's typed arguments, and supplies `/help` |
-| `reedline` | 0.51.0 | no: 0.49.0 is cached. 0.51.0's own crate and its new `itertools ^0.15` are not; its other direct dependencies are (`crossterm` 0.29.0, `nu-ansi-term` 0.50.3, `strum` 0.28.0, `thiserror` 2.0.19+, `unicode-segmentation` 1.13.3, `unicode-width` 0.2.2, `unicase` 2.9.0, `fd-lock` 4.0.4, `strip-ansi-escapes` 0.2.1, `chrono`) | line editing and session history, interactive mode only |
-| `crossterm` | 0.29.0 (reedline's own) | yes | reading a secret prompt with echo off |
+| `reedline` | 0.49.0 (0.51.0 needs rustc 1.95; the workspace is on 1.90) | yes | line editing and session history, interactive mode only |
 
-- **Locked today.** `grep -n -E 'name = "(clap|reedline|crossterm)"' Cargo.lock` prints nothing: the root graph holds none of the three (`grep -n -E 'name = "(rusqlite|imbl)"' Cargo.lock` finds two, so the search can hit), and no manifest or source names `clap` or `reedline`.
-- **Pins.** Pin the latest, as `rusqlite` and `imbl` were: `clap = { version = "=4.6.6", features = ["derive"] }`, `reedline = { version = "=0.51.0", default-features = false }`, `crossterm = "=0.29.0"`.
+- **Locked today.** `grep -n -E 'name = "(clap|reedline)"' Cargo.lock` prints nothing: the root graph holds neither (`grep -n -E 'name = "(rusqlite|imbl)"' Cargo.lock` finds two, so the search can hit), and no manifest or source names `clap` or `reedline`.
+- **Pins.** Pin the latest, as `rusqlite` and `imbl` were: `clap = { version = "=4.6.6", features = ["derive"] }`, `reedline = { version = "=0.49.0", default-features = false }` (0.51.0 needs rustc 1.95; the workspace is on 1.90, see verification.md).
 - **One networked fetch.** It adds the missing `.crate` files for Cargo and Bazel. After it, `--offline` and `--repository_disable_download` hold.
 - **reedline's `sqlite` feature stays off.** It would pull `rusqlite/bundled` next to `fava-event-store-sqlite`'s, and history lives in memory anyway.
 - **Bazel resolution.** All three resolve through the existing `crate.from_cargo(name = "crates", cargo_lockfile = "//:Cargo.lock", manifests = ["//:Cargo.toml"])` (`MODULE.bazel:55-59`), with `clap_derive` via `all_crate_deps(proc_macro = True)`. No new repository is needed.
@@ -128,18 +127,16 @@ enum AccountApp {
     Account(e2e_repl::AccountCommand), // /account add-signer|add|select|clear-current|remove|list|watch|changed|sign
     #[command(subcommand)]
     Profile(Profile),                  // /profile set|show
-    #[command(subcommand, name = "relay-list")]
-    RelayList(RelayList),              // /relay-list set|show
 }
 
 fn main() -> ExitCode { e2e_repl::run::<AccountApp>() }
 ```
 
-- **Arguments are clap derive fields.** A non-`Option` field is required; an `Option` or `Vec` field is optional. Value parsers turn words into `PublicKey` (npub or hex), `RelayUrl`, `Kind` and `Secret`. The engine strips the leading `/` and hands the words to clap, so `/help` and `--help` come from the same declarations.
-- **The result is an `Output`:** `Null`, `Bool`, `Number`, `Text`, `List`, `Record` (fields in declared order) and `Secret`. `Output::record([("public_key", key.into())])` and `From` impls for `PublicKey` (renders `npub`), `EventId` (hex) and `RelayUrl` build it. A command returns its whole result; the engine renders and binds it.
+- **Arguments are clap derive fields.** A non-`Option` field is required; an `Option` or `Vec` field is optional. Value parsers turn words into `PublicKey` (npub or hex), `RelayUrl` and `Kind`. The engine strips the leading `/` and hands the words to clap, so `/help` and `--help` come from the same declarations.
+- **The result is an `Output`:** `Null`, `Bool`, `Number`, `Text`, `List`, `Record` (fields in declared order). `Output::record([("public_key", key.into())])` and `From` impls for `PublicKey` (renders `npub`), `EventId` (hex) and `RelayUrl` build it. A command returns its whole result; the engine renders and binds it.
   - The name avoids `fava_live::Value`, which apps import beside it.
 - **Errors.** `CommandError` carries a message made from a fava2 error's `Debug` form, so it names the variant (`UnknownAccount(…)`).
-- **Why not `serde::Serialize` results:** serialising a secret would print it. `Output::Secret` makes hiding a property of the value, not of each renderer.
+- **Why not `serde::Serialize` results:** a record keeps its fields in declared order, which a serde map does not without an extra feature.
 - **Why a trait with static dispatch:** one `Subcommand` enum per app gives clap the whole grammar at once. A dynamic registry would be generality no app needs.
 - **Why `&mut Session`, not `&Fava`:** `/account watch` needs somewhere to keep its watch (decision 7). One line runs at a time, so the session is borrowed mutably for that line only.
 - **Visibility.** `Session::fava` is public from part 2, when `/profile` calls it from another crate. `add_watch`, `watch` and `remove_watch` are crate-private: `/account watch` and `/account changed` are their only callers (decision 13).
@@ -148,19 +145,19 @@ fn main() -> ExitCode { e2e_repl::run::<AccountApp>() }
 
 - **Detection.** clap reports missing arguments as rendered usage text (`clap_builder-4.6.6/src/parser/validator.rs:370-400`), not as ids. So on `ErrorKind::MissingRequiredArgument` the engine computes which are missing itself: it resolves the subcommand from the words, takes that subcommand's `get_arguments()` that are required, and removes those the words already give (a positional by count, an option by its `--long`).
 - **Scripted.** It fails the line: `line 4: /account select: missing public_key`.
-- **Interactive.** It asks `public_key: ` for each through reedline. When the argument's value parser is `Secret`, it reads through `crossterm` with echo off. It appends each answer to the words, as a positional or `--id value`, and parses again.
-- **One reader, one request at a time.** The input thread reads only when the engine asks: for the next command line, or for one prompt's answer. A prompt, the no-echo secret read included, is a request on that same channel. So reedline never reads ahead of a prompt, and an answer never lands in the next command line.
-- **Nothing defaults.** No command declares an argument group or a `default_value` on a required argument. Optional arguments have their documented meaning: no public key means the current account; no `--kind` means kind 1; no `--relay` on a read means no relay.
-- **Testing without a pty.** The loop reads through a private `Input` with `terminal` and `script` implementations. Unit tests drive prompting through a test `Input` that records whether a secret was asked for with echo off.
+- **Interactive.** It asks `public_key: ` for each through reedline. It appends each answer to the words, as a positional or `--id value`, and parses again.
+- **One reader, one request at a time.** The input thread reads only when the engine asks: for the next command line, or for one prompt's answer. A prompt is a request on that same channel. So reedline never reads ahead of a prompt, and an answer never lands in the next command line.
+- **Nothing defaults.** No command declares an argument group or a `default_value` on a required argument. Optional arguments have their documented meaning: no public key means the current account; `--kind` is required like any other content field, and is asked for when missing; no `--relay` on a read means no relay.
+- **Testing without a pty.** The loop reads through a private `Input` with `terminal` and `script` implementations. Unit tests drive prompting through a test `Input` that records what was asked.
 
 ### 6. Scripts and assertions
 
 - **Mode.** `std::io::stdin().is_terminal()` decides. Scripts are plain text files of command lines, `examples/e2e/account/scripts/*.txt`. Tests pipe them to the binary; a person can run `account < scripts/accounts.txt` or type the same lines.
-- **Scripted output.** Each command line is echoed as `> <line as written>`, so secrets passed by reference stay references, then its JSON result. Errors go to stderr with the line number. Exit 0 or 1.
+- **Scripted output.** Each command line is echoed as `> <line as written>`, then its JSON result. Errors go to stderr with the line number. Exit 0 or 1.
 - **Assertions** are two built-in commands of the same grammar:
   - **`/expect <actual> <expected>`** compares two arguments, which are scalars by the substitution rule, by their text. Lists and records are reached by reference (`$l.relays.0.read`), so equality never needs a structural rule.
   - **`/expect-failure <command line>`** runs the rest of the line, which must fail, and returns `{ message }`. A reference that fails inside it counts as the inner line failing.
-- **Why there is no expression language:** the user asked for no scenario format and no prose assertions. Scalar equality over bound results covers every scenario in both specs. Revisions are compared as literals because every script starts a fresh process, whose accounts start at revision 0 (Context).
+- **Why there is no expression language:** the user's harness is a list of commands that it "just runs through" (2026-08-27: "cant the harness simply be, when the e2e repl runs it allows receiving a list of commands and it just runs through them?"), so an assertion is one more command. Scalar equality over bound results covers every scenario in both specs. Revisions are compared as literals because every script starts a fresh process, whose accounts start at revision 0 (Context).
 - **Relay values.** `$env.NAME` gives scripts fixture values without templating the script.
 
 ### 7. The `Fava`, the session, shutdown, the argument groups, and waiting
@@ -189,13 +186,11 @@ fn main() -> ExitCode { e2e_repl::run::<AccountApp>() }
 - **The command deadline.** 30 s wraps every command in `tokio::time::timeout`. It is the REPL's own promise that neither a person nor a script ever waits unbounded on one line, whatever the command does. `/account changed` waits under it like any command, so a script calls it only after a transition it made.
 - **The two waits** call `changed()`, the primitive fava2 has today. They are hand-written loops like every other e2e app's (decision 10.4). `/account changed` is one `changed()` call, not a loop, so it is not a third.
 
-### 8. `/profile` and `/relay-list`
+### 8. `/profile`
 
 - **`/profile set`** builds a `nostr::Metadata` from the given fields and publishes `EventBuilder::new(Kind::Metadata, metadata.as_json())` through `PublishArgs`.
   - **Replace, not merge.** Merging with a relay's profile would need that profile read first, a second command's job. `set` publishes exactly what it is given.
 - **`/profile show`** subscribes to `Filter::new().kind(Kind::Metadata).author(key)` through `ReadArgs`. It decodes the newest `EventRecord`'s Event content with `Metadata::from_json`.
-- **`/relay-list set`** builds NIP-65 `r` tags with nostr's `nips::nip65` types. No marker when a URL is both read and write. No URLs publishes an empty list, which is a real NIP-65 meaning.
-- **`/relay-list show`** reads kind 10002 the same way, decodes the Event's tags with `Nip65Tag`, and sorts by URL. Accepted and publishing-queue records have the same `EventRecord` shape.
 
 **Why the relay proof is a cache-off read.** The user asked to "inspect relay events/state independently". Here that is `/profile show --relay R --no-cache`: a new subscription that neither reads nor writes the cache.
 - **What it can show.** Only events the relay returns to its REQ. Events this process accepted earlier reach only watches open at the time, and are not replayed into a new cache-off watch.
@@ -221,8 +216,8 @@ Every `/account` command reaches `Accounts` through `Fava::accounts()` and uses 
 | `/account changed` | e2e-repl | `Live::{changed, level}`, `Level::{revision, value, is_closed}`, `Session::{watch, remove_watch}` |
 | `/account sign` | e2e-repl | `Fava::scoped`, `Scope { account }`, `FavaHandle::sign` |
 | `/shutdown` | e2e-repl (built-in) | `Fava::shutdown` |
-| `/profile set`, `/relay-list set` | account | `Fava::scoped`, `Scope`/`Sources::on_relays`, `FavaHandle::publish`, `Publication::{changed, current}`, `PublicationState::{is_terminal, all_destinations_accepted, destinations, answers, event}`, `Sent` |
-| `/profile show`, `/relay-list show` | account | `Fava::scoped`, `Sources::{relays, exclusive_relays, cache}`, `FavaHandle::subscribe`, `Subscription::live`, `Live::{snapshot, changed}`, `Results::{events, relays}`, `RelayReply::{eose, closed}`, `EventRecord::event` |
+| `/profile set` | account | `Fava::scoped`, `Scope`/`Sources::on_relays`, `FavaHandle::publish`, `Publication::{changed, current}`, `PublicationState::{is_terminal, all_destinations_accepted, destinations, answers, event}`, `Sent` |
+| `/profile show` | account | `Fava::scoped`, `Sources::{relays, exclusive_relays, cache}`, `FavaHandle::subscribe`, `Subscription::live`, `Live::{snapshot, changed}`, `Results::{events, relays}`, `RelayReply::{eose, closed}`, `EventRecord::event` |
 
 - **Names.** Each `/account` command is its `Accounts` method's name without `_account`, in kebab case: `add-signer` (`add_signer`), `add` (`add_account`), `select` (`select_account`), `clear-current` (`clear_current_account`), `remove` (`remove_account`). One vocabulary from fava2 to the command line, so `switch` and `log-out` are not used.
 - **No `log-in`.** `Accounts` has no `log_in`; `Fava::log_in` is `add_signer` then `select_account`, a passthrough of two commits. A REPL `log-in` would either call that passthrough (a second door to the same transitions) or invent a two-commit command of its own. `/account add-signer` then `/account select` does the same job through the one door, and the scripts show it. If fava2 later adds `Accounts::log_in`, `/account log-in` is a one-line follow-up.
@@ -235,14 +230,12 @@ Every `/account` command reaches `Accounts` through `Fava::accounts()` and uses 
 
 Each finding carries the search that proves it.
 
-1. **Contacts: owed to the account app, once a list can be built for an account that has none.**
-   - **Evidence.** `fava_follows::follow(base: &EventRecord, keys)` and `unfollow` still edit an existing list (`grep -n -E "pub fn (follow|unfollow)\(" crates/fava-follows/src/lib.rs` finds both). `git grep -n -E "(^|[^_a-z])(follow|unfollow)\(&" -- examples crates ':!crates/fava-follows'` finds only `examples/e2e/replaceable-update/src/main.rs`, which first builds and publishes a kind 3 by hand. A fresh REPL key has no list, so `/follows add` would have to build one in app code.
-   - **Not built.** No change creates the missing surface: `git grep -n -E "fava_lists|fava-lists" -- crates examples` prints nothing, and `ls openspec/changes` lists only this change.
-   - **Owed to the account app.** Contacts are in the user's scope for this vertical. `/follows add|remove|show` return as a follow-up change once fava2 can build a list for an account that has none.
-2. **NIP-05: owed to the account app, once fava2 owns HTTP.**
-   - **Evidence.** `git grep -n -i -E "nip05|nip-05|nip_05" -- crates examples` prints nothing (`git grep -n -i "nip01" -- examples/crates/e2e-support` finds the helper, so the syntax can hit). nostr verifies a fetched `nostr.json` (`nips::nip05::verify_from_json`), but fetching it is an HTTPS GET to the identifier's domain. fava2's only I/O seam, `Transport`, fetches only a relay's NIP-11 document (`fn document(&self, relay: RelayUrl)` in `crates/fava-relay/src/transport.rs`).
-   - **Not built.** `git grep -n "http_get" -- crates examples` prints nothing.
-   - **Owed to the account app.** NIP-05 is in the user's scope for this vertical. It returns as a follow-up change once fava2 has an HTTP door.
+1. **Contacts: not built, fava2 lacks the surface.**
+   - **Evidence.** `fava_follows::follow(base: &EventRecord, keys)` and `unfollow` still edit an existing list (`grep -n -E "pub fn (follow|unfollow)\(" crates/fava-follows/src/lib.rs` finds both). A fresh REPL key has no list, so `/follows add` would have to build one in app code.
+   - **Not built.** No change creates the missing surface, and contacts are outside this vertical's scope: the account app is account and what is immediately related to it.
+2. **NIP-05: not built, fava2 has no HTTP door.**
+   - **Evidence.** `git grep -n -i -E "nip05|nip-05|nip_05" -- crates examples` prints nothing. fava2's only I/O seam, `Transport`, fetches only a relay's NIP-11 document (`fn document(&self, relay: RelayUrl)` in `crates/fava-relay/src/transport.rs`).
+   - **Not built.** Outside this vertical's scope.
 3. **Two doors to every account transition.**
    - **Evidence.** `Fava` forwards account methods (`log_in`, `switch_account`, `log_out`, `current_account`, `account_state`, `add_account`, `add_signer`, `replace_signer`, `remove_account`, `select_account`, `clear_current_account`, `can_sign_as`) beside `Fava::accounts()`, under two name sets: `switch_account` and `select_account` both call `Accounts::select_account`, `log_out` and `remove_account` both call `Accounts::remove_account`, and `log_in` is two commits (`grep -n -E "pub fn (log_in|switch_account|log_out|select_account|remove_account)\(" crates/fava/src/lib.rs` finds all five).
    - **Not this change's job.** The REPL calls `Accounts` only, so it works with the passthroughs present or gone. Deleting them, adding `Accounts::log_in` as one commit and deleting `Accounts::replace_signer` and `Accounts::current_account` would be a separate change. That change does not exist (`ls openspec/changes` lists only this one), and nothing here waits for it.
@@ -296,7 +289,6 @@ Each finding carries the search that proves it.
   | removal | "Removing the current account clears it" |
   | closure reported once; the final snapshot stays readable | "Shutdown closes every watch once" |
   | `sign` creates a real signed event and does not publish it | "Signing as another account" and "A signed event is not published" |
-  | never prints secret keys | tasks 1.8, 2.2 and 2.3 assert no `nsec1` on either stream |
 
 - **What it proves weakly today, and the scripts fix:**
   - **no test runs `remove` or checks the unchanged revision:** `sed -n 261,358p examples/e2e/live-identities/src/main.rs | grep -c -E 'remove|unchanged'` prints 0;
@@ -305,7 +297,7 @@ Each finding carries the search that proves it.
   - **the binary is never run:** the directory has no `tests/` (`ls examples/e2e/live-identities` lists `BUILD.bazel`, `Cargo.toml`, `README.md`, `src`), and `sed -n 261,358p … | grep -c -E 'main\(|read_stdin'` prints 0;
   - **it never touches `fava`:** `git grep -n -E "\bfava::|use fava::|fava\.workspace" -- examples/e2e/live-identities` exits 1. The account app goes through `Fava` and `Accounts`.
 - **Claims that do not carry over, and why:**
-  - **"never … performs network I/O"** describes that app, not the account vertical, whose `/profile` and `/relay-list` talk to named relays. `accounts.txt` and `watch.txt` name no relay, which is not a network check.
+  - **"never … performs network I/O"** describes that app, not the account vertical, whose `/profile` talks to named relays. `accounts.txt` and `watch.txt` name no relay, which is not a network check.
   - **"Blocking stdin runs on a dedicated thread, so it cannot stall either observer":** watches are read by commands, not by background tasks. The dedicated input thread is kept (decision 7); no script can observe it.
   - **"a snapshot may repeat a revision already read"** allows something; it promises nothing to prove.
   - **"Two independently attached `Live<AccountsSnapshot>` readers await `changed()` … without a command-to-render barrier", and "Each reader reports closure only when `changed()` returns `Closed`"** (`README.md`; `src/main.rs:74-92`). A line-at-a-time script cannot show a waiter parked in `changed()`, because a watch whose change has not been read returns at once. fava-live's own tests prove both:
@@ -335,17 +327,17 @@ Each finding carries the search that proves it.
   | `/account add-signer`, `add`, `select`, `clear-current`, `remove` | `Fava::accounts()`, `Accounts::{add_signer, add_account, select_account, clear_current_account, remove_account}` |
   | `/account list`, `watch`, `changed` | `Accounts::live`, `Live::{level, changed}`, `Level::{value, revision, is_closed}` |
   | `/account sign` | `Fava::scoped`, `FavaHandle::sign` |
-  | `/profile`, `/relay-list`, `PublishArgs`, `ReadArgs` | `Fava::scoped`, `FavaHandle::{publish, subscribe}` |
+  | `/profile`, `PublishArgs`, `ReadArgs` | `Fava::scoped`, `FavaHandle::{publish, subscribe}` |
 
 - **How the engine holds `Fava`.** It owns the `Fava` it builds (decision 7) as a private field of `Session`. Part 1's commands all live in `e2e-repl`, so none needs a public accessor, and none exists. `Session::fava()` becomes public in part 2, with `/profile` as its first caller outside the crate.
-- **Public surface.** Part 1: `run`, `Commands`, `Session`, `Output`, `Secret`, `CommandError`, `KeyCommand` and `AccountCommand`, with no `args` module. Part 2 only adds `Session::fava`, `PublishArgs` and `ReadArgs`, whose first outside callers are `/profile` and `/relay-list`; nothing from part 1 is renamed or replaced. `Session::{add_watch, watch, remove_watch}` stay crate-private: their only callers are `/account watch` and `/account changed`, in the same crate, in both parts.
-- **The first vertical is the account app's first cut:** `examples/e2e/account`, binary `account`, with `/key generate` and `/account add-signer|add|select|list|watch|changed`. It exercises every engine piece: binding and secrets (`add-signer`), a required argument prompted or failed (`select`), a fava2 error named (`UnknownAccount`), account watches kept by number (`watch`, `changed`), and `/shutdown` with closure read after it.
+- **Public surface.** Part 1: `run`, `Commands`, `Session`, `Output`, `CommandError`, `KeyCommand` and `AccountCommand`, with no `args` module. Part 2 only adds `Session::fava`, `PublishArgs` and `ReadArgs`, whose first outside caller is `/profile`; nothing from part 1 is renamed or replaced. `Session::{add_watch, watch, remove_watch}` stay crate-private: their only callers are `/account watch` and `/account changed`, in the same crate, in both parts.
+- **The first vertical is the account app's first cut:** `examples/e2e/account`, binary `account`, with `/key generate` and `/account add-signer|add|select|list|watch|changed`. It exercises every engine piece: binding (`add-signer`), a required argument prompted or failed (`select`), a fava2 error named (`UnknownAccount`), account watches kept by number (`watch`, `changed`), and `/shutdown` with closure read after it.
   - **Not an engine self-test app.** Its only callers would be tests, and tests never justify public API.
   - **Not `/key` alone.** `/key generate` takes no required argument, uses no fava2 surface and holds nothing, so prompting, account watches and `/shutdown` would have no caller.
   - **The account calls are the final door.** `Accounts` is what every `/account` command calls, under the same method names, in both parts.
 - **What waits for part 2:**
   - `sign` and the signer field's scenarios sit with the scripts that need a second account and an event;
-  - `/profile`, `/relay-list`, `PublishArgs` and `ReadArgs` need the fixture relay and `Fava::scoped` scopes;
+  - `/profile`, `PublishArgs` and `ReadArgs` need the fixture relay and `Fava::scoped` scopes;
   - `clear-current` and `remove` need nothing new, but every scenario that proves them signs or lists signers, so they arrive with those.
 - **Two account apps for a while.** `live-identities` stays until task 2.4, because part 1 cannot prove its signing claim. Part 1 claims none of its claims.
 
@@ -353,7 +345,6 @@ Each finding carries the search that proves it.
 
 - **[A transition after `/shutdown` panics and poisons the accounts lock (decision 10.5)]** → No script asks for one. A person who does sees the panic, which is fava2's finding to fix, not the REPL's.
 
-- **[clap's value-validation errors quote the rejected text, which would print a mistyped secret]** → The `Secret` value parser's error carries no input, and the engine renders errors for `Secret` arguments from the argument name alone. Tested by the rejected-secret scenario.
 - **[Computing missing arguments by hand could disagree with clap]** → It runs only after clap has already reported `MissingRequiredArgument`, and no command declares argument groups or conditional requirements. A unit test covers a positional and an option.
 - **[A 30 s deadline is too short on a loaded CI host]** → The ordinary fixture answers on loopback in milliseconds. Nextest's 360 s and the supervisor's 300 s stay the outer bounds.
 - **[A cache-off read in the process that published might not see the relay's copy of an event it already accepted]** → That would be a fava2 defect in the one event level or scopes: a cache-off subscription must show what its relays return. The scenario "The relay holds the profile" fails loudly and becomes a fava2 finding, not a REPL change.

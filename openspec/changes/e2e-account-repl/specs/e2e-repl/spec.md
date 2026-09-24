@@ -15,7 +15,7 @@ The REPL SHALL read one command per line: `/` followed by the command's words.
 - **THEN** the second line attaches a signer for the key the first line generated, exactly as when the two lines are typed
 
 #### Scenario: A quoted word keeps its spaces
-- **WHEN** a script runs `$e = /account sign "hello world"` with an account added and selected
+- **WHEN** a script runs `$e = /account sign "hello world" --kind 1` with an account added and selected
 - **THEN** `/expect $e.content "hello world"` succeeds
 
 #### Scenario: Comments and blank lines do nothing
@@ -47,7 +47,7 @@ In a script, the first line that fails SHALL end the run.
 ### Requirement: A command's whole result binds to a variable
 - **Binding.** A line `$name = /command words` SHALL run the command and bind its whole result to `$name`, replacing any earlier value. A name SHALL be ASCII letters, digits and `_`, starting with a letter. `env` SHALL NOT be bindable.
 - **Substitution.** Before the command runs, an unquoted word that is exactly a reference SHALL be replaced by the value it names. A reference is `$name` followed by any number of `.field` record fields and `.N` list positions counted from 0. The value SHALL stay one argument whatever it contains. A quoted word SHALL never be replaced.
-- **What can be passed.** Only text, numbers, booleans, null and secrets SHALL be passed as arguments. Passing a record or a list SHALL fail the line.
+- **What can be passed.** Only text, numbers, booleans and null SHALL be passed as arguments. Passing a record or a list SHALL fail the line.
 - **Errors.** A reference to an unbound variable, a missing field or a position past the end SHALL fail the line. When the command fails, the variable SHALL keep its earlier value, or stay unbound.
 
 #### Scenario: Binding a result and reading a field
@@ -59,7 +59,7 @@ In a script, the first line that fails SHALL end the run.
 - **THEN** `/expect $l.accounts.0.public_key $bob.public_key` succeeds, and a reference to `$l.accounts.1` fails the line
 
 #### Scenario: A quoted reference is literal text
-- **WHEN** a script runs `$e = /account sign "$bob"` with an account added and selected
+- **WHEN** a script runs `$e = /account sign "$bob" --kind 1` with an account added and selected
 - **THEN** the signed event's content is the text `$bob`
 
 #### Scenario: An unbound variable fails the line
@@ -108,25 +108,11 @@ When a line omits a required argument:
 - **WHEN** a script runs `/account select` with a public key no account has
 - **THEN** standard error names `UnknownAccount`
 
-### Requirement: Secrets are usable and never shown
-- **Never shown.** A secret SHALL render as `"<secret>"` wherever the REPL prints: results, errors, failed expectations and prompts.
-- **Usable.** A secret passed as an argument SHALL give the command its real value.
-- **Rejected input.** An argument rejected as a secret SHALL be reported without the text given.
-- **Prompting.** An interactive prompt for a secret argument SHALL NOT echo what is typed.
-
-#### Scenario: A generated secret is hidden and usable
-- **WHEN** a script runs `$bob = /key generate` and `$me = /account add-signer $bob.secret_key`
-- **THEN** the first result shows `"secret_key": "<secret>"`, and `/expect $me.public_key $bob.public_key` succeeds
-
-#### Scenario: A rejected secret is not printed
-- **WHEN** a script runs `/account add-signer not-a-real-key`
-- **THEN** the line fails and neither output stream contains `not-a-real-key`
-
 ### Requirement: Assertions are ordinary commands
 - **`/expect <actual> <expected>`** SHALL compare its two arguments after substitution.
-  - **Equal** when their text is identical. A secret compares by its real value.
+  - **Equal** when their text is identical.
   - **Returns** the value when equal.
-  - **Fails** showing both otherwise, with secrets hidden.
+  - **Fails** showing both otherwise.
 - **`/expect-failure <command line>`** SHALL run the inner line, references included. It SHALL succeed with `{ "message": … }` when that line fails, and SHALL fail when it succeeds.
 - **No other form.** There SHALL be no other assertion form.
 
