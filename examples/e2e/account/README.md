@@ -61,4 +61,4 @@ select_account, clear_current_account, remove_account, live}`,
 `Account::can_sign`, `Live::{level, changed}`, `Scope` and `Sources`,
 `FavaHandle::{sign, publish, subscribe, query}`,
 `Publication::{current, changed}`, `PublicationState::{is_terminal,
-all_destinations_accepted, destinations, answers}`, `Results::relays`.
+published, destinations, answers}`, `Results::relays`.

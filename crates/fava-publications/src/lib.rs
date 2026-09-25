@@ -616,13 +616,34 @@ pub struct PublicationState {
     author: PublicKey,
     routing: bool,
     stopped: bool,
+    /// The app's `done_when` at this state. Set by the owner before every
+    /// commit and on load; never stored.
+    published: bool,
     event: Event,
     progress: Progress,
     destinations: BTreeSet<RelayUrl>,
     answers: BTreeMap<RelayUrl, Sent>,
 }
 
+/// "Published to 2 relays or 100% of relays (in case only one relay was
+/// provided) and we publish to at least one relay", once the routers have
+/// finished. The `done_when` an app gets when it supplies none.
+pub fn default_done_when(state: &PublicationState) -> bool {
+    if state.routing() {
+        return false;
+    }
+    let accepted = state
+        .answers()
+        .filter(|(_, answer)| matches!(answer, Sent::Accepted { .. }))
+        .count();
+    accepted >= state.destinations().count().clamp(1, 2)
+}
+
 impl PublicationState {
+    /// The app's "done": `done_when`, or [`default_done_when`], at this state.
+    pub fn published(&self) -> bool {
+        self.published
+    }
     /// Returns this publication's durable identity.
     pub fn id(&self) -> PublicationId {
         self.id
@@ -695,22 +716,6 @@ impl PublicationState {
         self.destinations
             .iter()
             .all(|relay| self.answers.contains_key(relay))
-    }
-
-    /// Stronger than terminality: a non-empty explicit set all accepted the
-    /// exact event.
-    pub fn all_destinations_accepted(&self) -> bool {
-        if self.routing {
-            return false;
-        }
-        if self.accepted_id().is_none() {
-            return false;
-        }
-        !self.destinations.is_empty()
-            && self
-                .destinations
-                .iter()
-                .all(|relay| matches!(self.answers.get(relay), Some(Sent::Accepted { .. })))
     }
 }
 
@@ -898,6 +903,8 @@ struct Inner {
     /// One task per waiting delivery, awaiting the relay's answer.
     sends: Mutex<BTreeMap<(PublicationId, RelayUrl), tokio::task::AbortHandle>>,
     routing: Routing,
+    /// The app's meaning of "published".
+    done_when: Box<dyn Fn(&PublicationState) -> bool + Send + Sync>,
     routes: Mutex<BTreeMap<PublicationId, Route>>,
     route_tasks: Mutex<BTreeMap<PublicationId, tokio::task::AbortHandle>>,
     observer_shutdown: watch::Sender<bool>,
@@ -947,14 +954,20 @@ impl Publications {
     /// * `events` - The sole event-acceptance owner.
     /// * `relays` - The relay pool deliveries are sent through.
     /// * `routing` - The sole implicit-destination policy.
+    /// * `done_when` - What "published" means for every publication,
+    ///   recovered ones included; see [`default_done_when`].
     pub fn new(
         store: impl PublicationStore,
         accounts: Accounts,
         events: Events,
         relays: RelayPool,
         routing: Routing,
+        done_when: impl Fn(&PublicationState) -> bool + Send + Sync + 'static,
     ) -> Result<Self, StoreFailure> {
-        let state = store.read()?;
+        let mut state = store.read()?;
+        for publication in state.publications.values_mut() {
+            publication.published = done_when(publication);
+        }
         let (signal, _) = watch::channel(state.revision);
         let publication_signals = state
             .publications
@@ -977,6 +990,7 @@ impl Publications {
                 relays,
                 sends: Mutex::new(BTreeMap::new()),
                 routing,
+                done_when: Box::new(done_when),
                 routes: Mutex::new(BTreeMap::new()),
                 route_tasks: Mutex::new(BTreeMap::new()),
                 observer_shutdown,
@@ -1283,19 +1297,19 @@ impl Publications {
         let destinations = options.on_relays;
         let routing = options.routing;
         next.revision += 1;
-        next.publications.insert(
+        let mut admitted = PublicationState {
             id,
-            PublicationState {
-                id,
-                author,
-                routing,
-                stopped: false,
-                event,
-                progress,
-                destinations,
-                answers: BTreeMap::new(),
-            },
-        );
+            author,
+            routing,
+            stopped: false,
+            published: false,
+            event,
+            progress,
+            destinations,
+            answers: BTreeMap::new(),
+        };
+        admitted.published = (self.inner.done_when)(&admitted);
+        next.publications.insert(id, admitted);
         let routed_description = next
             .publications
             .get(&id)
@@ -1709,22 +1723,24 @@ impl Publications {
     }
 
     fn consume_route(&self, id: PublicationId, route: &Route) -> Result<(), ProgressError> {
-        let destinations = route
-            .snapshot()
+        let state = route.snapshot();
+        let destinations = state
             .destinations()
             .iter()
             .map(|destination| destination.relay().clone())
             .collect();
-        self.acquire_route_destinations(id, &destinations)
+        self.acquire_route_destinations(id, &destinations, state.finished())
     }
 
     /// Atomically commits a complete Route level before it may create send
     /// demand. This is deliberately owner-local; callers cannot add a routed
-    /// relay outside the retained route relationship.
+    /// relay outside the retained route relationship. A finished route closes
+    /// the destination set in the same commit and is dropped.
     fn acquire_route_destinations(
         &self,
         id: PublicationId,
         destinations: &BTreeSet<RelayUrl>,
+        finished: bool,
     ) -> Result<(), ProgressError> {
         let _transition = self
             .inner
@@ -1748,11 +1764,33 @@ impl Publications {
         for destination in destinations {
             changed |= publication.destinations.insert(destination.clone());
         }
-        if !changed {
+        if finished {
+            publication.routing = false;
+        } else if !changed {
             return Ok(());
         }
         self.commit_progress(next, id);
+        let closed = finished.then(|| {
+            (
+                self.inner
+                    .routes
+                    .lock()
+                    .expect("Publications lock poisoned")
+                    .remove(&id),
+                self.inner
+                    .route_tasks
+                    .lock()
+                    .expect("Publications route-task lock poisoned")
+                    .remove(&id),
+            )
+        });
         drop(_transition);
+        if let Some((route, task)) = closed {
+            drop(route);
+            if let Some(task) = task {
+                task.abort();
+            }
+        }
         self.notify_changed();
         self.ensure_sends(id);
         Ok(())
@@ -2005,6 +2043,9 @@ impl Publications {
     /// that write on restart; the running owner carries on from memory.
     fn commit_progress(&self, mut next: PublicationStoreState, publication: PublicationId) {
         next.revision += 1;
+        if let Some(state) = next.publications.get_mut(&publication) {
+            state.published = (self.inner.done_when)(state);
+        }
         let _ = self.inner.store.commit(next.clone());
         let revision = next.revision;
         *self.inner.state.lock().expect("Publications lock poisoned") = next;
@@ -2348,6 +2389,7 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
                 author,
                 routing: publication.routing,
                 stopped: publication.stopped,
+                published: false,
                 event,
                 progress,
                 destinations,
@@ -2448,7 +2490,7 @@ mod tests {
         routing: Routing,
     ) -> Result<Publications, StoreFailure> {
         let relays = pool(events.clone());
-        Publications::new(store, accounts, events, relays, routing)
+        Publications::new(store, accounts, events, relays, routing, default_done_when)
     }
 
     /// Opens Publications with a Routing that has no routers installed.
@@ -2872,17 +2914,28 @@ mod tests {
     #[derive(Clone)]
     struct TestRoute {
         value: Value<Vec<RelayUrl>>,
+        done: Arc<AtomicBool>,
     }
 
     impl TestRoute {
+        /// A route that keeps looking until `finish`.
         fn new(destinations: impl IntoIterator<Item = RelayUrl>) -> Self {
             Self {
                 value: Value::new(destinations.into_iter().collect()),
+                done: Arc::new(AtomicBool::new(false)),
             }
         }
 
         fn set(&self, destinations: impl IntoIterator<Item = RelayUrl>) {
             self.value.set(destinations.into_iter().collect()).unwrap();
+        }
+
+        /// The router has nothing more to add.
+        fn finish(&self) {
+            self.done.store(true, Ordering::SeqCst);
+            self.value
+                .set(self.value.snapshot().as_ref().clone())
+                .unwrap();
         }
 
         fn routing(&self) -> Routing {
@@ -2915,6 +2968,10 @@ mod tests {
 
         fn changes(&self) -> Option<Changes> {
             Some(self.value.live().changes())
+        }
+
+        fn finished(&self) -> bool {
+            self.done.load(Ordering::SeqCst)
         }
     }
 
@@ -2960,6 +3017,10 @@ mod tests {
 
         fn changes(&self) -> Option<Changes> {
             Some(self.value.live().changes())
+        }
+
+        fn finished(&self) -> bool {
+            false
         }
     }
 
@@ -3822,7 +3883,7 @@ mod tests {
             .unwrap();
         let state = publication.current().unwrap();
         assert!(state.is_terminal());
-        assert!(!state.all_destinations_accepted());
+        assert!(!state.published());
         assert_eq!(state.event(), &event);
         assert_eq!(
             publications.inject_answer_for_test(
@@ -3926,7 +3987,7 @@ mod tests {
         assert_eq!(state.destinations().count(), 2);
         assert!(state.answers().next().is_none());
         assert!(!state.is_terminal());
-        assert!(!state.all_destinations_accepted());
+        assert!(!state.published());
     }
 
     #[tokio::test]
@@ -3964,7 +4025,7 @@ mod tests {
         let stopped = publication.current().unwrap();
         assert!(stopped.stopped);
         assert!(stopped.is_terminal());
-        assert!(!stopped.all_destinations_accepted());
+        assert!(!stopped.published());
         assert_eq!(stopped.event(), &event);
         assert_eq!(stopped.destinations, before.destinations);
         assert_eq!(stopped.answers, before.answers);
@@ -4397,17 +4458,168 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn routed_work_is_terminal_once_the_routers_finish_and_its_relays_answer() {
+        let event = signed(&Keys::generate(), "routed");
+        let relay = relay("wss://found.example");
+        let route = TestRoute::new([relay.clone()]);
+        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
+        let routed = publications
+            .publish(event.clone(), PublishOptions::default())
+            .unwrap();
+        publications.advance_event_acceptance();
+        assert!(routed.current().unwrap().routing());
+        assert!(routed.route().is_some());
+        assert!(!routed.current().unwrap().is_terminal());
+
+        route.finish();
+        wait_for_state(&routed, |state| !state.routing()).await;
+        assert!(routed.route().is_none(), "a finished route is released");
+        assert!(routed.current().unwrap().routed_description().is_none());
+        assert!(
+            !routed.current().unwrap().is_terminal(),
+            "the found relay has not answered"
+        );
+        publications
+            .inject_answer_for_test(
+                routed.id(),
+                relay,
+                event.id,
+                Sent::Accepted {
+                    message: String::new(),
+                },
+            )
+            .unwrap();
+        assert!(routed.current().unwrap().is_terminal());
+    }
+
+    fn accept(publications: &Publications, id: PublicationId, relay: &RelayUrl, event: &Event) {
+        publications
+            .inject_answer_for_test(
+                id,
+                relay.clone(),
+                event.id,
+                Sent::Accepted {
+                    message: String::new(),
+                },
+            )
+            .unwrap();
+    }
+
     #[test]
-    fn routed_work_is_never_terminal_and_wrong_event_cannot_settle_a_delivery() {
+    fn the_default_is_two_relays_or_every_relay_when_fewer() {
         let publications = owner(MemoryPublicationStore::new());
+        let relays = [
+            relay("wss://one.example"),
+            relay("wss://two.example"),
+            relay("wss://three.example"),
+        ];
+        let event = signed(&Keys::generate(), "explicit");
+
+        let one = publications
+            .publish(event.clone(), fixed([relays[0].clone()]))
+            .unwrap();
+        publications.advance_event_acceptance();
+        assert!(!one.current().unwrap().published());
+        accept(&publications, one.id(), &relays[0], &event);
+        assert!(one.current().unwrap().published(), "100% of one relay");
+
+        let three = publications
+            .publish(
+                signed(&Keys::generate(), "three"),
+                fixed(relays.iter().cloned()),
+            )
+            .unwrap();
+        publications.advance_event_acceptance();
+        let event = three.current().unwrap().event().clone();
+        accept(&publications, three.id(), &relays[0], &event);
+        assert!(!three.current().unwrap().published());
+        accept(&publications, three.id(), &relays[1], &event);
+        assert!(three.current().unwrap().published(), "2 of 3 relays");
+        assert!(!three.current().unwrap().is_terminal());
+    }
+
+    #[tokio::test]
+    async fn a_routed_publication_is_published_only_after_its_routers_finish() {
+        let relays = [relay("wss://found.example"), relay("wss://more.example")];
+        let route = TestRoute::new([relays[0].clone()]);
+        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
         let event = signed(&Keys::generate(), "routed");
         let routed = publications
             .publish(event.clone(), PublishOptions::default())
             .unwrap();
         publications.advance_event_acceptance();
-        assert!(!routed.current().unwrap().is_terminal());
-        assert!(!routed.current().unwrap().all_destinations_accepted());
+        accept(&publications, routed.id(), &relays[0], &event);
+        assert!(
+            !routed.current().unwrap().published(),
+            "one found relay must not finish a routed publication early"
+        );
 
+        route.finish();
+        wait_for_state(&routed, |state| state.published()).await;
+        assert!(!routed.current().unwrap().routing());
+    }
+
+    #[tokio::test]
+    async fn routers_that_find_no_relay_leave_the_publication_unpublished() {
+        let route = TestRoute::new([]);
+        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
+        let routed = publications
+            .publish(
+                signed(&Keys::generate(), "nowhere"),
+                PublishOptions::default(),
+            )
+            .unwrap();
+        publications.advance_event_acceptance();
+        route.finish();
+        wait_for_state(&routed, |state| !state.routing()).await;
+        let state = routed.current().unwrap();
+        assert!(state.is_terminal());
+        assert!(!state.published());
+    }
+
+    #[test]
+    fn the_app_function_decides_and_is_applied_again_to_recovered_publications() {
+        let store = MemoryPublicationStore::new();
+        let relay = relay("wss://one.example");
+        let event = signed(&Keys::generate(), "custom");
+        let events = event_owner();
+        let first = Publications::new(
+            store.clone(),
+            Accounts::new(),
+            events.clone(),
+            pool(events.clone()),
+            Routing::new(),
+            |state: &PublicationState| state.answers().next().is_some(),
+        )
+        .unwrap();
+        let publication = first
+            .publish(event.clone(), fixed([relay.clone()]))
+            .unwrap();
+        first.advance_event_acceptance();
+        assert!(!publication.current().unwrap().published());
+        accept(&first, publication.id(), &relay, &event);
+        assert!(publication.current().unwrap().published());
+        let id = publication.id();
+        drop((publication, first));
+
+        let events = event_owner();
+        let recovered = Publications::new(
+            store,
+            Accounts::new(),
+            events.clone(),
+            pool(events),
+            Routing::new(),
+            |_: &PublicationState| false,
+        )
+        .unwrap();
+        assert!(!recovered.current().publication(id).unwrap().published());
+    }
+
+    #[test]
+    fn a_wrong_event_cannot_settle_a_delivery() {
+        let publications = owner(MemoryPublicationStore::new());
+        let event = signed(&Keys::generate(), "routed");
         let relay = relay("wss://one.example");
         let explicit = publications
             .publish(event.clone(), fixed([relay.clone()]))
@@ -4519,11 +4731,10 @@ mod tests {
         let value = Value::new(vec![first_relay.clone()]);
         let active = Arc::new(AtomicUsize::new(0));
         let routing = Routing::new();
-        routing
-            .install(Routers::new().with(CountingRouter {
-                value: value.clone(),
-                active: Arc::clone(&active),
-            }));
+        routing.install(Routers::new().with(CountingRouter {
+            value: value.clone(),
+            active: Arc::clone(&active),
+        }));
         let publications = owner_routed(MemoryPublicationStore::new(), routing);
         let first = publications
             .publish(
@@ -4591,11 +4802,10 @@ mod tests {
     async fn stop_between_route_construction_and_insertion_releases_route_work() {
         let active = Arc::new(AtomicUsize::new(0));
         let routing = Routing::new();
-        routing
-            .install(Routers::new().with(CountingRouter {
-                value: Value::new(vec![relay("wss://install-race.example")]),
-                active: Arc::clone(&active),
-            }));
+        routing.install(Routers::new().with(CountingRouter {
+            value: Value::new(vec![relay("wss://install-race.example")]),
+            active: Arc::clone(&active),
+        }));
         let publications = owner_routed(MemoryPublicationStore::new(), routing);
         let (entered, observed_entry) = mpsc::channel();
         let (release, released) = mpsc::channel();

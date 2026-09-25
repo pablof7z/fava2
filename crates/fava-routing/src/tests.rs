@@ -280,6 +280,77 @@ fn installing_twice_panics() {
     engine.install(Routers::new());
 }
 
+/// Reports finished only when the test says so, and wakes the engine then.
+#[derive(Clone)]
+struct FinishingWork {
+    done: Value<bool>,
+    picks: Arc<Mutex<Vec<Destination>>>,
+}
+impl RouterWork for FinishingWork {
+    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
+        self.picks.lock().unwrap().clone()
+    }
+    fn changes(&self) -> Option<Changes> {
+        Some(self.done.live().changes())
+    }
+    fn finished(&self) -> bool {
+        *self.done.snapshot()
+    }
+}
+#[derive(Clone, Default)]
+struct Finishing(Arc<Mutex<Vec<FinishingWork>>>);
+impl Router for Finishing {
+    fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
+        let work = FinishingWork {
+            done: Value::new(false),
+            picks: Arc::default(),
+        };
+        self.0.lock().unwrap().push(work.clone());
+        Box::new(work)
+    }
+}
+
+#[tokio::test]
+async fn a_route_is_finished_only_after_routers_are_installed_and_all_say_so() {
+    let alice = Keys::generate().public_key();
+    let engine = Routing::new();
+    let route = engine.route(read([alice]));
+    assert!(!route.snapshot().finished(), "no routers installed yet");
+    let finishing = Finishing::default();
+    engine.install(
+        Routers::new()
+            .with(Include(relay("app")))
+            .with(finishing.clone()),
+    );
+    assert!(!route.snapshot().finished(), "one router is still looking");
+    let before = route.snapshot().revision();
+
+    let work = finishing.0.lock().unwrap()[0].clone();
+    *work.picks.lock().unwrap() = vec![pick("late", [alice])];
+    work.done.set(true).unwrap();
+    for _ in 0..100 {
+        if route.snapshot().finished() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let state = route.snapshot();
+    assert!(state.finished());
+    assert_eq!(state.revision().get(), before.get() + 1);
+    assert_eq!(relays(&route), vec![relay("app"), relay("late")]);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_installed_empty_router_list_is_finished_at_once() {
+    let engine = Routing::new();
+    engine.install(Routers::new());
+    let route = engine.route(read([Keys::generate().public_key()]));
+    assert!(route.snapshot().finished());
+    assert!(route.snapshot().destinations().is_empty());
+    engine.shutdown().await;
+}
+
 struct Dropped(Arc<AtomicUsize>);
 impl Drop for Dropped {
     fn drop(&mut self) {

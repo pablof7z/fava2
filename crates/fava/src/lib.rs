@@ -9,8 +9,8 @@ use fava_accounts::{Accounts, SignError};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_events::Events;
 use fava_publications::{
-    Publication, PublicationId, PublicationStore, Publications, PublicationsSnapshot, PublishError,
-    PublishOptions, StoreFailure,
+    Publication, PublicationId, PublicationState, PublicationStore, Publications,
+    PublicationsSnapshot, PublishError, PublishOptions, StoreFailure, default_done_when,
 };
 use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, Decline, Transport};
 use fava_routing::{Routers, Routing};
@@ -87,6 +87,7 @@ pub struct FavaBuilder<C, Q> {
     stores: Stores<C, Q>,
     transport: Arc<dyn Transport>,
     policy: Arc<dyn AuthenticationPolicy>,
+    done_when: Box<dyn Fn(&PublicationState) -> bool + Send + Sync>,
 }
 
 impl Fava {
@@ -96,6 +97,7 @@ impl Fava {
             stores,
             transport: Arc::new(WebSocketTransport::new()),
             policy: Arc::new(Decline),
+            done_when: Box::new(default_done_when),
         }
     }
 
@@ -229,6 +231,17 @@ impl<C: EventStore, Q: PublicationStore> FavaBuilder<C, Q> {
         self
     }
 
+    /// What "published" means for every publication, recovered ones included:
+    /// the answer of `PublicationState::published`. Default:
+    /// [`default_done_when`].
+    pub fn done_when(
+        mut self,
+        done_when: impl Fn(&PublicationState) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.done_when = Box::new(done_when);
+        self
+    }
+
     /// Builds Accounts, Events, the relay pool, Routing, Publications and
     /// Subscriptions. Reads the unpublished queue and resumes what it holds.
     pub fn build(self) -> Result<Fava, StoreFailure> {
@@ -236,6 +249,7 @@ impl<C: EventStore, Q: PublicationStore> FavaBuilder<C, Q> {
             stores,
             transport,
             policy,
+            done_when,
         } = self;
         let accounts = Accounts::new();
         let events = Events::new(stores.event_cache);
@@ -260,6 +274,7 @@ impl<C: EventStore, Q: PublicationStore> FavaBuilder<C, Q> {
             events.clone(),
             relays.clone(),
             routing.clone(),
+            done_when,
         )?;
         let subscriptions = Subscriptions::new(events.clone(), publications.clone())
             .with_relays(Some(routing.clone()), relays.clone());
@@ -2145,7 +2160,13 @@ mod tests {
         })
         .unwrap();
         let publication = fava.publish(event()).unwrap();
-        assert!(publication.current().unwrap().routing());
+        // The counting router finishes at once, so the destination set is closed.
+        let state = publication.current().unwrap();
+        assert!(!state.routing());
+        assert_eq!(
+            state.destinations().collect::<Vec<_>>(),
+            vec![&"wss://implicit.example".parse::<RelayUrl>().unwrap()]
+        );
         assert_eq!(fava.publications().publications().count(), before + 1);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }

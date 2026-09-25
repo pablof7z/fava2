@@ -612,7 +612,10 @@ fn mention(pubkeys: &[&Keys]) -> Tags {
 async fn a_read_naming_only_p_tags_goes_to_those_pubkeys_read_relays_two_each() {
     let bob = Keys::generate();
     let (fava, _transport) = app(event_owner());
-    accept(&fava, relay_list(&bob, 100, &["bob-out"], &["r1", "r2", "r3"]));
+    accept(
+        &fava,
+        relay_list(&bob, 100, &["bob-out"], &["r1", "r2", "r3"]),
+    );
     let routing = engine(&fava, false);
     let route = routing.route(RouteRequest::read(
         [Filter::new().kind(Kind::Reaction).pubkey(bob.public_key())],
@@ -932,6 +935,44 @@ async fn no_indexers_opens_no_lookup() {
         transport.connects.try_recv().is_err(),
         "no indexers means no lookup subscription and nothing asked"
     );
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_indexers_means_the_route_is_finished_at_once() {
+    let bob = Keys::generate();
+    let (fava, _transport) = app(event_owner());
+    let routing = engine_with_indexers(&fava, &[]);
+    let route = routing.route(read(&[&bob]));
+    assert!(route.snapshot().finished());
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_route_is_finished_when_the_indexer_answers_with_a_list_or_eose() {
+    let bob = Keys::generate();
+    let carol = Keys::generate();
+    let (fava, mut transport) = app(event_owner());
+    let routing = engine(&fava, false);
+    let route = routing.route(read(&[&bob, &carol]));
+    assert!(!route.snapshot().finished(), "the indexer has not answered");
+    let mut indexer = transport.connects.recv().await.unwrap().succeed();
+    let (lookup, _) = req(&mut indexer).await;
+
+    send_event(
+        &indexer,
+        lookup.clone(),
+        relay_list(&bob, 100, &["bob-out"], &[]),
+    )
+    .await;
+    let state = wait_route(&route, |state| relays(state).contains(&relay("bob-out"))).await;
+    assert!(!state.finished(), "carol is still being looked up");
+
+    send_eose(&indexer, lookup).await;
+    let state = wait_route(&route, |state| state.finished()).await;
+    assert_eq!(relays(&state), BTreeSet::from([relay("bob-out")]));
     routing.shutdown().await;
     fava.shutdown().await;
 }

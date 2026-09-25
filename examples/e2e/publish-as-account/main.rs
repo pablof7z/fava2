@@ -5,9 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{
-    Fava, FavaHandle, Item, Request, Scope, ScopeError, Source, Sources, Stores, Update,
-};
+use fava::{Fava, FavaHandle, Item, Request, Scope, ScopeError, Source, Sources, Stores, Update};
 use fava_accounts::{Signer, SignerAvailability, SignerError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_publications::{MemoryPublicationStore, Publication, PublicationState, PublishError};
@@ -132,12 +130,8 @@ async fn wait_for_acceptance(
     relay: &RelayUrl,
     expected_author: PublicKey,
 ) -> Result<EventId, Box<dyn Error>> {
-    let state = wait_for_publication(
-        publication,
-        |state| state.all_destinations_accepted(),
-        "relay acceptance",
-    )
-    .await?;
+    let state =
+        wait_for_publication(publication, |state| state.published(), "relay acceptance").await?;
     assert_eq!(state.author(), expected_author);
     assert!(state.is_terminal());
     assert!(publication.route().is_none());
@@ -396,7 +390,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         )
         .await?;
         assert_eq!(state.author(), author);
-        assert!(!state.all_destinations_accepted());
+        assert!(!state.published());
         let refusal = state.answer(&auth_relay).unwrap();
         assert!(
             matches!(refusal, fava::Sent::Refused { message } if message.starts_with("auth-required:")),

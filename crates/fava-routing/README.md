@@ -28,6 +28,6 @@ let fava = Fava::builder(Stores { event_cache, unpublished_queue })
 # }
 ```
 
-A read request is `RouteRequest::read(filters, event_references)`; the references are the read's NIP-19 event references. A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>`. `RouterWork::routes(earlier)` answers from memory with `Destination { relay, filters, covers }`; `covers` names the pubkeys served, and an empty set covers no one but is still included. `RouterWork::changes()` returns `Some(Changes)` to ask for another pass, or `None` if the answer never changes.
+A read request is `RouteRequest::read(filters, event_references)`; the references are the read's NIP-19 event references. A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>`. `RouterWork::routes(earlier)` answers from memory with `Destination { relay, filters, covers }`; `covers` names the pubkeys served, and an empty set covers no one but is still included. `RouterWork::changes()` returns `Some(Changes)` to ask for another pass, or `None` if the answer never changes. `RouterWork::finished()` (default true) says the last answer is everything the work will add; `RouteState::finished()` is true once every router's work has said so.
 
 A route only grows while held. `RouteState` exposes selected relays and, for reads, their filters; router identity, coverage and order are not consumer state. Dropping the last `Route` handle drops every router's work for it. `Routing::shutdown` closes routes and drops the routers. See [routing](../../docs/specs/routing.md).

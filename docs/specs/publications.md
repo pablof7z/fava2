@@ -82,8 +82,7 @@ Routed or explicit, and routing keeps working across a restart.
 
 2026-07-28 21:00, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.* A
 routed publication's routing can finish; restated for fava2 on 2026-09-07 10:32 (below). On master
-a routed publication is never terminal unless stopped
-([Requested, not met by master](#requested-not-met-by-master)).
+a routed publication closes its destination set when its routers finish (A13).
 
 > update your notes; because yes, this stuff is needed too
 >
@@ -1193,12 +1192,26 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
   publication is stopped.
 - A13. `is_terminal()` is true when the destination set is closed (routing off, or stopped) and
   the publication is stopped, has failed, or is accepted with every destination answered. A routed
-  publication that is not stopped is never terminal. `all_destinations_accepted()` requires routing
-  off and a non-empty set whose every answer is `Accepted`. This is master's behavior; the user's
-  decisions on when a publication is done are not met
-  ([Requested, not met by master](#requested-not-met-by-master)). Open: the mechanism. The user did
-  not say how routers report "finished" (the pad's direction: a router-lookup-pending fact in
-  `fava-routing`, [Routing](routing.md)), nor the exact shape of `done_when`.
+  publication's set closes when its route reports `finished()` ([Routing](routing.md), A27): the
+  owner then adds the route's last destinations and clears `routing` in one commit, and drops the
+  route, so `Publication::route()` returns `None`, `routed_description()` returns `None` and a
+  restart does not route it again. The route stays open, and the publication non-terminal, until
+  then. A publication whose finished routers found no relay is terminal over an empty set and never
+  done ("at least one relay"); it stays until the app stops it. There is no
+  `all_destinations_accepted()`: it was a second "is it done" predicate and false for every routed
+  publication. An app that means "every relay accepted" reads `answers()`.
+- A13a. `PublicationState::published()` is the app's "done". The app supplies one function,
+  `Fn(&PublicationState) -> bool`, when it constructs `Fava` (`FavaBuilder::done_when`, passed to
+  `Publications::new`), for every publication, recovered ones included. The default,
+  `default_done_when`, is public so an app can compose it: not while `routing()` (the routers are
+  still looking), then the number of `Accepted` answers is at least the number of destinations
+  capped to 2, and at least 1. So one found relay does not finish a routed publication before its
+  routers finish; once they have, one relay accepting counts (2026-09-07 10:09 "100% of relays (in
+  case only one relay was provided)"). The owner sets a private `published` field before every
+  commit and for every state read back at startup; it is never written to the wire. There is no
+  `Fava::published()`: `fava.publications()` and `fava.publication(id)` return the states.
+  `is_terminal()` stays: "nothing more will happen" is a different fact from "done". A finished
+  routed publication whose routers found no relay is terminal and never published.
 - A14. `Publication::stop()` records the stopped fact, then ends signing, routing and unanswered
   sends; stopping again changes nothing. The event, destinations and answers stay; an unanswered
   destination stays unanswered, and an answer arriving after the stop is not recorded. A stop has
@@ -1272,7 +1285,8 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
   pending work once; the owner calls both itself after every change, so an app never needs them.
 - A27. `Publications::new` takes the relay pool and the shared routing engine and resumes recovered
   publications there: their waiting sends start and their routes open. There is no install step and
-  no state without a pool or routing engine. `Fava::builder(..).build()` passes both.
+  no state without a pool or routing engine. It also takes the app's `done_when` (A13a).
+  `Fava::builder(..).build()` passes all three.
 - A28. `Publications::shutdown()` stops admission, ends signing, routing and send work, and keeps
   the durable state; the returned future waits for its tasks. Afterwards `publish` returns
   `PublishError::Closed` and progress calls, `Publication::stop` included, return
@@ -1306,7 +1320,7 @@ while publication.changed().await {
 `PublicationState` is everything a publication is: `id()`, `author()`, `routing()` (whether
 routers may still add relays), `event()`, `error()` (`PublicationError::Signing` or
 `PublicationError::Event`), `destinations()`, `answers()` and `answer(relay)` (A9),
-`routed_description()` (A23), `is_terminal()` and `all_destinations_accepted()` (A13). The event
+`routed_description()` (A23), `is_terminal()` and `published()` (A13, A13a). The event
 exists from admission; before signing it has an all-zero signature (A4). Its progress (signing,
 accepting, accepted, failed) is private.
 
@@ -1329,7 +1343,8 @@ same id, new signature. The event level and how reads combine it with stored eve
 
 With routing off, the destinations are exactly `on_relays`. With routing on, Publications asks the
 shared `Routing` for a `Route` and adds each relay the route names, keeping any relay it has taken
-(A10, A23). Publications knows neither how many routers there are nor which chose a relay.
+(A10, A23). Publications knows neither how many routers there are nor which chose a relay. When
+the route reports `finished()`, the set closes and the route is dropped (A13).
 
 For each destination without an answer, Publications holds `relays.relay(url).send(event)`, which
 keeps the relay connected, writes the event again after a lost connection, handles AUTH through
@@ -1376,15 +1391,6 @@ pool and the routing engine (A27). `fava-publications-redb` depends only on `fav
 
 The user decided these; master does not do them.
 
-- A routed publication is not done until its routers have a finished result, for the outbox
-  router an EOSE for the recipients' kind 10002 (2026-09-07 10:32; earlier "an outbox can end
-  too", 2026-07-28, predecessor). Firm. Master has no router "finished" state; `is_terminal()` stays
-  false for a routed publication until it is stopped (A13). The same item is in
-  [Routing](routing.md#requested-not-met-by-master).
-- Publishing defines what "published" means: by default "published to 2 relays or 100% of relays
-  (in case only one relay was provided)", with an app-provided `done_when` (2026-09-07 10:09, "We
-  don't need to overengineer this"). Firm on the default; hedged on the shape ("could be a simple
-  as"). Master has only `is_terminal()` and `all_destinations_accepted()` (A13).
 - A destination whose relay keeps failing is given up: "shouldn't be attempted forver!"
   (2026-07-29 13:37, predecessor) and "yes, give up after a while" (2026-08-18 21:01, predecessor);
   at 2026-08-15 09:35 the user made it "a follow up, not something we'll do in this effort". Firm, with no stated limit. Master

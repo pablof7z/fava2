@@ -197,9 +197,9 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
         "the refusal keeps the relay's message"
     );
     assert!(fixed_state.is_terminal());
-    assert!(!fixed_state.all_destinations_accepted());
+    assert!(!fixed_state.published());
     println!(
-        "fixed exact event={} accept=Accepted refuse=Refused terminal=true all_accepted=false",
+        "fixed exact event={} accept=Accepted refuse=Refused terminal=true published=false",
         exact_id
     );
 
@@ -235,9 +235,9 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
     );
     assert_eq!(rewritten.event().id, dropped_event_id);
     assert!(!rewritten.is_terminal());
-    assert!(!rewritten.all_destinations_accepted());
+    assert!(!rewritten.published());
     println!(
-        "fixed failure event={} connections_ended={} rewritten=true answer=Unanswered terminal=false all_accepted=false",
+        "fixed failure event={} connections_ended={} rewritten=true answer=Unanswered terminal=false published=false",
         dropped_event_id,
         connected.revision() / 2
     );
@@ -256,7 +256,7 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
     )
     .await?;
     assert!(!waiting.is_terminal());
-    assert!(!waiting.all_destinations_accepted());
+    assert!(!waiting.published());
     observe_silence_receipt(&options.silence_receipt_socket, silent_event_id).await?;
     let witnessed = silent
         .current()
@@ -383,6 +383,13 @@ impl RouterWork for ExpandingWork {
     fn changes(&self) -> Option<Changes> {
         self.named.as_ref().map(Live::changes)
     }
+
+    /// Looking until the controller has named a relay.
+    fn finished(&self) -> bool {
+        self.named
+            .as_ref()
+            .is_none_or(|named| !named.snapshot().is_empty())
+    }
 }
 
 async fn wait_for_route(
@@ -450,9 +457,12 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     .await?;
     assert_eq!(routed_exact.event().id, event_id);
     assert!(!routed_exact.is_terminal());
-    assert!(!routed_exact.all_destinations_accepted());
+    assert!(
+        !routed_exact.published(),
+        "one accepted relay does not finish a publication whose routers are still looking"
+    );
     println!(
-        "routed exact event={} accept=Accepted refuse=Refused terminal=false",
+        "routed exact event={} accept=Accepted refuse=Refused terminal=false published=false",
         event_id
     );
 
@@ -461,7 +471,7 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     let control_publication = on(&app, [options.indexer.clone()])?.publish(control)?;
     let control_state = wait_for_memory_state(
         &control_publication,
-        |state| state.all_destinations_accepted(),
+        |state| state.published(),
         "route expansion control publication",
     )
     .await?;
@@ -498,6 +508,7 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
         |state| {
             state.event().id == event_id
                 && matches!(state.answer(&options.later), Some(Sent::Accepted { .. }))
+                && state.is_terminal()
         },
         "later routed delivery",
     )
@@ -511,10 +522,21 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
         ])
     );
     assert_eq!(acquired.event().id, event_id);
-    assert!(!acquired.is_terminal());
-    assert!(!acquired.all_destinations_accepted());
+    assert!(
+        acquired.is_terminal(),
+        "the routers finished and every relay answered"
+    );
+    assert!(!acquired.routing());
+    assert!(
+        acquired.published(),
+        "two relays accepted after the routers finished"
+    );
+    assert!(
+        publication.route().is_none(),
+        "a finished route is released"
+    );
     println!(
-        "routed acquired revision={} later={} event={} answer=Accepted terminal=false",
+        "routed acquired revision={} later={} event={} answer=Accepted terminal=true published=true",
         expanded.revision().get(),
         options.later,
         event_id

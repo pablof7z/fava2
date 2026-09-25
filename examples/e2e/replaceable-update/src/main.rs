@@ -90,7 +90,7 @@ async fn wait_for_acceptance(
             let state = publication
                 .current()
                 .ok_or_else(|| io::Error::other("publication disappeared"))?;
-            if state.all_destinations_accepted() {
+            if state.published() {
                 let event_id = state.event().id;
                 if !matches!(state.answer(relay), Some(fava::Sent::Accepted { .. })) {
                     return Err(io::Error::other(

@@ -681,7 +681,7 @@ a one-off instruction.
   router's work for it, which releases the lookups that work opened. `WeakRoute` refers to a route
   without retaining it. `Routing::shutdown` closes every route, drops the routers and awaits their
   `shutdown`.
-- A9. Consumers see only `RouteState { revision, destinations }`, each destination a
+- A9. Consumers see only `RouteState { revision, destinations, finished }`, each destination a
   `SelectedDestination { relay, filters }`: no router identity, count, order, coverage or reason.
 - A10. No reason for a pick is recorded, stored or shown. The user asked, hedged, for a runtime-only
   "this relay because router X said …" view, cheap and not persisted (2026-09-10 10:31); none
@@ -738,6 +738,19 @@ a one-off instruction.
 - A25. Relays are not filtered by address: local and private relay URLs route like any other.
 - A26. Only `RelayHints` sends a reply to relays where its parent was seen; `Outbox` reads only `p`
   tags. An app that lists no `RelayHints` does not publish to the parent's relays.
+- A27. `RouterWork::finished()` (default true) says the last `routes` answer is everything the work
+  will add; the engine reads it right after `routes`, in the same pass. `RouteState::finished()` is
+  true when every router's work says so, and false until routers are installed; an installed empty
+  router list is finished at once. A pass whose `finished` differs from the current state
+  republishes the state with a new revision even when no destination changed. `AppRelays`,
+  `Fallback` and `RelayHints` keep the default. `Outbox` is finished when each pubkey of the
+  request has a list or a recorded `NoList`, or no lookup is still asking for it (no indexers, or a
+  failed subscribe); it decides this inside `routes`, under the lock that guards the map, so the
+  answer and the flag come from one read. An indexer that never sends EOSE keeps the route
+  unfinished. `RelayHints` reads a watch that re-reads asynchronously after its id set grows, so
+  its first pass can miss relays where a referenced event was seen; knowing the watch has read its
+  ids needs a Subscriptions surface that does not exist, so it reports finished at once (open, see
+  Requested, not met by master).
 
 ## Design
 
@@ -772,7 +785,8 @@ whole read or publication as made (A6): `RouteRequest::Read` gives every filter 
 `nevent` references; `RouteRequest::Publication` gives the event's author, kind, tags, content and
 `recipients()`. `RouterWork::routes(earlier)` answers at once from what the router holds, given the
 destinations earlier routers picked, as `Destination { relay, filters, covers }` (A5).
-`RouterWork::changes()` wakes the engine when the answer may differ.
+`RouterWork::changes()` wakes the engine when the answer may differ. `RouterWork::finished()` says
+the answer is complete (A27).
 
 ### The route
 
@@ -795,7 +809,8 @@ every router's work for it and releases the lookups it opened; a REQ another rou
 still holds stays open.
 
 Consumers read `Route::snapshot()` or `Route::live()`: a `RouteState` with `revision` and
-`destinations()`, each a `SelectedDestination` with `relay()` and, for reads, `filters()` (A9).
+`destinations()`, each a `SelectedDestination` with `relay()` and, for reads, `filters()`, and
+`finished()` (A9, A27).
 Router names, order, coverage and reasons are not part of it (A10). A publication exposes its route
 through `Publication::route()` when it is routed.
 
@@ -833,8 +848,9 @@ pass 2:  Outbox -> A1 {alice}, B1 {bob}  Fallback -> nothing             route {
 Pass 1 needs no network, so offline the publication is queued for `B1` and `F` at once; `A1` is added
 when Alice's list arrives, and `F` stays.
 
-Routers report no "finished" state, so a routed publication is never terminal until it is stopped
-([Publications](publications.md)).
+A router reports "finished" through `RouterWork::finished()` (A27). Once every router has, the route's
+`RouteState::finished()` is true and its destinations are complete; a routed publication then closes
+its destination set and can become terminal ([Publications](publications.md)).
 
 ### Requested, not met by master
 
@@ -843,9 +859,9 @@ The user decided these; master does not do them.
 - The author's own write relays are not capped, while "no difference between read/write"
   (2026-09-10 11:01) read literally caps them at two. Open, a product call: the recommendation is
   to keep all of them, since the author chose that list (A13).
-- A routed publication is done when the routers have a finished result, for the outbox router an
-  EOSE for the recipients' kind 10002 (2026-09-07 10:32). Firm. Master has no router "finished"
-  state; a routed publication is never terminal until stopped.
+- `RelayHints` cannot tell that its watch has read the ids of its route, so a routed publication can
+  close its destination set before the relays where a referenced event was seen are added (A27).
+  Closing the gap needs a Subscriptions answer such as "the results reflect this ids revision".
 - A runtime-only view of why each relay was picked: "ideally … this stuff is very cherry-on-top and
   shouldn't add much complexity or code at all" (2026-09-10 10:31). Hedged. Master records no
   reason (A10).
