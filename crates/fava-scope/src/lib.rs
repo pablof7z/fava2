@@ -71,10 +71,6 @@ pub struct Scope {
 }
 
 impl Scope {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Composes inner over this scope.
     pub fn merge(&self, inner: &Self) -> Self {
         let outer = self.normalized();
@@ -92,13 +88,6 @@ impl Scope {
                 routing: inner.sources.routing.or(outer.sources.routing),
             },
         }
-    }
-
-    /// Resolves this partial context against the root defaults.
-    pub fn resolve(&self) -> Result<ResolvedScope, ScopeError> {
-        let mut resolved = ResolvedScope::default();
-        resolved.apply(self)?;
-        Ok(resolved)
     }
 
     fn normalized(&self) -> Self {
@@ -212,9 +201,15 @@ mod tests {
         RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
     }
 
+    fn resolve(scope: &Scope) -> Result<ResolvedScope, ScopeError> {
+        let mut resolved = ResolvedScope::default();
+        resolved.apply(scope)?;
+        Ok(resolved)
+    }
+
     #[test]
     fn root_defaults_preserve_ordinary_behavior() {
-        let resolved = Scope::new().resolve().unwrap();
+        let resolved = resolve(&Scope::default()).unwrap();
         assert_eq!(resolved, ResolvedScope::default());
         assert_eq!(resolved.account(), None);
         assert!(resolved.relays());
@@ -227,14 +222,13 @@ mod tests {
     #[test]
     fn partial_fields_leave_unrelated_defaults_alone() {
         let bob = Keys::generate().public_key();
-        let resolved = Scope {
+        let resolved = resolve(&Scope {
             account: Update::set(Some(bob)),
             sources: Sources {
                 cache: Some(false),
                 ..Sources::default()
             },
-        }
-        .resolve()
+        })
         .unwrap();
 
         assert_eq!(resolved.account(), Some(bob));
@@ -246,14 +240,13 @@ mod tests {
     #[test]
     fn account_and_exclusive_relays_can_be_cleared() {
         let bob = Keys::generate().public_key();
-        let mut resolved = Scope {
+        let mut resolved = resolve(&Scope {
             account: Update::set(Some(bob)),
             sources: Sources {
                 exclusive_relays: Update::set(Some(BTreeSet::from([relay("one")]))),
                 ..Sources::default()
             },
-        }
-        .resolve()
+        })
         .unwrap();
 
         resolved
@@ -273,14 +266,13 @@ mod tests {
     #[test]
     fn exclusive_relays_alone_supply_on_relays_and_disable_routing() {
         let relays = BTreeSet::from([relay("one"), relay("two")]);
-        let resolved = Scope {
+        let resolved = resolve(&Scope {
             sources: Sources {
                 exclusive_relays: Update::set(Some(relays.clone())),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         assert_eq!(resolved.on_relays(), &relays);
@@ -292,15 +284,14 @@ mod tests {
     fn explicit_on_relays_remain_independent_from_exclusive_relays() {
         let on = BTreeSet::from([relay("one")]);
         let exclusive = BTreeSet::from([relay("one"), relay("two")]);
-        let resolved = Scope {
+        let resolved = resolve(&Scope {
             sources: Sources {
                 on_relays: Some(on.clone()),
                 exclusive_relays: Update::set(Some(exclusive.clone())),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         assert_eq!(resolved.on_relays(), &on);
@@ -310,15 +301,14 @@ mod tests {
 
     #[test]
     fn explicit_routing_wins_over_url_implied_false() {
-        let resolved = Scope {
+        let resolved = resolve(&Scope {
             sources: Sources {
                 on_relays: Some(BTreeSet::from([relay("one")])),
                 routing: Some(true),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         assert!(resolved.routing());
@@ -327,15 +317,14 @@ mod tests {
     #[test]
     fn exclusive_relays_with_routing_are_rejected() {
         for exclusive_relays in [BTreeSet::from([relay("one")]), BTreeSet::new()] {
-            let error = Scope {
+            let error = resolve(&Scope {
                 sources: Sources {
                     exclusive_relays: Update::set(Some(exclusive_relays)),
                     routing: Some(true),
                     ..Sources::default()
                 },
                 ..Scope::default()
-            }
-            .resolve()
+            })
             .unwrap_err();
 
             assert_eq!(error, ScopeError::ExclusiveRelaysWithRouting);
@@ -348,7 +337,7 @@ mod tests {
 
     #[test]
     fn disabled_relay_work_does_not_waive_exclusive_routing_conflict() {
-        let error = Scope {
+        let error = resolve(&Scope {
             sources: Sources {
                 relays: Some(false),
                 exclusive_relays: Update::set(Some(BTreeSet::from([relay("one")]))),
@@ -356,8 +345,7 @@ mod tests {
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap_err();
 
         assert_eq!(error, ScopeError::ExclusiveRelaysWithRouting);
@@ -366,7 +354,7 @@ mod tests {
     #[test]
     fn rejected_apply_preserves_every_resolved_field() {
         let bob = Keys::generate().public_key();
-        let mut resolved = Scope {
+        let mut resolved = resolve(&Scope {
             account: Update::set(Some(bob)),
             sources: Sources {
                 relays: Some(false),
@@ -375,8 +363,7 @@ mod tests {
                 routing: Some(true),
                 ..Sources::default()
             },
-        }
-        .resolve()
+        })
         .unwrap();
         let before = resolved.clone();
 
@@ -399,14 +386,13 @@ mod tests {
 
     #[test]
     fn empty_on_relays_clear_explicit_work() {
-        let mut resolved = Scope {
+        let mut resolved = resolve(&Scope {
             sources: Sources {
                 on_relays: Some(BTreeSet::from([relay("one")])),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         resolved
@@ -445,7 +431,7 @@ mod tests {
         };
 
         assert_eq!(
-            outer.merge(&inner).resolve(),
+            resolve(&outer.merge(&inner)),
             Err(ScopeError::ExclusiveRelaysWithRouting)
         );
     }
@@ -453,7 +439,7 @@ mod tests {
     #[test]
     fn disabling_relay_work_retains_other_source_values() {
         let relays = BTreeSet::from([relay("one")]);
-        let resolved = Scope {
+        let resolved = resolve(&Scope {
             sources: Sources {
                 relays: Some(false),
                 exclusive_relays: Update::set(Some(relays.clone())),
@@ -461,8 +447,7 @@ mod tests {
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         assert!(!resolved.relays());
@@ -474,14 +459,13 @@ mod tests {
     #[test]
     fn clearing_exclusive_relays_retains_prior_normalized_values() {
         let relays = BTreeSet::from([relay("one")]);
-        let mut resolved = Scope {
+        let mut resolved = resolve(&Scope {
             sources: Sources {
                 exclusive_relays: Update::set(Some(relays.clone())),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         resolved
@@ -503,15 +487,14 @@ mod tests {
     fn later_exclusive_only_scope_overwrites_explicit_source_values() {
         let first = BTreeSet::from([relay("one")]);
         let second = BTreeSet::from([relay("two")]);
-        let mut resolved = Scope {
+        let mut resolved = resolve(&Scope {
             sources: Sources {
                 on_relays: Some(first),
                 routing: Some(true),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         resolved
@@ -532,14 +515,13 @@ mod tests {
     #[test]
     fn reset_values_can_be_spread_across_ordered_scopes() {
         let relays = BTreeSet::from([relay("one")]);
-        let mut resolved = Scope {
+        let mut resolved = resolve(&Scope {
             sources: Sources {
                 exclusive_relays: Update::set(Some(relays)),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         resolved
@@ -578,14 +560,13 @@ mod tests {
     #[test]
     fn later_on_relays_only_scope_reapplies_routing_false() {
         let relays = BTreeSet::from([relay("one")]);
-        let mut resolved = Scope {
+        let mut resolved = resolve(&Scope {
             sources: Sources {
                 exclusive_relays: Update::set(Some(relays)),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         resolved
@@ -624,14 +605,13 @@ mod tests {
     #[test]
     fn routing_only_after_clear_retains_prior_on_relays() {
         let relays = BTreeSet::from([relay("one")]);
-        let mut resolved = Scope {
+        let mut resolved = resolve(&Scope {
             sources: Sources {
                 exclusive_relays: Update::set(Some(relays.clone())),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         resolved
@@ -661,14 +641,13 @@ mod tests {
     #[test]
     fn one_scope_can_explicitly_reset_all_source_values() {
         let relays = BTreeSet::from([relay("one")]);
-        let mut resolved = Scope {
+        let mut resolved = resolve(&Scope {
             sources: Sources {
                 exclusive_relays: Update::set(Some(relays)),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
 
         resolved
@@ -691,16 +670,15 @@ mod tests {
     #[test]
     fn equal_explicit_and_derived_values_have_equal_future_behavior() {
         let relays = BTreeSet::from([relay("one")]);
-        let mut derived = Scope {
+        let mut derived = resolve(&Scope {
             sources: Sources {
                 exclusive_relays: Update::set(Some(relays.clone())),
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
-        let mut explicit = Scope {
+        let mut explicit = resolve(&Scope {
             sources: Sources {
                 on_relays: Some(relays.clone()),
                 exclusive_relays: Update::set(Some(relays)),
@@ -708,8 +686,7 @@ mod tests {
                 ..Sources::default()
             },
             ..Scope::default()
-        }
-        .resolve()
+        })
         .unwrap();
         assert_eq!(derived, explicit);
 
