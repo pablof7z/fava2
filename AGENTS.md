@@ -47,8 +47,10 @@ not preserve a now-wrong abstraction to keep the diff small, and delete supersed
 
 - Decide implementation, order of work, and deletions the user asked for. Ask only for subjective
   product or architecture calls and new architectural boundaries, with context, examples, and a code
-  sample. Do not add safety machinery unasked, and do not build on a design the user has not converged
-  on: a brainstorm is not a go-ahead.
+  sample. Ask before adding safety machinery ("fail safety" checks), with the context to decide
+  whether it is worth it. Do not build on a design the user has not converged on: a brainstorm is
+  not a go-ahead.
+- When he casually says something would be cool, say what it would cost before building it.
 - Never ask the user to decide without the context to decide.
 - Hold your own view. Do not just agree; say when an idea is bad.
 - Run commands yourself; never hand the user commands.
@@ -56,12 +58,14 @@ not preserve a now-wrong abstraction to keep the diff small, and delete supersed
 - Keep going to the end; do not stop midway or ask permission to investigate.
 - Write laconically, in plain words, with full context: no unexplained internal jargon or change
   slugs, no apologies, only what changes the user's action or waits on the user. Use code samples and
-  examples. Do not talk about tests when the subject is design.
-- Read the code and the documents (do not grep them) before claiming anything, and check whether it
-  was already decided or built. Search before saying something is missing.
+  examples. Do not talk about tests when the subject is design. Never write "load bearing" or
+  "invariant".
+- Read the code and the documents, not only grep hits, before claiming anything, and check whether
+  it was already decided or built. Search before saying something is missing.
 - The session the user talks to orchestrates, tracks, and merges; it does not research or code.
   Briefs state the outcome, the question, and the goal, not the method, and pass the user's words as
   said. Steer the agent that has the context; wait to be woken; close idle agents.
+- Scope a new workflow to one thing first, to see that it works, before running it wide.
 - Sonnet codes and searches; Opus designs and reviews. An Opus subagent primed with these rules
   reviews every design decision before the user sees it, without bike-shedding.
 - Work in a git worktree and leave the shared checkout on `master`. Commit and merge finished work

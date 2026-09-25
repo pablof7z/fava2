@@ -84,7 +84,7 @@ FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
 ```
 
 Record commands, corpus size, machine core count, every threshold result, and
-any structurally unavailable cell in the owning change's `benchmarks.md`.
+any structurally unavailable cell in `docs/specs/verification.md`.
 
 ## relay process cleanup
 
