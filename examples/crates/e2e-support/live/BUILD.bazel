@@ -1,6 +1,5 @@
 exports_files(
     [
-        "prepare-relay-fixture.sh",
         "run-local-relay.sh",
         "run-failure-endpoint.py",
         "run-post-handshake-close.py",
@@ -27,7 +26,6 @@ filegroup(
     name = "fixture_files",
     srcs = [
         "@nostr_rs_relay_crates//:nostr-rs-relay__nostr-rs-relay",
-        "prepare-relay-fixture.sh",
         "run-local-relay.sh",
         "run-failure-endpoint.py",
         "run-post-handshake-close.py",

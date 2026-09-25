@@ -602,8 +602,9 @@ async fn the_batch_head_is_delivered_before_the_next_batch_finishes() {
 
     acceptor.release(0);
     wait_for(|| acceptor.calls().len() >= 2).await;
+    let drained = watch.drain();
     assert_eq!(
-        watch.current().keys().copied().collect::<Vec<_>>(),
+        drained.current.keys().copied().collect::<Vec<_>>(),
         [events[0].id]
     );
     assert!(
@@ -614,8 +615,7 @@ async fn the_batch_head_is_delivered_before_the_next_batch_finishes() {
     );
     assert!(acceptor.calls()[1].contains(&events[30].id));
     assert_eq!(
-        watch
-            .drain()
+        drained
             .changes
             .into_iter()
             .map(|change| match change {

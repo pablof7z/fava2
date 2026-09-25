@@ -608,23 +608,21 @@ for it to be simplified.
 - A10. No lock spans verification, saving and delivery. Two batches carrying competing versions of one
   coordinate at the same moment can reach a watch in either order; the store keeps the winner.
 - A11. An event that expires while a watch holds it produces no removal; later openings do not see it
-  because the store excludes it. Open: whether open watches must be told when an event expires.
-  What the app observes is told: Subscriptions removes an expired record from every open
-  subscription at its expiration ([Subscriptions](subscriptions.md) A18). On 2026-09-14 14:05 an
+  because the store excludes it. An open watch is not told; Subscriptions removes an expired record
+  from every open subscription at its expiration ([Subscriptions](subscriptions.md) A18), so a
+  second expiry path in `fava-events` would repeat it (one door per thing). On 2026-09-14 14:05 an
   agent proposed an expiry timer in `fava-events`; the user did not choose it (14:07 entry).
-- A12. A watch opens with `WatchOptions { include_history, sources }`. `include_history: false` skips
-  the stored history at opening and at refiltering. `sources` restricts a watch to records with at
-  least one allowed source; no production caller passes one (searched `WatchOptions` in `crates` and
-  `examples`: outside `fava-events` it is built only at `fava-subscriptions/src/lib.rs:1208` and
-  `:1215`, both with `sources: None`; the other hits are `fava-events/tests/watch.rs`). The scope's
-  exclusive relays restrict what an app observes one level up instead: `fava` sets
-  `SubscribeOptions.sources` from `Scope::exclusive_relays` (`fava/src/lib.rs:366`) and Subscriptions
-  applies it ([Subscriptions](subscriptions.md)). Kept as built; by the user's 2026-09-11 words that
-  `Request::from` is not kept because of a test, and the user's 2026-09-15 07:36 objection to
-  source-restricted reads besides the scope, it is a candidate for deletion.
+- A12. A watch opens with `WatchOptions { include_history }`. `include_history: false` skips
+  the stored history at opening and at refiltering. A watch has no source restriction: the scope's
+  exclusive relays restrict what an app observes one level up, once: `fava` sets
+  `SubscribeOptions.sources` from `Scope::exclusive_relays` and Subscriptions applies it
+  ([Subscriptions](subscriptions.md)). Deleted `WatchOptions.sources` by the user's 2026-09-15 07:36
+  objection to source-restricted reads besides the scope and his 2026-09-11 rule that no API is
+  kept because of a test. Folding `watch` and `watch_with_options` into one `watch(filters,
+  include_history)` is still to do.
 - A13. `Events` has no `query` or `count`: `new`, `accept`, `watch`, `watch_with_options` and
   `shutdown` are its operations. A test that needs the current records opens a watch and reads its
-  opening records.
+  opening records. A `Watch` has no `current()` either: `drain().current` returns the same map.
 - A14. A watch registers before it reads the store, so nothing accepted in between is lost, and its
   opening records are returned together with it.
 - A15. Each watch keeps its filters, the records it currently holds and its undrained changes. The

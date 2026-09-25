@@ -1202,14 +1202,12 @@ impl Subscriptions {
             filters_without_limits(&applied.filters),
             WatchOptions {
                 include_history: options.include_history,
-                sources: None,
             },
         )?;
         let (support_watch, support_opening) = self.store.watch_with_options(
             support_filters(&first_publications.records),
             WatchOptions {
                 include_history: true,
-                sources: None,
             },
         )?;
         let mut publications = first_publications;
@@ -4755,8 +4753,8 @@ mod tests {
             assert_eq!(
                 state.shown,
                 one_level_reference(
-                    &state.caller_watch.current(),
-                    &state.support_watch.current(),
+                    &state.caller_watch.drain().current,
+                    &state.support_watch.drain().current,
                     &state.publications.records,
                     &state.applied.filters,
                     Some(&sources),
@@ -4856,8 +4854,8 @@ mod tests {
         let (caller, support, publications, filters) = {
             let state = core.lock();
             (
-                state.caller_watch.current(),
-                state.support_watch.current(),
+                state.caller_watch.drain().current,
+                state.support_watch.drain().current,
                 state.publications.records.clone(),
                 state.applied.filters.clone(),
             )
