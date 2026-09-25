@@ -215,15 +215,16 @@ fn expected(entries: &[(&str, &RelayUrl)]) -> GroupSet {
         .collect()
 }
 
-/// Whether this `Fava` holds an open connection to `relay`. A relay is kept
-/// connected only while something made from it is held, so this is the
-/// chain's demand on that relay. The probe handle is dropped at once.
-fn connected(fava: &App, relay: &RelayUrl) -> bool {
-    *fava.relays().relay(relay.clone()).connected().snapshot()
+/// Each fixture relay's connection state, live. Holding the value does not
+/// keep a relay connected, so the state shown is the chain's demand on it.
+fn connection_states(fava: &App, fixture: &Fixture) -> [Live<bool>; 3] {
+    fixture
+        .relays()
+        .map(|relay| fava.relays().relay(relay.clone()).connected())
 }
 
-fn connections(fava: &App, fixture: &Fixture) -> [bool; 3] {
-    fixture.relays().map(|relay| connected(fava, relay))
+fn connections(states: &[Live<bool>; 3]) -> [bool; 3] {
+    states.each_ref().map(|state| *state.snapshot())
 }
 
 /// What reaches a subscription asking only `relay`, up to its EOSE.
@@ -393,17 +394,21 @@ async fn wait_for_level(
         .expect("the state operation was just created");
 
     let mut changes = states.changes();
+    let connection_states = connection_states(fava, fixture);
+    let [mut first, mut second, mut third] = connection_states.each_ref().map(Live::changes);
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {
             if groups(&states.snapshot()) == *wanted
-                && connections(fava, fixture) == wanted_connections
+                && connections(&connection_states) == wanted_connections
             {
                 return;
             }
-            // The group states wake this loop; connections are polled.
+            // The group states and each connection state wake this loop.
             tokio::select! {
                 _ = changes.changed() => {}
-                _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                _ = first.changed() => {}
+                _ = second.changed() => {}
+                _ = third.changed() => {}
             }
         }
     })
@@ -412,7 +417,7 @@ async fn wait_for_level(
         io::Error::other(format!(
             "{label} did not reach its complete level in ten seconds: groups={:?}, wanted={wanted:?}, connections={:?}, wanted_connections={wanted_connections:?}",
             groups(&states.snapshot()),
-            connections(fava, fixture),
+            connections(&connection_states),
         ))
     })?;
     let snapshot = states.snapshot();
