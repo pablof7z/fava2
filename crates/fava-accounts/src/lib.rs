@@ -881,10 +881,7 @@ impl Accounts {
         control.value.close();
     }
 
-    fn mutate<R>(
-        &self,
-        mutate: impl FnOnce(&mut State) -> (bool, R),
-    ) -> Result<R, AccountError> {
+    fn mutate<R>(&self, mutate: impl FnOnce(&mut State) -> (bool, R)) -> Result<R, AccountError> {
         let (notification, result) = {
             let mut state = self
                 .owner

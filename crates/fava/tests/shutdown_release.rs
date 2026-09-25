@@ -206,13 +206,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         let publication_id = publication.id();
         let zero = publication.current().unwrap().event().clone();
         assert_eq!(zero.sig, Signature::from_byte_array([0; 64]));
-        assert!(
-            events
-                .watch(vec![filter.clone()])
-                .unwrap()
-                .1
-                .is_empty()
-        );
+        assert!(events.watch(vec![filter.clone()]).unwrap().1.is_empty());
         assert_eq!(fava.count(std::slice::from_ref(&filter)).unwrap(), 1);
         assert_eq!(
             fava.query(std::slice::from_ref(&filter)).unwrap()[0]
@@ -514,9 +508,8 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         assert!(!accepted_publication.current().unwrap().is_terminal());
         assert_eq!(stopped_publication.current().unwrap().event(), &stopped);
         assert!(stopped_publication.current().unwrap().is_terminal());
-        let (_accepted_watch, accepted_records) = reopened_events
-            .watch(vec![filter.clone()])
-            .unwrap();
+        let (_accepted_watch, accepted_records) =
+            reopened_events.watch(vec![filter.clone()]).unwrap();
         assert_eq!(accepted_records.len(), 2);
         assert!(
             accepted_records

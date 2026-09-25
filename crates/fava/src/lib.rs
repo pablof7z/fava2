@@ -16,7 +16,7 @@ use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag
 
 pub use fava_events::{AcceptError, EventRecord, Source};
 pub use fava_publications::{EventInput, PublishOptions};
-pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqState, Sent};
+pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqPhase, ReqState, Sent};
 pub use fava_relay_pools::RelayPool;
 pub use fava_scope::{ResolvedScope, Scope, ScopeError, Sources, Update};
 pub use fava_subscriptions::{
@@ -1736,7 +1736,7 @@ mod tests {
                 .snapshot()
                 .relays
                 .get(&relay())
-                .is_some_and(|reply| reply.status == RelayStatus::Eosed)
+                .is_some_and(|reply| reply.eosed)
             {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -2224,7 +2224,7 @@ mod tests {
         let answer = tokio::time::timeout(BOUND, async {
             loop {
                 let value = (*live.snapshot()).clone();
-                if !matches!(value, ReqState::WaitingRelay | ReqState::Asked) {
+                if value.eosed || matches!(value.phase, ReqPhase::Closed(_)) {
                     return value;
                 }
                 if live.changed().await.is_err() {
@@ -2236,7 +2236,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             answer,
-            ReqState::Eosed,
+            ReqState {
+                phase: ReqPhase::Active,
+                eosed: true
+            },
             "publication withdrawal stopped an unrelated REQ"
         );
         let state = publications.current();

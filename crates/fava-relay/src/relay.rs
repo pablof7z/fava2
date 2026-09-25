@@ -33,25 +33,40 @@ use crate::wire::{InboundFrame, OutboundFrame};
 const REQ_DEBOUNCE: Duration = Duration::from_millis(5);
 pub(crate) const MAX_BATCH: usize = 30;
 
-/// A REQ's current execution state, computed and owned by the relay from the
-/// relay subscriptions it holds and the connection they are written on.
+/// Where a REQ is: not yet sent, sent, or closed by the relay.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReqState {
+pub enum ReqPhase {
     /// A held relay subscription is not written on the relay's current open
     /// connection: the relay is not connected, the pending deadline has not
     /// passed, or the connection dropped and the REQ has not been written
     /// again.
-    WaitingRelay,
+    Pending,
     /// Every held relay subscription is written on the relay's current open
-    /// connection and not all of them have sent `EOSE` on it.
-    Asked,
-    /// Every held relay subscription has sent `EOSE` on the relay's current
-    /// open connection.
-    Eosed,
+    /// connection.
+    Active,
     /// The relay closed a held relay subscription with this message.
     /// Terminal: the state never changes again and the REQ holds nothing
     /// further.
     Closed(String),
+}
+
+/// A REQ's current execution state, computed and owned by the relay from the
+/// relay subscriptions it holds and the connection they are written on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReqState {
+    pub phase: ReqPhase,
+    /// Every held relay subscription has sent `EOSE` on the relay's current
+    /// open connection. False when the phase is not `Active`.
+    pub eosed: bool,
+}
+
+impl ReqState {
+    fn new(phase: ReqPhase) -> Self {
+        Self {
+            phase,
+            eosed: false,
+        }
+    }
 }
 
 /// A relay's NIP-45 answer.
@@ -152,21 +167,20 @@ struct Reader {
 }
 
 /// The state a reader holding these relay subscriptions is in now, from the
-/// weakest of its held relay subscriptions: `WaitingRelay` if any is not
-/// written on the relay's current connection, else `Eosed` only once every
-/// one of them has sent `EOSE`, else `Asked`.
+/// weakest of its held relay subscriptions: `Pending` if any is not written
+/// on the relay's current connection, else `Active`, with `eosed` set only
+/// once every one of them has sent `EOSE`.
 fn reader_state(
     subscriptions: &BTreeMap<u64, Subscription>,
     main_ready: bool,
     holds: &BTreeSet<u64>,
 ) -> ReqState {
     if !main_ready || holds.iter().any(|id| subscriptions[id].pipeline.is_none()) {
-        return ReqState::WaitingRelay;
+        return ReqState::new(ReqPhase::Pending);
     }
-    if holds.iter().all(|id| subscriptions[id].eosed) {
-        ReqState::Eosed
-    } else {
-        ReqState::Asked
+    ReqState {
+        phase: ReqPhase::Active,
+        eosed: holds.iter().all(|id| subscriptions[id].eosed),
     }
 }
 
@@ -899,7 +913,7 @@ impl Shared {
         let mut state = self.lock();
         let id = state.id();
         if self.is_shutdown() {
-            let value = Value::new(ReqState::WaitingRelay);
+            let value = Value::new(ReqState::new(ReqPhase::Pending));
             value.close();
             return (id, value);
         }
@@ -1084,7 +1098,10 @@ impl Shared {
             let Some(reader) = state.readers.remove(&id) else {
                 continue;
             };
-            if let Ok(notification) = reader.state.replace(ReqState::Closed(message.to_owned())) {
+            if let Ok(notification) = reader
+                .state
+                .replace(ReqState::new(ReqPhase::Closed(message.to_owned())))
+            {
                 ended.push((reader.state.clone(), notification));
             }
             for other in reader.holds {

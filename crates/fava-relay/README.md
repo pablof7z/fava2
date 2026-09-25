@@ -5,18 +5,18 @@ on it. Apps get relays from `fava.relays()` (see `fava-relay-pools`), which
 keeps one per `(URL, required read-authentication account)` pair.
 
 ```rust,ignore
-use fava_relay::{ReqState, Sent};
+use fava_relay::{ReqPhase, ReqState, Sent};
 
 let relay = fava.relays().relay("wss://relay.example".parse()?);
 let connection = relay.connect();       // explicit connection demand
 
 let req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
 let mut state = req.state();            // Live<ReqState>, readable at any moment
-match *state.snapshot() {
-    ReqState::WaitingRelay => {} // not written on the relay's current connection
-    ReqState::Asked => {}        // written; not every held subscription has EOSEd
-    ReqState::Eosed => {}        // the relay sent what it had stored
-    ReqState::Closed(_) => {}    // the relay closed it; terminal
+let ReqState { phase, eosed } = &*state.snapshot();
+match phase {
+    ReqPhase::Pending => {}   // not written on the relay's current connection
+    ReqPhase::Active => {}    // written; `eosed`: the relay sent what it had stored
+    ReqPhase::Closed(_) => {} // the relay closed it; terminal
 }
 state.changed().await?; // wakes on every state change
 
@@ -36,7 +36,7 @@ let connected = relay.connected();        // Live<bool>
   event cache from the relay subscription, not through the REQ. Each event is
   offered to the cache once per relay subscription, however many REQs hold it.
   A REQ reports what the relay answered only as its current `Req::state()`,
-  one of `WaitingRelay`, `Asked`, `Eosed`, or terminal `Closed(message)`. A
+  a phase (`Pending`, `Active`, or terminal `Closed(message)`) and an `eosed` flag. A
   relay subscription is never replaced or rewritten; after a reconnect it is
   sent exactly as written.
 - REQs share relay subscriptions by reference. A new REQ compares its filters

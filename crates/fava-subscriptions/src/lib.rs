@@ -20,7 +20,7 @@ use fava_event_store::EventStoreError;
 use fava_events::{Change, EventRecord, Events, Source, Watch, WatchOptions};
 use fava_live::{Input, Live, Value};
 use fava_publications::{PublicationStore, Publications};
-use fava_relay::{Req, ReqState};
+use fava_relay::{Req, ReqPhase, ReqState};
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, RoutedRead, Routing};
 use imbl::OrdMap;
@@ -342,19 +342,17 @@ pub enum Item {
 /// A routed relay's current execution status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RelayStatus {
-    /// The relay has not connected and none of this request has run there yet.
-    WaitingRelay,
-    /// The current connection has not answered every open REQ with EOSE.
-    Asked,
-    /// Every open REQ on the current connection has answered with EOSE.
-    Eosed,
+    /// Some open REQ is not written on the relay's current connection.
+    Pending,
+    /// Every open REQ is written on the relay's current connection.
+    Active,
     /// The relay closed every REQ, with the last message it sent.
     Closed(String),
 }
 
 impl Default for RelayStatus {
     fn default() -> Self {
-        Self::WaitingRelay
+        Self::Pending
     }
 }
 
@@ -364,6 +362,8 @@ pub struct RelayReply {
     /// The route's narrowed filters, sent to this relay without recomputation.
     pub filters: Vec<Filter>,
     pub status: RelayStatus,
+    /// Every open REQ on the current connection has answered with EOSE.
+    pub eosed: bool,
     /// The last CLOSED message from this relay, including when another REQ is open.
     pub closed: Option<String>,
 }
@@ -373,7 +373,7 @@ pub struct RelayReply {
 pub struct Results {
     pub events: OrdMap<EventId, EventRecord>,
     pub relays: BTreeMap<RelayUrl, RelayReply>,
-    /// True when routing is settled and every routed relay is Eosed or Closed.
+    /// True when routing is settled and every routed relay has eosed or is Closed.
     pub eose: bool,
     /// The last failure reading the event cache, until a later read succeeds.
     pub error: Option<String>,
@@ -2061,8 +2061,8 @@ impl Core {
             let was_eosed = state
                 .reported
                 .get(relay)
-                .is_some_and(|reported| reported.status == RelayStatus::Eosed);
-            if reply.status == RelayStatus::Eosed && !was_eosed {
+                .is_some_and(|reported| reported.eosed);
+            if reply.eosed && !was_eosed {
                 items.push(Item::Eose(relay.clone()));
             }
         }
@@ -2077,7 +2077,7 @@ impl Core {
             .collect();
         if !routing_pending {
             for (key, req_state) in held_states {
-                if let ReqState::Closed(message) = req_state
+                if let ReqPhase::Closed(message) = &req_state.phase
                     && !reported_closed.contains(key)
                     && let Some(held_req) = state.held.reqs.get(key)
                 {
@@ -2201,7 +2201,7 @@ impl Core {
                 },
                 false,
             );
-            if reply.status == RelayStatus::Eosed {
+            if reply.eosed {
                 queue.push(Item::Eose(relay.clone()), false);
             }
             if let Some(message) = reply.closed {
@@ -2270,45 +2270,44 @@ impl Core {
 
 /// design.md Decision 2, task 1.2's mapping: every held REQ on a relay
 /// `Closed` folds to `RelayStatus::Closed` (the last message, in `states`'
-/// order); of the rest (not `Closed`), all `Eosed` folds to `Eosed`, all
-/// `WaitingRelay` folds to `WaitingRelay`, any other mix folds to `Asked`.
+/// order), not eosed; of the rest (not `Closed`), all `Pending` folds to
+/// `Pending`, any other mix folds to `Active`, and the relay has eosed when
+/// every open REQ has.
 /// `states` is never empty: callers only fold a relay with at least one held REQ.
-fn relay_status(states: &[ReqState]) -> RelayStatus {
+fn relay_status(states: &[ReqState]) -> (RelayStatus, bool) {
     let open: Vec<&ReqState> = states
         .iter()
-        .filter(|state| !matches!(state, ReqState::Closed(_)))
+        .filter(|state| !matches!(state.phase, ReqPhase::Closed(_)))
         .collect();
     if open.is_empty() {
         let message = states
             .iter()
             .rev()
-            .find_map(|state| match state {
-                ReqState::Closed(message) => Some(message.clone()),
+            .find_map(|state| match &state.phase {
+                ReqPhase::Closed(message) => Some(message.clone()),
                 _ => None,
             })
             .expect("a relay with no open REQ has at least one closed REQ");
-        return RelayStatus::Closed(message);
+        return (RelayStatus::Closed(message), false);
     }
-    if open.iter().all(|state| matches!(state, ReqState::Eosed)) {
-        return RelayStatus::Eosed;
-    }
+    let eosed = open.iter().all(|state| state.eosed);
     if open
         .iter()
-        .all(|state| matches!(state, ReqState::WaitingRelay))
+        .all(|state| matches!(state.phase, ReqPhase::Pending))
     {
-        return RelayStatus::WaitingRelay;
+        return (RelayStatus::Pending, eosed);
     }
-    RelayStatus::Asked
+    (RelayStatus::Active, eosed)
 }
 
-fn whole_subscription_eose(
+fn whole_subscription_eose<'a>(
     routing_pending: bool,
-    relays: impl IntoIterator<Item = RelayStatus>,
+    relays: impl IntoIterator<Item = &'a RelayReply>,
 ) -> bool {
     !routing_pending
         && relays
             .into_iter()
-            .all(|status| matches!(status, RelayStatus::Eosed | RelayStatus::Closed(_)))
+            .all(|reply| reply.eosed || matches!(reply.status, RelayStatus::Closed(_)))
 }
 
 #[cfg(test)]
@@ -2595,8 +2594,8 @@ fn read_held_states(held: &Held) -> BTreeMap<ReqKey, ReqState> {
 ///
 /// While `held.request_number` has not caught up with the applied request
 /// (`routing_pending`), an `Eosed` or `Closed` state is a settled answer to
-/// the *previous* request, not the one results now show: it folds as `Asked`
-/// here, so a relay never reads settled for a request it has not yet run.
+/// the *previous* request, not the one results now show: it folds as active
+/// and not eosed here, so a relay never reads settled for a request it has not yet run.
 fn fold_relays(
     held: &Held,
     states: &BTreeMap<ReqKey, ReqState>,
@@ -2608,8 +2607,11 @@ fn fold_relays(
             .get(key)
             .expect("read_held_states covers every held REQ")
             .clone();
-        if routing_pending && matches!(state, ReqState::Eosed | ReqState::Closed(_)) {
-            state = ReqState::Asked;
+        if routing_pending && (state.eosed || matches!(state.phase, ReqPhase::Closed(_))) {
+            state = ReqState {
+                phase: ReqPhase::Active,
+                eosed: false,
+            };
         }
         by_relay
             .entry(held_req.relay.clone())
@@ -2624,9 +2626,9 @@ fn fold_relays(
                 .flat_map(|(held_req, _)| held_req.filters.iter().cloned())
                 .collect();
             let states: Vec<ReqState> = entries.iter().map(|(_, state)| state.clone()).collect();
-            let status = relay_status(&states);
-            let closed = states.iter().rev().find_map(|state| match state {
-                ReqState::Closed(message) => Some(message.clone()),
+            let (status, eosed) = relay_status(&states);
+            let closed = states.iter().rev().find_map(|state| match &state.phase {
+                ReqPhase::Closed(message) => Some(message.clone()),
                 _ => None,
             });
             (
@@ -2634,6 +2636,7 @@ fn fold_relays(
                 RelayReply {
                     filters,
                     status,
+                    eosed,
                     closed,
                 },
             )
@@ -2644,10 +2647,7 @@ fn fold_relays(
 /// design.md Decision 1: `Results::eose` is settled routing (the held demand
 /// matches the applied request) with every relay Eosed or Closed.
 fn results_eose(routing_pending: bool, relays: &BTreeMap<RelayUrl, RelayReply>) -> bool {
-    whole_subscription_eose(
-        routing_pending,
-        relays.values().map(|reply| reply.status.clone()),
-    )
+    whole_subscription_eose(routing_pending, relays.values())
 }
 
 /// Bridges the currently installed Events watch into the stable subscription
@@ -5584,47 +5584,55 @@ mod tests {
 
     #[test]
     fn relay_status_is_derived_for_every_request_branch() {
-        // Every held REQ WaitingRelay -> WaitingRelay.
+        let req = |phase, eosed| ReqState { phase, eosed };
+        let pending = req(ReqPhase::Pending, false);
+        let active = req(ReqPhase::Active, false);
+        let eosed = req(ReqPhase::Active, true);
+        let closed = req(ReqPhase::Closed("restricted".into()), false);
+        // Every held REQ Pending -> Pending, not eosed.
         assert_eq!(
-            relay_status(&[ReqState::WaitingRelay]),
-            RelayStatus::WaitingRelay
+            relay_status(&[pending.clone()]),
+            (RelayStatus::Pending, false)
         );
-        // Every held REQ Asked -> Asked.
-        assert_eq!(relay_status(&[ReqState::Asked]), RelayStatus::Asked);
-        // Every held REQ Eosed -> Eosed.
-        assert_eq!(relay_status(&[ReqState::Eosed]), RelayStatus::Eosed);
-        // A mix of non-Closed states -> Asked.
+        // Every held REQ Active -> Active, not eosed.
         assert_eq!(
-            relay_status(&[ReqState::Eosed, ReqState::WaitingRelay]),
-            RelayStatus::Asked
+            relay_status(&[active.clone()]),
+            (RelayStatus::Active, false)
         );
-        // Every held REQ Closed -> Closed with the last message.
+        // Every held REQ eosed -> Active and eosed.
+        assert_eq!(relay_status(&[eosed.clone()]), (RelayStatus::Active, true));
+        // A mix of non-Closed states -> Active, not eosed.
         assert_eq!(
-            relay_status(&[ReqState::Closed("restricted".into())]),
-            RelayStatus::Closed("restricted".into())
+            relay_status(&[eosed.clone(), pending]),
+            (RelayStatus::Active, false)
+        );
+        assert_eq!(
+            relay_status(&[eosed.clone(), active]),
+            (RelayStatus::Active, false)
+        );
+        // Every held REQ Closed -> Closed with the last message, not eosed.
+        assert_eq!(
+            relay_status(&[closed.clone()]),
+            (RelayStatus::Closed("restricted".into()), false)
         );
         // A Closed REQ beside an open one is ignored for the fold.
-        assert_eq!(
-            relay_status(&[ReqState::Eosed, ReqState::Closed("restricted".into())]),
-            RelayStatus::Eosed
-        );
+        assert_eq!(relay_status(&[eosed, closed]), (RelayStatus::Active, true));
     }
 
     #[test]
     fn whole_subscription_eose_is_derived_from_all_current_relay_statuses() {
-        assert!(whole_subscription_eose(
-            false,
-            [RelayStatus::Eosed, RelayStatus::Closed("done".into())]
-        ));
-        assert!(!whole_subscription_eose(
-            false,
-            [RelayStatus::Eosed, RelayStatus::Asked]
-        ));
-        assert!(!whole_subscription_eose(false, [RelayStatus::Asked]));
-        assert!(!whole_subscription_eose(
-            true,
-            std::iter::empty::<RelayStatus>()
-        ));
+        let reply = |status, eosed| RelayReply {
+            status,
+            eosed,
+            ..RelayReply::default()
+        };
+        let eosed = reply(RelayStatus::Active, true);
+        let closed = reply(RelayStatus::Closed("done".into()), false);
+        let active = reply(RelayStatus::Active, false);
+        assert!(whole_subscription_eose(false, [&eosed, &closed]));
+        assert!(!whole_subscription_eose(false, [&eosed, &active]));
+        assert!(!whole_subscription_eose(false, [&active]));
+        assert!(!whole_subscription_eose(true, std::iter::empty()));
     }
 
     #[test]

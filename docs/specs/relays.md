@@ -625,7 +625,7 @@ Pasted agent text inside a message is not quoted as the user's.
 > "Present" imagine calling it "present" ffs! Maybe "loading", maybe "error", but "present", just fucking show the document if it's fucking there, jesus christ
 > …
 
-2026-09-10 18:52, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Reacting to the relay REQ and document states then built. fava2's REQ state keeps EOSE as a state, not a flag (A11, A29); its NIP-11 value is the document or why there is none (A17).
+2026-09-10 18:52, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Reacting to the relay REQ and document states then built. fava2's REQ state keeps EOSE as a flag beside its phase (A11, A29); its NIP-11 value is the document or why there is none (A17).
 
 > a thing that gets the nip11 of a relay in.... fava-queries? what? why?
 
@@ -664,7 +664,7 @@ Pasted agent text inside a message is not quoted as the user's.
 > so these relay.req() will... wait? wait for what? this shit doesn't need to wait for fucking anything, it just needs to stream whatever fucking thing the relay sends back, like the fucking events, or signal when the fucking thing eoses or whatever
 > …
 
-2026-09-10 20:21, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Reacting to the word "waiting" in an agent's description of `RelayReq` (`Pending`, `Active`, `Closed { message }` and an `eose` flag) and `RelaySend` ("one EVENT waiting for the relay's `OK`"); the user's answer is about `relay.req`. fava2's REQ state has a `WaitingRelay` value (A11, A29). That a REQ streams the relay's events is changed on 2026-09-14 (below): events go only to fava-events.
+2026-09-10 20:21, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Reacting to the word "waiting" in an agent's description of `RelayReq` (`Pending`, `Active`, `Closed { message }` and an `eose` flag) and `RelaySend` ("one EVENT waiting for the relay's `OK`"); the user's answer is about `relay.req`. fava2's REQ phases are `Pending`, `Active` and `Closed`, with an `eosed` flag (A11, A29). That a REQ streams the relay's events is changed on 2026-09-14 (below): events go only to fava-events.
 
 > …
 > No req_as. The use of the account is just in case a relay demands auth so we may auth with that account
@@ -917,18 +917,18 @@ The user decided these; master does not do them.
   A31.
 - A9. A relay subscription stays open while any REQ references it and is `CLOSE`d when the last
   one drops. One never written is removed without a frame. A REQ that references a relay
-  subscription that has already sent `EOSE` reads `Eosed` at once; the events that subscription
+  subscription that has already sent `EOSE` reads `eosed` at once; the events that subscription
   delivered before are in the cache, which is [Subscriptions](subscriptions.md)' to read.
 - A10. The relay mints subscription ids: `fava-<n>` for REQs and `fava-count-<n>` for counts,
   from one counter per `Relay`.
-- A11. A REQ's state is `ReqState`: `WaitingRelay` (a relay subscription it holds is not written
-  on the current connection), `Asked` (all are written, not all have sent `EOSE`), `Eosed` (all
-  have sent `EOSE` on the current connection), or `Closed(message)` (the relay closed one of
-  them; terminal). The relay derives it from the relay subscriptions the REQ holds, so a reader
-  that arrives late reads the same value. After a reconnect the state goes back to
-  `WaitingRelay`, then `Asked`, then `Eosed` again. The names are the agent's. `EOSE` is a state
-  here; the user said it is "not a state, that's a flag on the query" (2026-09-10 18:52); see
-  A29.
+- A11. A REQ's state is `ReqState { phase, eosed }`. The phase is `ReqPhase::Pending` (a relay
+  subscription it holds is not written on the current connection), `Active` (all are written), or
+  `Closed(message)` (the relay closed one of them; terminal). `eosed` is true when every relay
+  subscription it holds has sent `EOSE` on the current connection, and false in every other
+  phase. The relay derives both from the relay subscriptions the REQ holds, so a reader that
+  arrives late reads the same value. After a reconnect the state goes back to `Pending` with
+  `eosed` false, then `Active`, then `eosed` again. `Pending` and `Active` are the user's words
+  (2026-09-10 18:52); the phase names are otherwise the agent's. See A29.
 - A12. A `Req` yields no events. Each event the relay sends on a relay subscription goes through
   that subscription's ordered pipeline to `Events::accept(events, Source::Relay(url))`, once per
   relay subscription however many REQs hold it, in batches of up to 30 events already queued. An
@@ -997,13 +997,12 @@ The user decided these; master does not do them.
   written), no negentropy (NIP-77 messages are ignored), and does not read a relay's
   `supported_nips`.
 - A28. `relay.req([])` opens a relay subscription of its own with no filters.
-- A29. Open: whether a relay's EOSE is a state or a flag. On 2026-09-10 18:52 the user said "that's
-  not a state, that's a flag on the query" and called an unsent REQ "pending". On 2026-09-14 the
-  user named "in EOSE" and "waiting for the relay to come online" as statuses of a subscription on
-  a relay (15:23), and offered both `sub.relays[0].status (eosed)` and `sub.relays[0].eosed ===
-  true` (19:09, "DIRECTIONALLLY"). The later words speak of a subscription, not a REQ, and give
-  both forms, so they do not decide it. Master's `ReqState` has `WaitingRelay`, `Asked`, `Eosed`
-  and `Closed(message)` (A11).
+- A29. A relay's EOSE is a flag, not a state. On 2026-09-10 18:52 the user said "that's not a
+  state, that's a flag on the query" and called an unsent REQ "pending". His later sketches
+  (2026-09-14 15:23, 19:09, the latter "DIRECTIONALLLY") name "in EOSE" and offer `eosed: true`
+  or `status (eosed)` for a subscription on a relay; they are directional and are read as the same
+  flag. `ReqState` and the subscription's `RelayReply` both carry `eosed` beside the phase or
+  status (A11).
 - A30. A relay is never given up on while something holds it, and a held send is rewritten without
   limit (A4, A16); the user said otherwise
   ([Requested, not met by master](#requested-not-met-by-master)). How long "a while" is was never
@@ -1030,7 +1029,7 @@ The user decided these; master does not do them.
 talks to the network (A1). `fava` builds the pool in `Fava::new` (WebSocket transport, AUTH
 declined) or `Fava::with_transport_and_authentication` (any `Transport`, the app's
 `AuthenticationPolicy`, AUTH signed through Accounts), and gives it out as `fava.relays()`. It
-re-exports `Relay`, `Req`, `ReqState`, `Count`, `Sent`, `RelayDocument` and `RelayPool`.
+re-exports `Relay`, `Req`, `ReqPhase`, `ReqState`, `Count`, `Sent`, `RelayDocument` and `RelayPool`.
 
 ```rust,ignore
 let relay = fava.relays().relay("wss://relay.example".parse()?);

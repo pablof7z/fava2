@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fava_accounts::Signer;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Change, EventRecord, Events, Source};
-use fava_relay::{Relay, ReqState, Transport};
+use fava_relay::{Relay, ReqPhase, Transport};
 use fava_relay_pools::RelayPool;
 use fava_signer_local::LocalSigner;
 use nostr::prelude::RelayUrl;
@@ -494,10 +494,11 @@ pub async fn fetch_events(
         tasks.spawn(async move {
             let mut live = req.state();
             let outcome = loop {
-                match (*live.snapshot()).clone() {
-                    ReqState::Eosed => break "eose".to_owned(),
-                    ReqState::Closed(reason) => break format!("closed: {reason}"),
-                    ReqState::WaitingRelay | ReqState::Asked => {}
+                let state = (*live.snapshot()).clone();
+                match state.phase {
+                    ReqPhase::Closed(reason) => break format!("closed: {reason}"),
+                    _ if state.eosed => break "eose".to_owned(),
+                    ReqPhase::Pending | ReqPhase::Active => {}
                 }
                 if live.changed().await.is_err() {
                     break "connection ended".to_owned();

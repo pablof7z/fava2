@@ -774,18 +774,16 @@ follow it while adding relay demand; the separate pending machinery goes. The us
 - A5. `Results` has `events` (an `imbl::OrdMap<EventId, EventRecord>`), `relays` (per relay: the
   narrowed filters asked there and a `RelayStatus`), an aggregate `eose` flag and `error` (the
   last event-level read failure, until a read succeeds).
-- A6. A relay's `RelayStatus` is `WaitingRelay`, `Asked`, `Eosed` or `Closed(message)`, folded from
-  the states of the REQs the subscription holds there: Closed when none is open, Eosed when every
-  open one is, WaitingRelay when every open one is unwritten on the current connection, Asked
-  otherwise. Master has EOSE as a per-relay status value and as the aggregate `eose` flag.
-  Whether EOSE is a state or a flag is open in [Relays](relays.md) A29 (the user's 2026-09-10 and
-  2026-09-14 words, in Requested).
-- A7. `RelayReply` carries `filters`, `status` and `closed`, the last CLOSED message from the
-  relay even while another REQ is open there, which `status` does not carry. It has no `eose`
-  field: the per-relay EOSE is `status == RelayStatus::Eosed`.
+- A6. A relay's `RelayStatus` is `Pending`, `Active` or `Closed(message)`, folded from the states
+  of the REQs the subscription holds there: Closed when none is open, Pending when every open one
+  is unwritten on the current connection, Active otherwise. EOSE is a flag beside it
+  (`RelayReply::eosed`, A7), true when every open REQ has eosed; a Closed relay is not eosed. It
+  is a flag, not a status value ([Relays](relays.md) A29).
+- A7. `RelayReply` carries `filters`, `status`, `eosed` and `closed`, the last CLOSED message from
+  the relay even while another REQ is open there, which `status` does not carry.
 - A8. The aggregate `eose` is true when the subscription asks no relay, false while its held
   relay demand has not caught up with the current request, and otherwise true when every routed
-  relay is Eosed or Closed. A relay's `Eose` item comes once it sent EOSE for every REQ the
+  relay has eosed or is Closed. A relay's `Eose` item comes once it sent EOSE for every REQ the
   subscription holds there, after every event it sent before that EOSE.
 - A9. `LiveFilter` takes live sets (`Live<BTreeSet<_>>`) for `ids`, `authors`, `kinds` and any
   single-letter tag. A live field replaces the filter's own value for that field; a union is
@@ -801,7 +799,7 @@ follow it while adding relay demand; the separate pending machinery goes. The us
   on a relay is [Relays](relays.md)' work.
 - A12. When a request changes it is routed again. Every REQ the new request wants is held before
   any unwanted one is released, with no timer between; a REQ both want is kept. A relay whose
-  REQs changed does not read Eosed until the new REQs send EOSE. While a request is unchanged,
+  REQs changed does not read `eosed` until the new REQs send EOSE. While a request is unchanged,
   its route only grows.
 - A13. A REQ the relay closed is not asked again while the request still wants that filter; if
   the request stops wanting it and later wants it again, it is asked again.

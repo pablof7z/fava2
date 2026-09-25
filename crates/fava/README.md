@@ -92,7 +92,7 @@ again. Callers that want a particular reset explicitly supply the desired
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`,
 `ResolvedScope`, `ScopeError`), the subscription types (`Subscription`, `Request`,
 `LiveFilter`, `EventRecord`, `Item`, `Results`, `RelayReply`, `RelayStatus`,
-`SubscribeError`), the relay types (`Relay`, `Req`, `ReqState`, `Count`, `Sent`,
+`SubscribeError`), the relay types (`Relay`, `Req`, `ReqPhase`, `ReqState`, `Count`, `Sent`,
 `RelayDocument`) and `RelayPool`.
 
 `Fava::new` declines every AUTH challenge.

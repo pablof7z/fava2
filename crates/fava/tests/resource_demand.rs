@@ -185,7 +185,7 @@ async fn eose_from(subscription: &Subscription, relay: &RelayUrl) {
         .snapshot()
         .relays
         .get(relay)
-        .is_some_and(|reply| reply.status == fava::RelayStatus::Eosed)
+        .is_some_and(|reply| reply.eosed)
     {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
