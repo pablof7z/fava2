@@ -33,7 +33,7 @@ let fava = Fava::builder(Stores {
 .routers(|fava| {
     Routers::new()
         .with(RelayHints::new(fava))
-        .with(Outbox::new(fava, [indexer]))
+        .with(Outbox::new(fava, [indexer]).expect("outbox opens"))
         .with(Fallback::new([fallback]))
 });
 # fava.shutdown().await;
