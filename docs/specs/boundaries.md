@@ -973,7 +973,7 @@ entries used only in tests.
 | Crate | Owns | Depends on (fava crates the non-test code uses) | Must not know |
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([Live values](live-values.md)) | none | any Nostr type |
-| `fava-event-model` | `EventRecord`, `VerifiedEvent`, `Retention`, `Clock`, the NIP-09 `deletes` rule | none | storage, relays |
+| `fava-event-model` | `EventRecord`, `VerifiedEvent`, `Clock`, the NIP-09 `deletes` rule | none | storage, relays |
 | `fava-event-store` | the storage contract and its conformance cases | event-model | an engine |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | event-store, event-model | events, relays |
 | `fava-events` | accepted event truth: dedup, provenance, replacement, expiry, watches ([Events](events.md)) | event-model, event-store, live | relays, publications |

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava_event_model::{Clock, EventRecord, Retention, Source, SystemClock, VerifiedEvent};
+use fava_event_model::{Clock, EventRecord, Source, SystemClock, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use nostr::prelude::{Event, EventId, Filter, Kind, RelayUrl, Timestamp};
 use rusqlite::types::Value;
@@ -558,12 +558,8 @@ impl<C: Clock> EventStore for SqliteEventStore<C> {
         .map_err(EventStoreError::new)
     }
 
-    fn save(
-        &self,
-        events: &[VerifiedEvent],
-        source: &Source,
-    ) -> Result<Vec<Retention>, EventStoreError> {
-        (|| -> Result<Vec<Retention>, SqliteEventStoreError> {
+    fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError> {
+        (|| -> Result<(), SqliteEventStoreError> {
             let now = self.inner.clock.now();
             let mut connection = self
                 .inner
@@ -582,28 +578,6 @@ impl<C: Clock> EventStore for SqliteEventStore<C> {
             for event in events {
                 save_event(&transaction, event, source, now, &mut updates)?;
             }
-            let mut final_retention: BTreeMap<Vec<u8>, Retention> = events
-                .iter()
-                .map(|event| (event.event().id.as_bytes().to_vec(), Retention::Dropped))
-                .collect();
-            for update in &updates {
-                match update {
-                    RecentIdUpdate::Held(id, _) => {
-                        if let Some(retention) = final_retention.get_mut(id.as_bytes().as_slice()) {
-                            *retention = Retention::Held;
-                        }
-                    }
-                    RecentIdUpdate::Removed(id) => {
-                        if let Some(retention) = final_retention.get_mut(id.as_slice()) {
-                            *retention = Retention::Dropped;
-                        }
-                    }
-                }
-            }
-            let retentions = events
-                .iter()
-                .map(|event| final_retention[&event.event().id.as_bytes()[..]])
-                .collect();
             transaction.commit()?;
             for update in updates {
                 match update {
@@ -611,7 +585,7 @@ impl<C: Clock> EventStore for SqliteEventStore<C> {
                     RecentIdUpdate::Removed(id) => recent.remove_bytes(&id),
                 }
             }
-            Ok(retentions)
+            Ok(())
         })()
         .map_err(EventStoreError::new)
     }

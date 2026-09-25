@@ -11,7 +11,7 @@ use std::{
 };
 
 use fava_accounts::Accounts;
-use fava_event_model::{EventRecord, Retention, Source, VerifiedEvent};
+use fava_event_model::{EventRecord, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
@@ -139,7 +139,7 @@ impl EventStore for DelayedEventStore {
         &self,
         events: &[VerifiedEvent],
         source: &Source,
-    ) -> Result<Vec<Retention>, EventStoreError> {
+    ) -> Result<(), EventStoreError> {
         self.gate.entered.send(()).unwrap();
         self.gate.release.lock().unwrap().recv().unwrap();
         self.inner.save(events, source)

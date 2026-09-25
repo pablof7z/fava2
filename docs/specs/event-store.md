@@ -588,21 +588,11 @@ not withdraw the 2026-09-11 "10 no" and "6 no" about writing to the cache (A24).
 
 The user decided these; master does not do them.
 
-- A copy of an event the store already holds is not verified again: "only verify the event and
-  signature if it's going to be ingested because it's a new fucking event" (2026-09-14 13:16).
-  Firm. Master verifies a held copy in full before `save` records its relay, because only a
-  `VerifiedEvent` crosses the store boundary; an agent chose this on 2026-09-15 and the user was not
-  asked (A5; [Events](events.md#requested-not-met-by-master)).
 - A scope with the cache off does not write to the cache: "10 no" (2026-09-11 15:42) to "every
   event is still written to the cache", and "6 no" (18:11) to replacements and deletions always
   reaching it. Firm; the user's 2026-09-17 "sources.cache = query the cache?" speaks only of reading and
   does not withdraw it. Master saves every accepted event whatever the scope (A24;
   [Scope](scope.md#requested-not-met-by-master)).
-- `save` reports nothing about what happened: "why on earth would event-cache-stores' save FORCE
-  implemetnations to return a result of what happened … DO LESS" (2026-09-14 13:53), "why does
-  save() need to return `kept`?" (15:28), and a model at 15:55 in which `fava-events` needs no
-  answer. Hedged: at 14:22 the user answered "sure, whatever" to `save` returning what it kept and
-  removed. Master returns one `Retention` per input (A4).
 - Stores and routers are passed as calls when Fava is built, and crate folders are grouped by
   purpose (2026-09-07 08:34, settled 08:58). Firm on the shape; the syntax is illustrative.
   Master takes a prebuilt `Events` built from a store, and keeps crates flat under `crates/`
@@ -622,15 +612,14 @@ The user decided these; master does not do them.
   reply to the user that day ("The scope stays in the store's API, as you asked"); the change to
   sources was never put to the user. Open: whether the store takes the scope or only its sources.
 - A4. `save` takes an ordered batch of verified events with one `Source` for the whole batch,
-  applies it in one transaction, all or nothing, and returns one `Retention` (`Held` or
-  `Dropped`) per input: whether that event is held after the whole batch. `fava-events` uses it
-  to deliver only held events. This is not what the user asked
-  ([Requested, not met by master](#requested-not-met-by-master)).
-- A5. Only a `VerifiedEvent` crosses the store boundary; one can be made only by checking the
-  event's id and signature. So `fava-events` verifies a copy of an event the store already holds
-  before `save` records its relay (`crates/fava-events/src/lib.rs`, the `has_event_id` `Ok(true)`
-  branch). This is not what the user asked
-  ([Requested, not met by master](#requested-not-met-by-master)).
+  applies it in one transaction, all or nothing, and returns nothing per input (the user asked for
+  that, 2026-09-14). `fava-events` delivers what it decided at arrival ([Events](events.md) A9).
+- A5. Only a `VerifiedEvent` crosses the store boundary. `VerifiedEvent::new` checks an event's id and
+  signature; `VerifiedEvent::from_held` wraps a record the store already holds, which it checked at
+  ingest. `fava-events` compares a copy of a held event with the held record by signature and hands
+  the held record back to `save`, so a copy is never verified again ([Events](events.md) A3). The
+  store does not compare signatures itself; an agent chose to keep that in `fava-events`, which
+  already reads the held record.
 - A6. `has_event_id` is exact. It answers from a least-recently-used set of the 4,096 ids most
   recently saved or checked, and on a miss looks the id up in the database. It answers `false`
   for an id that was replaced, deleted, expired or never saved.
@@ -710,8 +699,7 @@ facade never see the store's type.
 ```rust
 pub trait EventStore: Send + Sync + 'static {
     fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError>;
-    fn save(&self, events: &[VerifiedEvent], source: &Source)
-        -> Result<Vec<Retention>, EventStoreError>;
+    fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError>;
     fn query(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
         -> Result<Vec<EventRecord>, EventStoreError>;
     fn count(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
@@ -719,7 +707,7 @@ pub trait EventStore: Send + Sync + 'static {
 }
 ```
 
-`VerifiedEvent`, `Source`, `Retention`, `EventRecord` and `Clock` come from
+`VerifiedEvent`, `Source`, `EventRecord` and `Clock` come from
 `fava-event-model`, shared with [Events](events.md).
 
 - **`has_event_id`** says exactly whether the store holds a visible event with that id (A6).
@@ -733,7 +721,7 @@ pub trait EventStore: Send + Sync + 'static {
   - ephemeral events are never stored (A11).
 
   A later event in the batch can replace or delete an earlier one. A copy of a held event adds
-  its source (A12). The result says, per input, whether it is held afterwards.
+  its source (A12). `save` reports nothing per input.
 - **`query`** answers any NIP-01 filter from indexes: `ids`, `authors`, `kinds`, any
   single-letter tag, `since`, `until`, `limit`, several filters at once (A13, A14). It can be
   restricted to events received from given sources (A3, A12). It returns `EventRecord`s, each

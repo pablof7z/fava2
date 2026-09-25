@@ -1,15 +1,12 @@
 use std::collections::{BTreeSet, HashMap};
 
-use nostr::prelude::{
-    Event, EventId, Filter, Kind, MatchEventOptions, PublicKey, SingleLetterTag, Timestamp,
-};
+use nostr::prelude::{Event, Filter, Kind, MatchEventOptions, SingleLetterTag, Timestamp};
 
 pub(crate) type WatchId = u64;
 
 #[derive(Clone)]
 enum Anchor {
     Id([u8; 32]),
-    HexTag(SingleLetterTag, [u8; 32]),
     Tag(SingleLetterTag, Box<str>),
     Author([u8; 32]),
     Kind(Kind),
@@ -37,7 +34,6 @@ pub(crate) struct Matcher {
     free: Vec<usize>,
     by_filter: HashMap<Filter, usize>,
     ids: HashMap<[u8; 32], Vec<usize>>,
-    hex_tags: HashMap<SingleLetterTag, HashMap<[u8; 32], Vec<usize>>>,
     tags: HashMap<SingleLetterTag, HashMap<Box<str>, Vec<usize>>>,
     authors: HashMap<[u8; 32], Vec<usize>>,
     kinds: HashMap<Kind, Vec<usize>>,
@@ -94,17 +90,7 @@ impl Matcher {
             candidates.extend_from_slice(found);
         }
         for (letter, values) in &tags.values {
-            if *letter == SingleLetterTag::LOWERCASE_E || *letter == SingleLetterTag::LOWERCASE_P {
-                if let Some(index) = self.hex_tags.get(letter) {
-                    for value in values {
-                        if let Some(bytes) = decode_hex_tag(*letter, value)
-                            && let Some(found) = index.get(&bytes)
-                        {
-                            candidates.extend_from_slice(found);
-                        }
-                    }
-                }
-            } else if let Some(index) = self.tags.get(letter) {
+            if let Some(index) = self.tags.get(letter) {
                 for value in values {
                     if let Some(found) = index.get(*value) {
                         candidates.extend_from_slice(found);
@@ -248,13 +234,6 @@ impl Matcher {
     fn file(&mut self, index: usize, anchor: Anchor) {
         match anchor {
             Anchor::Id(value) => self.ids.entry(value).or_default().push(index),
-            Anchor::HexTag(letter, value) => self
-                .hex_tags
-                .entry(letter)
-                .or_default()
-                .entry(value)
-                .or_default()
-                .push(index),
             Anchor::Tag(letter, value) => self
                 .tags
                 .entry(letter)
@@ -271,14 +250,6 @@ impl Matcher {
     fn unfile(&mut self, index: usize, anchor: Anchor) {
         match anchor {
             Anchor::Id(value) => remove_index(&mut self.ids, &value, index),
-            Anchor::HexTag(letter, value) => {
-                if let Some(values) = self.hex_tags.get_mut(&letter) {
-                    remove_index(values, &value, index);
-                    if values.is_empty() {
-                        self.hex_tags.remove(&letter);
-                    }
-                }
-            }
             Anchor::Tag(letter, value) => {
                 if let Some(values) = self.tags.get_mut(&letter) {
                     remove_index(values, &value, index);
@@ -322,23 +293,15 @@ fn anchors(filter: &Filter) -> Vec<Anchor> {
         return ids.iter().map(|id| Anchor::Id(id.to_bytes())).collect();
     }
 
-    let preferred = [
-        SingleLetterTag::LOWERCASE_E,
-        SingleLetterTag::LOWERCASE_P,
-        SingleLetterTag::LOWERCASE_A,
-        SingleLetterTag::LOWERCASE_Q,
-    ];
-    if let Some((letter, values)) = preferred
+    if let Some((letter, values)) = filter
+        .generic_tags
         .iter()
-        .filter_map(|letter| {
-            filter
-                .generic_tags
-                .get(letter)
-                .map(|values| (*letter, values))
-        })
         .min_by_key(|(_, values)| values.len())
     {
-        return tag_anchors(letter, values);
+        return values
+            .iter()
+            .map(|value| Anchor::Tag(*letter, value.clone().into_boxed_str()))
+            .collect();
     }
     if let Some(authors) = filter
         .authors
@@ -350,40 +313,10 @@ fn anchors(filter: &Filter) -> Vec<Anchor> {
             .map(|author| Anchor::Author(author.to_bytes()))
             .collect();
     }
-    if let Some((letter, values)) = filter
-        .generic_tags
-        .iter()
-        .min_by_key(|(_, values)| values.len())
-    {
-        return tag_anchors(*letter, values);
-    }
     if let Some(kinds) = filter.kinds.as_ref().filter(|kinds| !kinds.is_empty()) {
         return kinds.iter().copied().map(Anchor::Kind).collect();
     }
     vec![Anchor::Always]
-}
-
-fn tag_anchors(letter: SingleLetterTag, values: &BTreeSet<String>) -> Vec<Anchor> {
-    if letter == SingleLetterTag::LOWERCASE_E || letter == SingleLetterTag::LOWERCASE_P {
-        values
-            .iter()
-            .filter_map(|value| decode_hex_tag(letter, value))
-            .map(|value| Anchor::HexTag(letter, value))
-            .collect()
-    } else {
-        values
-            .iter()
-            .map(|value| Anchor::Tag(letter, value.clone().into_boxed_str()))
-            .collect()
-    }
-}
-
-fn decode_hex_tag(letter: SingleLetterTag, value: &str) -> Option<[u8; 32]> {
-    if letter == SingleLetterTag::LOWERCASE_E {
-        EventId::from_hex(value).ok().map(|id| id.to_bytes())
-    } else {
-        PublicKey::from_hex(value).ok().map(|key| key.to_bytes())
-    }
 }
 
 struct EventTags<'a> {
@@ -416,19 +349,21 @@ fn tags_match(filter: &Filter, event: &EventTags<'_>) -> bool {
 mod tests {
     use super::*;
     use std::alloc::{GlobalAlloc, Layout, System};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::cell::Cell;
     use std::time::Instant;
 
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag};
 
     struct CountingAllocator;
-    static COUNT: AtomicBool = AtomicBool::new(false);
-    static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static COUNT: Cell<bool> = const { Cell::new(false) };
+        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    }
 
     unsafe impl GlobalAlloc for CountingAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            if COUNT.load(Ordering::Relaxed) {
-                ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+            if COUNT.with(Cell::get) {
+                ALLOCATIONS.with(|count| count.set(count.get() + 1));
             }
             unsafe { System.alloc(layout) }
         }
@@ -469,9 +404,16 @@ mod tests {
         assert!(matches!(anchors(&cases[0])[0], Anchor::Id(_)));
         assert!(matches!(
             anchors(&cases[1])[0],
-            Anchor::HexTag(SingleLetterTag::LOWERCASE_E, _)
+            Anchor::Tag(SingleLetterTag::LOWERCASE_E, _)
         ));
-        assert!(matches!(anchors(&cases[2])[0], Anchor::Author(_)));
+        assert!(matches!(
+            anchors(&cases[2])[0],
+            Anchor::Tag(SingleLetterTag::LOWERCASE_H, _)
+        ));
+        assert!(matches!(
+            anchors(&Filter::new().author(other.public_key()).kind(Kind::TextNote))[0],
+            Anchor::Author(_)
+        ));
         assert!(matches!(
             anchors(&cases[3])[0],
             Anchor::Tag(SingleLetterTag::LOWERCASE_H, _)
@@ -559,19 +501,37 @@ mod tests {
         );
         let tags = EventTags::new(&sample);
         let group = Filter::new().custom_tag(SingleLetterTag::LOWERCASE_H, "group");
-        ALLOCATIONS.store(0, Ordering::Relaxed);
-        COUNT.store(true, Ordering::Relaxed);
-        assert!(
-            matcher.hex_tags[&SingleLetterTag::LOWERCASE_E].contains_key(&target.id.to_bytes())
-        );
-        assert!(
-            matcher.hex_tags[&SingleLetterTag::LOWERCASE_P]
-                .contains_key(&keys.public_key().to_bytes())
-        );
+        ALLOCATIONS.with(|count| count.set(0));
+        COUNT.with(|count| count.set(true));
+        assert!(matcher.tags[&SingleLetterTag::LOWERCASE_E].contains_key(e.as_str()));
+        assert!(matcher.tags[&SingleLetterTag::LOWERCASE_P].contains_key(p.as_str()));
         assert!(matcher.tags[&SingleLetterTag::LOWERCASE_H].contains_key("group"));
         assert!(tags_match(&group, &tags));
-        COUNT.store(false, Ordering::Relaxed);
-        assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 0);
+        COUNT.with(|count| count.set(false));
+        assert_eq!(ALLOCATIONS.with(Cell::get), 0);
+    }
+
+    #[test]
+    fn a_tag_filter_whose_values_are_not_hex_still_receives_matching_events() {
+        let keys = Keys::generate();
+        let sample = event(
+            &keys,
+            1,
+            vec![
+                Tag::parse(["p", "not-a-key"]).unwrap(),
+                Tag::parse(["e", "not-an-id"]).unwrap(),
+            ],
+        );
+        let mut matcher = Matcher::default();
+        matcher.register(
+            1,
+            &[Filter::new().custom_tag(SingleLetterTag::LOWERCASE_P, "not-a-key")],
+        );
+        matcher.register(
+            2,
+            &[Filter::new().custom_tag(SingleLetterTag::LOWERCASE_E, "not-an-id")],
+        );
+        assert_eq!(matcher.matching(&sample), vec![1, 2]);
     }
 
     #[test]

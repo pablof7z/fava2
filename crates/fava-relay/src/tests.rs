@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use fava_event_model::{Retention, VerifiedEvent};
+use fava_event_model::{VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Change, Events, Source};
@@ -143,7 +143,7 @@ impl EventStore for RecordingStore {
         &self,
         events: &[VerifiedEvent],
         source: &Source,
-    ) -> Result<Vec<Retention>, EventStoreError> {
+    ) -> Result<(), EventStoreError> {
         let mut state = self.state.lock().expect("recording acceptor poisoned");
         let call = state.calls.len();
         state

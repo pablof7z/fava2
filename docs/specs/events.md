@@ -577,15 +577,17 @@ for it to be simplified.
   returns one result per event, in order. The only errors are `AcceptError::BadId`, `BadSignature`,
   `Closed` and `Store`. An event that changes nothing (a stale replaceable, a seen ephemeral event)
   returns `Ok(())`; there is no "duplicate", "refused" or "saved versus delivered" result.
-- A3. A copy of an event the store already holds (`has_event_id` is true) is fully verified, id and
-  signature, before the store records its relay as a source. This contradicts the user's words: a
-  copy may be checked by comparing its signature with the stored one (2026-08-12, 2026-08-17), and
-  only an event that will be ingested because it is new is verified (2026-09-14 13:16). An agent
-  chose full verification on 2026-09-15 so a forged copy cannot add a false relay source; the user
-  did not answer that. Not met by master ([Requested, not met by master](#requested-not-met-by-master)).
-- A4. After a copy is saved, `fava-events` reads the event back from the store by id and delivers the
-  record with its added source as an `Added` change to the watches whose filters match it; a watch
-  already holding it gets the record replaced, not a second event.
+- A3. A copy of an event the store already holds (`has_event_id` is true) is not verified: its id is
+  not recomputed and no Schnorr check runs. `fava-events` reads the held record by id and compares the
+  copy's signature bytes with the held one. Equal: the held event, which the store checked when it
+  first ingested it, is handed back to `save` (`VerifiedEvent::from_held`) so the store records the
+  new source. Different: that copy alone is refused with `AcceptError::BadSignature`. The user asked
+  for this comparison (2026-08-12, 2026-08-17, 2026-09-14 13:16); an agent chose that a forged copy
+  is refused, not merely ignored ("if not equal skip it", 2026-08-17 15:47). If the id is held by a
+  read that then finds nothing (expired or deleted in between), the copy is treated as a new event.
+- A4. For a held copy, `fava-events` delivers the held record with the batch's source added as an
+  `Added` change to the watches whose filters match it, after the save; a watch already holding it
+  gets the record replaced, not a second event.
 - A5. A version of a replaceable or addressable event is newer when its `created_at` is later, or equal
   with the lower id. The best known version per coordinate is kept in memory for 4,096 coordinates;
   on a miss `fava-events` asks the store. An event that is not newer is ignored before verification.
@@ -598,8 +600,11 @@ for it to be simplified.
   is delivered like any event; each target's removal goes to the watches whose filters match it.
 - A8. An ephemeral event is verified once, remembered among the last 4,096 ephemeral ids, delivered
   once as an `Added` change that never enters a watch's current records, and never saved.
-- A9. Delivery follows the store's `Retention` for each input: only a `Held` event is delivered. A
-  failed save fails every saved event of the batch and delivers nothing.
+- A9. `save` reports nothing per input; `fava-events` delivers what it decided at arrival, after the
+  save. A failed save fails every saved event of the batch and delivers nothing. Two consequences the
+  user accepted: a re-sent note whose deletion the store already holds can be delivered once, and an
+  event that is already expired on arrival is delivered to the watches (Subscriptions drops an
+  expired record at its own clock, [Subscriptions](subscriptions.md) A18).
 - A10. No lock spans verification, saving and delivery. Two batches carrying competing versions of one
   coordinate at the same moment can reach a watch in either order; the store keeps the winner.
 - A11. An event that expires while a watch holds it produces no removal; later openings do not see it
@@ -627,12 +632,12 @@ for it to be simplified.
   returns the net changes since the last drain (additions, then ephemeral events, then removals)
   with the current records they lead to. `live()` only wakes; it carries no events.
 - A16. Watches with the same filter, ignoring `limit`, `since` and `until`, share one matcher entry.
-  An entry is filed under its most selective values: ids; otherwise the smallest set among `e`, `p`,
-  `a` and `q` tag values; otherwise authors; otherwise the smallest other tag set; otherwise kinds;
-  otherwise it is checked for every event. `e` and `p` values are keyed as 32-byte values, other tag
-  values as text. Every tag letter is indexed, so the user's 2026-09-15 09:10 event reaches all five
-  of the user's observers; preferring `e`, `p`, `a` and `q` is an agent choice that the user's question "why would
-  e and p be special in any way?" did not settle.
+  An entry is filed under its most selective values: ids; otherwise the smallest tag set of any
+  letter; otherwise authors; otherwise kinds; otherwise it is checked for every event. Every tag
+  value is keyed as text, whatever its letter, so `e` and `p` are not special (the user's question
+  "why would e and p be special in any way?", 2026-09-15 09:10) and a filter value that is not hex
+  still receives the events that carry it. The order (tags, then authors, then kinds) is an agent
+  choice.
 - A17. `fava-events` does not touch a filter's `search`; the one place that clears it is
   Subscriptions, through which every app read reaches `fava-events` ([Subscriptions](subscriptions.md)
   A19). The store's conformance suite and benchmark have no `search` case ([Event store](event-store.md)
@@ -676,8 +681,8 @@ its open watches hold.
   `Source::Relay(url)`.
 - `EventRecord` is one current event with every source it was received from.
 - `VerifiedEvent` is an event whose id and signature were checked; it is the only input a store's
-  `save` takes. `VerifiedEvent::new` checks the id, then the signature.
-- `Retention::{Held, Dropped}` is whether each saved input is still held after the whole batch.
+  `save` takes. `VerifiedEvent::new` checks the id, then the signature; `VerifiedEvent::from_held`
+  wraps a record the store already holds, which it checked at ingest.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
 - `Clock`, `SystemClock` and `ManualClock` are the time source the stores share (A23).
 
@@ -693,8 +698,9 @@ For each event of a batch:
 
 - **Ephemeral**: an id seen recently is ignored; otherwise the event is verified and delivered once,
   and never saved (A8).
-- **Held copy**: when `has_event_id` says the store holds it, the copy is verified (A3), saved so the
-  store records its source, and the updated record is delivered to the matching watches (A4).
+- **Held copy**: when `has_event_id` says the store holds it, the copy's signature is compared with
+  the held one without verification (A3), the held event is saved so the store records its source, and
+  the updated record is delivered to the matching watches (A4).
 - **Replaceable or addressable**: compared with the best known version of its coordinate (A5). An
   event that is not newer is ignored without verification. A newer one is verified, saved and
   delivered, and the replaced version's removal goes to the watches that could hold it (A6).
@@ -704,8 +710,7 @@ For each event of a batch:
 
 An event with a bad id or signature is refused on its own; the rest of the batch goes on. Malformed
 tags or content are never a reason to refuse. All verified events of a batch go to the store in one
-`save`, in order, with the batch's source; only events the store reports `Held` are delivered, and
-only after the save (A9). No lock covers this sequence (A10). Expiry is the store's (A11).
+`save`, in order, with the batch's source; events are delivered only after the save (A9). No lock covers this sequence (A10). Expiry is the store's (A11).
 
 ### Watches
 
@@ -733,12 +738,6 @@ observe through `fava.subscribe`.
 
 The user decided these; master does not do them.
 
-- A copy of an event the store already holds is not verified again; only a new event is: "only
-  verify the event and signature if it's going to be ingested because it's a new fucking event"
-  (2026-09-14 13:16). Firm. The copy's signature is compared with the stored one instead: "byte-for-byte
-  check that the signature is what we expect" (2026-08-12, NMP) and "then just compare the signatures"
-  (2026-08-17 15:47). Firm. Master verifies a held copy's id and signature in full before the store
-  records its source, an agent's choice of 2026-09-15 (A3).
 - A scope with the cache off does not write what it brings in to the cache: an agent listed "`cache:
   false` affects reads only, and every event is still written to the cache" and the user answered
   "10 no" (2026-09-11 15:42). Firm. Master saves every accepted non-ephemeral event whatever a

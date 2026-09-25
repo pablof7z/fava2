@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use fava_event_model::{EventRecord, ManualClock, Retention, Source, VerifiedEvent};
+use fava_event_model::{EventRecord, ManualClock, Source, VerifiedEvent};
 use fava_event_store::EventStore;
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, MatchEventOptions, PublicKey,
@@ -123,13 +123,13 @@ fn verified(event: &Arc<Event>) -> VerifiedEvent {
     VerifiedEvent::new(event.as_ref().clone()).unwrap()
 }
 
-fn save<S: EventStore>(store: &S, events: &[Arc<Event>], source: Source) -> Vec<Retention> {
+fn save<S: EventStore>(store: &S, events: &[Arc<Event>], source: Source) {
     let events: Vec<_> = events.iter().map(verified).collect();
-    store.save(&events, &source).unwrap()
+    store.save(&events, &source).unwrap();
 }
 
-fn save_one<S: EventStore>(store: &S, event: &Arc<Event>, source: Source) -> Retention {
-    save(store, std::slice::from_ref(event), source)[0]
+fn save_one<S: EventStore>(store: &S, event: &Arc<Event>, source: Source) {
+    save(store, std::slice::from_ref(event), source);
 }
 
 fn query<S: EventStore>(
@@ -247,9 +247,9 @@ mod cases {
         let note = event(&Keys::generate(), Kind::TextNote, 10, "one event", []);
         let relay = source("wss://one.example");
 
-        assert_eq!(save_one(&store, &note, Source::Local), Retention::Held);
-        assert_eq!(save_one(&store, &note, relay.clone()), Retention::Held);
-        assert_eq!(save_one(&store, &note, relay.clone()), Retention::Held);
+        save_one(&store, &note, Source::Local);
+        save_one(&store, &note, relay.clone());
+        save_one(&store, &note, relay.clone());
 
         let records = query(&store, &[Filter::new()], None);
         assert_eq!(ids(&records), vec![note.id]);
@@ -898,24 +898,18 @@ mod cases {
         let alice = Keys::generate();
         let note = event(&alice, Kind::TextNote, 10, "note", []);
         let deletion = event(&alice, Kind::EventDeletion, 11, "", [Tag::event(note.id)]);
-        assert_eq!(
-            save(&store, &[note.clone(), deletion], Source::Local),
-            vec![Retention::Dropped, Retention::Held]
-        );
+        save(&store, &[note.clone(), deletion], Source::Local);
         assert!(query(&store, &[Filter::new().id(note.id)], None).is_empty());
     }
 
-    pub(super) fn batch_replacement_reports_final_ordered_retention<F: StoreFixture>() {
+    pub(super) fn batch_replacement_keeps_only_the_newest<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
         let alice = Keys::generate();
         let kind = Kind::Custom(10_001);
         let old = event(&alice, kind, 10, "old", []);
         let new = event(&alice, kind, 20, "new", []);
-        assert_eq!(
-            save(&store, &[old.clone(), new.clone()], Source::Local),
-            vec![Retention::Dropped, Retention::Held]
-        );
+        save(&store, &[old.clone(), new.clone()], Source::Local);
         assert_eq!(
             ids(&query(&store, &[Filter::new().kind(kind)], None)),
             vec![new.id]
@@ -1184,8 +1178,8 @@ macro_rules! conformance {
             }
 
             #[test]
-            fn batch_replacement_reports_final_ordered_retention() {
-                cases::batch_replacement_reports_final_ordered_retention::<$fixture>();
+            fn batch_replacement_keeps_only_the_newest() {
+                cases::batch_replacement_keeps_only_the_newest::<$fixture>();
             }
 
             #[test]

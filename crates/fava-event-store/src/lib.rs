@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use fava_event_model::{EventRecord, Retention, Source, VerifiedEvent};
+use fava_event_model::{EventRecord, Source, VerifiedEvent};
 use nostr::prelude::{EventId, Filter};
 
 /// Cloneable event-store operation failure preserving its backend cause.
@@ -44,12 +44,8 @@ pub trait EventStore: Send + Sync + 'static {
     fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError>;
 
     /// Stores verified events in order with one shared source, applying every
-    /// Nostr rule all or nothing, and reports each input's final retention.
-    fn save(
-        &self,
-        events: &[VerifiedEvent],
-        source: &Source,
-    ) -> Result<Vec<Retention>, EventStoreError>;
+    /// Nostr rule all or nothing. It reports nothing per input.
+    fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError>;
 
     /// Returns stored events matching any filter in Nostr event order.
     ///

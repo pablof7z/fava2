@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use fava::{Fava, Item, Subscription};
 use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
-use fava_event_model::{EventRecord, ManualClock, Retention, Source, VerifiedEvent};
+use fava_event_model::{EventRecord, ManualClock, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{AcceptError, Events};
@@ -645,7 +645,7 @@ impl EventStore for HeldReadStore {
         &self,
         events: &[VerifiedEvent],
         source: &Source,
-    ) -> Result<Vec<Retention>, EventStoreError> {
+    ) -> Result<(), EventStoreError> {
         self.inner.save(events, source)
     }
 

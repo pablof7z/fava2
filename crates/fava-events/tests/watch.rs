@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fava_event_model::{EventRecord, ManualClock, Retention, Source, VerifiedEvent};
+use fava_event_model::{EventRecord, ManualClock, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Change, Events, WatchOptions};
@@ -57,7 +57,7 @@ impl EventStore for QueryStore {
         &self,
         events: &[VerifiedEvent],
         source: &Source,
-    ) -> Result<Vec<Retention>, EventStoreError> {
+    ) -> Result<(), EventStoreError> {
         self.inner.save(events, source)
     }
 
