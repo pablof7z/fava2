@@ -83,11 +83,11 @@ accounts
     .select_account(public_key)
     .expect("recovered account is known");
 
-assert!(!accounts.can_sign_as(public_key));
+assert!(!accounts.snapshot().account(public_key).unwrap().can_sign());
 accounts
-    .replace_signer(app_reconstructed_signer)
-    .expect("recovered account is known");
-assert!(accounts.can_sign_as(public_key));
+    .add_signer(app_reconstructed_signer)
+    .expect("accounts are open");
+assert!(accounts.snapshot().account(public_key).unwrap().can_sign());
 ```
 
 Applications persist public keys, the current selection, signer restoration

@@ -337,7 +337,7 @@ mod tests {
         );
 
         accounts
-            .replace_signer(Arc::new(Online(alice.clone())))
+            .add_signer(Arc::new(Online(alice.clone())))
             .unwrap();
         let signed = wait_publication(&replacement, |state| state.event().verify_signature()).await;
         assert_eq!(signed.event().id, zero.id);
@@ -360,7 +360,7 @@ mod tests {
         );
 
         accounts
-            .replace_signer(Arc::new(Failing(alice.clone())))
+            .add_signer(Arc::new(Failing(alice.clone())))
             .unwrap();
         let deletion = fava
             .publish(

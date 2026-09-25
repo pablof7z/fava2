@@ -323,7 +323,8 @@ The user decided these; master does not do them.
   eleven passthroughs (`switch_account`, `log_out`, `current_account`, `account_state`,
   `add_account`, `add_signer`, `replace_signer`, `remove_account`, `select_account`,
   `clear_current_account`, `can_sign_as`) were second doors by the same rule (one way of doing a
-  thing), so all twelve were deleted. Callers use `fava.accounts()`; what `log_in` did is
+  thing), so all twelve were deleted, and `Accounts::replace_signer` and `Accounts::can_sign_as`
+  went with them (`add_signer` reattaches; a snapshot's `Account::can_sign()` answers availability). Callers use `fava.accounts()`; what `log_in` did is
   `add_signer` then `select_account` ([Accounts](accounts.md) A18).
 - A8. `sign`, `publish`, `query`, `count`, `watch` and `subscribe` on `Fava` each snapshot the
   shared defaults into a `FavaHandle` and call the same method on it; the handle calls the

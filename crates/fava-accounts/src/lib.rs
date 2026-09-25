@@ -508,31 +508,6 @@ impl Accounts {
         Ok(public_key)
     }
 
-    /// Replaces the signer attached to an already known account.
-    ///
-    /// # Arguments
-    ///
-    /// * `signer` - replacement signer, whose public key must already be known
-    pub fn replace_signer(&self, signer: Arc<dyn Signer>) -> Result<(), AccountError> {
-        let public_key = signer.public_key();
-        let availability = signer.availability();
-        let (result, retired) = self.mutate(|state| {
-            let Some(account) = state.accounts.get_mut(&public_key) else {
-                return (
-                    false,
-                    (Err(AccountError::UnknownAccount(public_key)), Some(signer)),
-                );
-            };
-            let public_changed = account.availability != Some(availability);
-            account.availability_observation += 1;
-            let retired = account.signer.replace(signer);
-            account.availability = Some(availability);
-            (public_changed, (Ok(()), retired))
-        })?;
-        drop(retired);
-        result
-    }
-
     /// Removes an account and its signer attachment.
     ///
     /// The current selection is cleared when it names the removed account.
@@ -623,17 +598,6 @@ impl Accounts {
             account.availability = availability;
             (true, ())
         })
-    }
-
-    /// Reports whether a known account has an available attached signer.
-    ///
-    /// # Arguments
-    ///
-    /// * `public_key` - account whose signing capability is queried
-    pub fn can_sign_as(&self, public_key: PublicKey) -> bool {
-        self.snapshot()
-            .account(public_key)
-            .is_some_and(Account::can_sign)
     }
 
     /// The one signing operation. It mutates no other Fava owner.

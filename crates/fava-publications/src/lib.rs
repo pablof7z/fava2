@@ -3492,7 +3492,7 @@ mod tests {
             .publish(malformed.clone(), fixed([relay("wss://one.example")]))
             .unwrap();
         accounts
-            .replace_signer(Arc::new(LocalSigner::new(keys)))
+            .add_signer(Arc::new(LocalSigner::new(keys)))
             .unwrap();
         publications.advance_signing();
         wait_for_state(&publication, |state| {
@@ -4175,7 +4175,7 @@ mod tests {
         );
 
         accounts
-            .replace_signer(Arc::new(LocalSigner::new(keys.clone())))
+            .add_signer(Arc::new(LocalSigner::new(keys.clone())))
             .unwrap();
         publications.advance_signing();
         wait_for_state(&publication, |state| state.progress == Progress::Accepted).await;
