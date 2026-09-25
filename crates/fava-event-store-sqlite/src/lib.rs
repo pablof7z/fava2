@@ -53,24 +53,6 @@ CREATE TABLE IF NOT EXISTS expirations (expiration INTEGER NOT NULL, event INTEG
   PRIMARY KEY (expiration, event)) WITHOUT ROWID;
 "#;
 
-const REQUIRED_OBJECTS: &[&str] = &[
-    "events",
-    "events_all",
-    "events_by_author",
-    "events_by_kind",
-    "events_by_author_kind",
-    "tags",
-    "tags_by_value_rank",
-    "tags_by_event",
-    "relays",
-    "sources",
-    "sources_by_event",
-    "winners",
-    "deletions",
-    "deleted_until",
-    "expirations",
-];
-
 /// Failure returned by [`SqliteEventStore`].
 #[derive(Debug)]
 pub enum SqliteEventStoreError {
@@ -191,44 +173,6 @@ impl<C: Clock> SqliteEventStore<C> {
         configure_connection(&connection, false)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.execute_batch(SCHEMA)?;
-        Ok(Self::from_connection(path, clock, connection))
-    }
-
-    /// Opens an existing, complete WAL event-cache database without migrating it.
-    pub fn open(path: impl AsRef<Path>, clock: C) -> Result<Self, SqliteEventStoreError> {
-        let path = path.as_ref().to_path_buf();
-        if !path.is_file() {
-            return Err(SqliteEventStoreError::InvalidDatabase(
-                "database file does not exist".to_owned(),
-            ));
-        }
-
-        // Validate through a read-only handle so rejected inputs remain untouched.
-        let validation = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        validation.busy_timeout(BUSY_TIMEOUT)?;
-        let journal_mode: String =
-            validation.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-        if !journal_mode.eq_ignore_ascii_case("wal") {
-            return Err(SqliteEventStoreError::InvalidDatabase(
-                "journal_mode is not WAL".to_owned(),
-            ));
-        }
-        for name in REQUIRED_OBJECTS {
-            let present: bool = validation.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = ?1)",
-                [name],
-                |row| row.get(0),
-            )?;
-            if !present {
-                return Err(SqliteEventStoreError::InvalidDatabase(format!(
-                    "required schema object {name} is missing"
-                )));
-            }
-        }
-        drop(validation);
-
-        let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        configure_connection(&connection, false)?;
         Ok(Self::from_connection(path, clock, connection))
     }
 
@@ -1304,44 +1248,6 @@ mod tests {
         assert!(mapped[0] < mapped[1]);
         assert!(mapped[1] < mapped[2]);
         assert_eq!(mapped, [i64::MIN, 0, i64::MAX]);
-    }
-
-    #[test]
-    fn open_rejects_invalid_files_without_changing_them() {
-        let missing = path("missing");
-        assert!(SqliteEventStore::open(&missing, clock()).is_err());
-        assert!(!missing.exists());
-
-        let empty = path("empty");
-        fs::write(&empty, []).unwrap();
-        let before = fs::read(&empty).unwrap();
-        assert!(SqliteEventStore::open(&empty, clock()).is_err());
-        assert_eq!(fs::read(&empty).unwrap(), before);
-        fs::remove_file(&empty).unwrap();
-
-        let incomplete = path("incomplete");
-        {
-            let connection = Connection::open(&incomplete).unwrap();
-            connection
-                .pragma_update(None, "journal_mode", "WAL")
-                .unwrap();
-            connection.execute_batch(SCHEMA).unwrap();
-            connection.execute("DROP TABLE tags", []).unwrap();
-        }
-        let before = fs::read(&incomplete).unwrap();
-        assert!(SqliteEventStore::open(&incomplete, clock()).is_err());
-        assert_eq!(fs::read(&incomplete).unwrap(), before);
-        cleanup(&incomplete);
-
-        let non_wal = path("non-wal");
-        {
-            let connection = Connection::open(&non_wal).unwrap();
-            connection.execute_batch(SCHEMA).unwrap();
-        }
-        let before = fs::read(&non_wal).unwrap();
-        assert!(SqliteEventStore::open(&non_wal, clock()).is_err());
-        assert_eq!(fs::read(&non_wal).unwrap(), before);
-        cleanup(&non_wal);
     }
 
     #[test]

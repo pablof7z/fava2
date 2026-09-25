@@ -5654,8 +5654,6 @@ mod tests {
             Filter::new().pubkey(bob),
             Filter::new().hashtag("fava"),
             Filter::new().custom_tag(SingleLetterTag::from_char('t').unwrap(), "other"),
-            Filter::new().search("hello"),
-            Filter::new().search("absent"),
         ];
         for filter in filters {
             assert_eq!(

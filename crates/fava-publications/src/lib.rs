@@ -2597,11 +2597,6 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
                     .map_err(|_| StoreFailure::new("invalid persisted destination relay"))
             })
             .collect::<Result<BTreeSet<_>, StoreFailure>>()?;
-        if !publication.routing && destinations.is_empty() {
-            return Err(StoreFailure::new(
-                "persisted publication has no delivery path",
-            ));
-        }
         let answers = publication
             .answers
             .into_iter()
@@ -3333,8 +3328,10 @@ mod tests {
         let commits_before = store.commits.load(Ordering::SeqCst);
         let sign_calls_before = signer_calls.load(Ordering::SeqCst);
         let accepted_before = events
-            .count(&[Filter::new().kind(Kind::TextNote)], None)
-            .unwrap();
+            .watch(vec![Filter::new().kind(Kind::TextNote)])
+            .unwrap()
+            .1
+            .len();
         let routes_before = publications
             .inner
             .routes
@@ -3360,8 +3357,10 @@ mod tests {
         assert_eq!(signer_calls.load(Ordering::SeqCst), sign_calls_before);
         assert_eq!(
             events
-                .count(&[Filter::new().kind(Kind::TextNote)], None)
-                .unwrap(),
+                .watch(vec![Filter::new().kind(Kind::TextNote)])
+                .unwrap()
+                .1
+                .len(),
             accepted_before
         );
         assert_eq!(publications.condition(), condition_before);
@@ -4454,8 +4453,9 @@ mod tests {
         assert_eq!(stopped.answers, before.answers);
         assert_eq!(
             events
-                .query(&[Filter::new().id(event.id)], None)
+                .watch(vec![Filter::new().id(event.id)])
                 .unwrap()
+                .1
                 .len(),
             1
         );

@@ -615,22 +615,11 @@ numbers in it are the user's example. A performance result is reported with how 
   compiled by anything (no crate includes its README as documentation), so nothing shows they are the
   real working code the user asked for ([Requested, not met by master](#requested-not-met-by-master)).
   Open: how they are checked; recommendation: compile them as doctests.
-- A16. `crates/fava-publications-redb` has five tests that write an older stored layout and assert
-  that it is refused (`previous_delivery_layout_…`, `reason_bearing_destination_layout_…`,
-  `pre_one_event_level_layout_…`, `layout_without_stopped_fact_…`,
-  `previous_relay_selection_layout_is_refused_without_modification`). The user's words pull both ways: a
-  test asserting an old format is refused is still backwards compatibility (2026-07-28 22:53) and
-  malformed-schema tests are pointless (2026-08-30 17:54), but at 17:58 the user kept a schema check whose
-  test makes a stale store refuse to open, and the 2026-09-06 13:16 goal against compatibility code
-  does not say whether such a refusal counts. `reason_bearing_destination_layout_…` was added on
-  2026-09-23 (commit `2088f01`, change `remove-legacy-destination-reasons`), after those rules. A sixth, `unrouted_empty_persisted_publication_is_refused_without_modification`,
-  refuses an invalid state in the current layout, not an old one. A seventh check is negative:
-  `routed_destination_acquisition_reopens_without_router_metadata` asserts that a new record does not
-  contain the old `"reasons"` field (`crates/fava-publications-redb/src/lib.rs:451`), which the user's
-  "Positive or negative awareness are both awareness" also covers. Open: whether refusal checks of
-  an older stored layout stay; recommendation: delete the five tests, the assertion and the fixture,
-  following the 07-28 and 09-06 words, since fava2 has no stored data to protect.
-  [Publications](publications.md) owns the code and [Product](product.md) A9 records the same finding.
+- A16. No test asserts that an older or malformed stored layout is refused, and no fixture holds
+  one: "a test to explicit ensure we are not able to read an old journal row is still a way of
+  backwards compatibility" (2026-07-28 22:53) and tests of a schema "that will never be seen" are
+  "completely pointless code" (2026-08-30 17:54). `crates/fava-publications-redb` keeps its
+  round-trip tests only.
 - A17. `tools/bazelw` gives each checkout its own Bazel output root and disk cache under its own
   `tmp/`, overriding the shared `~/.cache/bazel-fava2-diskcache` in `.bazelrc`. That contradicts the
   user's demand that worktrees share one Bazel disk cache (2026-08-17 08:58, 2026-08-25 19:45):
@@ -714,8 +703,8 @@ Cargo and Bazel.
 
 Rustdoc examples are compiled and run by the doctest gate; README samples are not (A15). Symbol Gate
 lists and signs public symbols, outside the gates; its policy names roots that do not exist, so
-review does not cover the current crates (A14). Five tests in `fava-publications-redb` assert that
-older stored layouts are refused, and one asserts the old `"reasons"` field is absent (A16).
+review does not cover the current crates (A14). No test asserts that an older stored layout is
+refused (A16).
 
 ### Requested, not met by master
 

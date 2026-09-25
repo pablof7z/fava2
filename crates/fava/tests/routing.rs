@@ -212,7 +212,7 @@ async fn shutting_down_fava_with_an_outbox_lookup_open_releases_every_owner_and_
         .await
         .expect("the indexer connection is released");
     assert!(
-        SqliteEventStore::<SystemClock>::open(&path, Default::default()).is_ok(),
+        SqliteEventStore::<SystemClock>::create(&path, Default::default()).is_ok(),
         "no router keeps the event store alive after Fava is gone"
     );
     remove_sqlite(&path);

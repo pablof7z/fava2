@@ -562,8 +562,9 @@ async fn a_queued_relay_list_updates_routing_through_the_fava_event_level() {
     assert_eq!(list.sig, Signature::from_byte_array([0; 64]));
     assert!(
         events
-            .query(&[Filter::new().id(list.id)], None)
+            .watch(vec![Filter::new().id(list.id)])
             .unwrap()
+            .1
             .is_empty()
     );
 
@@ -571,8 +572,9 @@ async fn a_queued_relay_list_updates_routing_through_the_fava_event_level() {
     assert_eq!(relays(&state), BTreeSet::from([relay("queued")]));
     assert!(
         events
-            .query(&[Filter::new().id(list.id)], None)
+            .watch(vec![Filter::new().id(list.id)])
             .unwrap()
+            .1
             .is_empty()
     );
 

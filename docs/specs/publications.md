@@ -1225,16 +1225,9 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
   `MemoryPublicationStore` is volatile, for tests and examples (`push_outcome` queues a commit
   result). `RedbPublicationStore` keeps the value, JSON from `encode_store_state`, under one key of
   one redb table, committed with immediate durability. The format has no version; a value in any
-  other layout fails to decode and is never migrated. `fava-publications-redb` has tests that five
-  earlier layouts, and a stored publication with no delivery path, are refused and left unmodified
-  (`*_refused_without_modification`); a new record is also asserted to lack the old `"reasons"` field. Open: whether
-  these tests should exist. The user called tests of how a wrong stored layout is refused, and the
-  code that makes it fail, "completely pointless code" (predecessor, 2026-08-30 17:54), then chose
-  "Keep it (Recommended)" for the store's schema check and its mismatch test (17:58); later the user
-  dropped schema versions ("it's all version 1", 2026-09-01) and on 2026-09-06 forbade "any type of
-  code that allows for ANY type of compatibility with prior versions", without naming the check.
-  Refusing an old store allows no compatibility, so whether the 17:58 answer still holds is not
-  settled ([Verification](verification.md) A16, [Product](product.md) A9). Also open: the user wants unpublished items "just
+  other layout fails to decode and is never migrated. No test asserts that an old layout is
+  refused, and decoding has no check for a publication with no delivery path
+  ([Verification](verification.md) A16, [Product](product.md) A9). Open: the user wants unpublished items "just
   in memory" and written "somewhere durable", and called redb "a research task" (predecessor,
   2026-08-19); on 2026-09-23 the user asked why `fava-publications-redb` is kept. The store's name is
   also open: the user preferred "unpublished queue store" and then "PublishQueue" (2026-09-07); master

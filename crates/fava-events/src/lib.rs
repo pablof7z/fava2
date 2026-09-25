@@ -286,13 +286,6 @@ impl Watch {
     }
 
     pub fn refilter(&self, filters: Vec<Filter>) -> Result<(), String> {
-        let filters: Vec<_> = filters
-            .into_iter()
-            .map(|mut f| {
-                f.search = None;
-                f
-            })
-            .collect();
         let query = self
             .shared
             .query
@@ -706,13 +699,6 @@ impl Events {
         filters: Vec<Filter>,
         options: WatchOptions,
     ) -> Result<(Watch, Vec<EventRecord>), EventStoreError> {
-        let filters: Vec<_> = filters
-            .into_iter()
-            .map(|mut f| {
-                f.search = None;
-                f
-            })
-            .collect();
         let store = self.inner.store.clone();
         let query_sources = options.sources.clone();
         let query: Arc<Query> = Arc::new(move |filters| {
@@ -766,38 +752,6 @@ impl Events {
             },
             matches,
         ))
-    }
-
-    pub fn query(
-        &self,
-        filters: &[Filter],
-        sources: Option<&BTreeSet<Source>>,
-    ) -> Result<Vec<EventRecord>, EventStoreError> {
-        let stripped: Vec<_> = filters
-            .iter()
-            .map(|f| {
-                let mut f = f.clone();
-                f.search = None;
-                f
-            })
-            .collect();
-        self.inner.store.query(&stripped, sources)
-    }
-
-    pub fn count(
-        &self,
-        filters: &[Filter],
-        sources: Option<&BTreeSet<Source>>,
-    ) -> Result<u64, EventStoreError> {
-        let stripped: Vec<_> = filters
-            .iter()
-            .map(|f| {
-                let mut f = f.clone();
-                f.search = None;
-                f
-            })
-            .collect();
-        self.inner.store.count(&stripped, sources)
     }
 
     pub fn shutdown(&self) {
@@ -1328,29 +1282,6 @@ mod tests {
             &BTreeSet::from([Source::Local, Source::Relay(relay)])
         );
         assert_eq!(drained.current.get(&note.id), Some(enriched));
-    }
-
-    #[test]
-    fn query_strips_filter_search_before_store() {
-        let store = TestStore::default();
-        let events = Events::new(store.clone());
-        let keys = Keys::generate();
-        let event = EventBuilder::new(Kind::TextNote, "needle in a haystack")
-            .custom_created_at(Timestamp::from_secs(1))
-            .finalize(&keys)
-            .unwrap();
-        accept_one(&events, &event, Source::Local).unwrap();
-        let with_search = events
-            .query(&[Filter::new().search("needle")], None)
-            .unwrap();
-        let without_search = events.query(&[Filter::new()], None).unwrap();
-        assert_eq!(
-            with_search.iter().map(|r| r.event().id).collect::<Vec<_>>(),
-            without_search
-                .iter()
-                .map(|r| r.event().id)
-                .collect::<Vec<_>>(),
-        );
     }
 
     #[test]

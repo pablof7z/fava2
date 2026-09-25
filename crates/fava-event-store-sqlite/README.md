@@ -3,8 +3,7 @@
 SQLite-backed implementation of the Fava event-cache contract.
 
 `SqliteEventStore::create` creates a WAL database and installs the cache
-schema. `SqliteEventStore::open` only accepts an existing WAL database with
-the complete schema and does not initialize or migrate files.
+schema. It also opens an existing database file.
 
 The store is given a `Clock`, allowing production use with `SystemClock` and
 deterministic expiry tests with `ManualClock`. It uses one serialized writer

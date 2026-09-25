@@ -113,13 +113,6 @@ fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
 }
 
-fn first_word(content: &str) -> Option<String> {
-    content
-        .split(|character: char| !character.is_ascii_alphanumeric())
-        .find(|word| word.len() >= 8)
-        .map(str::to_owned)
-}
-
 fn parse_sizes() -> BenchResult<Vec<usize>> {
     let raw = std::env::var("FAVA_BENCH_SIZES").unwrap_or_else(|_| DEFAULT_SIZES.to_owned());
     let sizes = raw
@@ -151,7 +144,6 @@ fn discover_shapes(path: &Path) -> BenchResult<Vec<Shape>> {
     let mut addressable = None;
     let mut reaction_e_value = None;
     let mut window_start = None;
-    let mut search = None;
 
     for (line_number, line) in BufReader::new(File::open(path)?).lines().enumerate() {
         let line = line?;
@@ -184,9 +176,6 @@ fn discover_shapes(path: &Path) -> BenchResult<Vec<Shape>> {
             reaction_e_value = event.tags.event_ids().next();
         }
         window_start.get_or_insert(event.created_at);
-        if search.is_none() {
-            search = first_word(&event.content);
-        }
 
         if ids.len() == 50
             && authors.len() >= 50_000
@@ -196,7 +185,6 @@ fn discover_shapes(path: &Path) -> BenchResult<Vec<Shape>> {
             && t_value.is_some()
             && addressable.is_some()
             && reaction_e_value.is_some()
-            && search.is_some()
         {
             break;
         }
@@ -218,7 +206,6 @@ fn discover_shapes(path: &Path) -> BenchResult<Vec<Shape>> {
         addressable.ok_or("no kind 30023 event with a d tag in benchmark input")?;
     let reaction_e_value = reaction_e_value.ok_or("no kind 7 event with an e tag")?;
     let window_start = window_start.ok_or("benchmark input is empty")?;
-    let search = search.ok_or("no eight-character ASCII content word in benchmark input")?;
 
     Ok(vec![
         Shape {
@@ -310,12 +297,6 @@ fn discover_shapes(path: &Path) -> BenchResult<Vec<Shape>> {
         Shape {
             name: "match-everything limit 100",
             filter: Filter::new().limit(100),
-            operation: Operation::Query,
-            growth_limit: Some(3.0),
-        },
-        Shape {
-            name: "search limit 20",
-            filter: Filter::new().search(search).limit(20),
             operation: Operation::Query,
             growth_limit: Some(3.0),
         },
