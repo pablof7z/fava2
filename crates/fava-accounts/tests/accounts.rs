@@ -398,10 +398,10 @@ fn app_reconstructs_public_keys_then_selects_and_reattaches_a_signer() {
     assert_eq!(snapshot.current(), Some(public_key));
     assert_eq!(snapshot.accounts().len(), 1);
     assert_eq!(snapshot.accounts()[0].public_key(), public_key);
-    assert!(!accounts.can_sign_as(public_key));
+    assert!(!accounts.snapshot().account(public_key).unwrap().can_sign());
 
     accounts
-        .replace_signer(Arc::new(LocalSigner::new(keys)))
+        .add_signer(Arc::new(LocalSigner::new(keys)))
         .unwrap();
     let event = accounts
         .sign(EventBuilder::new(Kind::TextNote, "reattached"), None)
@@ -455,7 +455,7 @@ fn idempotent_public_input_does_not_publish_an_owner_revision() {
     accounts.select_account(public_key).unwrap();
     accounts.refresh_signer_availability(public_key).unwrap();
     accounts
-        .replace_signer(Arc::new(LocalSigner::new(keys)))
+        .add_signer(Arc::new(LocalSigner::new(keys)))
         .unwrap();
 
     assert_eq!(accounts.snapshot().revision(), revision);
@@ -530,7 +530,7 @@ fn stale_availability_sample_cannot_overwrite_a_replacement_attachment() {
     observed_start.recv_timeout(Duration::from_secs(1)).unwrap();
 
     accounts
-        .replace_signer(Arc::new(LocalSigner::new(keys)))
+        .add_signer(Arc::new(LocalSigner::new(keys)))
         .unwrap();
     let (released, wake) = &*release;
     *released.lock().unwrap() = true;
@@ -690,15 +690,6 @@ fn add_signer_can_drop_a_reentering_replaced_signer() {
     assert_signer_destructor_reentry_returns(|accounts, public_key| {
         accounts
             .add_signer(Arc::new(PassiveSigner(public_key)))
-            .unwrap();
-    });
-}
-
-#[test]
-fn replace_signer_can_drop_a_reentering_replaced_signer() {
-    assert_signer_destructor_reentry_returns(|accounts, public_key| {
-        accounts
-            .replace_signer(Arc::new(PassiveSigner(public_key)))
             .unwrap();
     });
 }

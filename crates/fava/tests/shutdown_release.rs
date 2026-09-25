@@ -257,7 +257,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
 
         reopened
             .accounts()
-            .replace_signer(Arc::new(Available(keys.clone())))
+            .add_signer(Arc::new(Available(keys.clone())))
             .unwrap();
         let signed = tokio::time::timeout(Duration::from_secs(1), async {
             loop {

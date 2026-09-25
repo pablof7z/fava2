@@ -35,27 +35,27 @@ pub const PINS: Kind = Kind::Custom(39005);
 
 /// Non-empty NIP-29 group identifier scoped by a [`SimpleGroup`] relay.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct GroupId(String);
+pub struct SimpleGroupId(String);
 
-impl GroupId {
+impl SimpleGroupId {
     /// Validates and stores a non-empty NIP-29 group identifier.
     ///
     /// # Examples
     ///
     /// ```
-    /// use fava_simple_groups::GroupId;
+    /// use fava_simple_groups::SimpleGroupId;
     ///
-    /// let id = GroupId::new("book-club").expect("non-empty id");
+    /// let id = SimpleGroupId::new("book-club").expect("non-empty id");
     /// assert_eq!(id.as_str(), "book-club");
     /// ```
     ///
     /// # Arguments
     ///
     /// * `id` - non-empty group identifier assigned by the host relay
-    pub fn new(id: impl Into<String>) -> Result<Self, GroupIdError> {
+    pub fn new(id: impl Into<String>) -> Result<Self, SimpleGroupIdError> {
         let id = id.into();
         if id.is_empty() {
-            return Err(GroupIdError::Empty);
+            return Err(SimpleGroupIdError::Empty);
         }
         Ok(Self(id))
     }
@@ -66,22 +66,22 @@ impl GroupId {
     }
 }
 
-impl fmt::Display for GroupId {
+impl fmt::Display for SimpleGroupId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
 }
 
-/// Failure while validating a [`GroupId`].
+/// Failure while validating a [`SimpleGroupId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupIdError {
+pub enum SimpleGroupIdError {
     Empty,
 }
 
 /// NIP-29 identity. Equal ids at different relays are intentionally distinct.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SimpleGroup {
-    pub id: GroupId,
+    pub id: SimpleGroupId,
     pub relay: RelayUrl,
 }
 
@@ -92,7 +92,7 @@ impl SimpleGroup {
     ///
     /// * `id` - host-scoped NIP-29 group identifier
     /// * `relay` - relay that owns the group's current authoritative state
-    pub fn new(id: GroupId, relay: RelayUrl) -> Self {
+    pub fn new(id: SimpleGroupId, relay: RelayUrl) -> Self {
         Self { id, relay }
     }
 }
@@ -111,15 +111,14 @@ impl TagValue for SimpleGroup {
 
 /// A shareable NIP-29 address. The relay key is a hint in the reference, not
 /// authoritative state; NIP-11 supplies that current fact.
-/// Shareable NIP-19 address and optional invite code for a NIP-29 group.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GroupReference {
+pub struct SimpleGroupReference {
     pub group: SimpleGroup,
     pub relay_key: PublicKey,
     pub invite_code: Option<String>,
 }
 
-/// Failure while decoding or encoding a [`GroupReference`].
+/// Failure while decoding or encoding a [`SimpleGroupReference`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReferenceError {
     InvalidAddress,
@@ -129,7 +128,7 @@ pub enum ReferenceError {
     InvalidInviteSuffix,
 }
 
-impl GroupReference {
+impl SimpleGroupReference {
     /// Encodes this reference as an `naddr` string with an optional invite suffix.
     pub fn encode(&self) -> Result<String, ReferenceError> {
         let coordinate = Coordinate {
@@ -177,7 +176,7 @@ impl GroupReference {
             .ok_or(ReferenceError::MissingRelayHint)?;
         Ok(Self {
             group: SimpleGroup::new(
-                GroupId::new(address.coordinate.identifier)
+                SimpleGroupId::new(address.coordinate.identifier)
                     .map_err(|_| ReferenceError::InvalidGroupId)?,
                 relay,
             ),
@@ -241,7 +240,7 @@ pub fn saved_by(
                     return None;
                 }
                 Some(SimpleGroup::new(
-                    GroupId::new(row.get(1)?.clone()).ok()?,
+                    SimpleGroupId::new(row.get(1)?.clone()).ok()?,
                     RelayUrl::parse(row.get(2)?).ok()?,
                 ))
             })
@@ -370,7 +369,7 @@ pub struct StateEvent<T> {
 
 /// Decoded NIP-29 metadata fields for a group.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GroupMetadata {
+pub struct SimpleGroupMetadata {
     pub name: Option<String>,
     pub picture: Option<String>,
     pub banner: Option<String>,
@@ -381,18 +380,18 @@ pub struct GroupMetadata {
     pub closed: bool,
     pub livekit: Option<String>,
     pub supported_kinds: Option<Vec<Kind>>,
-    pub parent: Option<GroupId>,
-    pub children: Vec<GroupId>,
+    pub parent: Option<SimpleGroupId>,
+    pub children: Vec<SimpleGroupId>,
 }
 
 /// One group public key and the roles assigned to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GroupUser {
+pub struct SimpleGroupUser {
     pub public_key: PublicKey,
     pub roles: Vec<String>,
 }
 
-impl GroupUser {
+impl SimpleGroupUser {
     /// Creates a group user with its role names in iteration order.
     ///
     /// # Arguments
@@ -409,14 +408,14 @@ impl GroupUser {
 
 /// One NIP-29 role definition with an optional human description.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GroupRole {
+pub struct SimpleGroupRole {
     pub name: String,
     pub description: Option<String>,
 }
 
 /// A NIP-29 pinned event id or address coordinate.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GroupPin {
+pub enum SimpleGroupPin {
     Event(EventId),
     Address(String),
 }
@@ -425,13 +424,13 @@ pub enum GroupPin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimpleGroupState {
     pub group: SimpleGroup,
-    pub metadata: Option<StateEvent<GroupMetadata>>,
-    pub admins: Option<StateEvent<Vec<GroupUser>>>,
+    pub metadata: Option<StateEvent<SimpleGroupMetadata>>,
+    pub admins: Option<StateEvent<Vec<SimpleGroupUser>>>,
     /// `None` means unavailable, not an empty or complete membership list.
     pub members: Option<StateEvent<Vec<PublicKey>>>,
-    pub roles: Option<StateEvent<Vec<GroupRole>>>,
+    pub roles: Option<StateEvent<Vec<SimpleGroupRole>>>,
     pub participants: Option<StateEvent<Vec<PublicKey>>>,
-    pub pins: Option<StateEvent<Vec<GroupPin>>>,
+    pub pins: Option<StateEvent<Vec<SimpleGroupPin>>>,
 }
 
 fn project_state(
@@ -501,9 +500,9 @@ fn first_tag(event: &Event, name: &str) -> Option<String> {
     tag_values(event, name).find_map(|tag| tag.get(1).cloned())
 }
 
-fn decode_metadata(event: &Event) -> GroupMetadata {
+fn decode_metadata(event: &Event) -> SimpleGroupMetadata {
     let flag = |name| tag_values(event, name).next().is_some();
-    GroupMetadata {
+    SimpleGroupMetadata {
         name: first_tag(event, "name"),
         picture: first_tag(event, "picture"),
         banner: first_tag(event, "banner"),
@@ -520,19 +519,19 @@ fn decode_metadata(event: &Event) -> GroupMetadata {
                 .map(Kind::from)
                 .collect()
         }),
-        parent: first_tag(event, "parent").and_then(|id| GroupId::new(id).ok()),
+        parent: first_tag(event, "parent").and_then(|id| SimpleGroupId::new(id).ok()),
         children: tag_values(event, "child")
             .filter_map(|tag| tag.get(1))
-            .filter_map(|id| GroupId::new(id.clone()).ok())
+            .filter_map(|id| SimpleGroupId::new(id.clone()).ok())
             .collect(),
     }
 }
 
-fn decode_users(event: &Event, roles: bool) -> Vec<GroupUser> {
+fn decode_users(event: &Event, roles: bool) -> Vec<SimpleGroupUser> {
     tag_values(event, "p")
         .filter_map(|tag| {
             let public_key = tag.get(1)?.parse().ok()?;
-            Some(GroupUser {
+            Some(SimpleGroupUser {
                 public_key,
                 roles: if roles {
                     tag.iter().skip(2).cloned().collect()
@@ -550,10 +549,10 @@ fn decode_keys(event: &Event, name: &str) -> Vec<PublicKey> {
         .collect()
 }
 
-fn decode_roles(event: &Event) -> Vec<GroupRole> {
+fn decode_roles(event: &Event) -> Vec<SimpleGroupRole> {
     tag_values(event, "role")
         .filter_map(|tag| {
-            Some(GroupRole {
+            Some(SimpleGroupRole {
                 name: tag.get(1)?.clone(),
                 description: tag.get(2).cloned(),
             })
@@ -561,15 +560,15 @@ fn decode_roles(event: &Event) -> Vec<GroupRole> {
         .collect()
 }
 
-fn decode_pins(event: &Event) -> Vec<GroupPin> {
+fn decode_pins(event: &Event) -> Vec<SimpleGroupPin> {
     event
         .tags
         .iter()
         .filter_map(|tag| {
             let tag = tag.as_slice();
             match (tag.first()?.as_str(), tag.get(1)?) {
-                ("e", id) => EventId::from_str(id).ok().map(GroupPin::Event),
-                ("a", address) => Some(GroupPin::Address(address.clone())),
+                ("e", id) => EventId::from_str(id).ok().map(SimpleGroupPin::Event),
+                ("a", address) => Some(SimpleGroupPin::Address(address.clone())),
                 _ => None,
             }
         })
@@ -588,7 +587,10 @@ fn management(group: &SimpleGroup, kind: u16, content: impl Into<String>) -> Eve
 ///
 /// * `group` - group that receives the user assignments
 /// * `users` - public keys and role names to place in `p` tags
-pub fn put_users(group: &SimpleGroup, users: impl IntoIterator<Item = GroupUser>) -> EventBuilder {
+pub fn put_users(
+    group: &SimpleGroup,
+    users: impl IntoIterator<Item = SimpleGroupUser>,
+) -> EventBuilder {
     management(group, 9000, "").tags(users.into_iter().map(|user| {
         let mut tag = vec!["p".to_owned(), user.public_key.to_hex()];
         tag.extend(user.roles);
@@ -677,11 +679,11 @@ pub fn leave_request(group: &SimpleGroup, reason: impl Into<String>) -> EventBui
 /// * `pins` - event and address references to pin
 pub fn update_pin_list(
     group: &SimpleGroup,
-    pins: impl IntoIterator<Item = GroupPin>,
+    pins: impl IntoIterator<Item = SimpleGroupPin>,
 ) -> EventBuilder {
     management(group, 9010, "").tags(pins.into_iter().map(|pin| match pin {
-        GroupPin::Event(id) => Tag::event(id),
-        GroupPin::Address(address) => Tag::parse(["a", &address]).expect("valid address tag"),
+        SimpleGroupPin::Event(id) => Tag::event(id),
+        SimpleGroupPin::Address(address) => Tag::parse(["a", &address]).expect("valid address tag"),
     }))
 }
 
@@ -698,8 +700,8 @@ pub struct MetadataEdit {
     pub closed: bool,
     pub livekit: Option<String>,
     pub supported_kinds: Option<Vec<Kind>>,
-    pub parent: Option<GroupId>,
-    pub children: Vec<GroupId>,
+    pub parent: Option<SimpleGroupId>,
+    pub children: Vec<SimpleGroupId>,
 }
 
 /// Builds a kind-9002 event that applies a complete metadata edit.
@@ -744,27 +746,6 @@ pub fn edit_metadata(group: &SimpleGroup, edit: MetadataEdit) -> EventBuilder {
             .into_iter()
             .map(|child| Tag::parse(["child", child.as_str()]).expect("valid child tag")),
     )
-}
-
-/// Add one `h` tag to an unsigned event builder.
-///
-/// # Arguments
-///
-/// * `group` - group whose `h` tag is added
-/// * `event` - unsigned event to bind to the group
-pub fn apply(group: &SimpleGroup, event: EventBuilder) -> EventBuilder {
-    // `apply` is composable: an app may apply the same group through two
-    // product paths, but that must preserve one event body rather than append
-    // duplicate group context tags.
-    let has_group_tag = event
-        .tags
-        .iter()
-        .any(|tag| tag.as_slice() == ["h", group.id.as_str()]);
-    if has_group_tag {
-        event
-    } else {
-        event.tag_value(group.clone()).expect("valid group tag")
-    }
 }
 
 /// Returns the fixed host-relay scope required by all supplied groups.

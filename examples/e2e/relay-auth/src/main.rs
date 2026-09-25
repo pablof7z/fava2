@@ -327,14 +327,24 @@ async fn signer_availability(
     let prompt = policy.next().await?;
     authenticate(prompt, Some(account), account);
     println!("scenario=signer-availability witness=1 policy-decided");
-    assert!(!accounts.can_sign_as(account));
+    assert!(
+        !accounts
+            .snapshot()
+            .account(account)
+            .is_some_and(|a| a.can_sign())
+    );
     println!("scenario=signer-availability witness=2 signer-capability=unavailable");
     let early = tokio::time::timeout(SIGNER_WAIT_OBSERVATION, &mut send).await;
     assert!(
         early.is_err(),
         "the send settled without its signer: {early:?}"
     );
-    assert!(!accounts.can_sign_as(account));
+    assert!(
+        !accounts
+            .snapshot()
+            .account(account)
+            .is_some_and(|a| a.can_sign())
+    );
     println!(
         "scenario=signer-availability witness=3 send=unsettled signer-capability=unavailable observation_ms={}",
         SIGNER_WAIT_OBSERVATION.as_millis()

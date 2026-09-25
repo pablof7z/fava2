@@ -1,8 +1,8 @@
 # fava-simple-groups
 
 NIP-29 simple groups for fava: group values and references, live group lists
-and state, management builders, and `apply`, which binds a publication to a
-group.
+and state, and management builders. A builder joins a group with the one
+tagging door, `builder.tag_value(group)`.
 
 A `SimpleGroup` is a non-empty group id paired with its host relay. Equal ids
 at different relays are different groups.
@@ -47,16 +47,16 @@ cached events from anywhere.
 
 ```rust
 # let host_key = nostr::prelude::Keys::generate().public_key();
-use fava_simple_groups::{GroupId, GroupReference, SimpleGroup};
+use fava_simple_groups::{SimpleGroupId, SimpleGroupReference, SimpleGroup};
 
-let group = SimpleGroup::new(GroupId::new("photos").unwrap(), "wss://groups.example".parse()?);
-let reference = GroupReference {
+let group = SimpleGroup::new(SimpleGroupId::new("photos").unwrap(), "wss://groups.example".parse()?);
+let reference = SimpleGroupReference {
     group: group.clone(),
     relay_key: host_key,
     invite_code: Some("welcome-2026".into()),
 };
 let encoded = reference.encode().unwrap();
-assert_eq!(GroupReference::decode(&encoded).unwrap().group, group);
+assert_eq!(SimpleGroupReference::decode(&encoded).unwrap().group, group);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -69,29 +69,31 @@ current key.
 # use fava::{Fava, Stores};
 # use fava_event_store_sqlite::SqliteEventStore;
 # use fava_publications::MemoryPublicationStore;
-# use fava_simple_groups::{GroupId, SimpleGroup};
+# use fava_simple_groups::{SimpleGroupId, SimpleGroup};
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
 # let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryPublicationStore::new() })
 #     .build()?;
-# let group = SimpleGroup::new(GroupId::new("photos").unwrap(), "wss://groups.example".parse()?);
-use fava_simple_groups::{apply, edit_metadata, scope, MetadataEdit};
+# let group = SimpleGroup::new(SimpleGroupId::new("photos").unwrap(), "wss://groups.example".parse()?);
+use fava_publications::EventBuilderExt;
+use fava_simple_groups::{edit_metadata, scope, MetadataEdit};
 
 let builder = edit_metadata(&group, MetadataEdit {
     name: Some("Photography".into()),
     restricted: true,
     ..Default::default()
 });
-let event = apply(&group, builder);
+let event = builder.tag_value(group.clone())?;
 fava.scoped(scope([&group]))?.publish(event)?;
 # Ok(())
 # }
 ```
 
-`apply` adds the group's `h` tag to the unsigned event. `scope` supplies the
+`tag_value` adds the group's `h` tag to the unsigned event; adding the same
+group twice adds two tags, as the app asked. `scope` supplies the
 union of the groups' host relays as fixed publication destinations, so routing
-is bypassed. Applying the same group again keeps one tag. Calling `scope` with
+is bypassed. Calling `scope` with
 no groups returns an empty scope, and publishing under it is refused with
 `PublishError::NoDeliveryPath`.
 

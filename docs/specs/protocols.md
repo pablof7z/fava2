@@ -797,13 +797,11 @@ The user decided these; master does not do them.
 - A scope applies to the protocol queries nested in the operation it scopes: "this scope applies
   to the two fava.queries inside the subscribe (i.e. fava.query kinds:0 and
   fava_nip02::follows_for" (2026-09-10 08:57), changing the 2026-09-07 09:53 agreement. Firm.
-  Hedged, as a question: apps should not pass the engine into every protocol call ("we want to
-  avoid having to pass around engine = ... in a million places", 2026-08-12). Master's
-  `follow_lists`, `follows`, `saved_by`, `events_in` and `state_of` take `&Fava` and run under the
+  Master's `follow_lists`, `follows`, `saved_by`, `events_in` and `state_of` take `&Fava` and run under the
   shared defaults; a scope made with `Fava::scoped` does not reach them.
-- Who saved a group is kept and exposed, and malformed values stay visible through diagnostics: an
-  agent's choices the user answered "YES" to (2026-08-12, NMP). Firm. Master's `saved_by` returns
-  the groups only and drops malformed rows without reporting them.
+- Who saved a group is kept and exposed: an agent's choice the user answered "YES" to (2026-08-12,
+  NMP). Firm. Master's `saved_by` returns the groups only. (The diagnostics half of that "YES" is
+  met by the raw list events, A24.)
 - A group can have several relays: "I want to be able to provide multiple relays as part of a
   single group" (2026-07-29), and a group value holds at least one relay, taking further ones
   ("B is the OBVIOUS answer", 2026-08-24). Firm. Master's `SimpleGroup` holds one host relay, and
@@ -814,11 +812,10 @@ The user decided these; master does not do them.
 - A1. A protocol crate keeps no state of its own and is not a dependency of `fava` or of any
   owner crate. It depends on `fava` and opens subscriptions through it as an app does; its
   builders return a plain `nostr::EventBuilder` that the app publishes itself, so a protocol crate
-  never opens a connection or signs. Neither crate has a publishing wrapper. Open: the user asked
-  for `group.publish` that adds the `h` tag and publishes (2026-07-28, 2026-08-17), said a publish
-  function may be "a nice wrapper" on a builder-only primitive (2026-08-17) and sketched
-  `reactions.react(event, "👍").as(mySigner).publish()` (2026-08-19); on 2026-08-28 the user said simple
-  groups "should return the event builder", "likely the norm", without withdrawing the wrapper.
+  never opens a connection or signs. Neither crate has a publishing wrapper, and none will: the
+  builder is the primitive, `fava.publish` and `FavaHandle::publish` are the one publishing door, and
+  a crate-level `publish` would be a second one ("one way of publishing", 2026-08-19; simple groups
+  "should return the event builder", "likely the norm", 2026-08-28).
 - A2. The current account reaches a protocol crate as an ordinary live set of keys that the app
   derives from accounts. No crate offers its own "current account" input.
 - A3. `events_in` and `state_of` add the fixed group hosts, with routing off, to the defaults they
@@ -838,28 +835,28 @@ The user decided these; master does not do them.
 - A9. Open: what defines a group from a user's perspective beyond its relays, which the user
   asked on 2026-09-03 and never settled. The relay count is decided
   ([Requested, not met by master](#requested-not-met-by-master)).
-- A10. The NIP-29 types are named `SimpleGroup`, `SimpleGroupState` and `GroupId`,
-  `GroupReference`, `GroupMetadata`, `GroupUser`, `GroupRole`, `GroupPin`, `ReferenceError`,
-  `GroupIdError`, with functions `create_group`, `delete_group`. Open: whether the `Group…` names
-  break the user's 2026-08-24 direction to use simple-groups terms only.
-- A11. A `GroupId` is any non-empty string; an empty one is refused with `GroupIdError::Empty`.
+- A10. The NIP-29 types are named `SimpleGroup`, `SimpleGroupState`, `SimpleGroupId`,
+  `SimpleGroupReference`, `SimpleGroupMetadata`, `SimpleGroupUser`, `SimpleGroupRole`,
+  `SimpleGroupPin`, `ReferenceError` and `SimpleGroupIdError`, following the user's 2026-08-24
+  direction to use simple-groups terms only. The functions keep their names (`create_group`,
+  `delete_group`), which callers write crate-qualified.
+- A11. A `SimpleGroupId` is any non-empty string; an empty one is refused with `SimpleGroupIdError::Empty`.
   The user's selection "A2" on 2026-08-25, as recovered from the agent's options, chose refusing an
   empty id at construction.
-- A12. `GroupReference` encodes as a NIP-19 `naddr` of kind 39000 with the relay key, the group id
+- A12. `SimpleGroupReference` encodes as a NIP-19 `naddr` of kind 39000 with the relay key, the group id
   and the host as its one relay hint, plus an optional `?invite=` suffix, percent-encoded. `decode`
   accepts an optional `nostr:` prefix. The relay key in a reference is a hint.
-- A13. Publishing to groups is two separate parts: `apply(&group, builder)` adds the `h` tag, and
-  `scope(groups)` gives a `Scope` the app publishes under. The builder carries no relays. Open: the
-  user said on 2026-08-28 that NIP-29 should put its relays in the event builder and that naming
-  relays at publish time must not be necessary; on 2026-09-06 that explicit relays go with the
-  builder (`builder.with_relays(...)`); and on 2026-09-07 and 2026-09-10 floated
-  `fava.scoped({ relays: ... }).publish(builder)` as the one scoping verb, which is what master
-  does. Which of these holds for a protocol crate's relays is the user's decision.
+- A13. Publishing to groups is two separate parts: `builder.tag_value(group)` adds the `h` tag, and
+  `scope(groups)` gives a `Scope` the app publishes under. The builder carries no relays. The user's
+  2026-08-28 and 2026-09-06 words put relays on the builder; his 2026-09-10 and 2026-09-17 07:59
+  words ("for now I want .scoped() to be the only way of doing this kind of thing") make `scoped` the
+  one way to name relays for publishing and reading, so relays on the builder would be a second
+  door. The 2026-08-28 goal holds: the app does not name the relays, the crate supplies them.
 - A14. `scope(groups)` sets `on_relays` to the union of the groups' hosts, which resolves with
   routing off. With no groups it is empty, and publishing under it is refused with
   `PublishError::NoDeliveryPath`.
-- A15. `apply` works on any kind, adds one `h` tag per distinct group id, and keeps one tag when a
-  group with the same id is applied twice, so equal ids at different hosts share one `h` tag.
+- A15. `tag_value(group)` works on any kind and adds one `h` tag per call. Adding the same group
+  twice adds two tags: the app's call, sent as made. There is no `apply` (A20).
 - A16. `events_in` and `state_of` take a plain group set when they start. They ask only those
   groups' hosts, and never change their relays; the app starts new work from a later snapshot to
   change the set.
@@ -887,6 +884,10 @@ The user decided these; master does not do them.
   kind-10009 rows), so the app writes none of them for what the crate covers. The app still gives
   the kind of what it posts to a group, since no content kind is special there (2026-08-28), and
   may add any tag of its own.
+- A24. Malformed rows in a list stay visible in the raw list events, which the app reads through
+  `follow_lists` or its own kind-10009 subscription; `saved_by` and `followed_keys` skip them in
+  their typed results, and there is no per-row report type (nothing was asked for one beyond the
+  2026-08-12 "YES", and the raw event is the diagnostic).
 
 ## Design
 
@@ -942,14 +943,14 @@ if let Some(list) = lists.live().snapshot().events.values().next() {
 
 NIP-29 simple groups.
 
-**Values.** A `SimpleGroup` is a `GroupId` and its one host relay (A11); equal ids at different relays are
-different groups, each with its own state. `GroupReference` holds a
+**Values.** A `SimpleGroup` is a `SimpleGroupId` and its one host relay (A11); equal ids at different relays are
+different groups, each with its own state. `SimpleGroupReference` holds a
 group, the relay's key and an optional invite code, and encodes and decodes the shareable address
 (A12). The kinds 39000 to 39005 are the constants `METADATA`, `ADMINS`, `MEMBERS`, `ROLES`,
 `PARTICIPANTS` and `PINS`.
 
 **Saved groups.** `saved_by(&fava, authors)` is the live set of groups `authors` saved in their
-kind-10009 lists (A7), without who saved each, and it drops malformed rows without reporting them. It composes with `fava-follows`: the groups the current account's follows
+kind-10009 lists (A7), without who saved each, and it skips malformed rows (A24). It composes with `fava-follows`: the groups the current account's follows
 saved change when the account, a follow, or a saved list changes.
 
 **Group content and state.** Both take a plain group set and ask only its hosts, bypassing routing
@@ -963,14 +964,14 @@ the app starts new work from a later snapshot.
   members, roles, participants and pins, each with the relay-signed event it came from (A17, A18).
   Its results and each host's NIP-11 document stay live.
 
-**Publishing to groups.** `apply(&group, builder)` adds the group's `h` tag to an event of any kind
-the app chose (A15, A23). An event can be in several groups: apply each group, then publish once under
+**Publishing to groups.** `builder.tag_value(group)` adds the group's `h` tag to an event of any kind
+the app chose (A15, A20, A23). An event can be in several groups: tag each group, then publish once under
 `scope(groups)`, which gives every distinct host as a destination (A13, A14). The same signed event
 goes to each host, and each host's answer is recorded ([Publications](publications.md)).
 
 ```rust,ignore
 // Illustrative.
-let event = apply(&b, apply(&a, EventBuilder::text_note("hello both rooms")));
+let event = EventBuilder::text_note("hello both rooms").tag_value(a.clone())?.tag_value(b.clone())?;
 fava.scoped(scope([&a, &b]))?.publish(event)?;
 ```
 

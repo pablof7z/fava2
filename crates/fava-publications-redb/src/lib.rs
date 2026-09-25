@@ -323,7 +323,7 @@ mod tests {
         let mut changes = owner.subscribe_changes();
         owner.advance_signing();
         accounts
-            .replace_signer(std::sync::Arc::new(LocalSigner::new(keys.clone())))
+            .add_signer(std::sync::Arc::new(LocalSigner::new(keys.clone())))
             .unwrap();
         let event_id = loop {
             let state = owner.current().publication(id).unwrap().clone();

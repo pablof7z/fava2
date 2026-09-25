@@ -1119,7 +1119,7 @@ Each crate's README says what the crate is for and what it owns, and shows real 
   code.
 - **Plain names.** Names say what a thing is to its caller and use Nostr's own vocabulary (outbox,
   relay list, EOSE); invented jargon is not used. Bech32 appears only where a value is shown to or
-  read from a person, such as `GroupReference::encode` and `GroupReference::decode` in
+  read from a person, such as `SimpleGroupReference::encode` and `SimpleGroupReference::decode` in
   `fava-simple-groups`.
 - **Dead code is removed.** An API is not kept because a test uses it, and not removed because
   nothing in the repository calls it: an unused public API gets an e2e app that uses it

@@ -9,14 +9,14 @@ use fava_event_model::{Source, SystemClock, VerifiedEvent};
 use fava_event_store::EventStore;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_live::{Live, Value};
-use fava_publications::{MemoryPublicationStore, PublishError};
+use fava_publications::{EventBuilderExt, MemoryPublicationStore, PublishError};
 use fava_relay::{
     BoxFuture, Decline,InboundFrame, OutboundFrame, Transport, TransportError,
     TransportSession, TransportWriter,
 };
 use fava_simple_groups::{
-    GroupId, GroupPin, GroupReference, GroupUser, METADATA, MetadataEdit, SimpleGroup,
-    SimpleGroupState, apply, create_group, create_invite, delete_event, delete_group,
+    METADATA, MetadataEdit, SimpleGroup, SimpleGroupId, SimpleGroupPin, SimpleGroupReference,
+    SimpleGroupState, SimpleGroupUser, create_group, create_invite, delete_event, delete_group,
     edit_metadata, join_request, leave_request, put_users, remove_users, saved_by,
     scope as group_scope, state_of, update_pin_list,
 };
@@ -98,7 +98,7 @@ fn relay(value: &str) -> RelayUrl {
     RelayUrl::parse(value).unwrap()
 }
 fn group(id: &str, host: RelayUrl) -> SimpleGroup {
-    SimpleGroup::new(GroupId::new(id).unwrap(), host)
+    SimpleGroup::new(SimpleGroupId::new(id).unwrap(), host)
 }
 fn signed(keys: &Keys, builder: EventBuilder) -> Event {
     builder.finalize(keys).unwrap()
@@ -355,25 +355,25 @@ async fn reference_builders_and_publication_application_remain_authorless() {
     let host = relay("wss://host.example");
     let group = group("builders", host.clone());
     let key = Keys::generate();
-    let reference = GroupReference {
+    let reference = SimpleGroupReference {
         group: group.clone(),
         relay_key: key.public_key(),
         invite_code: Some("a code".into()),
     };
     assert_eq!(
-        GroupReference::decode(&reference.encode().unwrap()).unwrap(),
+        SimpleGroupReference::decode(&reference.encode().unwrap()).unwrap(),
         reference
     );
     let event = signed(&key, EventBuilder::new(Kind::TextNote, "pin"));
     let builders = vec![
-        put_users(&group, [GroupUser::new(key.public_key(), ["member"])]),
+        put_users(&group, [SimpleGroupUser::new(key.public_key(), ["member"])]),
         remove_users(&group, [key.public_key()]),
         edit_metadata(&group, MetadataEdit::default()),
         delete_event(&group, event.id),
         create_group(&group),
         delete_group(&group),
         create_invite(&group, "code"),
-        update_pin_list(&group, [GroupPin::Event(event.id)]),
+        update_pin_list(&group, [SimpleGroupPin::Event(event.id)]),
         join_request(&group, "please", Some("code")),
         leave_request(&group, "bye"),
     ];
@@ -390,7 +390,9 @@ async fn reference_builders_and_publication_application_remain_authorless() {
             .iter()
             .any(|tag| tag.as_slice() == ["h", "builders"])
     }));
-    let builder = apply(&group, EventBuilder::new(Kind::TextNote, "hello"));
+    let builder = EventBuilder::new(Kind::TextNote, "hello")
+        .tag_value(group.clone())
+        .unwrap();
     assert!(
         builder
             .tags
@@ -398,19 +400,8 @@ async fn reference_builders_and_publication_application_remain_authorless() {
             .any(|tag| tag.as_slice() == ["h", "builders"])
     );
 
-    let twice_applied = apply(&group, builder.clone());
-    assert_eq!(
-        twice_applied
-            .tags
-            .iter()
-            .filter(|tag| tag.as_slice() == ["h", "builders"])
-            .count(),
-        1,
-        "repeated group application must not duplicate its h tag"
-    );
-
     let second_host = relay("wss://second-host.example");
-    let second = SimpleGroup::new(GroupId::new("second").unwrap(), second_host.clone());
+    let second = SimpleGroup::new(SimpleGroupId::new("second").unwrap(), second_host.clone());
     let mut resolved = ResolvedScope::default();
     resolved.apply(&group_scope([&group, &second])).unwrap();
     assert_eq!(

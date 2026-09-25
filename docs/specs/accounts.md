@@ -462,10 +462,10 @@ The user decided these; master does not do them.
 
 - Per-capability signer checks: "some kind of ".can_<x>?" will need to be supported" (2026-09-07).
   Firm, but waits on signer encryption, which the user parked: "signer encryption, nip46 support
-  are not to be done yet" (2026-09-24). Master has only `can_sign_as`, whether an attached signer
-  is available now (A16).
+  are not to be done yet" (2026-09-24). Parked, not unmet. Master has only the snapshot's
+  `Account::can_sign()`, whether an attached signer is available now (A16).
 - NIP-04/NIP-44 encryption as a reusable primitive, upgrading to NIP-44 on save (2026-08-12, NMP).
-  Firm, parked by the same 2026-09-24 words. Master has no encryption (A17).
+  Firm, parked by the same 2026-09-24 words (parked, not unmet). Master has no encryption (A17).
 - One signing path: "one way of signing" and "signing to go through one door" (2026-08-19).
   Master has two calls, `sign` and `wait_and_sign`. Open, as in A6: no word of the user's says whether
   the two are one way or two, so this is unmet only if the user rules they are two.
@@ -505,8 +505,8 @@ The user decided these; master does not do them.
 - A9. Removing an account also drops its signer and, if it was current, leaves no account current.
   Logging out is removing. Clearing the current account without removing it is a separate call.
 - A10. Selecting an unknown account is refused; selecting the already current account changes
-  nothing. Adding a known account again changes nothing. `add_signer` adds or reattaches;
-  `replace_signer` reattaches only to a known account.
+  nothing. Adding a known account again changes nothing. `add_signer` adds or reattaches; there is
+  no separate replace call (one way of doing a thing).
 - A11. Every change produces a new revision of one complete snapshot: accounts in public-key order,
   the current key, and each account's signer availability. Signers themselves are never in it.
 - A12. Error kinds: `AccountError::{UnknownAccount, Closed}`, which implements `Display` and
@@ -525,15 +525,15 @@ The user decided these; master does not do them.
   of the user's own names (2026-09-17). Recommendation: ask the user once, with both spellings shown.
 - A16. There is no signer capability beyond signing. Open, and waiting on the parked signer work:
   the user asked for per-capability checks such as encryption (".can_<x>?", 2026-09-07). The
-  current `can_sign_as` answers only whether an attached signer is available now. Recommendation:
-  keep the availability check; add capability checks with signer encryption.
+  snapshot's `Account::can_sign()` answers only whether an attached signer is available now.
+  Recommendation: keep the availability check; add capability checks with signer encryption.
 - A17. `LocalSigner`, a key held in memory, is the only signer fava2 ships; it is always available.
   Remote (NIP-46) and encrypting signers are parked (2026-09-24).
 - A18. `Fava` has no account passthroughs. `Fava::accounts()` is the one door, plus `Fava::sign`
   ([Fava](fava.md) A6, A7). The user's "remove the seocnd door, fine" (2026-09-24) named
   `Fava::log_in`; the other eleven forwards went by the one-way rule. Logging in is `add_signer`
   then `select_account`.
-- A19. After shutdown, every account change (`add_account`, `add_signer`, `replace_signer`,
+- A19. After shutdown, every account change (`add_account`, `add_signer`,
   `remove_account`, `select_account`, `clear_current_account`, `refresh_signer_availability`) is
   refused with `AccountError::Closed` before any state changes, as Events refuses `accept`.
 - A20. An event still waiting for its signer carries an all-zero signature. Open: the user called
@@ -556,14 +556,13 @@ most one is current.
 Accounts is live process state only (A3). `Accounts::snapshot()` returns the complete
 `Arc<AccountsSnapshot>`: its `revision()`, `current()` and `accounts()`, plus `account(key)` to
 find one (A11). `Accounts::live()` returns a `Live<AccountsSnapshot>` whose change signal means
-"reread" ([Live values](live-values.md)). `current_account()` and `can_sign_as(key)` read the same
-snapshot.
+"reread" ([Live values](live-values.md)). `current_account()` reads the same snapshot, and
+`Account::can_sign()` on a snapshot's account answers whether its signer is available now.
 
 The transitions are:
 
 - `add_account(key)`: know an account without a signer.
 - `add_signer(signer)`: attach a signer, adding its account if unknown; returns the key.
-- `replace_signer(signer)`: reattach a signer to a known account.
 - `select_account(key)`: make a known account current.
 - `clear_current_account()`: leave no account current.
 - `remove_account(key)`: forget the account and its signer; clears the current account if it was
