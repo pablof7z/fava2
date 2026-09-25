@@ -610,7 +610,7 @@ async fn scenario_waiting_for_relay_r() {
         .unwrap();
     assert_eq!(added(next(&mut notes).await), note.id);
     assert_eq!(next(&mut notes).await, Item::Eose(relay_of("a")));
-    assert!(notes.live().snapshot().relays[&relay_of("a")].status == RelayStatus::Eosed);
+    assert!(notes.live().snapshot().relays[&relay_of("a")].eosed);
     assert!(is_stored(&net.events, note.id));
 }
 
@@ -706,7 +706,7 @@ async fn another_reqs_eose_keeps_a_relays_closed_message() {
             .snapshot()
             .relays
             .get(&relay_of("a"))
-            .is_some_and(|reply| reply.status == RelayStatus::Eosed)
+            .is_some_and(|reply| reply.eosed)
     })
     .await;
     assert_eq!(
@@ -861,7 +861,7 @@ async fn scenario_waiting_for_an_offline_relay() {
             .snapshot()
             .relays
             .get(&relay)
-            .is_some_and(|reply| reply.status == RelayStatus::WaitingRelay)
+            .is_some_and(|reply| reply.status == RelayStatus::Pending)
     })
     .await;
 
@@ -872,7 +872,7 @@ async fn scenario_waiting_for_an_offline_relay() {
             .snapshot()
             .relays
             .get(&relay)
-            .is_some_and(|reply| reply.status == RelayStatus::Asked)
+            .is_some_and(|reply| reply.status == RelayStatus::Active && !reply.eosed)
     })
     .await;
 }
@@ -919,8 +919,9 @@ async fn scenario_different_relays_in_different_states() {
         .unwrap();
     wait_for(|| {
         let current = results.snapshot();
-        current.relays[&relay_of("r")].status == RelayStatus::Eosed
-            && current.relays[&relay_of("s")].status == RelayStatus::Asked
+        current.relays[&relay_of("r")].eosed
+            && current.relays[&relay_of("s")].status == RelayStatus::Active
+            && !current.relays[&relay_of("s")].eosed
     })
     .await;
     assert!(!results.snapshot().eose);
@@ -979,7 +980,7 @@ async fn scenario_connection_drops_after_eose() {
         }))
         .await
         .unwrap();
-    wait_for(|| results.snapshot().relays[&relay].status == RelayStatus::Eosed).await;
+    wait_for(|| results.snapshot().relays[&relay].eosed).await;
 
     first
         .incoming
@@ -989,11 +990,15 @@ async fn scenario_connection_drops_after_eose() {
     // relay-req-current-state / subscription-demand-composition: the REQ is
     // not written on the relay's current (no) connection, so it reads
     // WaitingRelay, not Asked, until it is written again below.
-    wait_for(|| results.snapshot().relays[&relay].status == RelayStatus::WaitingRelay).await;
+    wait_for(|| results.snapshot().relays[&relay].status == RelayStatus::Pending).await;
 
     let (_, mut second) = connect(&mut net.control).await;
     let (second_id, _) = req(written(&mut second).await);
-    assert_eq!(results.snapshot().relays[&relay].status, RelayStatus::Asked);
+    assert_eq!(
+        results.snapshot().relays[&relay].status,
+        RelayStatus::Active
+    );
+    assert!(!results.snapshot().relays[&relay].eosed);
     second
         .incoming
         .send(Ok(InboundFrame::Eose {
@@ -1001,7 +1006,7 @@ async fn scenario_connection_drops_after_eose() {
         }))
         .await
         .unwrap();
-    wait_for(|| results.snapshot().relays[&relay].status == RelayStatus::Eosed).await;
+    wait_for(|| results.snapshot().relays[&relay].eosed).await;
 }
 
 #[tokio::test]
@@ -1034,7 +1039,7 @@ async fn a_relays_eose_resets_when_the_request_grows_on_it() {
             .snapshot()
             .relays
             .get(&relay_of("r"))
-            .is_some_and(|r| r.status == RelayStatus::Eosed)
+            .is_some_and(|r| r.eosed)
     })
     .await;
 
@@ -1048,7 +1053,7 @@ async fn a_relays_eose_resets_when_the_request_grows_on_it() {
             .snapshot()
             .relays
             .get(&relay_of("r"))
-            .is_some_and(|r| r.status != RelayStatus::Eosed)
+            .is_some_and(|r| !r.eosed)
     })
     .await;
     connection
@@ -1063,7 +1068,7 @@ async fn a_relays_eose_resets_when_the_request_grows_on_it() {
             .snapshot()
             .relays
             .get(&relay_of("r"))
-            .is_some_and(|r| r.status == RelayStatus::Eosed)
+            .is_some_and(|r| r.eosed)
     })
     .await;
 }
@@ -1347,7 +1352,7 @@ fn r_shows_eose(results: &fava_live::Live<fava_subscriptions::Results>) -> bool 
         .snapshot()
         .relays
         .get(&relay_of("r"))
-        .is_some_and(|reply| reply.status == RelayStatus::Eosed)
+        .is_some_and(|reply| reply.eosed)
 }
 
 #[tokio::test]
@@ -1393,7 +1398,7 @@ async fn a_relays_eose_is_for_the_request_the_results_show() {
         !snapshot
             .relays
             .get(&relay_of("r"))
-            .is_some_and(|reply| reply.status == RelayStatus::Eosed),
+            .is_some_and(|reply| reply.eosed),
         "R must show no EOSE: its EOSE was for the request the results no longer reflect"
     );
 
@@ -1816,6 +1821,7 @@ async fn a_released_req_cannot_affect_results_when_its_relay_answers() {
         current.relays.keys().cloned().collect::<Vec<_>>(),
         vec![relay_of("b")]
     );
-    assert_eq!(current.relays[&relay_of("b")].status, RelayStatus::Asked);
+    assert_eq!(current.relays[&relay_of("b")].status, RelayStatus::Active);
+    assert!(!current.relays[&relay_of("b")].eosed);
     assert!(!current.eose);
 }

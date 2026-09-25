@@ -236,7 +236,7 @@ async fn releasing_a_route_keeps_the_req_it_shared_with_the_app() {
                     .snapshot()
                     .relays
                     .get(&relay("indexer"))
-                    .is_some_and(|reply| reply.status == fava::RelayStatus::Eosed)
+                    .is_some_and(|reply| reply.eosed)
                 {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }

@@ -543,10 +543,7 @@ async fn multi_group_content_scenario(
     // The group's relay has answered its REQ, and the one match is the
     // stored, signed event.
     let content_observed = |results: &Results, relay: &RelayUrl| {
-        results
-            .relays
-            .get(relay)
-            .is_some_and(|reply| reply.status == RelayStatus::Eosed)
+        results.relays.get(relay).is_some_and(|reply| reply.eosed)
             && results.events.len() == 1
             && results
                 .events

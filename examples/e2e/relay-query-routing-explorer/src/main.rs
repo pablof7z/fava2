@@ -260,9 +260,9 @@ fn joined(relays: &BTreeSet<RelayUrl>) -> String {
 /// A relay's answer to the subscription's current REQs on it.
 fn reply_name(reply: &RelayReply) -> &'static str {
     match &reply.status {
-        RelayStatus::WaitingRelay => "waiting-relay",
-        RelayStatus::Asked => "asked",
-        RelayStatus::Eosed => "eose",
+        RelayStatus::Pending => "pending",
+        RelayStatus::Active if reply.eosed => "eose",
+        RelayStatus::Active => "active",
         RelayStatus::Closed(_) => "closed",
     }
 }
@@ -474,10 +474,7 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
 
     let initial_expected = BTreeSet::from([direct_note.id, old_note.id]);
     let initial = wait_for(&live, "initial query", |results| {
-        Ok(results
-            .relays
-            .get(&relay)
-            .is_some_and(|reply| reply.status == RelayStatus::Eosed)
+        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eosed)
             && event_ids(results) == initial_expected)
     })
     .await?;
@@ -496,10 +493,7 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
     }
     let replaced_expected = BTreeSet::from([direct_note.id, new_note.id]);
     let replaced = wait_for(&live, "replaced follow query", |results| {
-        Ok(results
-            .relays
-            .get(&relay)
-            .is_some_and(|reply| reply.status == RelayStatus::Eosed)
+        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eosed)
             && event_ids(results) == replaced_expected)
     })
     .await?;
@@ -508,10 +502,7 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
     live_author.set(old_follow.public_key())?;
     let live_expected = BTreeSet::from([direct_note.id, old_note.id, new_note.id]);
     let live_changed = wait_for(&live, "live author query", |results| {
-        Ok(results
-            .relays
-            .get(&relay)
-            .is_some_and(|reply| reply.status == RelayStatus::Eosed)
+        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eosed)
             && event_ids(results) == live_expected)
     })
     .await?;
@@ -796,7 +787,8 @@ mod tests {
         assert!(failure(&results(pending)).is_ok());
 
         let eose = RelayReply {
-            status: RelayStatus::Eosed,
+            status: RelayStatus::Active,
+            eosed: true,
             ..RelayReply::default()
         };
         assert_eq!(reply_name(&eose), "eose");

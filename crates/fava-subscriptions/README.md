@@ -42,7 +42,7 @@ let results = reactions.live().snapshot(); // events, per-relay filters/status, 
 - A subscribing task routes the request again when its filters change, opens
   the new REQs, then closes the ones no longer needed.
 - Each relay entry carries the route's exact narrowed filters and a derived
-  `WaitingRelay`, `Asked`, `Eosed`, or `Closed(message)` status. The aggregate
+  `Pending`, `Active`, or `Closed(message)` status and an `eosed` flag. The aggregate
   EOSE flag is true only after routing settles and every routed relay finishes.
 - `flat_map(f)` keeps the set of values that current matches give.
 - Dropping the subscription, and every value derived from it, closes its REQs

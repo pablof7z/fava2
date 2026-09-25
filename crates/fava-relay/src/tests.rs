@@ -22,7 +22,7 @@ use crate::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use crate::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, AuthenticationSigner, BoxFuture, Count, DocumentResult, InboundFrame,
-    OutboundFrame, Relay, RelayConnection, ReqState, Sent,
+    OutboundFrame, Relay, RelayConnection, ReqPhase, ReqState, Sent,
 };
 
 const BOUND: Duration = Duration::from_secs(2);
@@ -354,14 +354,42 @@ fn req_of(frame: OutboundFrame) -> (String, Vec<Filter>) {
     }
 }
 
-/// Waits (bounded) for a REQ's state to leave `WaitingRelay`/`Asked` and
-/// reads the relay's answer: `Eosed` or `Closed`.
+fn pending() -> ReqState {
+    ReqState {
+        phase: ReqPhase::Pending,
+        eosed: false,
+    }
+}
+
+fn active() -> ReqState {
+    ReqState {
+        phase: ReqPhase::Active,
+        eosed: false,
+    }
+}
+
+fn eosed() -> ReqState {
+    ReqState {
+        phase: ReqPhase::Active,
+        eosed: true,
+    }
+}
+
+fn closed(message: &str) -> ReqState {
+    ReqState {
+        phase: ReqPhase::Closed(message.into()),
+        eosed: false,
+    }
+}
+
+/// Waits (bounded) for a REQ's state to become `eosed` or `Closed` and reads
+/// the relay's answer.
 async fn answered_within(req: &crate::Req, bound: Duration) -> ReqState {
     let mut live = req.state();
     tokio::time::timeout(bound, async {
         loop {
             let value = (*live.snapshot()).clone();
-            if !matches!(value, ReqState::WaitingRelay | ReqState::Asked) {
+            if value.eosed || matches!(value.phase, ReqPhase::Closed(_)) {
                 return value;
             }
             if live.changed().await.is_err() {
@@ -414,7 +442,7 @@ async fn events_are_in_the_cache_when_eose_is_yielded() {
     )
     .await;
 
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
     for event in [&a, &b] {
         let stored = stored(&h.events, event.id).unwrap();
         assert!(
@@ -465,7 +493,7 @@ async fn queued_events_are_accepted_in_one_following_batch() {
     .await;
     acceptor.release(0);
 
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
     assert_eq!(
         acceptor.calls(),
         vec![
@@ -518,7 +546,7 @@ async fn an_accept_batch_never_straddles_eose() {
         .await;
     }
 
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
     wait_for(|| acceptor.calls().iter().map(Vec::len).sum::<usize>() == 10).await;
     let first: Vec<_> = events[..5].iter().map(|event| event.id).collect();
     let second: Vec<_> = events[5..].iter().map(|event| event.id).collect();
@@ -605,7 +633,7 @@ async fn the_batch_head_is_delivered_before_the_next_batch_finishes() {
     acceptor.release(1);
     assert_eq!(
         answered_within(&req, Duration::from_secs(10)).await,
-        ReqState::Eosed
+        eosed()
     );
     assert_eq!(acceptor.calls().iter().map(Vec::len).sum::<usize>(), 1_000);
     assert!(
@@ -639,7 +667,7 @@ async fn every_event_the_relay_sends_reaches_the_cache_and_the_req_yields_nothin
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
     assert!(stored(&h.events, stray.id).is_some());
 }
 
@@ -658,10 +686,7 @@ async fn a_restricted_close_ends_the_req_with_the_message() {
         },
     )
     .await;
-    assert_eq!(
-        answered(&req).await,
-        ReqState::Closed("restricted: members only".into())
-    );
+    assert_eq!(answered(&req).await, closed("restricted: members only"));
     assert!(req.state().is_closed());
 }
 
@@ -712,7 +737,7 @@ async fn auth_required_is_answered_inside_and_the_req_is_sent_again() {
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
 }
 
 #[tokio::test]
@@ -731,7 +756,7 @@ async fn a_challenge_is_answered_when_the_policy_agrees_and_open_reqs_are_asked_
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
     send(
         &connection,
         InboundFrame::Auth {
@@ -783,7 +808,7 @@ async fn a_reconnect_sends_the_req_again_and_yields_a_new_eose() {
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
     assert!(stored(&h.events, event.id).is_some());
 
     drop(connection);
@@ -805,7 +830,7 @@ async fn a_reconnect_sends_the_req_again_and_yields_a_new_eose() {
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
     assert!(stored(&h.events, event.id).is_some());
 }
 
@@ -833,12 +858,12 @@ async fn joining_an_answered_subscription_yields_eose_at_once() {
         },
     )
     .await;
-    assert_eq!(answered(&first).await, ReqState::Eosed);
+    assert_eq!(answered(&first).await, eosed());
     assert!(stored(&h.events, event.id).is_some());
 
     let late = relay.req([filter]);
     nothing_written(&mut connection).await;
-    assert_eq!(answered(&late).await, ReqState::Eosed);
+    assert_eq!(answered(&late).await, eosed());
 }
 
 #[tokio::test]
@@ -867,7 +892,7 @@ async fn a_growing_req_asks_only_for_what_it_adds() {
         },
     )
     .await;
-    assert_eq!(answered(&first).await, ReqState::Eosed);
+    assert_eq!(answered(&first).await, eosed());
     assert!(stored(&h.events, a.id).is_some());
     assert!(stored(&h.events, b.id).is_some());
 
@@ -890,7 +915,7 @@ async fn a_growing_req_asks_only_for_what_it_adds() {
         },
     )
     .await;
-    assert_eq!(answered(&grown).await, ReqState::Eosed);
+    assert_eq!(answered(&grown).await, eosed());
     assert!(stored(&h.events, c.id).is_some());
 }
 
@@ -936,7 +961,7 @@ async fn fifty_additions_ask_only_for_each_added_author() {
         .await;
         send(&connection, InboundFrame::Eose { subscription_id }).await;
 
-        assert_eq!(answered(reqs.last().unwrap()).await, ReqState::Eosed);
+        assert_eq!(answered(reqs.last().unwrap()).await, eosed());
         notes.push(event);
     }
 
@@ -1100,7 +1125,7 @@ async fn an_eose_from_a_dropped_connection_is_not_yielded() {
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
 }
 
 #[tokio::test]
@@ -1140,7 +1165,7 @@ async fn an_eose_handled_while_reconnecting_is_not_yielded() {
     drop(connection);
     // The drop's own WaitingRelay transition is unrelated to what this
     // assertion proves; settle past it before checking nothing else changes.
-    wait_for(|| matches!(*req.state().snapshot(), ReqState::WaitingRelay)).await;
+    wait_for(|| *req.state().snapshot() == pending()).await;
     recorder.release(0);
     nothing_yielded(&req).await;
     assert_eq!(
@@ -1166,7 +1191,7 @@ async fn an_eose_handled_while_reconnecting_is_not_yielded() {
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
 }
 
 #[tokio::test]
@@ -1189,7 +1214,7 @@ async fn a_sent_subscription_is_not_merged_after_eose() {
         },
     )
     .await;
-    assert_eq!(answered(&alice_req).await, ReqState::Eosed);
+    assert_eq!(answered(&alice_req).await, eosed());
 
     let bob_req = relay.req([Filter::new().kind(Kind::Metadata).author(bob.public_key())]);
     let (bob_sub, _) = req_of(written(&mut connection).await);
@@ -1200,7 +1225,7 @@ async fn a_sent_subscription_is_not_merged_after_eose() {
         },
     )
     .await;
-    assert_eq!(answered(&bob_req).await, ReqState::Eosed);
+    assert_eq!(answered(&bob_req).await, eosed());
     nothing_written(&mut connection).await;
 }
 
@@ -1236,7 +1261,7 @@ async fn a_req_asks_only_for_what_open_subscriptions_do_not_cover() {
         },
     )
     .await;
-    assert_eq!(answered(&first).await, ReqState::Eosed);
+    assert_eq!(answered(&first).await, eosed());
 
     let second = relay.req([Filter::new().id(c.id)]);
     let (second_sub, _) = req_of(written(&mut connection).await);
@@ -1255,7 +1280,7 @@ async fn a_req_asks_only_for_what_open_subscriptions_do_not_cover() {
         },
     )
     .await;
-    assert_eq!(answered(&second).await, ReqState::Eosed);
+    assert_eq!(answered(&second).await, eosed());
 
     let uncovered = relay.req([Filter::new().ids([b.id, c.id, d.id])]);
     let (uncovered_sub, filters) = req_of(written(&mut connection).await);
@@ -1275,7 +1300,7 @@ async fn a_req_asks_only_for_what_open_subscriptions_do_not_cover() {
         },
     )
     .await;
-    assert_eq!(answered(&uncovered).await, ReqState::Eosed);
+    assert_eq!(answered(&uncovered).await, eosed());
     assert!(stored(&h.events, d.id).is_some());
 }
 
@@ -1308,11 +1333,11 @@ async fn a_covered_req_asks_nothing() {
             },
         )
         .await;
-        assert_eq!(answered(&broad).await, ReqState::Eosed);
+        assert_eq!(answered(&broad).await, eosed());
 
         let covered = relay.req([Filter::new().kind(Kind::TextNote).author(bob.public_key())]);
         nothing_written(&mut connection).await;
-        assert_eq!(answered(&covered).await, ReqState::Eosed);
+        assert_eq!(answered(&covered).await, eosed());
     }
 
     {
@@ -1322,12 +1347,9 @@ async fn a_covered_req_asks_nothing() {
         let bob = Keys::generate();
         let _broad = relay.req([Filter::new().kind(Kind::TextNote)]);
         let _ = written(&mut connection).await;
-        let _narrow = relay.req([Filter::new().kind(Kind::TextNote).author(bob.public_key())]);
-        let (_, filters) = req_of(written(&mut connection).await);
-        assert_eq!(
-            filters,
-            [Filter::new().kind(Kind::TextNote).author(bob.public_key())]
-        );
+        let narrow = relay.req([Filter::new().kind(Kind::TextNote).author(bob.public_key())]);
+        nothing_written(&mut connection).await;
+        assert_eq!(*narrow.state().snapshot(), active());
     }
 
     {
@@ -1431,7 +1453,7 @@ async fn a_closed_shared_subscription_ends_every_req_holding_it() {
         },
     )
     .await;
-    let closed = ReqState::Closed("rate-limited: slow down".into());
+    let closed = closed("rate-limited: slow down");
     assert_eq!(answered(&first).await, closed);
     assert!(first.state().is_closed());
     assert_eq!(answered(&second).await, closed);
@@ -1449,7 +1471,7 @@ async fn state_reads_waiting_relay_while_disconnected() {
     let h = harness();
     let relay = demanding(h.relay.clone());
     let req = relay.req([Filter::new().kind(Kind::TextNote)]);
-    assert_eq!(*req.state().snapshot(), ReqState::WaitingRelay);
+    assert_eq!(*req.state().snapshot(), pending());
 }
 
 #[tokio::test]
@@ -1460,10 +1482,10 @@ async fn state_reads_waiting_relay_before_the_pending_deadline() {
     let mut connection = connect(&mut h.control).await;
     wait_for(|| *relay.connected().snapshot()).await;
     let req = relay.req([Filter::new().kind(Kind::TextNote)]);
-    assert_eq!(*req.state().snapshot(), ReqState::WaitingRelay);
+    assert_eq!(*req.state().snapshot(), pending());
     tokio::time::advance(Duration::from_millis(6)).await;
     let _ = written(&mut connection).await;
-    wait_for(|| *req.state().snapshot() == ReqState::Asked).await;
+    wait_for(|| *req.state().snapshot() == active()).await;
 }
 
 #[tokio::test]
@@ -1482,7 +1504,7 @@ async fn a_req_nobody_watched_reads_the_eose_once_it_arrives() {
     .await;
     // Nothing reads the state until well after the relay has answered.
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(*req.state().snapshot(), ReqState::Eosed);
+    assert_eq!(*req.state().snapshot(), eosed());
 }
 
 #[tokio::test]
@@ -1502,10 +1524,7 @@ async fn a_req_nobody_watched_reads_the_close_once_it_arrives() {
     .await;
     // Nothing reads the state until well after the relay has closed it.
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(
-        *req.state().snapshot(),
-        ReqState::Closed("restricted: members only".into())
-    );
+    assert_eq!(*req.state().snapshot(), closed("restricted: members only"));
 }
 
 #[tokio::test]
@@ -1532,10 +1551,7 @@ async fn eose_then_closed_before_the_reader_runs_coalesces_to_closed() {
     .await;
     // Nothing reads the state until both have already landed.
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(
-        *req.state().snapshot(),
-        ReqState::Closed("rate-limited: slow down".into())
-    );
+    assert_eq!(*req.state().snapshot(), closed("rate-limited: slow down"));
 }
 
 #[tokio::test]
@@ -1564,12 +1580,12 @@ async fn state_reads_waiting_relay_while_one_held_subscription_is_pending() {
         },
     )
     .await;
-    assert_eq!(answered(&first).await, ReqState::Eosed);
+    assert_eq!(answered(&first).await, eosed());
 
     let grown = relay.req([Filter::new().ids([a.id, b.id, c.id])]);
     // `a, b` is already eosed; `c` is pending a fresh relay subscription. The
     // REQ waits on its weakest held relay subscription.
-    assert_eq!(*grown.state().snapshot(), ReqState::WaitingRelay);
+    assert_eq!(*grown.state().snapshot(), pending());
 }
 
 #[tokio::test]
@@ -1596,12 +1612,12 @@ async fn state_reads_asked_while_one_of_two_held_subscriptions_has_not_eosed() {
         },
     )
     .await;
-    assert_eq!(answered(&first).await, ReqState::Eosed);
+    assert_eq!(answered(&first).await, eosed());
 
     let second = relay.req([Filter::new().id(b.id)]);
     let (second_sub, _) = req_of(written(&mut connection).await);
     let both = relay.req([Filter::new().ids([a.id, b.id])]);
-    assert_eq!(*both.state().snapshot(), ReqState::Asked);
+    assert_eq!(*both.state().snapshot(), active());
 
     send(
         &connection,
@@ -1618,7 +1634,7 @@ async fn state_reads_asked_while_one_of_two_held_subscriptions_has_not_eosed() {
         },
     )
     .await;
-    assert_eq!(answered(&both).await, ReqState::Eosed);
+    assert_eq!(answered(&both).await, eosed());
     drop(second);
 }
 
@@ -1636,15 +1652,15 @@ async fn a_dropped_connection_after_eosed_goes_waiting_then_asked_then_eosed_aga
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
 
     drop(connection);
-    wait_for(|| *req.state().snapshot() == ReqState::WaitingRelay).await;
+    wait_for(|| *req.state().snapshot() == pending()).await;
 
     let mut connection = connect(&mut h.control).await;
     let (sub, again) = req_of(written(&mut connection).await);
     assert_eq!(again, filters);
-    wait_for(|| *req.state().snapshot() == ReqState::Asked).await;
+    wait_for(|| *req.state().snapshot() == active()).await;
 
     send(
         &connection,
@@ -1653,7 +1669,7 @@ async fn a_dropped_connection_after_eosed_goes_waiting_then_asked_then_eosed_aga
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
 }
 
 #[tokio::test]
@@ -1664,7 +1680,7 @@ async fn a_change_wakes_a_reader_awaiting_it() {
     let req = relay.req([Filter::new().kind(Kind::TextNote)]);
     let (sub, _) = req_of(written(&mut connection).await);
     let mut live = req.state();
-    assert_eq!(*live.snapshot(), ReqState::Asked);
+    assert_eq!(*live.snapshot(), active());
     let woken = tokio::spawn(async move {
         live.changed().await.unwrap();
         (*live.snapshot()).clone()
@@ -1680,7 +1696,7 @@ async fn a_change_wakes_a_reader_awaiting_it() {
     .await;
     assert_eq!(
         tokio::time::timeout(BOUND, woken).await.unwrap().unwrap(),
-        ReqState::Eosed
+        eosed()
     );
 }
 
@@ -2269,7 +2285,7 @@ async fn declining_an_author_leaves_waiting_reqs_to_authenticate() {
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
 
     // Carol's send is refused with the relay's message, not moved.
     send(
@@ -2337,7 +2353,7 @@ async fn required_read_account_is_passed_to_policy_and_signer() {
         },
     )
     .await;
-    assert_eq!(answered(&req).await, ReqState::Eosed);
+    assert_eq!(answered(&req).await, eosed());
 }
 
 #[tokio::test]
@@ -2462,7 +2478,7 @@ async fn required_account_policy_naming_another_account() {
         },
     )
     .await;
-    assert_eq!(answered(&open).await, ReqState::Eosed);
+    assert_eq!(answered(&open).await, eosed());
 
     assert!(
         decision_tx
@@ -2473,7 +2489,7 @@ async fn required_account_policy_naming_another_account() {
     );
     assert_eq!(
         answered(&refused).await,
-        ReqState::Closed("auth-required: members only".into())
+        closed("auth-required: members only")
     );
     nothing_written(&mut connection).await;
 
@@ -2538,12 +2554,12 @@ async fn required_account_unsignable_closes_the_waiting_req() {
         },
     )
     .await;
-    assert_eq!(answered(&open).await, ReqState::Eosed);
+    assert_eq!(answered(&open).await, eosed());
 
     assert!(signing_tx.send(Err("no key for Bob".into())).is_ok());
     assert_eq!(
         answered(&refused).await,
-        ReqState::Closed("auth-required: members only".into())
+        closed("auth-required: members only")
     );
     nothing_written(&mut connection).await;
 
@@ -2613,7 +2629,7 @@ async fn declined_required_read_auth_closes_the_waiting_count() {
         },
     )
     .await;
-    assert_eq!(answered(&open).await, ReqState::Eosed);
+    assert_eq!(answered(&open).await, eosed());
 
     assert!(decision_tx.send(AuthenticationDecision::Decline).is_ok());
     assert_eq!(
@@ -2685,12 +2701,12 @@ async fn unrefused_req_stays_open_after_declined_required_auth() {
         },
     )
     .await;
-    assert_eq!(answered(&open).await, ReqState::Eosed);
+    assert_eq!(answered(&open).await, eosed());
 
     assert!(decision_tx.send(AuthenticationDecision::Decline).is_ok());
     assert_eq!(
         answered(&refused).await,
-        ReqState::Closed("auth-required: members only".into())
+        closed("auth-required: members only")
     );
 
     let response = EventBuilder::new(Kind::Metadata, "{}")
@@ -2741,10 +2757,7 @@ async fn declined_required_read_auth_closes_the_waiting_req() {
     )
     .await;
 
-    assert_eq!(
-        answered(&req).await,
-        ReqState::Closed("auth-required: members only".into())
-    );
+    assert_eq!(answered(&req).await, closed("auth-required: members only"));
 }
 
 #[tokio::test]
@@ -2808,10 +2821,7 @@ async fn a_declined_auth_refuses_with_the_relays_message() {
         },
     )
     .await;
-    assert_eq!(
-        answered(&req).await,
-        ReqState::Closed("auth-required: members only".into())
-    );
+    assert_eq!(answered(&req).await, closed("auth-required: members only"));
 }
 
 #[tokio::test]
