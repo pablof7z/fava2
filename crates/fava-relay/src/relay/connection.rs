@@ -339,7 +339,7 @@ async fn run_conn(shared: Arc<Shared>, conn: Conn) {
             Err(_) => failures += 1,
         }
         let backoff = tokio::time::sleep(Duration::from_millis(
-            (100_u64 << failures.min(6)).min(5_000),
+            (100_u64 << failures.min(12)).min(300_000),
         ));
         tokio::pin!(backoff);
         loop {

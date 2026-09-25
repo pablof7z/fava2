@@ -4,9 +4,9 @@
 //! [`RelayConnection`], or every REQ, count, send and notice stream made from
 //! the relay, keeps it connected. A connection actor writes what the
 //! relay should be told and routes what it answers. Each relay subscription
-//! has an ordered pipeline that stores each event in the cache and hands on
-//! `EOSE` only after the events before it. Readers are the `Req` streams;
-//! several readers can hold one relay subscription.
+//! has an ordered pipeline that hands each event to `Events::accept` and hands
+//! on `EOSE` only after the events before it. Readers are the `Req` streams,
+//! which yield no events; several readers can hold one relay subscription.
 //!
 //! This module holds the public handles and the state every part shares.
 //! The parts are submodules, each an `impl Shared` for its concern:
@@ -45,6 +45,8 @@ use crate::transport::{BoxFuture, Transport};
 use crate::wire::OutboundFrame;
 
 const REQ_DEBOUNCE: Duration = Duration::from_millis(5);
+/// How long a send or count waits for the relay's answer before it is written again.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MAX_BATCH: usize = 30;
 
 /// Where a REQ is: not yet sent, sent, or closed by the relay.
@@ -230,7 +232,6 @@ struct Shared {
     transport: Arc<dyn Transport>,
     events: Mutex<Option<Events>>,
     authentication: Mutex<Option<Arc<Authentication>>>,
-    reply_timeout: Duration,
     tasks: TaskTracker,
     stopped: AtomicBool,
     stop: watch::Sender<bool>,
@@ -381,7 +382,6 @@ impl Relay {
             transport,
             events: Mutex::new(Some(events)),
             authentication: Mutex::new(Some(Arc::new(Authentication { policy, signer }))),
-            reply_timeout: Duration::from_secs(30),
             tasks: TaskTracker::new(),
             stopped: AtomicBool::new(false),
             stop: watch::channel(false).0,
@@ -406,26 +406,12 @@ impl Relay {
         self
     }
 
-    /// Replaces how long send and count operations wait for relay answers.
-    /// This must be set before cloning or using the relay.
-    pub fn with_reply_timeout(mut self, timeout: Duration) -> Self {
-        Arc::get_mut(&mut self.inner)
-            .unwrap_or_else(|| panic!("reply timeout must be set before the relay is shared"))
-            .reply_timeout = timeout;
-        self
-    }
-
     fn shared(&self) -> &Arc<Shared> {
         &self.inner
     }
 
     pub fn url(&self) -> &RelayUrl {
         &self.shared().url
-    }
-
-    /// Whether two handles refer to the same stable relay identity.
-    pub fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// Demands this relay's WebSocket connection until the returned handle is

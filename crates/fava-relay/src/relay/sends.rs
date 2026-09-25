@@ -6,7 +6,9 @@ use tokio::time::Instant;
 
 use nostr::prelude::{Event, Filter};
 
-use super::{Conn, Count, CountOp, Id, SendOp, Sent, Shared, State, count_id, parse_sub};
+use super::{
+    Conn, Count, CountOp, Id, REPLY_TIMEOUT, SendOp, Sent, Shared, State, count_id, parse_sub,
+};
 use crate::wire::OutboundFrame;
 
 impl Shared {
@@ -61,7 +63,7 @@ impl Shared {
 
     /// Starts the reply clock of what was just written.
     pub(super) fn written(&self, conn: Conn, frame: &OutboundFrame) {
-        let deadline = Instant::now() + self.reply_timeout;
+        let deadline = Instant::now() + REPLY_TIMEOUT;
         let mut state = self.lock();
         match frame {
             OutboundFrame::Event { event } => {
