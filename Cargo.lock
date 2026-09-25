@@ -827,6 +827,7 @@ dependencies = [
  "fava-relay",
  "fava-router-fallback",
  "fava-routing",
+ "lru",
  "nostr",
  "tokio",
  "tokio-util",

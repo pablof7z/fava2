@@ -7,17 +7,19 @@ use fava::{
 };
 use fava_live::{Changes, Value};
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
+use lru::LruCache;
 use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
 use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tokio::task::AbortHandle;
 use tokio_util::task::TaskTracker;
 
 /// Router memory bound: at most this many pubkeys' relay-list knowledge held.
-const CAPACITY: usize = 10_000;
+const CAPACITY: usize = 1_000;
 /// How many relays Outbox aims to read each author from.
 const RELAYS_PER_AUTHOR: usize = 2;
 
@@ -100,7 +102,7 @@ impl Outbox {
         let mut retained: Vec<Arc<Lookup>> = Vec::new();
         let mut unresolved: BTreeSet<PublicKey> = BTreeSet::new();
         for pubkey in requested {
-            if lists.entries.contains_key(pubkey) {
+            if lists.entries.contains(pubkey) {
                 continue;
             }
             if let Some(lookup) = lists.lookups.get(pubkey).and_then(Weak::upgrade) {
@@ -513,9 +515,7 @@ enum Known {
 /// The router's bounded memory: pubkey to `Known`, least recently used
 /// evicted, plus the bookkeeping needed to keep it current.
 struct Lists {
-    entries: BTreeMap<PublicKey, (Known, u64)>,
-    by_use: BTreeMap<u64, PublicKey>,
-    tick: u64,
+    entries: LruCache<PublicKey, Known>,
     /// Maps a held list's event id back to its pubkey, so removing that id
     /// removes the right entry.
     by_event: BTreeMap<EventId, PublicKey>,
@@ -525,9 +525,9 @@ struct Lists {
 impl Default for Lists {
     fn default() -> Self {
         Self {
-            entries: BTreeMap::new(),
-            by_use: BTreeMap::new(),
-            tick: 0,
+            entries: LruCache::new(
+                NonZeroUsize::new(CAPACITY).expect("outbox capacity is not zero"),
+            ),
             by_event: BTreeMap::new(),
             lookups: BTreeMap::new(),
         }
@@ -536,32 +536,33 @@ impl Default for Lists {
 impl Lists {
     fn wanted_authors(&self) -> BTreeSet<PublicKey> {
         self.entries
-            .keys()
-            .copied()
+            .iter()
+            .map(|(pubkey, _)| *pubkey)
             .chain(self.lookups.keys().copied())
             .collect()
     }
 
     fn tracked(&self, pubkey: &PublicKey) -> bool {
-        self.entries.contains_key(pubkey) || self.lookups.contains_key(pubkey)
+        self.entries.contains(pubkey) || self.lookups.contains_key(pubkey)
     }
 
     /// Sets a pubkey's entry unconditionally. Used only when the pubkey is
-    /// newly entering the map, so there is nothing to compare against.
+    /// newly entering the map, so there is nothing to compare against. Over
+    /// capacity, the least recently used entry goes, and its event id with it.
     fn set_known(&mut self, pubkey: PublicKey, known: Known) {
-        if let Some((Known::List(old), _)) = self.entries.get(&pubkey) {
+        if let Some(Known::List(old)) = self.entries.peek(&pubkey) {
             self.by_event.remove(&old.id);
         }
-        if let Known::List(list) = &known {
-            self.by_event.insert(list.id, pubkey);
+        let new_id = match &known {
+            Known::List(list) => Some(list.id),
+            Known::NoList => None,
+        };
+        if let Some((_, Known::List(gone))) = self.entries.push(pubkey, known) {
+            self.by_event.remove(&gone.id);
         }
-        self.tick += 1;
-        let tick = self.tick;
-        if let Some((_, old_tick)) = self.entries.insert(pubkey, (known, tick)) {
-            self.by_use.remove(&old_tick);
+        if let Some(id) = new_id {
+            self.by_event.insert(id, pubkey);
         }
-        self.by_use.insert(tick, pubkey);
-        self.evict_over_capacity();
     }
 
     /// Records a relay list for an already-tracked pubkey, if it is newer
@@ -570,9 +571,9 @@ impl Lists {
         if !self.tracked(&pubkey) {
             return false;
         }
-        let newer = match self.entries.get(&pubkey) {
-            Some((Known::List(existing), _)) => list.created_at > existing.created_at,
-            Some((Known::NoList, _)) | None => true,
+        let newer = match self.entries.peek(&pubkey) {
+            Some(Known::List(existing)) => list.created_at > existing.created_at,
+            Some(Known::NoList) | None => true,
         };
         if !newer {
             return false;
@@ -584,7 +585,7 @@ impl Lists {
     /// Records that a pubkey's lookup found nothing, only if it still has no
     /// entry. Returns whether the entry changed.
     fn record_no_list(&mut self, pubkey: PublicKey) -> bool {
-        if self.entries.contains_key(&pubkey) {
+        if self.entries.contains(&pubkey) {
             return false;
         }
         self.set_known(pubkey, Known::NoList);
@@ -597,41 +598,16 @@ impl Lists {
         let Some(pubkey) = self.by_event.remove(&id) else {
             return false;
         };
-        match self.entries.remove(&pubkey) {
-            Some((_, tick)) => {
-                self.by_use.remove(&tick);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn evict_over_capacity(&mut self) {
-        while self.entries.len() > CAPACITY {
-            let Some((_, oldest)) = self.by_use.pop_first() else {
-                break;
-            };
-            if let Some((Known::List(list), _)) = self.entries.remove(&oldest) {
-                self.by_event.remove(&list.id);
-            }
-        }
+        self.entries.pop(&pubkey).is_some()
     }
 
     /// The relay list for routing, touching the entry for LRU purposes.
     /// `NoList` and no entry both give `None`.
     fn routes(&mut self, pubkey: &PublicKey) -> Option<Arc<RelayList>> {
-        let (known, tick) = self.entries.get(pubkey)?;
-        let list = match known {
+        match self.entries.get(pubkey)? {
             Known::List(list) => Some(Arc::clone(list)),
             Known::NoList => None,
-        };
-        let old_tick = *tick;
-        self.tick += 1;
-        let new_tick = self.tick;
-        self.by_use.remove(&old_tick);
-        self.by_use.insert(new_tick, *pubkey);
-        self.entries.get_mut(pubkey).expect("entry present").1 = new_tick;
-        list
+        }
     }
 }
 
@@ -667,8 +643,8 @@ mod tests {
     }
 
     fn write_relays(lists: &Lists, pubkey: &PublicKey) -> Option<Vec<RelayUrl>> {
-        match lists.entries.get(pubkey) {
-            Some((Known::List(list), _)) => Some(list.write.clone()),
+        match lists.entries.peek(pubkey) {
+            Some(Known::List(list)) => Some(list.write.clone()),
             _ => None,
         }
     }
@@ -715,10 +691,10 @@ mod tests {
             !lists.remove_by_event(event_id(2)),
             "removing an unknown id changes nothing"
         );
-        assert!(lists.entries.contains_key(&alice));
+        assert!(lists.entries.contains(&alice));
 
         assert!(lists.remove_by_event(event_id(1)));
-        assert!(!lists.entries.contains_key(&alice));
+        assert!(!lists.entries.contains(&alice));
         assert!(!lists.by_event.contains_key(&event_id(1)));
     }
 
@@ -735,11 +711,11 @@ mod tests {
 
         assert_eq!(lists.entries.len(), CAPACITY);
         assert!(
-            !lists.entries.contains_key(&pubkeys[0]),
+            !lists.entries.contains(&pubkeys[0]),
             "the least recently used entry was evicted"
         );
         assert!(!lists.by_event.contains_key(&event_id(0)));
-        assert!(lists.entries.contains_key(&pubkeys[CAPACITY]));
+        assert!(lists.entries.contains(&pubkeys[CAPACITY]));
     }
 
     #[test]
@@ -756,6 +732,6 @@ mod tests {
             })),
         );
 
-        assert!(matches!(lists.entries.get(&bob), Some((Known::List(_), _))));
+        assert!(matches!(lists.entries.peek(&bob), Some(Known::List(_))));
     }
 }
