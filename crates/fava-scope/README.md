@@ -14,7 +14,7 @@ orchestration owners.
 Supplying `exclusive_relays` without `on_relays` uses the same URLs for both.
 Supplying either URL field defaults routing to false unless the same Scope
 explicitly enables it. A resolved scope cannot combine `exclusive_relays` with
-enabled routing: `Scope::resolve` and `ResolvedScope::apply` return
+enabled routing: `ResolvedScope::apply` returns
 `ScopeError::ExclusiveRelaysWithRouting`, and a failed apply leaves the resolved
 value unchanged. `on_relays` without exclusivity remains compatible with
 routing. Relay URLs are ordinary snapshot values, never connected relay handles

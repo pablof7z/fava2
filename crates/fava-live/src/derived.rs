@@ -243,15 +243,9 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use fava_scope::{Scope, ScopeError, Sources, Update};
-    use nostr::prelude::Keys;
-    use nostr::types::RelayUrl;
+    use fava_scope::{Scope, Sources};
 
     use crate::{Closed, Live, Value};
-
-    fn relay(name: &str) -> RelayUrl {
-        RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
-    }
 
     #[test]
     fn an_unread_value_does_no_work_and_reads_once_per_change() {
@@ -406,95 +400,6 @@ mod tests {
         assert_eq!(fixed.snapshot().sources.cache, Some(false));
         assert_eq!(fixed.changed().await, Err(Closed));
         assert_eq!(fixed.revision(), revision);
-    }
-
-    #[test]
-    fn live_scope_composition_replaces_only_inner_set_axes() {
-        let alice = Keys::generate().public_key();
-        let outer = Value::new(Scope {
-            account: Update::set(Some(alice)),
-            sources: Sources {
-                exclusive_relays: Update::set(Some(BTreeSet::from([relay("outer")]))),
-                cache: Some(false),
-                ..Sources::default()
-            },
-        });
-        let inner = Value::new(Scope {
-            sources: Sources {
-                routing: Some(true),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
-        let composed = outer
-            .live()
-            .zip(&inner.live())
-            .map(|(outer, inner)| outer.merge(inner));
-
-        assert_eq!(
-            composed.snapshot().resolve(),
-            Err(ScopeError::ExclusiveRelaysWithRouting)
-        );
-
-        inner
-            .set(Scope {
-                sources: Sources {
-                    relays: Some(false),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
-        let revised = composed.snapshot().resolve().unwrap();
-        assert_eq!(revised.account(), Some(alice));
-        assert!(!revised.cache());
-        assert!(!revised.relays());
-        assert_eq!(
-            revised.exclusive_relays(),
-            Some(&BTreeSet::from([relay("outer")]))
-        );
-        assert!(!revised.routing());
-    }
-
-    #[test]
-    fn live_scope_composition_follows_outer_axes_the_inner_leaves_unset() {
-        let outer = Value::new(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::from([relay("r")])),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
-        let inner = Value::new(Scope {
-            sources: Sources {
-                cache: Some(false),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        });
-        let composed = outer
-            .live()
-            .zip(&inner.live())
-            .map(|(outer, inner)| outer.merge(inner));
-
-        outer
-            .set(Scope {
-                sources: Sources {
-                    relays: Some(false),
-                    exclusive_relays: Update::set(Some(BTreeSet::from([relay("local")]))),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
-
-        let revised = composed.snapshot().resolve().unwrap();
-        assert!(!revised.cache());
-        assert!(!revised.relays());
-        assert_eq!(
-            revised.exclusive_relays(),
-            Some(&BTreeSet::from([relay("local")]))
-        );
     }
 
     struct Flag(Arc<AtomicBool>);

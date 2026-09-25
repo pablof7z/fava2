@@ -790,8 +790,8 @@ pub struct Sources {
 - `cache`: whether reads include stored history (A7).
 - `routing`: whether routers may add relay URLs.
 
-`Scope::merge` composes one Scope over another and `Scope::resolve` resolves it against the root
-defaults (A3). A resolved value is a `ResolvedScope`, read through `account()`, `relays()`,
+`Scope::merge` composes one Scope over another. A `ResolvedScope` starts at the root defaults (A3)
+and is read through `account()`, `relays()`,
 `on_relays()`, `exclusive_relays()`, `cache()` and `routing()`, and changed only by
 `ResolvedScope::apply(&Scope)`. Each Scope is normalized before it is applied (A4) and the result
 is validated (A5); a refused apply leaves the value as it was. `fava-scope` depends only on
