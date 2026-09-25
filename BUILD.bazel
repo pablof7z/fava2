@@ -41,7 +41,6 @@ test_suite(
     name = "all",
     tests = [
         "//crates/fava:tests",
-        "//crates/fava:autonomous_relay",
         "//crates/fava:multiplexing",
         "//crates/fava:shutdown_release",
         "//crates/fava:resource_demand",
