@@ -21,7 +21,7 @@ use tokio::sync::oneshot;
 use crate::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use crate::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
-    AuthenticationPolicy, AuthenticationSigner, BoxFuture, Count, DocumentResult, InboundFrame,
+    AuthenticationPolicy, AuthenticationSigner, BoxFuture, Count, InboundFrame,
     OutboundFrame, Relay, RelayConnection, ReqPhase, ReqState, Sent,
 };
 
@@ -1847,8 +1847,7 @@ async fn connected_follows_drops_and_reconnects() {
 #[tokio::test]
 async fn counts_answer_close_resend_and_time_out() {
     let (transport, mut control) = ChannelTransport::new();
-    let context = Relay::new(url(), transport, accepting_events())
-        .with_reply_timeout(Duration::from_millis(300));
+    let context = Relay::new(url(), transport, accepting_events());
     let relay = demanding(context.clone());
     let mut connection = connect(&mut control).await;
     let count_of = |frame: OutboundFrame| match frame {
@@ -1911,8 +1910,14 @@ async fn counts_answer_close_resend_and_time_out() {
         })
     );
 
+    tokio::time::pause();
     let silent = tokio::spawn(relay.count([Filter::new().kind(Kind::Reaction)]));
     written(&mut connection).await;
+    // Let the relay start the reply clock of the completed write.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(31)).await;
     assert_eq!(
         tokio::time::timeout(BOUND, silent).await.unwrap().unwrap(),
         Err("no answer".into())
@@ -1929,9 +1934,9 @@ fn event_frame(frame: OutboundFrame) -> Event {
 #[tokio::test]
 async fn a_send_is_written_again_after_a_drop_and_after_no_answer() {
     let (transport, mut control) = ChannelTransport::new();
-    let context = Relay::new(url(), transport, accepting_events())
-        .with_reply_timeout(Duration::from_millis(300));
+    let context = Relay::new(url(), transport, accepting_events());
     let relay = demanding(context.clone());
+    tokio::time::pause();
     let mut connection = connect(&mut control).await;
     let event = note(&Keys::generate(), "deliver me");
     let sending = tokio::spawn(relay.send(event.clone()));
@@ -1941,6 +1946,10 @@ async fn a_send_is_written_again_after_a_drop_and_after_no_answer() {
     let mut connection = connect(&mut control).await;
     assert_eq!(event_frame(written(&mut connection).await).id, event.id);
     // No answer within the reply timeout: written again on this connection.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(31)).await;
     assert_eq!(event_frame(written(&mut connection).await).id, event.id);
     send(
         &connection,
@@ -2831,7 +2840,7 @@ async fn nip11_gives_the_document_or_why_not_and_follows_reconnects() {
         .await
         .unwrap()
         .unwrap();
-    request.complete(DocumentResult::Present(json!({"self": key.to_hex()})));
+    request.complete(Some(json!({"self": key.to_hex()})));
     wait_for(|| document.snapshot().is_some()).await;
     let present = document.snapshot();
     assert_eq!(
@@ -2854,7 +2863,7 @@ async fn nip11_gives_the_document_or_why_not_and_follows_reconnects() {
         .await
         .unwrap()
         .unwrap()
-        .complete(DocumentResult::Present(json!({"self": changed.to_hex()})));
+        .complete(Some(json!({"self": changed.to_hex()})));
     wait_for(|| {
         document.snapshot().as_ref().as_ref().is_some_and(|result| {
             result
@@ -2874,7 +2883,7 @@ async fn a_relay_asked_for_again_fetches_its_document_again() {
         .await
         .unwrap()
         .unwrap()
-        .complete(DocumentResult::Missing);
+        .complete(None);
     let first = connect(&mut h.control).await;
     wait_for(|| document.snapshot().is_some()).await;
     drop(relay);
@@ -2887,7 +2896,7 @@ async fn a_relay_asked_for_again_fetches_its_document_again() {
         .await
         .expect("the new connection did not fetch the document again")
         .unwrap()
-        .complete(DocumentResult::Present(json!({"self": key.to_hex()})));
+        .complete(Some(json!({"self": key.to_hex()})));
     let current = again.nip11();
     wait_for(|| {
         current
@@ -2909,7 +2918,7 @@ async fn a_failed_later_fetch_keeps_the_document() {
         .await
         .unwrap()
         .unwrap()
-        .complete(DocumentResult::Present(json!({"self": key.to_hex()})));
+        .complete(Some(json!({"self": key.to_hex()})));
     wait_for(|| document.snapshot().is_some()).await;
     let connection = connect(&mut h.control).await;
     drop(connection);
@@ -2930,10 +2939,10 @@ async fn a_failed_later_fetch_keeps_the_document() {
 async fn nip11_missing_and_failed_give_the_reason() {
     for (answer, reason) in [
         (
-            Some(DocumentResult::Missing),
+            Ok(None),
             "relay serves no NIP-11 document",
         ),
-        (None, "unreachable"),
+        (Err("unreachable"), "unreachable"),
     ] {
         let mut h = harness();
         let relay = demanding(h.relay.clone());
@@ -2943,8 +2952,8 @@ async fn nip11_missing_and_failed_give_the_reason() {
             .unwrap()
             .unwrap();
         match answer {
-            Some(result) => request.complete(result),
-            None => request.fail("unreachable"),
+            Ok(result) => request.complete(result),
+            Err(reason) => request.fail(reason),
         }
         wait_for(|| document.snapshot().is_some()).await;
         assert_eq!(*document.snapshot(), Some(Err(reason.to_owned())));

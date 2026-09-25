@@ -840,9 +840,8 @@ Pasted agent text inside a message is not quoted as the user's.
 The user decided these; master does not do them.
 
 - No "Present" in relay document naming: ""Present" imagine calling it "present" ffs! … just
-  fucking show the document if it's fucking there" (2026-09-10 18:52). Firm for the document state
-  then built; hedged for master's transport-level `DocumentResult::Present`, which is the same
-  word in the same place (A17).
+  fucking show the document if it's fucking there" (2026-09-10 18:52). Met: the transport answers
+  a fetch with `Option<JsonValue>`, `None` when the relay serves no document (A17).
 - Under-validate: "Don’t over-validate and artificially limit shit. Rather under validate than
   over validate. Always" (2026-09-02 05:12), and of AUTH sent to the wrong socket, "this should
   simply not have any protection whatsoever" (2026-09-02 22:21). Firm as a rule (under-validate, no protection around AUTH); hedged as applied to the AUTH-event check, which neither message names. Met: master writes the
@@ -880,8 +879,11 @@ The user decided these; master does not do them.
   `count`, `send` and `notices` return at once, and what they ask waits for the connection.
 - A4. A relay reconnects while anything holds it, as one loop per connection however many
   operations wait: after an open connection drops it waits 100 ms before connecting again; after
-  failed attempts it waits 200 ms, then 400 ms, doubling up to 5 s; a success resets the count.
-  It never gives up on a relay that stays unreachable. Backoff is not observable.
+  failed attempts it waits 200 ms, then 400 ms, doubling up to 5 min; a success resets the count.
+  The 5 min cap is the agent's number (the user: "whatever is easiest"); at 5 s a dead relay was
+  redialed about 17,000 times a day. The relay never gives up on a relay that stays unreachable
+  while held: giving up is the holder dropping its demand ([Publications](publications.md) A12
+  for a send's destination). Backoff is not observable.
 - A5. On every new connection the relay writes again each relay subscription already sent, with
   the same id and filters, every open count, and every send still waiting for its answer. A
   relay subscription still pending is written once its deadline has passed.
@@ -935,8 +937,8 @@ The user decided these; master does not do them.
   approximate })`, `Err(message)` on the relay's `CLOSED`, `Err("no answer")` when nothing comes
   within the reply timeout, or `Err("fava shut down")`. An open count is asked again on a new
   connection. Dropping the future stops it.
-- A15. The reply timeout for counts and sends is 30 s from the moment the frame is written,
-  settable once with `Relay::with_reply_timeout` before the relay is shared.
+- A15. The reply timeout for counts and sends is 30 s from the moment the frame is written; it is
+  a constant, not settable.
 - A16. `Relay::send(event)` resolves only on the relay's `OK`: `Some(Sent::Accepted { message })`
   or `Some(Sent::Refused { message })`, with the relay's message. It gives `None` only if fava
   shuts down first. The event is written again after a reconnect and after no answer within the
@@ -948,8 +950,7 @@ The user decided these; master does not do them.
   or why there is none ("relay serves no NIP-11 document", or the fetch error). It is fetched the
   first time anyone asks, without connecting, and again on every later new connection; there is
   no timer. A later fetch that fails keeps the document already fetched. The transport answers a
-  fetch with `DocumentResult::Present` or `Missing`, a name the user rejected
-  ([Requested, not met by master](#requested-not-met-by-master)).
+  fetch with `Option<JsonValue>`; `None` means the relay serves no document.
 - A18. `Relay::notices()` streams the text of each `NOTICE` from then on. The agent added it next
   to count and search; the user's answer was about REQs waiting, not about notices. A `NOTICE`, or
   a message of a type fava does not handle, leaves the connection open; a message that does not
@@ -977,11 +978,12 @@ The user decided these; master does not do them.
 - A23. `Transport` has `connect(url)`, giving a `TransportSession` whose writer resolves only
   after the socket write and whose `close` waits until the socket's tasks have ended, and
   `document(url)`. `WebSocketTransport` fetches NIP-11 over HTTP(S) with `Accept:
-  application/nostr+json`, a 20 s deadline and a 1 MiB body limit; a 404 means no document.
+  application/nostr+json` and a 20 s deadline, with no body size limit (the user: "Don’t
+  over-validate and artificially limit shit"); a 404 means no document.
   `channel_transport` is the test transport.
 - A24. `Relay::shutdown`, `RelayPool::shutdown` and `fava.shutdown()` close every REQ's state,
   end open counts with `Err("fava shut down")` and sends with `None`, and resolve once every relay
-  task has finished. After pool shutdown `RelayPool::relay` panics and `try_relay` gives `None`;
+  task has finished. After pool shutdown `RelayPool::relay` panics;
   a REQ made on a shut-down relay has a closed state.
 - A25. Relays are named by `nostr::RelayUrl` everywhere; there is no separate type for relays
   read from and relays written to.
@@ -1041,9 +1043,8 @@ let connected = relay.connected();                      // Live<bool>
 
 ### The pool
 
-`RelayPool::relay(url)` and `RelayPool::relay_for(url, account)` give the app's one `Relay` for
-that URL and required account, making it on first use; `try_relay` and `try_relay_for` give
-`None` after shutdown. Equal pairs share one relay and its connection; different accounts, and
+`RelayPool::relay(url, account)`, with `account` an `Option`, gives the app's one `Relay` for
+that URL and required account, making it on first use, and panics after shutdown. Equal pairs share one relay and its connection; different accounts, and
 no account versus an account, do not (A1). [Subscriptions](subscriptions.md) take relays for the
 scope's account; [Publications](publications.md) take them without one (A16, A20). The pool
 holds no connection and makes no decision about one.

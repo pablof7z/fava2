@@ -33,43 +33,23 @@ impl RelayPool {
         }
     }
 
-    /// Returns the stable relay for `url` without a required account.
+    /// Returns the stable relay for one URL and optional required
+    /// read-authentication account.
     ///
-    /// Panics after shutdown; use [`Self::try_relay`] when acquisition races
-    /// with owner teardown.
-    pub fn relay(&self, url: RelayUrl) -> Relay {
-        self.try_relay_for(url, None)
-            .expect("relay acquisition after pool shutdown")
-    }
-
-    /// Returns the stable relay connection identity for one URL and optional
-    /// required read-authentication account.
-    pub fn relay_for(&self, url: RelayUrl, account: Option<PublicKey>) -> Relay {
-        self.try_relay_for(url, account)
-            .expect("relay acquisition after pool shutdown")
-    }
-
-    /// Returns the stable relay for `url` without a required account, or
-    /// `None` after pool shutdown.
-    pub fn try_relay(&self, url: RelayUrl) -> Option<Relay> {
-        self.try_relay_for(url, None)
-    }
-
-    pub fn try_relay_for(&self, url: RelayUrl, account: Option<PublicKey>) -> Option<Relay> {
+    /// Panics after shutdown.
+    pub fn relay(&self, url: RelayUrl, account: Option<PublicKey>) -> Relay {
         let mut state = self.state.lock().expect("relay pool poisoned");
-        if state.stopped {
-            return None;
-        }
+        assert!(!state.stopped, "relay acquisition after pool shutdown");
         let key = (url.clone(), account);
         if let Some(relay) = state.relays.get(&key) {
-            return Some(relay.clone());
+            return relay.clone();
         }
         let relay = match account {
             Some(account) => (self.create)(url).requiring_account(account),
             None => (self.create)(url),
         };
         state.relays.insert(key, relay.clone());
-        Some(relay)
+        relay
     }
 
     /// Refuses new acquisition, stops every retained relay, and waits for all
@@ -105,7 +85,7 @@ mod tests {
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_events::Events;
     use fava_relay::channel_transport::ChannelTransport;
-    use fava_relay::{DocumentResult, OutboundFrame, Relay};
+    use fava_relay::{OutboundFrame, Relay};
     use nostr::prelude::{Filter, Kind, RelayUrl};
 
     use super::RelayPool;
@@ -117,16 +97,21 @@ mod tests {
         let (transport, mut control) = ChannelTransport::new();
         let events =
             Events::new(SqliteEventStore::<SystemClock>::create(":memory:", SystemClock).unwrap());
-        let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
+        let created = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let created_for_pool = Arc::clone(&created);
+        let pool = RelayPool::new(move |url| {
+            created_for_pool.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Relay::new(url, transport.clone(), events.clone())
+        });
         let url = RelayUrl::parse("wss://relay.example").unwrap();
 
-        let first = pool.relay(url.clone());
+        let first = pool.relay(url.clone(), None);
         let document = first.nip11();
         let request = tokio::time::timeout(BOUND, control.documents.recv())
             .await
             .unwrap()
             .unwrap();
-        request.complete(DocumentResult::Missing);
+        request.complete(None);
         while document.snapshot().is_none() {
             tokio::task::yield_now().await;
         }
@@ -135,7 +120,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        let second = pool.relay(url.clone());
+        let second = pool.relay(url.clone(), None);
         let req = second.req([Filter::new().kind(Kind::TextNote)]);
         let mut connection = tokio::time::timeout(BOUND, control.connects.recv())
             .await
@@ -154,11 +139,12 @@ mod tests {
             .await
             .expect("final demand did not close the connection")
             .ok();
-        assert!(first.is_same(&second));
+        assert_eq!(created.load(std::sync::atomic::Ordering::SeqCst), 1);
+        drop(second);
         assert!(document.snapshot().is_some());
 
         pool.shutdown().await;
-        assert!(pool.try_relay(url).is_none());
+        assert!(pool.is_shutdown());
         assert!(first.connected().is_closed());
         assert!(document.is_closed());
     }
@@ -183,16 +169,14 @@ mod tests {
                 let url = url.clone();
                 std::thread::spawn(move || {
                     barrier.wait();
-                    pool.relay(url)
+                    pool.relay(url, None)
                 })
             })
             .collect();
-        let relays: Vec<_> = handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap())
-            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
         assert_eq!(created.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(relays.iter().all(|relay| relay.is_same(&relays[0])));
     }
 
     #[tokio::test]
@@ -201,8 +185,8 @@ mod tests {
         let events =
             Events::new(SqliteEventStore::<SystemClock>::create(":memory:", SystemClock).unwrap());
         let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
-        let first = pool.relay(RelayUrl::parse("wss://one.example").unwrap());
-        let second = pool.relay(RelayUrl::parse("wss://two.example").unwrap());
+        let first = pool.relay(RelayUrl::parse("wss://one.example").unwrap(), None);
+        let second = pool.relay(RelayUrl::parse("wss://two.example").unwrap(), None);
         let first_demand = first.connect();
         let mut first_connection = tokio::time::timeout(BOUND, control.connects.recv())
             .await
@@ -235,18 +219,22 @@ mod tests {
         let (transport, _) = ChannelTransport::new();
         let events =
             Events::new(SqliteEventStore::<SystemClock>::create(":memory:", SystemClock).unwrap());
-        let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
+        let created = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let created_for_pool = Arc::clone(&created);
+        let pool = RelayPool::new(move |url| {
+            created_for_pool.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Relay::new(url, transport.clone(), events.clone())
+        });
         let url = RelayUrl::parse("wss://relay.example").unwrap();
         let alice = nostr::prelude::Keys::generate().public_key();
         let bob = nostr::prelude::Keys::generate().public_key();
 
-        let ordinary = pool.relay(url.clone());
-        let alice_first = pool.relay_for(url.clone(), Some(alice));
-        let alice_second = pool.relay_for(url.clone(), Some(alice));
-        let bob_relay = pool.relay_for(url, Some(bob));
+        pool.relay(url.clone(), None);
+        pool.relay(url.clone(), Some(alice));
+        pool.relay(url.clone(), Some(alice));
+        pool.relay(url, Some(bob));
 
-        assert!(alice_first.is_same(&alice_second));
-        assert!(!ordinary.is_same(&alice_first));
-        assert!(!alice_first.is_same(&bob_relay));
+        // One relay per (URL, account): ordinary, alice, bob.
+        assert_eq!(created.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 }

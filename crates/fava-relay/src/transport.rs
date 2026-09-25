@@ -30,12 +30,6 @@ impl std::fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum DocumentResult {
-    Present(JsonValue),
-    Missing,
-}
-
 pub struct TransportSession {
     pub writer: Arc<dyn TransportWriter>,
     pub incoming: mpsc::Receiver<Result<InboundFrame, TransportError>>,
@@ -51,7 +45,8 @@ pub trait TransportWriter: Send + Sync + 'static {
 
 pub trait Transport: Send + Sync + 'static {
     fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>>;
-    fn document(&self, relay: RelayUrl) -> BoxFuture<Result<DocumentResult, TransportError>>;
+    /// The relay's NIP-11 document; `None` when the relay serves none.
+    fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>>;
 }
 
 /// Channel-backed implementation of the transport contract, for tests.
@@ -119,7 +114,7 @@ pub mod channel_transport {
 
     pub struct DocumentRequest {
         pub relay: RelayUrl,
-        completion: oneshot::Sender<Result<DocumentResult, TransportError>>,
+        completion: oneshot::Sender<Result<Option<JsonValue>, TransportError>>,
     }
 
     impl DocumentRequest {
@@ -128,7 +123,7 @@ pub mod channel_transport {
             self.completion.closed().await;
         }
 
-        pub fn complete(self, result: DocumentResult) {
+        pub fn complete(self, result: Option<JsonValue>) {
             let _ = self.completion.send(Ok(result));
         }
 
@@ -232,7 +227,7 @@ pub mod channel_transport {
             })
         }
 
-        fn document(&self, relay: RelayUrl) -> BoxFuture<Result<DocumentResult, TransportError>> {
+        fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>> {
             let documents = self.documents.clone();
             Box::pin(async move {
                 let (completion, result) = oneshot::channel();

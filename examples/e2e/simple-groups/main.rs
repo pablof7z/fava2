@@ -290,7 +290,7 @@ async fn sent_by(
 /// connected only while something made from it is held; this probe handle
 /// is dropped at once.
 fn connected(fava: &App, relay: &RelayUrl) -> bool {
-    *fava.relays().relay(relay.clone()).connected().snapshot()
+    *fava.relays().relay(relay.clone(), None).connected().snapshot()
 }
 
 async fn wait_connected(
@@ -381,7 +381,7 @@ async fn wait_document(
     description: &str,
     predicate: impl Fn(&RelayDocument) -> bool,
 ) -> Result<RelayDocument, Box<dyn Error>> {
-    let document = fava.relays().relay(relay.clone()).nip11();
+    let document = fava.relays().relay(relay.clone(), None).nip11();
     let state = wait_live(&document, description, |state| match state {
         None => Ok(false),
         Some(Err(reason)) => Err(reason.clone()),

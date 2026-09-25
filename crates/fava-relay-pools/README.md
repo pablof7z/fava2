@@ -21,11 +21,11 @@ use fava_relay::Relay;
 use fava_relay_pools::RelayPool;
 
 let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
-let first = pool.relay(url.clone());
-let second = pool.relay(url); // the same stable relay identity as `first`
-assert!(first.is_same(&second));
+let first = pool.relay(url.clone(), None);
+let second = pool.relay(url, None); // the same stable relay as `first`
 let demand = first.connect();
 drop(demand);                 // only this relay's connection can close
+# drop(second);
 # std::fs::remove_dir_all(&dir)?;
 # Ok(())
 # }

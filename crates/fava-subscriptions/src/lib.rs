@@ -2816,7 +2816,7 @@ async fn run_network(
                     } else {
                         let relay_handle = network
                             .relays
-                            .relay_for(relay.clone(), core.options.account);
+                            .relay(relay.clone(), core.options.account);
                         let req = relay_handle.req([filter.clone()]);
                         #[cfg(test)]
                         core.test_owner_metrics

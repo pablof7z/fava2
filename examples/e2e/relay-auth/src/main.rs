@@ -301,7 +301,7 @@ async fn isolated_read_and_send(
         event_id
     );
     drop(read);
-    let connected = app.relays().relay(relay.clone()).connected();
+    let connected = app.relays().relay(relay.clone(), None).connected();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         while *connected.snapshot() {
             tokio::task::yield_now().await;
@@ -322,7 +322,7 @@ async fn signer_availability(
     let accounts = app.accounts();
     accounts.add_account(account)?;
     let event = EventBuilder::new(Kind::TextNote, "late signer").finalize(&keys)?;
-    let send = app.relays().relay(relay.clone()).send(event);
+    let send = app.relays().relay(relay.clone(), None).send(event);
     tokio::pin!(send);
     let prompt = policy.next().await?;
     authenticate(prompt, Some(account), account);
@@ -393,7 +393,7 @@ async fn rejected_authentication(
         "relay-rejection"
     };
     let event = EventBuilder::new(Kind::TextNote, "relay rejects auth").finalize(bob)?;
-    let send = app.relays().relay(relay.clone()).send(event);
+    let send = app.relays().relay(relay.clone(), None).send(event);
     let prompt = policy.next().await?;
     authenticate(prompt, Some(bob.public_key()), bob.public_key());
     println!("scenario={scenario} witness=1 authentication-sent");

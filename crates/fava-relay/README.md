@@ -21,7 +21,7 @@ keeps one per `(URL, required read-authentication account)` pair.
 # let signed_note = EventBuilder::new(Kind::TextNote, "gm").finalize(&Keys::generate())?;
 use fava_relay::{ReqPhase, ReqState, Sent};
 
-// `relay` comes from `fava.relays().relay(url)`.
+// `relay` comes from `fava.relays().relay(url, None)`.
 let connection = relay.connect();       // explicit connection demand
 
 let req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);

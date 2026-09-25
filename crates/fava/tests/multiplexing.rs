@@ -465,7 +465,7 @@ async fn dispatch_connections(mut control: Control, fixture: Arc<Fixture>) {
             }
             document = control.documents.recv() => {
                 let Some(document) = document else { break };
-                document.complete(fava_relay::DocumentResult::Missing);
+                document.complete(None);
             }
         }
     }

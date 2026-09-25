@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fava_relay::{
-    BoxFuture, DocumentResult, OutboundFrame, Transport, TransportError, TransportSession,
+    BoxFuture, OutboundFrame, Transport, TransportError, TransportSession,
     TransportWriter, decode, encode,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -13,7 +13,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 const DOCUMENT_DEADLINE: Duration = Duration::from_secs(20);
-const DOCUMENT_LIMIT: usize = 1024 * 1024;
 
 enum Command {
     Write {
@@ -195,7 +194,7 @@ impl Transport for WebSocketTransport {
     fn document(
         &self,
         relay: nostr::prelude::RelayUrl,
-    ) -> BoxFuture<Result<DocumentResult, TransportError>> {
+    ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
         let client = self.documents.clone();
         Box::pin(async move {
             let url = relay
@@ -210,7 +209,7 @@ impl Transport for WebSocketTransport {
 async fn fetch_document(
     client: &reqwest::Client,
     url: String,
-) -> Result<DocumentResult, TransportError> {
+) -> Result<Option<serde_json::Value>, TransportError> {
     let response = client
         .get(url)
         .header(reqwest::header::ACCEPT, "application/nostr+json")
@@ -219,7 +218,7 @@ async fn fetch_document(
         .await
         .map_err(|error| TransportError::new(error.to_string()))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(DocumentResult::Missing);
+        return Ok(None);
     }
     if !response.status().is_success() {
         return Err(TransportError::new(format!(
@@ -227,17 +226,12 @@ async fn fetch_document(
             response.status()
         )));
     }
-    let mut chunks = response.bytes_stream();
-    let mut body = Vec::new();
-    while let Some(chunk) = chunks.next().await {
-        let chunk = chunk.map_err(|error| TransportError::new(error.to_string()))?;
-        if body.len().saturating_add(chunk.len()) > DOCUMENT_LIMIT {
-            return Err(TransportError::new("NIP-11 document exceeded one MiB"));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = response
+        .bytes()
+        .await
+        .map_err(|error| TransportError::new(error.to_string()))?;
     serde_json::from_slice(&body)
-        .map(DocumentResult::Present)
+        .map(Some)
         .map_err(|error| TransportError::new(error.to_string()))
 }
 
@@ -489,17 +483,11 @@ mod tests {
     async fn production_document_fetch_distinguishes_present_and_missing() {
         let transport = WebSocketTransport::new();
         let (present, present_server) = http_fixture("200 OK", r#"{"self":"not-a-key"}"#).await;
-        assert!(matches!(
-            transport.document(present).await.unwrap(),
-            DocumentResult::Present(_)
-        ));
+        assert!(transport.document(present).await.unwrap().is_some());
         present_server.await.unwrap();
 
         let (missing, missing_server) = http_fixture("404 Not Found", "").await;
-        assert_eq!(
-            transport.document(missing).await.unwrap(),
-            DocumentResult::Missing
-        );
+        assert_eq!(transport.document(missing).await.unwrap(), None);
         missing_server.await.unwrap();
     }
 

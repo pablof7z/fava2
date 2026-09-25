@@ -1329,7 +1329,7 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner(keys.clone())))
             .unwrap();
         fava.accounts().select_account(keys.public_key()).unwrap();
-        let relay = fava.relays().relay(relay());
+        let relay = fava.relays().relay(relay(), None);
         let _connection_demand = relay.connect();
         let mut connection = connect(&mut control).await;
         let handle = fava
@@ -1687,7 +1687,7 @@ mod tests {
     #[tokio::test]
     async fn one_relay_handle_gives_req_send_and_nip11() {
         let (fava, mut control) = app();
-        let relay = fava.relays().relay(relay());
+        let relay = fava.relays().relay(relay(), None);
         let _req = relay.req([Filter::new()]);
         let _send = tokio::spawn(
             relay.send(

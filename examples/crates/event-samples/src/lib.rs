@@ -489,7 +489,7 @@ pub async fn fetch_events(
     let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
     let mut tasks = JoinSet::new();
     for url in &relays {
-        let req = pool.relay(url.clone()).req([filter.clone()]);
+        let req = pool.relay(url.clone(), None).req([filter.clone()]);
         let url = url.clone();
         tasks.spawn(async move {
             let mut live = req.state();

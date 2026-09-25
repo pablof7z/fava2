@@ -7,7 +7,6 @@ license.workspace = true
 description = "WebSocket Nostr frame codec and transport boundary for Fava"
 
 [dependencies]
-fava-events.workspace = true
 fava-relay.workspace = true
 futures-util.workspace = true
 nostr.workspace = true
@@ -17,4 +16,5 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]
+fava-events.workspace = true
 fava-event-store-sqlite.workspace = true
