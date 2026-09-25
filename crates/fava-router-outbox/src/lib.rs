@@ -181,12 +181,12 @@ impl Router for Outbox {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         let requested = pubkeys(request);
         let retained = self.open_for(&requested);
-        let filters = request.as_read().map_or(0, |read| read.filters().len());
+        let slots = request.as_read().map_or(1, |read| read.filters().len());
         Box::new(OutboxWork {
             shared: Arc::clone(&self.shared),
             request: request.clone(),
             _retained: retained,
-            picked: Mutex::new(vec![BTreeMap::new(); filters]),
+            picked: Mutex::new(vec![BTreeMap::new(); slots]),
         })
     }
 
@@ -354,7 +354,8 @@ struct OutboxWork {
     request: RouteRequest,
     /// Held while the route is open; the last route drops each lookup.
     _retained: Vec<Arc<Lookup>>,
-    /// For each read filter, the relays already picked and the authors each serves.
+    /// For each read filter, or the one publication, the relays already picked
+    /// and the pubkeys each serves.
     picked: Mutex<Vec<BTreeMap<RelayUrl, BTreeSet<PublicKey>>>>,
 }
 impl RouterWork for OutboxWork {
@@ -389,12 +390,19 @@ impl RouterWork for OutboxWork {
                         covers.entry(relay.clone()).or_default().insert(author);
                     }
                 }
+                let mut candidates: BTreeMap<PublicKey, Vec<RelayUrl>> = BTreeMap::new();
                 for recipient in publication.recipients() {
                     if let Some(list) = lists.routes(&recipient) {
-                        for relay in &list.read {
-                            covers.entry(relay.clone()).or_default().insert(recipient);
-                        }
+                        candidates.insert(recipient, list.read.clone());
                     }
+                }
+                let mut picked = self.picked.lock().expect("outbox picks poisoned");
+                pick_relays(&mut picked[0], &candidates);
+                for (relay, recipients) in picked[0].iter() {
+                    covers
+                        .entry(relay.clone())
+                        .or_default()
+                        .extend(recipients.iter().copied());
                 }
                 if goes_to_indexers(publication.kind()) {
                     for indexer in &self.shared.indexers {

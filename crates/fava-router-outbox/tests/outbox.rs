@@ -613,6 +613,62 @@ async fn alice_replies_to_bob_before_her_list_is_known() {
     fava.shutdown().await;
 }
 
+fn mention(pubkeys: &[&Keys]) -> Tags {
+    Tags::from_list(
+        pubkeys
+            .iter()
+            .map(|keys| Tag::parse(["p", keys.public_key().to_hex().as_str()]).unwrap())
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_recipient_with_five_read_relays_gets_two_of_them() {
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let (fava, _transport) = app(event_owner());
+    accept(
+        &fava,
+        relay_list(&bob, 100, &[], &["r1", "r2", "r3", "r4", "r5"]),
+    );
+    let routing = engine(&fava, false);
+    let route = routing.route(RouteRequest::publication(
+        alice.public_key(),
+        Kind::TextNote,
+        mention(&[&bob]),
+        "hi",
+    ));
+    assert_eq!(
+        relays(&route.snapshot()),
+        BTreeSet::from([relay("r1"), relay("r2")])
+    );
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn recipients_sharing_a_read_relay_get_it_once_and_each_is_on_two() {
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let carol = Keys::generate();
+    let (fava, _transport) = app(event_owner());
+    accept(&fava, relay_list(&bob, 100, &[], &["a", "b", "c"]));
+    accept(&fava, relay_list(&carol, 100, &[], &["a", "d", "e"]));
+    let routing = engine(&fava, false);
+    let route = routing.route(RouteRequest::publication(
+        alice.public_key(),
+        Kind::TextNote,
+        mention(&[&bob, &carol]),
+        "hi",
+    ));
+    assert_eq!(
+        relays(&route.snapshot()),
+        BTreeSet::from([relay("a"), relay("b"), relay("d")])
+    );
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
 #[tokio::test]
 async fn profiles_contact_lists_and_replaceable_events_reach_the_indexers_and_notes_do_not() {
     let alice = Keys::generate().public_key();
