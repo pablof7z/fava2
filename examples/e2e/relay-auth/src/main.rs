@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use fava::{Fava, Item, Request, Scope, Sent, Sources, Subscription, Update};
-use fava_accounts::{AccountError, Accounts};
+use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_publications::{MemoryPublicationStore, Publication, Publications};
@@ -113,10 +113,6 @@ impl PolicyController {
             Err(mpsc::error::TryRecvError::Empty)
         )
     }
-}
-
-fn account_result<T>(result: Result<T, AccountError>) -> Result<T, io::Error> {
-    result.map_err(|error| io::Error::other(format!("account operation failed: {error:?}")))
 }
 
 fn assembly(accounts: Accounts) -> Result<(App, PolicyController), Box<dyn Error>> {
@@ -333,26 +329,27 @@ async fn signer_availability(
 ) -> Result<(), Box<dyn Error>> {
     let keys = Keys::generate();
     let account = keys.public_key();
-    account_result(app.add_account(account))?;
+    let accounts = app.accounts();
+    accounts.add_account(account)?;
     let event = EventBuilder::new(Kind::TextNote, "late signer").finalize(&keys)?;
     let send = app.relays().relay(relay.clone()).send(event);
     tokio::pin!(send);
     let prompt = policy.next().await?;
     authenticate(prompt, Some(account), account);
     println!("scenario=signer-availability witness=1 policy-decided");
-    assert!(!app.can_sign_as(account));
+    assert!(!accounts.can_sign_as(account));
     println!("scenario=signer-availability witness=2 signer-capability=unavailable");
     let early = tokio::time::timeout(SIGNER_WAIT_OBSERVATION, &mut send).await;
     assert!(
         early.is_err(),
         "the send settled without its signer: {early:?}"
     );
-    assert!(!app.can_sign_as(account));
+    assert!(!accounts.can_sign_as(account));
     println!(
         "scenario=signer-availability witness=3 send=unsettled signer-capability=unavailable observation_ms={}",
         SIGNER_WAIT_OBSERVATION.as_millis()
     );
-    account_result(app.add_signer(Arc::new(LocalSigner::new(keys))))?;
+    accounts.add_signer(Arc::new(LocalSigner::new(keys)))?;
     println!("scenario=signer-availability witness=4 signer-attached");
     let answer = settled(send).await?;
     assert!(
@@ -370,7 +367,7 @@ async fn foreign_author_decline(
 ) -> Result<(), Box<dyn Error>> {
     let foreign_keys = Keys::generate();
     let foreign = foreign_keys.public_key();
-    assert!(app.account_state().account(foreign).is_none());
+    assert!(app.accounts().snapshot().account(foreign).is_none());
     let event = EventBuilder::new(Kind::TextNote, "foreign author").finalize(&foreign_keys)?;
     let publication = app
         .scoped(Scope {
@@ -507,9 +504,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let alice = alice_keys.public_key();
     let bob = bob_keys.public_key();
     let accounts = Accounts::new();
-    account_result(accounts.add_signer(Arc::new(LocalSigner::new(alice_keys))))?;
-    account_result(accounts.add_signer(Arc::new(LocalSigner::new(bob_keys.clone()))))?;
-    account_result(accounts.select_account(alice))?;
+    accounts.add_signer(Arc::new(LocalSigner::new(alice_keys)))?;
+    accounts.add_signer(Arc::new(LocalSigner::new(bob_keys.clone())))?;
+    accounts.select_account(alice)?;
     let (app, mut policy) = assembly(accounts)?;
 
     isolated_read_and_send(&app, &mut policy, &options.accept, alice, bob).await?;

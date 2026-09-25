@@ -466,9 +466,6 @@ The user decided these; master does not do them.
   is available now (A16).
 - NIP-04/NIP-44 encryption as a reusable primitive, upgrading to NIP-44 on save (2026-08-12, NMP).
   Firm, parked by the same 2026-09-24 words. Master has no encryption (A17).
-- Removing `Fava::log_in`: "remove the seocnd door, fine" (2026-09-24), where the second door was
-  `Fava::log_in`. Firm for `log_in`; master still has it (`crates/fava/src/lib.rs`). Hedged: whether
-  the other passthroughs go (A18).
 - One signing path: "one way of signing" and "signing to go through one door" (2026-08-19).
   Master has two calls, `sign` and `wait_and_sign`. Open, as in A6: no word of the user's says whether
   the two are one way or two, so this is unmet only if the user rules they are two.
@@ -512,7 +509,8 @@ The user decided these; master does not do them.
   `replace_signer` reattaches only to a known account.
 - A11. Every change produces a new revision of one complete snapshot: accounts in public-key order,
   the current key, and each account's signer availability. Signers themselves are never in it.
-- A12. Error kinds: `AccountError::UnknownAccount`; `SignError::{NoCurrentAccount,
+- A12. Error kinds: `AccountError::{UnknownAccount, Closed}`, which implements `Display` and
+  `std::error::Error` like `SignError`; `SignError::{NoCurrentAccount,
   UnknownAccount, SignerUnavailable, Signer, WrongAuthor, WrongEvent, InvalidSignature}`;
   `SignerError` carries the signer's message.
 - A13. An operation that names no account uses the current one. With neither, signing fails with
@@ -531,17 +529,13 @@ The user decided these; master does not do them.
   keep the availability check; add capability checks with signer encryption.
 - A17. `LocalSigner`, a key held in memory, is the only signer fava2 ships; it is always available.
   Remote (NIP-46) and encrypting signers are parked (2026-09-24).
-- A18. Open: `Fava` still forwards account calls beside `Fava::accounts()`, under two sets of
-  names (`log_in` = `add_signer` then `select_account`; `switch_account` = `select_account`;
-  `log_out` = `remove_account`; also `current_account`, `account_state`, `add_account`,
-  `add_signer`, `replace_signer`, `remove_account`, `select_account`, `clear_current_account`,
-  `can_sign_as`). The user's "remove the seocnd door, fine" (2026-09-24) answered an agent whose
-  only "second door" was `Fava::log_in`, which the app's `log-in` command would have called. It
-  says to remove that door; it does not say whether the other passthroughs go ([Fava](fava.md)
-  A7). `examples/e2e/publish-as-account` calls `log_in` and `switch_account`. Recommendation:
-  remove `log_in`, and ask whether the rest go, keeping `Fava::accounts()` plus `Fava::sign`.
-- A19. After shutdown, an account change panics instead of being refused (a known defect, not a
-  choice).
+- A18. `Fava` has no account passthroughs. `Fava::accounts()` is the one door, plus `Fava::sign`
+  ([Fava](fava.md) A6, A7). The user's "remove the seocnd door, fine" (2026-09-24) named
+  `Fava::log_in`; the other eleven forwards went by the one-way rule. Logging in is `add_signer`
+  then `select_account`.
+- A19. After shutdown, every account change (`add_account`, `add_signer`, `replace_signer`,
+  `remove_account`, `select_account`, `clear_current_account`, `refresh_signer_availability`) is
+  refused with `AccountError::Closed` before any state changes, as Events refuses `accept`.
 - A20. An event still waiting for its signer carries an all-zero signature. Open: the user called
   the pre-signature value an event with "an empty sig field" (2026-09-15) and earlier wished for
   `null`, `""` or `"signature-pending"` (2026-08-12); a `nostr` `Event` always holds a 64-byte
@@ -623,8 +617,7 @@ live author set is empty matches nothing ([Subscriptions](subscriptions.md)).
 ### From `Fava`
 
 `Fava::accounts()` returns the `Accounts` owner. `Fava::sign` and `FavaHandle::sign` sign through
-`Accounts::sign` with the handle's account. `Fava` also forwards the account calls listed in A18
-([Fava](fava.md)).
+`Accounts::sign` with the handle's account. `Fava` forwards no other account call (A18).
 
 `Accounts::shutdown()` stops new signing requests, ends waiting ones, and resolves once running
 signer calls return (A19).

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use fava_accounts::{AccountError, Accounts, AccountsSnapshot, SignError, Signer};
+use fava_accounts::{Accounts, SignError};
 use fava_event_store::EventStoreError;
 use fava_events::Events;
 use fava_publications::{Publication, PublicationId, PublicationStore, Publications, PublishError};
@@ -191,44 +191,6 @@ impl<P: PublicationStore> Fava<P> {
     pub fn accounts(&self) -> Accounts {
         self.accounts.clone()
     }
-    pub fn log_in(&self, signer: Arc<dyn Signer>) -> Result<PublicKey, AccountError> {
-        let account = self.accounts.add_signer(signer)?;
-        self.accounts.select_account(account)?;
-        Ok(account)
-    }
-    pub fn switch_account(&self, account: PublicKey) -> Result<(), AccountError> {
-        self.accounts.select_account(account)
-    }
-    pub fn log_out(&self, account: PublicKey) -> Result<(), AccountError> {
-        self.accounts.remove_account(account)
-    }
-    pub fn current_account(&self) -> Option<PublicKey> {
-        self.accounts.current_account()
-    }
-    pub fn account_state(&self) -> Arc<AccountsSnapshot> {
-        self.accounts.snapshot()
-    }
-    pub fn add_account(&self, account: PublicKey) -> Result<(), AccountError> {
-        self.accounts.add_account(account)
-    }
-    pub fn add_signer(&self, signer: Arc<dyn Signer>) -> Result<PublicKey, AccountError> {
-        self.accounts.add_signer(signer)
-    }
-    pub fn replace_signer(&self, signer: Arc<dyn Signer>) -> Result<(), AccountError> {
-        self.accounts.replace_signer(signer)
-    }
-    pub fn remove_account(&self, account: PublicKey) -> Result<(), AccountError> {
-        self.accounts.remove_account(account)
-    }
-    pub fn select_account(&self, account: PublicKey) -> Result<(), AccountError> {
-        self.accounts.select_account(account)
-    }
-    pub fn clear_current_account(&self) {
-        self.accounts.clear_current_account();
-    }
-    pub fn can_sign_as(&self, account: PublicKey) -> bool {
-        self.accounts.can_sign_as(account)
-    }
     pub fn sign(&self, event: EventBuilder) -> Result<Event, SignError> {
         self.default_handle().sign(event)
     }
@@ -376,7 +338,7 @@ fn relay_sources(relays: Option<&BTreeSet<RelayUrl>>) -> Option<BTreeSet<Source>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_accounts::{SignerAvailability, SignerError};
+    use fava_accounts::{Signer, SignerAvailability, SignerError};
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_publications::{
         MemoryPublicationStore, PublicationStore, PublicationStoreState, StoreCommit, StoreFailure,
@@ -1040,11 +1002,14 @@ mod tests {
         let (fava, _control) = app();
         let alice = Keys::generate();
         let bob = Keys::generate();
-        fava.add_signer(Arc::new(LocalSigner::new(alice.clone())))
+        let accounts = fava.accounts();
+        accounts
+            .add_signer(Arc::new(LocalSigner::new(alice.clone())))
             .unwrap();
-        fava.add_signer(Arc::new(LocalSigner::new(bob.clone())))
+        accounts
+            .add_signer(Arc::new(LocalSigner::new(bob.clone())))
             .unwrap();
-        fava.select_account(alice.public_key()).unwrap();
+        accounts.select_account(alice.public_key()).unwrap();
 
         let bob_handle = fava
             .scoped(Scope {
@@ -1057,7 +1022,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(signed.pubkey, bob.public_key());
-        assert_eq!(fava.current_account(), Some(alice.public_key()));
+        assert_eq!(accounts.current_account(), Some(alice.public_key()));
         assert_eq!(
             fava.sign(EventBuilder::new(Kind::TextNote, "as alice"))
                 .unwrap()
@@ -1095,8 +1060,8 @@ mod tests {
     async fn no_signer_zero_event_refusal_never_enters_or_wakes_the_level() {
         let (fava, _control) = app();
         let keys = Keys::generate();
-        fava.add_account(keys.public_key()).unwrap();
-        fava.select_account(keys.public_key()).unwrap();
+        fava.accounts().add_account(keys.public_key()).unwrap();
+        fava.accounts().select_account(keys.public_key()).unwrap();
         let valid = EventBuilder::new(Kind::TextNote, "zero input without signer")
             .finalize(&keys)
             .unwrap();
@@ -1330,9 +1295,10 @@ mod tests {
     async fn queued_builder_is_visible_but_no_event_frame_precedes_verification() {
         let (fava, mut control) = app();
         let keys = Keys::generate();
-        fava.add_signer(Arc::new(UnavailableSigner(keys.clone())))
+        fava.accounts()
+            .add_signer(Arc::new(UnavailableSigner(keys.clone())))
             .unwrap();
-        fava.select_account(keys.public_key()).unwrap();
+        fava.accounts().select_account(keys.public_key()).unwrap();
         let relay = fava.relays().relay(relay());
         let _connection_demand = relay.connect();
         let mut connection = connect(&mut control).await;
@@ -1458,9 +1424,10 @@ mod tests {
     async fn signing_failure_remains_visible_through_watch_and_subscribe() {
         let (fava, _control) = app();
         let keys = Keys::generate();
-        fava.add_signer(Arc::new(FailingSigner(keys.clone())))
+        fava.accounts()
+            .add_signer(Arc::new(FailingSigner(keys.clone())))
             .unwrap();
-        fava.select_account(keys.public_key()).unwrap();
+        fava.accounts().select_account(keys.public_key()).unwrap();
         let filter = Filter::new().kind(Kind::TextNote).author(keys.public_key());
         let mut watch = fava.watch(filter.clone()).unwrap();
         let mut subscription = fava.subscribe(filter.clone()).unwrap();

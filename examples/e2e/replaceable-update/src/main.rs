@@ -156,8 +156,9 @@ async fn default_timestamp_scenario(relay: RelayUrl) -> Result<(), Box<dyn Error
     let author = Keys::generate();
     let kept = Keys::generate().public_key();
     let added = Keys::generate().public_key();
-    fava.log_in(Arc::new(LocalSigner::new(author.clone())))
-        .map_err(|error| io::Error::other(format!("account login failed: {error:?}")))?;
+    let accounts = fava.accounts();
+    let author_account = accounts.add_signer(Arc::new(LocalSigner::new(author.clone())))?;
+    accounts.select_account(author_account)?;
 
     let base_at = Timestamp::from_secs(Timestamp::now().as_secs().saturating_sub(5));
     let base = EventBuilder::new(Kind::ContactList, "opaque application content")
@@ -250,8 +251,9 @@ async fn competing_replacement_scenario(relay: RelayUrl) -> Result<(), Box<dyn E
     let author = Keys::generate();
     let removed = Keys::generate().public_key();
     let competitor_only = Keys::generate().public_key();
-    fava.log_in(Arc::new(LocalSigner::new(author.clone())))
-        .map_err(|error| io::Error::other(format!("account login failed: {error:?}")))?;
+    let accounts = fava.accounts();
+    let author_account = accounts.add_signer(Arc::new(LocalSigner::new(author.clone())))?;
+    accounts.select_account(author_account)?;
 
     let base_seconds = Timestamp::now().as_secs().saturating_sub(10);
     let base = EventBuilder::new(Kind::ContactList, "selected base content")

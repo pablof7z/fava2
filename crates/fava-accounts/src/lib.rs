@@ -137,11 +137,24 @@ impl AccountsRevision {
     }
 }
 
-/// Failure caused by addressing an account that is not known to Accounts.
+/// Failure of an account change: the account is unknown, or Accounts is shut down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountError {
     UnknownAccount(PublicKey),
+    /// Accounts was shut down; no account changes are accepted.
+    Closed,
 }
+
+impl fmt::Display for AccountError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownAccount(public_key) => write!(formatter, "unknown account {public_key}"),
+            Self::Closed => formatter.write_str("accounts are shut down"),
+        }
+    }
+}
+
+impl std::error::Error for AccountError {}
 
 /// Failure while selecting a signer or validating its signed event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,8 +484,7 @@ impl Accounts {
                 },
             );
             (true, ())
-        });
-        Ok(())
+        })
     }
 
     /// Attach or reattach a signer; its exact public key is the account identity.
@@ -490,7 +502,7 @@ impl Accounts {
             let retired = entry.signer.replace(signer);
             entry.availability = Some(availability);
             (changed, retired)
-        });
+        })?;
         drop(retired);
         Ok(public_key)
     }
@@ -515,7 +527,7 @@ impl Accounts {
             let retired = account.signer.replace(signer);
             account.availability = Some(availability);
             (public_changed, (Ok(()), retired))
-        });
+        })?;
         drop(retired);
         result
     }
@@ -536,7 +548,7 @@ impl Accounts {
                 state.current = None;
             }
             (true, (Ok(()), Some(retired)))
-        });
+        })?;
         drop(retired);
         result
     }
@@ -556,18 +568,18 @@ impl Accounts {
             }
             state.current = Some(public_key);
             (true, Ok(()))
-        })
+        })?
     }
 
     /// Clears the default account without removing any account or signer.
-    pub fn clear_current_account(&self) {
+    pub fn clear_current_account(&self) -> Result<(), AccountError> {
         self.mutate(|state| {
             if state.current.is_none() {
                 return (false, ());
             }
             state.current = None;
             (true, ())
-        });
+        })
     }
 
     /// Reread attachment availability after a signer-provided availability input.
@@ -579,6 +591,9 @@ impl Accounts {
                 .state
                 .lock()
                 .expect("Accounts lock poisoned");
+            if self.is_shutdown() {
+                return Err(AccountError::Closed);
+            }
             let Some(account) = state.accounts.get_mut(&public_key) else {
                 return Err(AccountError::UnknownAccount(public_key));
             };
@@ -606,8 +621,7 @@ impl Accounts {
             }
             account.availability = availability;
             (true, ())
-        });
-        Ok(())
+        })
     }
 
     /// Reports whether a known account has an available attached signer.
@@ -867,7 +881,10 @@ impl Accounts {
         control.value.close();
     }
 
-    fn mutate<R>(&self, mutate: impl FnOnce(&mut State) -> (bool, R)) -> R {
+    fn mutate<R>(
+        &self,
+        mutate: impl FnOnce(&mut State) -> (bool, R),
+    ) -> Result<R, AccountError> {
         let (notification, result) = {
             let mut state = self
                 .owner
@@ -875,6 +892,11 @@ impl Accounts {
                 .state
                 .lock()
                 .expect("Accounts lock poisoned");
+            // Shutdown closes the value under this lock, so a change that passes
+            // this check commits to an open value.
+            if self.is_shutdown() {
+                return Err(AccountError::Closed);
+            }
             let (changed, result) = mutate(&mut state);
             let notification = changed.then(|| Self::commit(&self.owner.inner, &mut state));
             (notification, result)
@@ -883,7 +905,7 @@ impl Accounts {
             notification.notify();
         }
         self.owner.runtime.wake_workers();
-        result
+        Ok(result)
     }
 
     fn commit(inner: &Inner, state: &mut State) -> Notification<AccountsSnapshot> {
@@ -919,6 +941,7 @@ impl Owner {
         }
         self.runtime.wake_workers();
         self.runtime.work.close();
+        let _state = self.inner.state.lock().expect("Accounts lock poisoned");
         self.inner.value.close();
     }
 }
