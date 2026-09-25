@@ -411,7 +411,11 @@ mod tests {
             Anchor::Tag(SingleLetterTag::LOWERCASE_H, _)
         ));
         assert!(matches!(
-            anchors(&Filter::new().author(other.public_key()).kind(Kind::TextNote))[0],
+            anchors(
+                &Filter::new()
+                    .author(other.public_key())
+                    .kind(Kind::TextNote)
+            )[0],
             Anchor::Author(_)
         ));
         assert!(matches!(

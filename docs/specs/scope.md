@@ -337,7 +337,7 @@ The same message opens by rejecting keeping `Request::from` for a test (item 12)
 2026-09-11 18:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Same message, answering
 the agent's 16:56 list, each item recommended "Yes":
 - "3. Exclusive scopes also show your own events?": yes. Firm, and no later message withdraws
-  it; master does not do it ([Requested, not met by master](#requested-not-met-by-master)).
+  it; master does it (A6).
 - "4. With relays off, a publication is accepted locally and sent nowhere?": yes. Changed on
   2026-09-18 14:10 (below): such a publish is an error.
 - "5. One relay set for both reading and writing?": yes. Changed on 2026-09-17 10:09 (below):
@@ -548,7 +548,8 @@ sources" (reading only from some relays).
 
 2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. The shape of `Scope` today.
 The relay array was renamed at 10:27 (below). "or to publish to" in the `exclusive_relays` line is
-not what master does (Open in A6). The separate relay sets change the user's 2026-09-11 18:11 "5 y" to one
+what master does (A6). At 10:36 he confirmed the agent's restatement that for publication only
+these destinations are allowed. The separate relay sets change the user's 2026-09-11 18:11 "5 y" to one
 relay set for reading and writing.
 
 > ok
@@ -666,10 +667,6 @@ The user decided these; master does not do them.
   live inputs come from observations opened elsewhere, and the protocol helpers that open them
   (`fava_follows::follows`, `follow_lists`, the `fava-simple-groups` reads) take `&Fava` and run
   under the shared defaults, not under the scope of the operation that uses them (A13).
-- An exclusive scope also shows the app's own events: the agent asked "Exclusive scopes also show
-  your own events?" and the user answered "3 y" (2026-09-11 18:11). Firm; no later message
-  withdraws it. Master does the opposite: a record whose only source is the local publishing queue
-  never passes `exclusive_relays` (A6), until a listed relay has accepted it.
 - `cache: false` does not only affect reads: an agent listed "`cache: false` affects reads only,
   and every event is still written to the cache" and the user answered "10 no" (2026-09-11 15:42);
   asked at 16:56 whether "Replacements and deletions always reach the cache, even with cache off",
@@ -708,12 +705,14 @@ None. The two scope rules agents' working notes recorded as the user's both come
   `ScopeError::ExclusiveRelaysWithRouting` ("exclusive_relays cannot be set when routing is
   enabled"); a refused `apply` changes no field. It is the only `ScopeError`.
 - A6. `exclusive_relays` limits what reads admit: a record passes when at least one of its
-  sources is a listed relay, so a record whose only source is the local publishing queue never
-  passes; this is against the user's 2026-09-11 "3 y" ([Requested, not met by
-  master](#requested-not-met-by-master)). It does not limit publication destinations, and `on_relays` need not be inside it (the
-  agent's subset rule was withdrawn on 2026-09-17 10:38). Open: the user defined it as "from what
-  relays to accept events from or to publish to" (2026-09-17 10:09); master does not limit
-  publication, and no later words of the user's settle it.
+  sources is a listed relay or is `Source::Local` (the app's own events: a queued publication or
+  `Fava::accept`), so an exclusive scope shows the app's own events at once, per the user's
+  2026-09-11 "3 y". It also limits publication destinations: `FavaHandle::publish` sends to
+  `on_relays` intersected with `exclusive_relays`, per the user's 2026-09-17 10:09 definition
+  ("from what relays to accept events from or to publish to") confirmed at 10:36. `on_relays` need
+  not be inside `exclusive_relays` (the agent's subset rule was withdrawn on 2026-09-17 10:38); an
+  empty intersection is `PublishError::NoDeliveryPath` (A10). Routing is already off under an
+  exclusive scope (A5).
 - A7. `cache` false omits stored history that the caller's filters select, for `query`, `count`,
   `watch` and `subscribe`; matches accepted after the call opens still arrive. Stored records a
   retained publication needs to be reduced correctly (its accepted copy, the current version of
@@ -786,7 +785,8 @@ pub struct Sources {
 - `account`: who signs, publishes, and answers relay AUTH for this operation (A12).
 - `relays`: whether the operation does relay work at all (A9).
 - `on_relays`: relay URLs to ask or publish on.
-- `exclusive_relays`: relays a read's results must come from (A6).
+- `exclusive_relays`: relays a read's results must come from, besides the app's own events, and the
+  only relays a publish may go to (A6).
 - `cache`: whether reads include stored history (A7).
 - `routing`: whether routers may add relay URLs.
 
@@ -842,9 +842,9 @@ on `&Fava` under the shared defaults, so a scoped subscription does not pass its
 
 `FavaHandle::publish` passes `relay_work`, `on_relays`, `routing` and `account` to
 [Publications](publications.md) as `PublishOptions`. The publication's first destinations are
-exactly `on_relays`; with routing on, routers keep adding destinations; with routing off it gets
-no more. With no delivery path the publish returns `PublishError::NoDeliveryPath` (A10).
-`exclusive_relays` does not affect destinations (A6).
+`on_relays`, limited to `exclusive_relays` when that is set (A6); with routing on, routers keep
+adding destinations; with routing off it gets no more. With no delivery path the publish returns
+`PublishError::NoDeliveryPath` (A10).
 
 ### Protocol helpers and routers
 

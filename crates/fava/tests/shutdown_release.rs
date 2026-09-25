@@ -601,11 +601,7 @@ impl EventStore for HeldReadStore {
         self.inner.has_event_id(id)
     }
 
-    fn save(
-        &self,
-        events: &[VerifiedEvent],
-        source: &Source,
-    ) -> Result<(), EventStoreError> {
+    fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError> {
         self.inner.save(events, source)
     }
 

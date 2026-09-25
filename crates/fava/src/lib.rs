@@ -90,9 +90,7 @@ pub struct FavaBuilder<C, Q> {
 
 impl Fava {
     /// The one way to build a Fava. Fava builds every owner itself.
-    pub fn builder<C: EventStore, Q: PublicationStore>(
-        stores: Stores<C, Q>,
-    ) -> FavaBuilder<C, Q> {
+    pub fn builder<C: EventStore, Q: PublicationStore>(stores: Stores<C, Q>) -> FavaBuilder<C, Q> {
         FavaBuilder {
             stores,
             transport: Arc::new(WebSocketTransport::new()),
@@ -302,11 +300,20 @@ impl FavaHandle {
     }
 
     pub fn publish(&self, event: impl Into<EventInput>) -> Result<Publication, PublishError> {
+        let on_relays = match self.scope.exclusive_relays() {
+            Some(exclusive) => self
+                .scope
+                .on_relays()
+                .intersection(exclusive)
+                .cloned()
+                .collect(),
+            None => self.scope.on_relays().clone(),
+        };
         self.publications.publish(
             event,
             PublishOptions {
                 relay_work: self.scope.relays(),
-                on_relays: self.scope.on_relays().clone(),
+                on_relays,
                 routing: self.scope.routing(),
                 account: self.scope.account(),
             },
@@ -345,8 +352,17 @@ impl FavaHandle {
     }
 }
 
+/// The sources an exclusive scope admits: the listed relays and the app's own
+/// events (`Source::Local`).
 fn relay_sources(relays: Option<&BTreeSet<RelayUrl>>) -> Option<BTreeSet<Source>> {
-    relays.map(|relays| relays.iter().cloned().map(Source::Relay).collect())
+    relays.map(|relays| {
+        relays
+            .iter()
+            .cloned()
+            .map(Source::Relay)
+            .chain([Source::Local])
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -379,8 +395,7 @@ mod tests {
             std::process::id(),
             NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
-        SqliteEventStore::<fava_event_model::SystemClock>::create(path, Default::default())
-            .unwrap()
+        SqliteEventStore::<fava_event_model::SystemClock>::create(path, Default::default()).unwrap()
     }
 
     fn app() -> (Fava, Control) {
@@ -677,6 +692,7 @@ mod tests {
         let from_other = EventBuilder::new(Kind::TextNote, "other")
             .finalize(&Keys::generate())
             .unwrap();
+        let local_id = local.id;
         fava.accept(local).unwrap();
         assert!(matches!(
             fava.events
@@ -702,9 +718,15 @@ mod tests {
             })
             .unwrap();
         let records = restricted.query(std::slice::from_ref(&filter)).unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].event().id, from_allowed.id);
-        assert_eq!(restricted.count(std::slice::from_ref(&filter)).unwrap(), 1);
+        let expected = BTreeSet::from([local_id, from_allowed.id]);
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert_eq!(restricted.count(std::slice::from_ref(&filter)).unwrap(), 2);
         assert_eq!(
             restricted
                 .watch(vec![filter.clone()])
@@ -714,8 +736,8 @@ mod tests {
                 .events
                 .keys()
                 .copied()
-                .collect::<Vec<_>>(),
-            [from_allowed.id]
+                .collect::<BTreeSet<_>>(),
+            expected
         );
 
         let future_only = fava
@@ -1943,7 +1965,7 @@ mod tests {
                     on_relays: Some(BTreeSet::from([explicit.clone(), outside.clone()])),
                     exclusive_relays: Update::set(Some(BTreeSet::from([
                         explicit.clone(),
-                        exclusive,
+                        exclusive.clone(),
                     ]))),
                     routing: Some(false),
                     ..Sources::default()
@@ -1957,11 +1979,29 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-        assert_eq!(
-            destinations(&exclusive_only),
-            BTreeSet::from([explicit, outside])
-        );
+        assert_eq!(destinations(&exclusive_only), BTreeSet::from([explicit]));
         assert!(!exclusive_only.current().unwrap().routing());
+
+        let no_overlap = fava
+            .scoped(Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::from([outside])),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([exclusive]))),
+                    routing: Some(false),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            })
+            .unwrap()
+            .publish(
+                EventBuilder::new(Kind::TextNote, "no overlap")
+                    .finalize(&Keys::generate())
+                    .unwrap(),
+            );
+        assert!(matches!(
+            no_overlap,
+            Err(PublishError::NoDeliveryPath { .. })
+        ));
 
         let disabled_calls = Arc::new(AtomicUsize::new(0));
         let (disabled_fava, _disabled_control) = app();
@@ -1989,10 +2029,7 @@ mod tests {
             );
         assert!(matches!(disabled, Err(PublishError::NoDeliveryPath { .. })));
         assert_eq!(disabled_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            disabled_fava.publications().publications().count(),
-            0
-        );
+        assert_eq!(disabled_fava.publications().publications().count(), 0);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
@@ -2110,10 +2147,7 @@ mod tests {
         .unwrap();
         let publication = fava.publish(event()).unwrap();
         assert!(publication.current().unwrap().routing());
-        assert_eq!(
-            fava.publications().publications().count(),
-            before + 1
-        );
+        assert_eq!(fava.publications().publications().count(), before + 1);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 

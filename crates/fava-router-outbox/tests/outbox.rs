@@ -267,10 +267,7 @@ impl RecordingAuth {
     }
 }
 
-fn app_with_policy(
-    cache: impl EventStore,
-    policy: impl AuthenticationPolicy,
-) -> (App, Control) {
+fn app_with_policy(cache: impl EventStore, policy: impl AuthenticationPolicy) -> (App, Control) {
     let (transport, control) = ChannelTransport::new();
     let fava = Fava::builder(Stores {
         event_cache: cache,
@@ -294,11 +291,7 @@ impl EventStore for CountingStore {
     fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
         self.inner.has_event_id(id)
     }
-    fn save(
-        &self,
-        events: &[VerifiedEvent],
-        source: &Source,
-    ) -> Result<(), EventStoreError> {
+    fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError> {
         self.inner.save(events, source)
     }
     fn query(
@@ -329,11 +322,7 @@ impl EventStore for FaultyStore {
     fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
         self.inner.has_event_id(id)
     }
-    fn save(
-        &self,
-        events: &[VerifiedEvent],
-        source: &Source,
-    ) -> Result<(), EventStoreError> {
+    fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError> {
         self.inner.save(events, source)
     }
     fn query(
@@ -369,11 +358,7 @@ impl EventStore for BlindStore {
     fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
         self.inner.has_event_id(id)
     }
-    fn save(
-        &self,
-        events: &[VerifiedEvent],
-        source: &Source,
-    ) -> Result<(), EventStoreError> {
+    fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError> {
         self.inner.save(events, source)
     }
     fn query(
