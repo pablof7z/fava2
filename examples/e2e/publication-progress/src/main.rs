@@ -5,14 +5,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, FavaHandle, Request, Scope, ScopeError, Sent, Sources};
-use fava_accounts::Accounts;
+use fava::{Fava, FavaHandle, Request, Scope, ScopeError, Sent, Sources, Stores};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
 use fava_live::{Changes, Live};
-use fava_publications::{
-    MemoryPublicationStore, Publication, PublicationState, Publications, PublishError,
-};
+use fava_publications::{MemoryPublicationStore, Publication, PublicationState, PublishError};
 use fava_routing::{Destination, Route, RouteRequest, Router, RouterWork, Routers};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
@@ -28,14 +24,14 @@ const REWRITE_WITNESS_DEADLINE: Duration = Duration::from_millis(1_500);
 
 const ROUTE_CONTROL_KIND: Kind = Kind::Custom(30_078);
 
-type MemoryApp = Fava<MemoryPublicationStore>;
-type MemoryPublication = Publication<MemoryPublicationStore>;
+type MemoryApp = Fava;
+type MemoryPublication = Publication;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn on(
     app: &MemoryApp,
     relays: impl IntoIterator<Item = RelayUrl>,
-) -> Result<FavaHandle<MemoryPublicationStore>, ScopeError> {
+) -> Result<FavaHandle, ScopeError> {
     app.scoped(Scope {
         sources: Sources {
             on_relays: Some(relays.into_iter().collect()),
@@ -96,14 +92,11 @@ fn options() -> Result<Options, Box<dyn Error>> {
 }
 
 fn memory_app() -> Result<MemoryApp, Box<dyn Error>> {
-    let accounts = Accounts::new();
-    let events = Events::new(event_store()?);
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )?;
-    Ok(Fava::new(accounts, events, publications))
+    Ok(Fava::builder(Stores {
+        event_cache: event_store()?,
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .build()?)
 }
 
 fn signed(keys: &Keys, content: &str) -> Result<Event, Box<dyn Error>> {
@@ -274,7 +267,9 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
     );
     assert_eq!(witnessed.event().id, silent_event_id);
     let before = answer_states(&witnessed);
-    let silence_observer = app.publications().publication(silent.id());
+    let silence_observer = app
+        .publication(silent.id())
+        .ok_or_else(|| io::Error::other("silent publication is unknown"))?;
     let deadline =
         tokio::time::timeout(SILENCE_OBSERVATION_DEADLINE, silence_observer.changed()).await;
     assert!(
@@ -295,13 +290,13 @@ async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
         silent_event_id
     );
 
-    let before = app.publications().current().publications().count();
+    let before = app.publications().publications().count();
     let refusal = on(&app, Vec::<RelayUrl>::new())?
         .publish(signed(&keys, "refused fixed publish without relays")?);
     if !matches!(refusal, Err(PublishError::NoDeliveryPath { .. })) {
         return Err(io::Error::other("empty fixed publication was not refused").into());
     }
-    assert_eq!(app.publications().current().publications().count(), before);
+    assert_eq!(app.publications().publications().count(), before);
     println!("fixed empty destinations=refused-before-admission");
     Ok(())
 }
@@ -413,17 +408,10 @@ async fn wait_for_route(
 
 async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     let controller = Keys::generate();
-    let accounts = Accounts::new();
-    let events = Events::new(event_store()?);
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )?;
     let indexer = options.indexer.clone();
     let controller_key = controller.public_key();
     let initial = [options.accept.clone(), options.refuse.clone()];
-    let app = Fava::new(accounts, events, publications);
+    let app = memory_app()?;
     let router = ExpandingRouter::new(&app, indexer, controller_key, initial)?;
     let app = app.routers(move |_| Routers::new().with(router));
 

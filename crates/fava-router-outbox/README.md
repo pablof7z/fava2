@@ -5,16 +5,18 @@ publications to the author's write relays and each `p`-tagged recipient's read
 relays.
 
 ```rust,ignore
-let fava = Fava::new(accounts, events, publications).routers(|fava| {
-    fava_routing::Routers::new()
-        .with(fava_router_outbox::Outbox::new(fava, [indexer]).expect("outbox opens"))
-        .with(fava_router_fallback::Fallback::new([fallback]))
-});
+let fava = Fava::builder(Stores { event_cache, unpublished_queue })
+    .build()?
+    .routers(|fava| {
+        fava_routing::Routers::new()
+            .with(fava_router_outbox::Outbox::new(fava, [indexer]).expect("outbox opens"))
+            .with(fava_router_fallback::Fallback::new([fallback]))
+    });
 ```
 
-- `Outbox::new` is an ordinary fava user: it builds two `FavaHandle<P>` views
+- `Outbox::new` is an ordinary fava user: it builds two `FavaHandle` views
   inside the `Fava::routers` closure and returns
-  `Result<Outbox<P>, SubscribeError>`, since opening its retained observation
+  `Result<Outbox, SubscribeError>`, since opening its retained observation
   can fail.
 - It keeps one bounded map, pubkey to its relay list or to "looked up, none
   found", 10,000 entries, least recently used evicted. Once a pubkey has an

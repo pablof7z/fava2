@@ -652,7 +652,7 @@ a one-off instruction.
   (`AppRelays`), `fava-router-hints` (`RelayHints`), `fava-router-outbox` (`Outbox`) and
   `fava-router-fallback` (`Fallback`). The user named the routers and asked for outbox naming; the
   crate and type names are agent choices.
-- A2. The app lists its routers once, at construction, with `Fava::routers(|fava| Routers::new().with(..))`.
+- A2. The app lists its routers once, right after `Fava::builder(..).build()`, with `Fava::routers(|fava| Routers::new().with(..))`.
   The closure receives the otherwise complete `Fava`, so a router is built from ordinary fava
   handles. A second call panics. `Routing::install` is the engine's door behind it and returns
   `InstallError::{AlreadyInstalled, Closed}`. The closure departs from the `.routers([ router1,
@@ -745,7 +745,7 @@ exist. Local and private relay URLs are routed like any other (A25).
 The app lists its routers, in the order they run, while building `Fava` (A2):
 
 ```rust
-let fava = Fava::new(accounts, events, publications).routers(|fava| {
+let fava = Fava::builder(stores).build()?.routers(|fava| {
     Routers::new()
         .with(RelayHints::new(fava, []))
         .with(Outbox::new(fava, [indexer]).expect("outbox opens"))

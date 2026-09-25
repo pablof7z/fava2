@@ -556,11 +556,12 @@ an account by its public key ([Accounts](accounts.md)).
 
 ## Assumptions
 
-- A1. One `AuthenticationPolicy` per `Fava`, given at assembly to
-  `Fava::with_transport_and_authentication`. Every relay in the app's pool asks that one policy,
-  for reads and writes alike. No query, subscription or publication carries a policy of its own.
-- A2. `Fava::new` installs `Decline`, a policy that declines every challenge: an app that gives no
-  policy never authenticates. The user did not say what happens without a policy.
+- A1. One `AuthenticationPolicy` per `Fava`, given at construction with
+  `Fava::builder(stores).auth_policy(policy)`, which does not name the transport. Every relay in
+  the app's pool asks that one policy, for reads and writes alike. No query, subscription or
+  publication carries a policy of its own.
+- A2. `Fava::builder` installs `Decline`, a policy that declines every challenge, until
+  `auth_policy` replaces it: an app that gives no policy never authenticates. The user did not say what happens without a policy.
 - A3. The policy is a trait with one method, `decide`, that takes an `AuthenticationChallenge` and
   returns a future of an `AuthenticationDecision` (`AuthenticationDecisionFuture`). An app that
   asks its user returns a future that completes when the user answers; the connection keeps
@@ -659,9 +660,9 @@ an account by its public key ([Accounts](accounts.md)).
 
 ### The policy
 
-An app decides AUTH through one `AuthenticationPolicy` for the whole `Fava` (A1). `Fava::new`
-declines every challenge (A2); an app that authenticates passes its policy to
-`Fava::with_transport_and_authentication`, the constructor that also takes the transport. The
+An app decides AUTH through one `AuthenticationPolicy` for the whole `Fava` (A1). `Fava::builder`
+declines every challenge (A2); an app that authenticates passes its policy to `auth_policy` on
+the builder. The
 policy is a trait, not a required closure: `decide(AuthenticationChallenge)` returns a future of
 `AuthenticationDecision::{Decline, Authenticate { account }}` (A3, A4). The challenge says which
 relay, the challenge text, which connection to it this is, and the account the connection

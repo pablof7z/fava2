@@ -281,12 +281,6 @@ gets `Accounts::log_in`. The other passthroughs went by the one-way rule (A7). *
 
 The user decided these; master does not do them.
 
-- Stores and routers given as calls when `Fava` is built: "I think I prefer .routers([ router1,
-  router2... ]).stores({ event_cache: ...., unpublished_queue: .... })" (2026-09-07 08:34), settled
-  with "2/3. Perfect. We're in convergenace on that point" (2026-09-07 08:58) after an agent said
-  "yes to `.routers(...)` and `.stores(...)`". Firm on the shape; the syntax is hedged ("just wild
-  ideas", 08:34). Master takes prebuilt owners, `Fava::new(accounts, events, publications)`, and
-  lists routers through a closure (A1, A2, A3).
 - Crate directories grouped by purpose, like `crates/routers/outbox/` and
   `crates/stores/event-cache-sqlite` (2026-09-07 08:34, item 3), settled in the same "2/3.
   Perfect" (08:58) after the agent said "nested directories are fine". Firm; the user asked it as "I
@@ -294,23 +288,24 @@ The user decided these; master does not do them.
 
 ## Assumptions
 
-- A1. The app builds the owners that hold its storage and passes them in:
-  `Fava::new(accounts, events, publications)`. It picks the event store by building `Events` over
-  it and the publication store by building `Publications` over it. `fava` builds Subscriptions,
-  Routing, the relay pool and the WebSocket transport. The user's sketches (`.cache(..)`,
-  `.storage({ event_cache })`) were examples, and `.stores({ event_cache, unpublished_queue })` is
-  a shape the user settled on 2026-09-07 08:58 (A2); this shape is an agent's.
-- A2. Construction takes prebuilt owners (A1) and a second constructor for the AUTH policy (A4),
-  not the `.routers(..)` and `.stores(..)` calls the user settled on 2026-09-07 08:58
-  ([Requested, not met by master](#requested-not-met-by-master)). Open: only how the AUTH policy
-  is given at construction, which the user sketched (`.auth_policies([..])`) but did not settle.
+- A1. The app passes its two stores as one value, `Stores { event_cache, unpublished_queue }`
+  (an `EventStore` and a `PublicationStore`). `fava` builds Accounts, Events over the event cache,
+  the relay pool, Routing, Publications over the unpublished queue, and Subscriptions. The user
+  settled `.stores({ event_cache: ...., unpublished_queue: .... })` on 2026-09-07 08:58, and
+  hedged the syntax ("just wild ideas", 08:34); `Stores { .. }` is an agent's spelling of that
+  shape.
+- A2. One constructor: `Fava::builder(stores)`, then optional `.auth_policy(policy)` and
+  `.transport(transport)`, then `.build()`, which reads the unpublished queue and returns
+  `Result<Fava, StoreFailure>`. A builder because the relay pool needs the transport and policy
+  before any relay exists. The user sketched a list of policies (`.auth_policies([..])`, executed
+  one by one until one decides); master takes one policy, and `auth_policy` replaces the previous
+  one ([Authentication](authentication.md)).
 - A3. Routers are listed with `routers(|fava| Routers::new().with(..))`, a closure that receives
   the otherwise complete `Fava`, so a router is built with the same `Fava` an app uses. It is
   called once; a second call panics. The user asked for `.routers([..])` at construction; the
   closure replaces the list because a router needs `Fava` before `Fava` is finished.
-- A4. Two constructors. `Fava::new` uses the WebSocket transport and declines every AUTH
-  challenge. `Fava::with_transport_and_authentication` takes another transport and one
-  `AuthenticationPolicy`. In both, an AUTH event is signed through Accounts by an adapter inside
+- A4. The builder's defaults are the WebSocket transport and a policy that declines every AUTH
+  challenge; `transport` and `auth_policy` replace them. An AUTH event is signed through Accounts by an adapter inside
   `fava`: it builds the kind-22242 event with `relay` and `challenge` tags and waits for the
   account's signer. That adapter is the only adapter `fava` keeps; `FavaHandle` also maps its
   scope onto the owners' options (`PublishOptions`, subscription options).
@@ -331,16 +326,18 @@ The user decided these; master does not do them.
 - A8. `sign`, `publish`, `query`, `count`, `watch` and `subscribe` on `Fava` each snapshot the
   shared defaults into a `FavaHandle` and call the same method on it; the handle calls the
   owners. There is no public `default_handle`.
-- A9. `accept(event)` hands one event to Events as `Source::Local`. `publications()` and
-  `publication(id)` return Publications and one publication's handle, if it is retained.
-  `relays()` returns the relay pool.
-- A10. At assembly, Subscriptions is built over Events and Publications with Routing and the
-  relay pool, and Publications is given the relay pool and Routing (`install_relays`,
-  `install_routing`). After that the owners use each other directly; `fava` runs no loop between
-  them.
+- A9. `accept(event)` hands one event to Events as `Source::Local`. `publications()` returns the
+  current `PublicationsSnapshot`; `Fava` does not hand out the Publications owner, so publishing
+  goes only through `publish` and `scoped`. `publication(id)` returns one publication's handle, if
+  it is retained. `relays()` returns the relay pool.
+- A10. `build()` builds Publications with the relay pool and Routing, so no install step exists;
+  Publications resumes its recovered publications there. Subscriptions is built over Events and
+  Publications with Routing and the relay pool. After that the owners use each other directly;
+  `fava` runs no loop between them.
 - A11. `fava` re-exports the owner types an app names in ordinary calls, so an app can import
-  them from `fava`.
-- A12. `Fava<P: PublicationStore>` is generic over the publication store's type.
+  them from `fava`. It does not re-export `PublishOptions`: apps publish through `scoped`.
+- A12. `Fava` and `FavaHandle` are not generic. Publications holds its store as a trait object,
+  as Events does.
 - A13. Router and store crates sit flat under `crates/` (`crates/fava-router-outbox`,
   `crates/fava-event-store-sqlite`), not grouped by purpose (`crates/routers/outbox/`,
   `crates/stores/event-cache-sqlite`) as settled on 2026-09-07 08:58
@@ -358,10 +355,12 @@ router crate and no protocol crate; `fava-router-outbox`, `fava-router-hints`, `
 
 ```rust
 // Illustrative, after the crate README; `indexer` and `fallback` are relay URLs.
-let accounts = Accounts::new();
-let events = Events::new(SqliteEventStore::create("events.sqlite", Default::default())?);
-let publications = Publications::new(MemoryPublicationStore::new(), accounts.clone(), events.clone())?;
-let fava = Fava::new(accounts, events, publications).routers(|fava| {
+let fava = Fava::builder(Stores {
+    event_cache: SqliteEventStore::create("events.sqlite", Default::default())?,
+    unpublished_queue: MemoryPublicationStore::new(),
+})
+.build()?
+.routers(|fava| {
     Routers::new()
         .with(RelayHints::new(fava, []))
         .with(Outbox::new(fava, [indexer]))
@@ -369,12 +368,11 @@ let fava = Fava::new(accounts, events, publications).routers(|fava| {
 });
 ```
 
-The app chooses its stores by building Events and Publications over them (A1, A2).
-`Fava::new` builds Routing, the relay pool over the WebSocket transport, and Subscriptions over
-Events and Publications, and gives Publications the relay pool and Routing (A10). It declines
-every AUTH challenge; `Fava::with_transport_and_authentication` takes a transport and one
-`AuthenticationPolicy` instead, and signs AUTH events through Accounts (A4). What a policy
-decides is in [Authentication](authentication.md).
+The app chooses its stores by passing them (A1, A2). `build()` builds Accounts, Events, Routing,
+the relay pool (WebSocket transport unless `transport` says otherwise), Publications given the
+pool and Routing, and Subscriptions (A10). The pool declines every AUTH challenge unless
+`auth_policy` gives one; AUTH events are signed through Accounts (A4). What a policy decides is in
+[Authentication](authentication.md).
 
 `routers` lists the app's routers, in the order they run, while `Fava` is being built. Its
 closure receives the otherwise complete `Fava`, so a router that reads, such as `Outbox`, uses the
@@ -386,7 +384,8 @@ same `watch` and `subscribe` an app uses ([Routing](routing.md)). It is called o
 
 - Events: `subscribe`, `watch`, `query`, `count` ([Subscriptions](subscriptions.md)); `accept`
   for an event the app itself originates (A9).
-- Publishing: `sign`, `publish`, `publications`, `publication` ([Publications](publications.md)).
+- Publishing: `sign`, `publish`, `publications` (the current snapshot), `publication`
+  ([Publications](publications.md)).
 - Context: `apply` changes the shared defaults; `scoped` returns a `FavaHandle` with one
   snapshot of them ([Scope](scope.md)). `Fava`'s own `sign`, `publish`, `query`, `count`, `watch`
   and `subscribe` are the handle's with the current defaults, so a scoped and an unscoped call run
@@ -399,7 +398,7 @@ same `watch` and `subscribe` an app uses ([Routing](routing.md)). It is called o
 the subscription types (`Subscription`, `Request`, `LiveFilter`, `Item`, `Results`,
 `RelayReply`, `RelayStatus`, `SubscribeError`), the relay types (`Relay`, `Req`, `ReqPhase`,
 `ReqState`, `Count`, `Sent`, `RelayDocument`), `RelayPool`, `EventRecord`, `Source`, `AcceptError`,
-`EventInput` and `PublishOptions` (A11).
+`EventInput` and `Stores` (A11).
 
 ### Shutdown
 

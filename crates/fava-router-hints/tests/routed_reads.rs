@@ -1,14 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Scope, Sources};
-use fava_accounts::Accounts;
-use fava_event_model::{Source, SystemClock};
+use fava::{Fava, Scope, Sources, Stores};
+use fava_event_model::{Source, SystemClock, VerifiedEvent};
+use fava_event_store::EventStore;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events as event_streams;
-use fava_publications::{MemoryPublicationStore, Publications};
+use fava_publications::MemoryPublicationStore;
 use fava_relay::{
     Decline, InboundFrame, OutboundFrame,
     channel_transport::{ChannelConnection, ChannelTransport, Control},
@@ -21,7 +19,7 @@ use fava_subscriptions::Request;
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::{Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Tag};
 
-type App = Fava<MemoryPublicationStore>;
+type App = Fava;
 
 const BOUND: Duration = Duration::from_secs(2);
 static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
@@ -29,40 +27,29 @@ static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
 fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
-fn event_owner() -> event_streams::Events {
+fn event_owner() -> SqliteEventStore {
     let path = std::env::temp_dir().join(format!(
         "fava-router-hints-{}-{}.db",
         std::process::id(),
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    event_streams::Events::new(
-        SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap(),
-    )
+    SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap()
 }
-fn accept(events: &event_streams::Events, event: Event, source: Source) {
-    events
-        .accept([event], source)
-        .into_iter()
-        .next()
-        .unwrap()
+fn accept(store: &SqliteEventStore, event: Event, source: Source) {
+    store
+        .save(&[VerifiedEvent::new(event).unwrap()], &source)
         .unwrap();
 }
-fn app(events: event_streams::Events) -> (App, Control) {
-    let accounts = Accounts::new();
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )
-    .unwrap();
+fn app(store: SqliteEventStore) -> (App, Control) {
     let (transport, control) = ChannelTransport::new();
-    let fava = Fava::with_transport_and_authentication(
-        accounts,
-        events,
-        publications,
-        transport,
-        Arc::new(Decline),
-    );
+    let fava = Fava::builder(Stores {
+        event_cache: store,
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .transport(transport)
+    .auth_policy(Decline)
+    .build()
+    .unwrap();
     (fava, control)
 }
 async fn req(connection: &mut ChannelConnection) -> (String, Vec<Filter>) {

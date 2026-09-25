@@ -5,14 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Scope, Sources, Subscription};
-use fava_accounts::Accounts;
+use fava::{Fava, Scope, Sources, Stores, Subscription};
 use fava_event_model::EventRecord;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
 use fava_follows::{follow, follow_lists, unfollow};
 use fava_live::Live;
-use fava_publications::{MemoryPublicationStore, Publication, Publications};
+use fava_publications::{MemoryPublicationStore, Publication};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
 use fava_signer_local::LocalSigner;
@@ -21,8 +19,8 @@ use nostr::prelude::{
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
-type App = Fava<MemoryPublicationStore>;
-type AppPublication = Publication<MemoryPublicationStore>;
+type App = Fava;
+type AppPublication = Publication;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn loopback_relay() -> Result<RelayUrl, Box<dyn Error>> {
@@ -38,21 +36,18 @@ fn loopback_relay() -> Result<RelayUrl, Box<dyn Error>> {
 }
 
 fn assembly(relay: RelayUrl) -> Result<App, Box<dyn Error>> {
-    let accounts = Accounts::new();
     let path = std::env::temp_dir().join(format!(
         "fava2-replaceable-update-{}-{}.db",
         std::process::id(),
         NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
     let store: SqliteEventStore = SqliteEventStore::create(path, Default::default())?;
-    let events = Events::new(store);
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )?;
-    Ok(Fava::new(accounts, events, publications)
-        .routers(move |_| Routers::new().with(Fallback::new([relay]))))
+    Ok(Fava::builder(Stores {
+        event_cache: store,
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .build()?
+    .routers(move |_| Routers::new().with(Fallback::new([relay]))))
 }
 
 fn follow_list(fava: &App, author: PublicKey) -> Result<Subscription, Box<dyn Error>> {

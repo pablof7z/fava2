@@ -19,12 +19,19 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_publications::Publications;
 use fava_publications_redb::RedbPublicationStore;
+use fava_relay::Relay;
+use fava_relay_pools::RelayPool;
+use fava_routing::Routing;
 
 let store = RedbPublicationStore::create("publications.redb")?;
 let event_store: SqliteEventStore =
     SqliteEventStore::create("events.sqlite", Default::default())?;
 let events = Events::new(event_store);
-let publications = Publications::new(store, Accounts::new(), events)?;
+let relays = RelayPool::new({
+    let events = events.clone();
+    move |url| Relay::new(url, transport.clone(), events.clone())
+});
+let publications = Publications::new(store, Accounts::new(), events, relays, Routing::new())?;
 
 assert_eq!(publications.current().revision(), 0);
 ```

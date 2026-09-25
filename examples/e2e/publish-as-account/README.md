@@ -47,7 +47,7 @@ A successful run prints nine scenario records and `result=passed` with `ordinary
 
 ## Public surface exercised
 
-The app uses `Fava::with_transport_and_authentication`, `Fava::accounts` (`Accounts::{add_signer, add_account, select_account, clear_current_account, current_account, snapshot}`), `Fava::scoped`, `FavaHandle::{sign,publish,subscribe}`, `Scope`, `Sources`, `Publication::{current,changed}`, `PublicationState` inspection, `fava_relay::AuthenticationPolicy`, `WebSocketTransport`, `LocalSigner`, and ordinary Nostr `EventBuilder`/`Event` verification.
+The app uses `Fava::builder(Stores{..}).auth_policy(..).build()`, `Fava::accounts` (`Accounts::{add_signer, add_account, select_account, clear_current_account, current_account, snapshot}`), `Fava::scoped`, `FavaHandle::{sign,publish,subscribe}`, `Scope`, `Sources`, `Publication::{current,changed}`, `PublicationState` inspection, `fava_relay::AuthenticationPolicy`, `LocalSigner`, and ordinary Nostr `EventBuilder`/`Event` verification.
 
 ## Deliberate deferral
 

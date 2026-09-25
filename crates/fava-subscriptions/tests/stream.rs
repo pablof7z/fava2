@@ -44,10 +44,15 @@ fn events() -> Events {
 }
 
 fn subscriptions(events: Events) -> Subscriptions {
+    let (transport, _control) = ChannelTransport::new();
+    let relay_events = events.clone();
+    let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         Accounts::new(),
         events.clone(),
+        pool,
+        Routing::new(),
     )
     .unwrap();
     Subscriptions::new(events, publications)

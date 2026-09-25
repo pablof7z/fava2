@@ -6,13 +6,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Scope, Sources, Update};
-use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
+use fava::{Fava, Scope, Sources, Stores, Update};
+use fava_accounts::{Signer, SignerAvailability, SignerError};
 use fava_event_model::{EventRecord, Source, SystemClock, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events as event_streams;
-use fava_publications::{MemoryPublicationStore, Publications};
+use fava_publications::MemoryPublicationStore;
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -26,29 +25,31 @@ use nostr::prelude::{
     SecretKey, Signature, Tag, Tags, Timestamp, UnsignedEvent,
 };
 
-type App = Fava<MemoryPublicationStore>;
+type App = Fava;
 static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
-fn event_owner() -> event_streams::Events {
-    let path = std::env::temp_dir().join(format!(
-        "fava-router-outbox-{}-{}.db",
-        std::process::id(),
-        NEXT_STORE.fetch_add(1, Ordering::Relaxed)
-    ));
-    event_streams::Events::new(
-        SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap(),
-    )
+fn event_owner() -> SqliteEventStore {
+    SqliteEventStore::<SystemClock>::create(store_path("plain"), Default::default()).unwrap()
 }
-fn accept(events: &event_streams::Events, event: Event) {
-    events
-        .accept([event], Source::Local)
-        .into_iter()
-        .next()
-        .unwrap()
-        .unwrap();
+fn accept(fava: &App, event: Event) {
+    fava.accept(event).unwrap();
+}
+/// Counts the stored copies of `id` in the cache alone, with no relay work.
+fn stored(fava: &App, id: EventId) -> u64 {
+    fava.scoped(Scope {
+        sources: Sources {
+            relays: Some(false),
+            cache: Some(true),
+            ..Sources::default()
+        },
+        ..Scope::default()
+    })
+    .unwrap()
+    .count(&[Filter::new().id(id)])
+    .unwrap()
 }
 struct Offline(Keys);
 
@@ -66,27 +67,8 @@ impl Signer for Offline {
     }
 }
 
-fn app_with_accounts(events: event_streams::Events) -> (App, Control, Accounts) {
-    let accounts = Accounts::new();
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )
-    .unwrap();
-    let (transport, control) = ChannelTransport::new();
-    let fava = Fava::with_transport_and_authentication(
-        accounts.clone(),
-        events,
-        publications,
-        transport,
-        Arc::new(Decline),
-    );
-    (fava, control, accounts)
-}
-fn app(events: event_streams::Events) -> (App, Control) {
-    let (fava, control, _) = app_with_accounts(events);
-    (fava, control)
+fn app(cache: impl EventStore) -> (App, Control) {
+    app_with_policy(cache, Decline)
 }
 /// Routes through Outbox (and Fallback, when asked) without opening any REQ
 /// for the picked relays, so every connection seen comes from Outbox itself.
@@ -112,32 +94,32 @@ fn store_path(label: &str) -> std::path::PathBuf {
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ))
 }
-fn counting_event_owner() -> (event_streams::Events, Arc<AtomicUsize>) {
+fn counting_event_owner() -> (CountingStore, Arc<AtomicUsize>) {
     let queries = Arc::new(AtomicUsize::new(0));
     let store = CountingStore {
         inner: SqliteEventStore::<SystemClock>::create(store_path("counting"), Default::default())
             .unwrap(),
         queries: queries.clone(),
     };
-    (event_streams::Events::new(store), queries)
+    (store, queries)
 }
-fn faulty_event_owner() -> (event_streams::Events, Arc<AtomicBool>) {
+fn faulty_event_owner() -> (FaultyStore, Arc<AtomicBool>) {
     let failing = Arc::new(AtomicBool::new(false));
     let store = FaultyStore {
         inner: SqliteEventStore::<SystemClock>::create(store_path("faulty"), Default::default())
             .unwrap(),
         failing: failing.clone(),
     };
-    (event_streams::Events::new(store), failing)
+    (store, failing)
 }
-fn blind_event_owner() -> (event_streams::Events, Arc<AtomicBool>) {
+fn blind_event_owner() -> (BlindStore, Arc<AtomicBool>) {
     let blind = Arc::new(AtomicBool::new(true));
     let store = BlindStore {
         inner: SqliteEventStore::<SystemClock>::create(store_path("blind"), Default::default())
             .unwrap(),
         blind: blind.clone(),
     };
-    (event_streams::Events::new(store), blind)
+    (store, blind)
 }
 fn relay_list(keys: &Keys, time: u64, write: &[&str], read: &[&str]) -> Event {
     relay_list_builder(time, write, read)
@@ -286,19 +268,18 @@ impl RecordingAuth {
 }
 
 fn app_with_policy(
-    events: event_streams::Events,
-    policy: Arc<dyn fava_relay::AuthenticationPolicy>,
+    cache: impl EventStore,
+    policy: impl AuthenticationPolicy,
 ) -> (App, Control) {
-    let accounts = Accounts::new();
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )
-    .unwrap();
     let (transport, control) = ChannelTransport::new();
-    let fava =
-        Fava::with_transport_and_authentication(accounts, events, publications, transport, policy);
+    let fava = Fava::builder(Stores {
+        event_cache: cache,
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .transport(transport)
+    .auth_policy(policy)
+    .build()
+    .unwrap();
     (fava, control)
 }
 
@@ -428,7 +409,7 @@ async fn ten_authors_share_relays_while_unknown_authors_get_one_indexer_request_
         ivan,
         judy,
     ] = std::array::from_fn(|_| Keys::generate());
-    let events = event_owner();
+    let (fava, mut transport) = app(event_owner());
     for (keys, write) in [
         (&alice, vec!["r1", "r2"]),
         (
@@ -439,10 +420,9 @@ async fn ten_authors_share_relays_while_unknown_authors_get_one_indexer_request_
         (&damon, vec!["r5", "r9"]),
         (&sussie, vec!["r2", "r7", "r9"]),
     ] {
-        accept(&events, relay_list(keys, 100, &write, &[]));
+        accept(&fava, relay_list(keys, 100, &write, &[]));
     }
     // Lists already cached when Outbox starts are used in the very first answer.
-    let (fava, mut transport) = app(events);
     let routing = engine(&fava, true);
     let everyone = [
         &alice, &bob, &carol, &damon, &sussie, &frank, &grace, &heidi, &ivan, &judy,
@@ -504,9 +484,8 @@ async fn ten_authors_share_relays_while_unknown_authors_get_one_indexer_request_
 #[tokio::test]
 async fn a_newer_list_from_anywhere_changes_the_next_picks_without_asking_the_indexer() {
     let alice = Keys::generate();
-    let events = event_owner();
-    accept(&events, relay_list(&alice, 100, &["old"], &[]));
-    let (fava, mut transport) = app(events.clone());
+    let (fava, mut transport) = app(event_owner());
+    accept(&fava, relay_list(&alice, 100, &["old"], &[]));
     fava.apply(Scope {
         account: Update::set(Some(alice.public_key())),
         sources: Sources {
@@ -521,7 +500,7 @@ async fn a_newer_list_from_anywhere_changes_the_next_picks_without_asking_the_in
     assert_eq!(relays(&route.snapshot()), BTreeSet::from([relay("old")]));
 
     // An unrelated source (say, an app subscription) brings in a newer list.
-    accept(&events, relay_list(&alice, 200, &["new"], &[]));
+    accept(&fava, relay_list(&alice, 200, &["new"], &[]));
     wait_route(&route, |state| relays(state).contains(&relay("new"))).await;
     assert!(
         transport.connects.try_recv().is_err(),
@@ -534,8 +513,8 @@ async fn a_newer_list_from_anywhere_changes_the_next_picks_without_asking_the_in
 #[tokio::test]
 async fn a_queued_relay_list_updates_routing_through_the_fava_event_level() {
     let alice = Keys::generate();
-    let events = event_owner();
-    let (fava, mut transport, accounts) = app_with_accounts(events.clone());
+    let (fava, mut transport) = app(event_owner());
+    let accounts = fava.accounts();
     accounts
         .add_signer(Arc::new(Offline(alice.clone())))
         .unwrap();
@@ -560,23 +539,11 @@ async fn a_queued_relay_list_updates_routing_through_the_fava_event_level() {
         .unwrap();
     let list = publication.current().unwrap().event().clone();
     assert_eq!(list.sig, Signature::from_byte_array([0; 64]));
-    assert!(
-        events
-            .watch(vec![Filter::new().id(list.id)])
-            .unwrap()
-            .1
-            .is_empty()
-    );
+    assert_eq!(stored(&fava, list.id), 0);
 
     let state = wait_route(&route, |state| relays(state).contains(&relay("queued"))).await;
     assert_eq!(relays(&state), BTreeSet::from([relay("queued")]));
-    assert!(
-        events
-            .watch(vec![Filter::new().id(list.id)])
-            .unwrap()
-            .1
-            .is_empty()
-    );
+    assert_eq!(stored(&fava, list.id), 0);
 
     drop(attempt);
     routing.shutdown().await;
@@ -586,9 +553,8 @@ async fn a_queued_relay_list_updates_routing_through_the_fava_event_level() {
 #[tokio::test]
 async fn a_list_without_write_relays_leaves_the_author_to_fallback() {
     let bob = Keys::generate();
-    let events = event_owner();
-    accept(&events, relay_list(&bob, 100, &[], &["inbox"]));
-    let (fava, mut transport) = app(events);
+    let (fava, mut transport) = app(event_owner());
+    accept(&fava, relay_list(&bob, 100, &[], &["inbox"]));
     let routing = engine(&fava, true);
     let route = routing.route(read(&[&bob]));
     assert_eq!(
@@ -604,9 +570,8 @@ async fn a_list_without_write_relays_leaves_the_author_to_fallback() {
 async fn alice_replies_to_bob_before_her_list_is_known() {
     let alice = Keys::generate();
     let bob = Keys::generate();
-    let events = event_owner();
-    accept(&events, relay_list(&bob, 100, &["bob-out"], &["bob-inbox"]));
-    let (fava, mut transport) = app(events);
+    let (fava, mut transport) = app(event_owner());
+    accept(&fava, relay_list(&bob, 100, &["bob-out"], &["bob-inbox"]));
     let routing = engine(&fava, true);
     let tags = Tags::from_list(vec![
         Tag::parse(["p", bob.public_key().to_hex().as_str()]).unwrap(),
@@ -696,8 +661,7 @@ async fn held_opens_no_req() {
 #[tokio::test]
 async fn a_stored_relay_list_reaches_the_route_through_held_with_no_second_indexer_request() {
     let bob = Keys::generate();
-    let events = event_owner();
-    let (fava, mut transport) = app(events.clone());
+    let (fava, mut transport) = app(event_owner());
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&bob]));
     assert!(relays(&route.snapshot()).is_empty());
@@ -706,7 +670,7 @@ async fn a_stored_relay_list_reaches_the_route_through_held_with_no_second_index
     let (_lookup, _filters) = req(&mut indexer).await;
 
     // The stored list reaches `held` directly, not through the lookup's reply.
-    accept(&events, relay_list(&bob, 100, &["bob-out"], &[]));
+    accept(&fava, relay_list(&bob, 100, &["bob-out"], &[]));
     let state = wait_route(&route, |state| relays(state).contains(&relay("bob-out"))).await;
     assert_eq!(relays(&state), BTreeSet::from([relay("bob-out")]));
     assert!(
@@ -723,10 +687,9 @@ async fn a_held_list_deleted_removes_its_entry_and_a_later_route_looks_it_up_aga
     // removes one), so the deletion is observed through a fresh route, not
     // through the first route shrinking.
     let alice = Keys::generate();
-    let events = event_owner();
+    let (fava, mut transport) = app(event_owner());
     let list = relay_list(&alice, 100, &["r1"], &[]);
-    accept(&events, list.clone());
-    let (fava, mut transport) = app(events.clone());
+    accept(&fava, list.clone());
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&alice]));
     assert_eq!(relays(&route.snapshot()), BTreeSet::from([relay("r1")]));
@@ -742,7 +705,7 @@ async fn a_held_list_deleted_removes_its_entry_and_a_later_route_looks_it_up_aga
         tokio::task::yield_now().await;
     }
 
-    accept(&events, delete_event(&alice, 200, &list));
+    accept(&fava, delete_event(&alice, 200, &list));
     for _ in 0..200 {
         tokio::task::yield_now().await;
     }
@@ -818,8 +781,7 @@ async fn a_slower_indexer_answers_while_the_route_is_held() {
 #[tokio::test]
 async fn a_slower_indexer_after_the_route_drops_leaves_nolist_until_an_unrelated_list_arrives() {
     let bob = Keys::generate();
-    let events = event_owner();
-    let (fava, mut transport) = app(events.clone());
+    let (fava, mut transport) = app(event_owner());
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&bob]));
     let mut indexer = transport.connects.recv().await.unwrap().succeed();
@@ -836,7 +798,7 @@ async fn a_slower_indexer_after_the_route_drops_leaves_nolist_until_an_unrelated
     // An unrelated subscription brings bob's list into fava. If the earlier
     // EOSE had not recorded "no list", bob would have left `held`'s authors
     // entirely and this would never reach the route.
-    accept(&events, relay_list(&bob, 100, &["bob-out"], &[]));
+    accept(&fava, relay_list(&bob, 100, &["bob-out"], &[]));
     let route = routing.route(read(&[&bob]));
     let state = wait_route(&route, |state| relays(state).contains(&relay("bob-out"))).await;
     assert_eq!(relays(&state), BTreeSet::from([relay("bob-out")]));
@@ -851,8 +813,7 @@ async fn a_slower_indexer_after_the_route_drops_leaves_nolist_until_an_unrelated
 #[tokio::test]
 async fn one_unreachable_indexer_and_one_eose_records_nolist() {
     let bob = Keys::generate();
-    let events = event_owner();
-    let (fava, mut transport) = app(events.clone());
+    let (fava, mut transport) = app(event_owner());
     let routing = engine_with_indexers(&fava, &[relay("reachable"), relay("unreachable")]);
     let route = routing.route(read(&[&bob]));
 
@@ -868,7 +829,7 @@ async fn one_unreachable_indexer_and_one_eose_records_nolist() {
 
     // NoList persists: an unrelated later list still reaches the route with
     // no further indexer request.
-    accept(&events, relay_list(&bob, 100, &["bob-out"], &[]));
+    accept(&fava, relay_list(&bob, 100, &["bob-out"], &[]));
     let state = wait_route(&route, |state| relays(state).contains(&relay("bob-out"))).await;
     assert_eq!(relays(&state), BTreeSet::from([relay("bob-out")]));
     routing.shutdown().await;
@@ -893,15 +854,14 @@ async fn no_indexers_opens_no_lookup() {
 #[tokio::test]
 async fn an_indexer_closes_the_request_records_nothing() {
     let bob = Keys::generate();
-    let events = event_owner();
-    let (fava, mut transport) = app(events.clone());
+    let (fava, mut transport) = app(event_owner());
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&bob]));
     let mut indexer = transport.connects.recv().await.unwrap().succeed();
     let (sub, _) = req(&mut indexer).await;
     send_closed(&indexer, sub, "auth-required: no").await;
 
-    accept(&events, relay_list(&bob, 100, &["bob-out"], &[]));
+    accept(&fava, relay_list(&bob, 100, &["bob-out"], &[]));
     let state = wait_route(&route, |state| relays(state).contains(&relay("bob-out"))).await;
     assert_eq!(relays(&state), BTreeSet::from([relay("bob-out")]));
     routing.shutdown().await;
@@ -913,8 +873,7 @@ async fn an_indexer_asks_for_authentication_with_no_route_account() {
     let alice = Keys::generate();
     let bob = Keys::generate();
     let policy = RecordingAuth::new();
-    let events = event_owner();
-    let (fava, mut transport) = app_with_policy(events, Arc::new(policy.clone()));
+    let (fava, mut transport) = app_with_policy(event_owner(), policy.clone());
     fava.apply(Scope {
         account: Update::set(Some(alice.public_key())),
         ..Scope::default()
@@ -1047,7 +1006,8 @@ async fn held_observation_fails_to_open_when_the_store_fails_with_a_pending_publ
     // publication gives the support watch a non-empty filter, making
     // construction-time failure reachable.
     let (events, failing) = faulty_event_owner();
-    let (fava, _transport, accounts) = app_with_accounts(events);
+    let (fava, _transport) = app(events);
+    let accounts = fava.accounts();
     let author = Keys::generate();
     accounts
         .add_signer(Arc::new(Offline(author.clone())))
@@ -1104,8 +1064,7 @@ async fn eviction_during_a_lookup_is_never_recorded_as_nolist() {
     // that pubkey's entry still exists.
     const CAPACITY: usize = 10_000;
     let bob = Keys::generate();
-    let events = event_owner();
-    let (fava, mut transport) = app(events.clone());
+    let (fava, mut transport) = app(event_owner());
     let routing = engine(&fava, false);
     let route_bob = routing.route(read(&[&bob]));
     let mut indexer = transport.connects.recv().await.unwrap().succeed();
@@ -1131,8 +1090,8 @@ async fn eviction_during_a_lookup_is_never_recorded_as_nolist() {
         .iter()
         .map(|key| relay_list(key, 100, &["bulk"], &[]))
         .collect();
-    for result in events.accept(built, Source::Local) {
-        result.unwrap();
+    for event in built {
+        accept(&fava, event);
     }
     let bulk: Vec<&Keys> = keys.iter().collect();
     let route_bulk = routing.route(read(&bulk));
@@ -1176,9 +1135,8 @@ async fn eviction_during_a_lookup_is_never_recorded_as_nolist() {
 #[tokio::test]
 async fn warm_start_with_a_store_that_answers_at_once_uses_the_cache_with_no_indexer_request() {
     let alice = Keys::generate();
-    let events = event_owner();
-    accept(&events, relay_list(&alice, 100, &["r1"], &[]));
-    let (fava, mut transport) = app(events);
+    let (fava, mut transport) = app(event_owner());
+    accept(&fava, relay_list(&alice, 100, &["r1"], &[]));
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&alice]));
     assert_eq!(relays(&route.snapshot()), BTreeSet::from([relay("r1")]));
@@ -1196,8 +1154,8 @@ async fn warm_start_with_a_store_that_answers_at_once_uses_the_cache_with_no_ind
 async fn warm_start_with_a_store_that_does_not_answer_at_once_asks_once_and_joins_later() {
     let alice = Keys::generate();
     let (events, blind) = blind_event_owner();
-    accept(&events, relay_list(&alice, 100, &["r1"], &[]));
-    let (fava, mut transport) = app(events.clone());
+    let (fava, mut transport) = app(events);
+    accept(&fava, relay_list(&alice, 100, &["r1"], &[]));
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&alice]));
     assert!(
@@ -1218,7 +1176,7 @@ async fn warm_start_with_a_store_that_does_not_answer_at_once_asks_once_and_join
     );
 
     blind.store(false, Ordering::SeqCst);
-    accept(&events, relay_list(&alice, 200, &["r1"], &[]));
+    accept(&fava, relay_list(&alice, 200, &["r1"], &[]));
     let state = wait_route(&route, |state| relays(state).contains(&relay("r1"))).await;
     assert_eq!(relays(&state), BTreeSet::from([relay("r1")]));
     routing.shutdown().await;
@@ -1231,8 +1189,8 @@ async fn warm_start_with_a_store_that_does_not_answer_at_once_asks_once_and_join
 async fn a_second_route_naming_a_held_pubkey_sends_no_req_and_no_extra_query() {
     let alice = Keys::generate();
     let (events, queries) = counting_event_owner();
-    accept(&events, relay_list(&alice, 100, &["r1"], &[]));
     let (fava, mut transport) = app(events);
+    accept(&fava, relay_list(&alice, 100, &["r1"], &[]));
     let routing = engine(&fava, false);
 
     let route_a = routing.route(read(&[&alice]));
@@ -1266,8 +1224,10 @@ async fn past_the_bound_the_least_recently_used_pubkeys_are_looked_up_again() {
         .map(|key| relay_list(key, 100, &["bulk"], &[]))
         .collect();
     let (events, queries) = counting_event_owner();
-    for result in events.accept(built, Source::Local) {
-        result.unwrap();
+    for event in built {
+        events
+            .save(&[VerifiedEvent::new(event).unwrap()], &Source::Local)
+            .unwrap();
     }
     let (fava, mut transport) = app(events);
     let routing = engine(&fava, false);
@@ -1370,9 +1330,8 @@ async fn a_new_router_with_the_same_indexers_does_not_inherit_the_memory() {
 #[tokio::test]
 async fn dropping_a_cloned_fava_handle_releases_no_application_owner() {
     let bob = Keys::generate();
-    let events = event_owner();
-    accept(&events, relay_list(&bob, 100, &["r1"], &[]));
-    let (fava, mut transport) = app(events);
+    let (fava, mut transport) = app(event_owner());
+    accept(&fava, relay_list(&bob, 100, &["r1"], &[]));
     let handle = fava.scoped(Scope::default()).unwrap();
     drop(handle.clone());
     drop(handle);

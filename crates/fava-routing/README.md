@@ -7,11 +7,13 @@ use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
 
-let fava = Fava::new(accounts, events, publications).routers(|_| {
-    Routers::new()
-        .with(AppRelays::new([primary]))
-        .with(Fallback::new([fallback]))
-});
+let fava = Fava::builder(Stores { event_cache, unpublished_queue })
+    .build()?
+    .routers(|_| {
+        Routers::new()
+            .with(AppRelays::new([primary]))
+            .with(Fallback::new([fallback]))
+    });
 ```
 
 A read request is `RouteRequest::read(filters, &RoutedRead)`; `RoutedRead` carries the read's NIP-19 event references. A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>`. `RouterWork::routes(earlier)` answers from memory with `Destination { relay, filters, covers }`; `covers` names the pubkeys served, and an empty set covers no one but is still included. `RouterWork::changes()` returns `Some(Changes)` to ask for another pass, or `None` if the answer never changes.

@@ -41,15 +41,13 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use fava::{Fava, Scope, Sources};
-use fava_accounts::Accounts;
+use fava::{Fava, Scope, Sources, Stores};
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
 use fava_live::{Live, Value};
-use fava_publications::{MemoryPublicationStore, Publications};
+use fava_publications::MemoryPublicationStore;
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
-use fava_relay::{Decline, InboundFrame, OutboundFrame};
+use fava_relay::{InboundFrame, OutboundFrame};
 use fava_subscriptions::{
     Item, LiveFilter, Request, Results, Subscription, begin_sync_hold_measurement,
     end_sync_hold_measurement,
@@ -486,13 +484,10 @@ async fn dispatch_connections(mut control: Control, fixture: Arc<Fixture>) {
 // adaptation of decision 9's pre-deletion memory-store wording.
 // ---------------------------------------------------------------------
 
-type Assembly = Fava<MemoryPublicationStore>;
-
 static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 struct Bench {
-    fava: Assembly,
-    events: Events,
+    fava: Fava,
     relay_urls: Vec<RelayUrl>,
     fixture: Arc<Fixture>,
 }
@@ -518,37 +513,26 @@ struct Observed {
 
 impl Bench {
     fn assemble(relay_count: usize) -> Self {
-        let accounts = Accounts::new();
         let path = std::env::temp_dir().join(format!(
             "fava-multiplexing-{}-{}.db",
             std::process::id(),
             NEXT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
-        let events = Events::new(
-            SqliteEventStore::<SystemClock>::create(path, Default::default())
-                .expect("SQLite store opens"),
-        );
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .expect("infallible publication store");
         let (transport, control) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events.clone(),
-            publications,
-            transport,
-            Arc::new(Decline),
-        );
+        let fava = Fava::builder(Stores {
+            event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default())
+                .expect("SQLite store opens"),
+            unpublished_queue: MemoryPublicationStore::new(),
+        })
+        .transport(transport)
+        .build()
+        .expect("infallible publication store");
         let fixture = Arc::new(Fixture::default());
         let dispatch_handle = tokio::spawn(dispatch_connections(control, Arc::clone(&fixture)));
         fixture.track(dispatch_handle);
         let relay_urls: Vec<RelayUrl> = (0..relay_count.max(1)).map(relay_url).collect();
         Self {
             fava,
-            events,
             relay_urls,
             fixture,
         }
@@ -697,30 +681,20 @@ async fn one_event_from_five_relays() {
     const SUBSCRIPTIONS: usize = 100;
     const BOUND: Duration = Duration::from_secs(5);
 
-    let accounts = Accounts::new();
     let path = std::env::temp_dir().join(format!(
         "fava-five-relays-{}-{}.db",
         std::process::id(),
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    let events: Events = Events::new(
-        SqliteEventStore::<SystemClock>::create(path, Default::default())
-            .expect("SQLite store opens"),
-    );
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )
-    .expect("infallible publication store");
     let (transport, mut control) = ChannelTransport::new();
-    let fava = Fava::with_transport_and_authentication(
-        accounts,
-        events,
-        publications,
-        transport,
-        Arc::new(Decline),
-    );
+    let fava = Fava::builder(Stores {
+        event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default())
+            .expect("SQLite store opens"),
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .transport(transport)
+    .build()
+    .expect("infallible publication store");
     let relays: BTreeSet<_> = (0..RELAYS).map(relay_url).collect();
     let author = Keys::generate();
     let filter = Filter::new()
@@ -2337,10 +2311,8 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
     }
 }
 
-/// Task 1.5's fixed ingest inputs for later thresholds. The pre-change text
-/// names `Fava::accept`; save-before-delivery removed that facade method, so
-/// the current-world equivalent measures the same one-event path directly at
-/// `Events::accept` with no watch open.
+/// Task 1.5's fixed ingest inputs for later thresholds: the one-event
+/// `Fava::accept` path with no watch open.
 #[test]
 #[ignore]
 fn accept_baseline() {
@@ -2358,27 +2330,22 @@ fn accept_baseline() {
         std::process::id(),
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    let events: Events = Events::new(
-        SqliteEventStore::<SystemClock>::create(path, Default::default())
+    let fava = Fava::builder(Stores {
+        event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default())
             .expect("SQLite store opens"),
-    );
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .build()
+    .expect("infallible publication store");
     for event in corpus.iter().take(PREFILL) {
-        events
-            .accept([event.clone()], Source::Local)
-            .into_iter()
-            .next()
-            .unwrap()
+        fava.accept(event.clone())
             .expect("prefill event is accepted");
     }
 
     let mut samples_us = Vec::with_capacity(MEASURED);
     for event in corpus.iter().skip(PREFILL) {
         let started = Instant::now();
-        events
-            .accept([event.clone()], Source::Local)
-            .into_iter()
-            .next()
-            .unwrap()
+        fava.accept(event.clone())
             .expect("measured event is accepted");
         samples_us.push(started.elapsed().as_secs_f64() * 1_000_000.0);
     }

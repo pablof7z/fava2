@@ -2,10 +2,8 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
 COMMON_DEPS = all_crate_deps(normal = True) + [
-    "//crates/fava-accounts:lib",
     "//crates/fava-event-model:lib",
     "//crates/fava-event-store-sqlite:lib",
-    "//crates/fava-events:lib",
     "//crates/fava-follows:lib",
     "//crates/fava-live:lib",
     "//crates/fava-publications:lib",
@@ -34,10 +32,8 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
-        "//crates/fava-accounts:lib",
         "//crates/fava-event-model:lib",
         "//crates/fava-event-store-sqlite:lib",
-        "//crates/fava-events:lib",
         "//crates/fava-follows:lib",
         "//crates/fava-live:lib",
         "//crates/fava-publications:lib",

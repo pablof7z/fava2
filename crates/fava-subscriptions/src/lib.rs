@@ -19,7 +19,7 @@ use fava_event_model::{Clock, SystemClock, deletes};
 use fava_event_store::EventStoreError;
 use fava_events::{Change, EventRecord, Events, Source, Watch, WatchOptions};
 use fava_live::{Input, Live, Value};
-use fava_publications::{PublicationStore, Publications};
+use fava_publications::Publications;
 use fava_relay::{Req, ReqPhase, ReqState};
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, RoutedRead, Routing};
@@ -421,9 +421,9 @@ trait PublicationEvents: Send + Sync {
     fn changes(&self) -> watch::Receiver<u64>;
 }
 
-struct PublicationOwner<P: PublicationStore>(Publications<P>);
+struct PublicationOwner(Publications);
 
-impl<P: PublicationStore> PublicationEvents for PublicationOwner<P> {
+impl PublicationEvents for PublicationOwner {
     fn current(&self) -> PublicationLevel {
         let snapshot = self.0.current();
         let mut records = OrdMap::new();
@@ -1067,15 +1067,11 @@ struct TestOwnerMetrics {
 
 impl Subscriptions {
     /// Opens the one event level over the accepted Events and Publications owners.
-    pub fn new<P: PublicationStore>(events: Events, publications: Publications<P>) -> Self {
+    pub fn new(events: Events, publications: Publications) -> Self {
         Self::with_clock(events, publications, SystemClock)
     }
 
-    fn with_clock<P: PublicationStore, C: Clock>(
-        events: Events,
-        publications: Publications<P>,
-        clock: C,
-    ) -> Self {
+    fn with_clock<C: Clock>(events: Events, publications: Publications, clock: C) -> Self {
         Self::with_owners(
             events,
             Arc::new(PublicationOwner(publications)),
@@ -3109,13 +3105,23 @@ mod tests {
         }
     }
 
-    fn subscriptions(events: Events) -> Subscriptions {
-        let publications = Publications::new(
+    fn test_publications(events: &Events) -> Publications {
+        let (transport, _control) = ChannelTransport::new();
+        let relay_events = events.clone();
+        let pool =
+            RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
+        Publications::new(
             MemoryPublicationStore::new(),
             Accounts::new(),
             events.clone(),
+            pool,
+            Routing::new(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn subscriptions(events: Events) -> Subscriptions {
+        let publications = test_publications(&events);
         Subscriptions::new(events, publications)
     }
 
@@ -3129,13 +3135,8 @@ mod tests {
     fn subscriptions_with_clock(
         events: Events,
         clock: ManualClock,
-    ) -> (Subscriptions, Publications<MemoryPublicationStore>) {
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            events.clone(),
-        )
-        .unwrap();
+    ) -> (Subscriptions, Publications) {
+        let publications = test_publications(&events);
         (
             Subscriptions::with_clock(events, publications.clone(), clock),
             publications,
@@ -3353,12 +3354,7 @@ mod tests {
         let owner = test_events();
         let note = event(&Keys::generate(), Kind::TextNote, 1, "accepted");
         accept(&owner.events, note.clone());
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let queued = event(&Keys::generate(), Kind::TextNote, 2, "queued");
         let _queued = publications
             .publish(invalid_signature(&queued), PublishOptions::default())
@@ -3411,12 +3407,7 @@ mod tests {
     #[tokio::test]
     async fn relay_list_replacement_and_older_late_events_agree_across_all_operations() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let alice = Keys::generate();
         let bob = Keys::generate();
         let alice_old = event(&alice, Kind::RelayList, 1, "accepted old");
@@ -3598,12 +3589,7 @@ mod tests {
         let old = event(&keys, Kind::Metadata, 1, "queued old");
         let newer = event(&keys, Kind::Metadata, 2, "accepted newer");
         accept(&owner.events, newer.clone());
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let _old = publications
             .publish(invalid_signature(&old), PublishOptions::default())
             .unwrap();
@@ -3684,12 +3670,7 @@ mod tests {
     #[tokio::test]
     async fn one_stream_uses_event_record_for_accepted_and_queued_notes() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let relay = RelayUrl::parse("wss://stream-union.example").unwrap();
         let accepted = event(&Keys::generate(), Kind::TextNote, 1, "accepted");
         owner
@@ -4071,12 +4052,7 @@ mod tests {
     #[tokio::test]
     async fn cache_free_source_admission_is_uniform_across_operations() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
         let relay = RelayUrl::parse("wss://exclusive.example").unwrap();
         let accepted = event(&Keys::generate(), Kind::TextNote, 1, "both");
@@ -4136,12 +4112,7 @@ mod tests {
     #[tokio::test]
     async fn active_watch_delivers_equal_id_source_enrichment() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
         let relay = RelayUrl::parse("wss://enrichment.example").unwrap();
         let accepted = event(&Keys::generate(), Kind::TextNote, 1, "enriched");
@@ -4227,12 +4198,7 @@ mod tests {
     #[tokio::test]
     async fn cache_free_support_hides_deleted_and_replaced_publications() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
         let alice = Keys::generate();
 
@@ -4278,12 +4244,7 @@ mod tests {
     #[test]
     fn cache_free_query_still_reads_a_retained_publication() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let local = event(&Keys::generate(), Kind::TextNote, 1, "retained local");
         let _local = publications
             .publish(invalid_signature(&local), PublishOptions::default())
@@ -4306,12 +4267,7 @@ mod tests {
     #[tokio::test]
     async fn cache_free_filter_expansion_skips_caller_history_while_publication_support_grows() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let alice = Keys::generate();
         let bob = Keys::generate();
         let historical_note = event(&bob, Kind::TextNote, 1, "must not backfill");
@@ -4363,12 +4319,7 @@ mod tests {
     #[tokio::test]
     async fn queued_deletion_and_replacement_reduce_before_limits() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
         let alice = Keys::generate();
         let older = event(&alice, Kind::TextNote, 1, "older");
@@ -4422,12 +4373,7 @@ mod tests {
     #[tokio::test]
     async fn retained_ephemeral_publication_is_current() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
         let ephemeral = event(&Keys::generate(), Kind::Custom(20_001), 1, "retained");
         assert!(ephemeral.kind.is_ephemeral());
@@ -4480,12 +4426,7 @@ mod tests {
     #[tokio::test]
     async fn duplicate_failed_and_stopped_publications_keep_one_current_winner() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
         let alice = Keys::generate();
         let old = event(&alice, Kind::Metadata, 1, "old");
@@ -4514,23 +4455,13 @@ mod tests {
     #[tokio::test]
     async fn sharing_is_scoped_to_the_events_and_publications_owner_pair() {
         let owner = test_events();
-        let first_publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let first_publications = test_publications(&owner.events);
         let first_owner = Subscriptions::new(owner.events.clone(), first_publications);
         let first = first_owner.watch(Filter::new()).unwrap();
         let shared = first_owner.watch(Filter::new()).unwrap();
         assert!(Arc::ptr_eq(first.core(), shared.core()));
 
-        let second_publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let second_publications = test_publications(&owner.events);
         let second_owner = Subscriptions::new(owner.events.clone(), second_publications);
         let separate = second_owner.watch(Filter::new()).unwrap();
         assert!(!Arc::ptr_eq(first.core(), separate.core()));
@@ -4539,12 +4470,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn forty_gap_free_openings_cover_exact_coordinate_and_deletion_support_races() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
         let cases: Vec<_> = (0_u64..80)
             .map(|index| {
@@ -4654,12 +4580,7 @@ mod tests {
     #[tokio::test]
     async fn ten_thousand_results_recompute_one_id_and_clone_in_constant_time() {
         let owner = test_events();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            owner.events.clone(),
-        )
-        .unwrap();
+        let publications = test_publications(&owner.events);
         let keys = Keys::generate();
         for base in (0_u64..10_000).step_by(30) {
             for index in base..(base + 30).min(10_000) {

@@ -6,6 +6,10 @@ use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
+use fava_relay::Relay;
+use fava_relay::channel_transport::ChannelTransport;
+use fava_relay_pools::RelayPool;
+use fava_routing::Routing;
 use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
 use fava_subscriptions::Subscriptions;
 use nostr::prelude::*;
@@ -44,10 +48,15 @@ async fn sync_bench() {
                 .all(|result| result.is_ok())
         );
     }
+    let (transport, _control) = ChannelTransport::new();
+    let relay_events = events.clone();
+    let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         Accounts::new(),
         events.clone(),
+        pool,
+        Routing::new(),
     )
     .unwrap();
     let local = EventBuilder::new(Kind::Metadata, "retained")

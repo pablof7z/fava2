@@ -5,17 +5,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Item, Request, Scope, Sent, Sources, Subscription, Update};
-use fava_accounts::Accounts;
+use fava::{Fava, Item, Request, Scope, Sent, Source, Sources, Stores, Subscription, Update};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::{Events, Source};
-use fava_publications::{MemoryPublicationStore, Publication, Publications};
+use fava_publications::{MemoryPublicationStore, Publication};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy,
 };
 use fava_signer_local::LocalSigner;
-use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{
     EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
 };
@@ -27,8 +24,8 @@ const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// settle it within milliseconds.
 const SIGNER_WAIT_OBSERVATION: Duration = Duration::from_millis(500);
 
-type App = Fava<MemoryPublicationStore>;
-type AppPublication = Publication<MemoryPublicationStore>;
+type App = Fava;
+type AppPublication = Publication;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
@@ -115,22 +112,15 @@ impl PolicyController {
     }
 }
 
-fn assembly(accounts: Accounts) -> Result<(App, PolicyController), Box<dyn Error>> {
-    let events = Events::new(event_store()?);
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )?;
+fn assembly() -> Result<(App, PolicyController), Box<dyn Error>> {
     let (prompts, receiver) = mpsc::unbounded_channel();
     Ok((
-        Fava::with_transport_and_authentication(
-            accounts,
-            events,
-            publications,
-            Arc::new(WebSocketTransport::new()),
-            Arc::new(AppPolicy { prompts }),
-        ),
+        Fava::builder(Stores {
+            event_cache: event_store()?,
+            unpublished_queue: MemoryPublicationStore::new(),
+        })
+        .auth_policy(AppPolicy { prompts })
+        .build()?,
         PolicyController { prompts: receiver },
     ))
 }
@@ -503,11 +493,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let bob_keys = Keys::generate();
     let alice = alice_keys.public_key();
     let bob = bob_keys.public_key();
-    let accounts = Accounts::new();
+    let (app, mut policy) = assembly()?;
+    let accounts = app.accounts();
     accounts.add_signer(Arc::new(LocalSigner::new(alice_keys)))?;
     accounts.add_signer(Arc::new(LocalSigner::new(bob_keys.clone())))?;
     accounts.select_account(alice)?;
-    let (app, mut policy) = assembly(accounts)?;
 
     isolated_read_and_send(&app, &mut policy, &options.accept, alice, bob).await?;
     signer_availability(&app, &mut policy, &options.accept).await?;

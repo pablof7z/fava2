@@ -13,12 +13,11 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{Command, FromArgMatches, Subcommand};
-use fava::Fava;
-use fava_accounts::{Accounts, AccountsSnapshot};
+use fava::{Fava, Stores};
+use fava_accounts::AccountsSnapshot;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
 use fava_live::Live;
-use fava_publications::{MemoryPublicationStore, Publications};
+use fava_publications::MemoryPublicationStore;
 
 use crate::input::{Reader, Script, Terminal};
 use crate::line::{self, Variables, Word};
@@ -40,7 +39,7 @@ pub trait Commands: Subcommand + Send + 'static {
 
 /// One REPL session: the app's `Fava` and the account watches kept across lines.
 pub struct Session {
-    fava: Fava<MemoryPublicationStore>,
+    fava: Fava,
     watches: BTreeMap<u64, Live<AccountsSnapshot>>,
     last_watch: u64,
     shut_down: bool,
@@ -50,21 +49,19 @@ pub struct Session {
 impl Session {
     /// Assembles the session's `Fava` over a per-process temporary event store.
     pub(crate) fn new() -> Result<Self, Box<dyn Error>> {
-        let accounts = Accounts::new();
         let store = std::env::temp_dir().join(format!(
             "fava2-e2e-repl-{}-{}.db",
             std::process::id(),
             NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
         let event_store: SqliteEventStore = SqliteEventStore::create(&store, Default::default())?;
-        let events = Events::new(event_store);
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts.clone(),
-            events.clone(),
-        )?;
+        let fava = Fava::builder(Stores {
+            event_cache: event_store,
+            unpublished_queue: MemoryPublicationStore::new(),
+        })
+        .build()?;
         Ok(Self {
-            fava: Fava::new(accounts, events, publications),
+            fava,
             watches: BTreeMap::new(),
             last_watch: 0,
             shut_down: false,
@@ -73,7 +70,7 @@ impl Session {
     }
 
     /// The app's `Fava`.
-    pub fn fava(&self) -> &Fava<MemoryPublicationStore> {
+    pub fn fava(&self) -> &Fava {
         &self.fava
     }
 
@@ -684,7 +681,7 @@ mod tests {
     #[tokio::test]
     async fn account_watches_are_reached_by_number() {
         let mut session = Session::new().unwrap();
-        let accounts = Accounts::new();
+        let accounts = session.fava().accounts();
         let first = session.add_watch(accounts.live());
         assert_eq!(first, 1);
         assert!(session.watch(first).is_ok());

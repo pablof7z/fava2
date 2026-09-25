@@ -2,37 +2,30 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use fava::{Fava, FavaHandle, Scope, Sources, Update};
-use fava_accounts::Accounts;
+use fava::{Fava, FavaHandle, Scope, Sources, Stores, Update};
 use fava_event_model::SystemClock;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
-use fava_publications::{MemoryPublicationStore, Publications, PublishError};
+use fava_publications::{MemoryPublicationStore, PublishError};
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, Filter, Keys, Kind, RelayUrl};
 
 static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
-type App = Fava<MemoryPublicationStore>;
 
-fn app() -> App {
-    let accounts = Accounts::new();
+fn app() -> Fava {
     let path = std::env::temp_dir().join(format!(
         "fava-scoped-api-{}-{}.db",
         std::process::id(),
         NEXT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    let events =
-        Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap());
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )
-    .unwrap();
-    Fava::new(accounts, events, publications)
+    Fava::builder(Stores {
+        event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap(),
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .build()
+    .unwrap()
 }
 
-fn clone_handle(handle: &FavaHandle<MemoryPublicationStore>) -> FavaHandle<MemoryPublicationStore> {
+fn clone_handle(handle: &FavaHandle) -> FavaHandle {
     handle.clone()
 }
 

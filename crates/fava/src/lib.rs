@@ -5,17 +5,20 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use fava_accounts::{Accounts, SignError};
-use fava_event_store::EventStoreError;
+use fava_event_store::{EventStore, EventStoreError};
 use fava_events::Events;
-use fava_publications::{Publication, PublicationId, PublicationStore, Publications, PublishError};
-use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, Transport};
+use fava_publications::{
+    Publication, PublicationId, PublicationStore, Publications, PublicationsSnapshot, PublishError,
+    PublishOptions, StoreFailure,
+};
+use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, Decline, Transport};
 use fava_routing::{Routers, Routing};
 use fava_subscriptions::{SubscribeOptions, Subscriptions};
 use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag};
 
 pub use fava_events::{AcceptError, EventRecord, Source};
-pub use fava_publications::{EventInput, PublishOptions};
+pub use fava_publications::EventInput;
 pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqPhase, ReqState, Sent};
 pub use fava_relay_pools::RelayPool;
 pub use fava_scope::{ResolvedScope, Scope, ScopeError, Sources, Update};
@@ -26,21 +29,12 @@ pub use fava_subscriptions::{
 /// Assembly and delegation only; each domain owner retains its own truth.
 ///
 /// Contextual operation choices are expressed only through [`Fava::scoped`].
-///
-/// ```compile_fail
-/// # use fava::Fava;
-/// # use fava_publications::PublicationStore;
-/// # use nostr::prelude::PublicKey;
-/// fn removed_account_shorthand<P: PublicationStore>(fava: &Fava<P>, account: PublicKey) {
-///     let _ = fava.with_account(account);
-/// }
-/// ```
 #[derive(Clone)]
-pub struct Fava<P: PublicationStore> {
+pub struct Fava {
     accounts: Accounts,
     events: Events,
     subscriptions: Subscriptions,
-    publications: Publications<P>,
+    publications: Publications,
     relays: RelayPool,
     routing: Routing,
     defaults: Arc<Mutex<ResolvedScope>>,
@@ -78,59 +72,31 @@ impl AuthenticationSigner for AccountAuthenticationSigner {
     }
 }
 
-impl<P: PublicationStore> Fava<P> {
-    /// Production assembly with the WebSocket/NIP-11 adapter and declining
-    /// authentication policy. No application relay driver is required.
-    pub fn new(accounts: Accounts, events: Events, publications: Publications<P>) -> Self {
-        let transport: Arc<dyn Transport> = Arc::new(WebSocketTransport::new());
-        let relay_events = events.clone();
-        let relays =
-            RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
-        Self::assemble(accounts, events, publications, relays)
-    }
+/// The two stores an app gives Fava.
+pub struct Stores<C, Q> {
+    /// Where accepted events are kept: an [`EventStore`].
+    pub event_cache: C,
+    /// Where accepted publication intent and delivery progress are kept: a
+    /// [`PublicationStore`].
+    pub unpublished_queue: Q,
+}
 
-    /// Assembly seam used by platform transports and deterministic fixtures.
-    pub fn with_transport_and_authentication(
-        accounts: Accounts,
-        events: Events,
-        publications: Publications<P>,
-        transport: Arc<dyn Transport>,
-        policy: Arc<dyn AuthenticationPolicy>,
-    ) -> Self {
-        let relay_events = events.clone();
-        let signer: Arc<dyn AuthenticationSigner> =
-            Arc::new(AccountAuthenticationSigner(accounts.clone()));
-        let relays = RelayPool::new(move |url| {
-            Relay::with_authentication(
-                url,
-                transport.clone(),
-                relay_events.clone(),
-                policy.clone(),
-                signer.clone(),
-            )
-        });
-        Self::assemble(accounts, events, publications, relays)
-    }
+/// Builds a [`Fava`]; see [`Fava::builder`].
+pub struct FavaBuilder<C, Q> {
+    stores: Stores<C, Q>,
+    transport: Arc<dyn Transport>,
+    policy: Arc<dyn AuthenticationPolicy>,
+}
 
-    fn assemble(
-        accounts: Accounts,
-        events: Events,
-        publications: Publications<P>,
-        relays: RelayPool,
-    ) -> Self {
-        let routing = Routing::new();
-        let subscriptions = Subscriptions::new(events.clone(), publications.clone())
-            .with_relays(Some(routing.clone()), relays.clone());
-        publications.install_relays(relays.clone());
-        publications.install_routing(routing.clone());
-        Self {
-            accounts,
-            events,
-            subscriptions,
-            publications,
-            relays,
-            routing,
-            defaults: Arc::new(Mutex::new(ResolvedScope::default())),
+impl Fava {
+    /// The one way to build a Fava. Fava builds every owner itself.
+    pub fn builder<C: EventStore, Q: PublicationStore>(
+        stores: Stores<C, Q>,
+    ) -> FavaBuilder<C, Q> {
+        FavaBuilder {
+            stores,
+            transport: Arc::new(WebSocketTransport::new()),
+            policy: Arc::new(Decline),
         }
     }
 
@@ -143,7 +109,7 @@ impl<P: PublicationStore> Fava<P> {
     }
 
     /// Snapshots the shared defaults and applies one independent local scope.
-    pub fn scoped(&self, scope: Scope) -> Result<FavaHandle<P>, ScopeError> {
+    pub fn scoped(&self, scope: Scope) -> Result<FavaHandle, ScopeError> {
         let mut resolved = {
             self.defaults
                 .lock()
@@ -154,7 +120,7 @@ impl<P: PublicationStore> Fava<P> {
         Ok(self.handle(resolved))
     }
 
-    fn default_handle(&self) -> FavaHandle<P> {
+    fn default_handle(&self) -> FavaHandle {
         let resolved = self
             .defaults
             .lock()
@@ -163,7 +129,7 @@ impl<P: PublicationStore> Fava<P> {
         self.handle(resolved)
     }
 
-    fn handle(&self, scope: ResolvedScope) -> FavaHandle<P> {
+    fn handle(&self, scope: ResolvedScope) -> FavaHandle {
         FavaHandle {
             accounts: self.accounts.clone(),
             subscriptions: self.subscriptions.clone(),
@@ -194,13 +160,14 @@ impl<P: PublicationStore> Fava<P> {
     pub fn sign(&self, event: EventBuilder) -> Result<Event, SignError> {
         self.default_handle().sign(event)
     }
-    pub fn publish(&self, event: impl Into<EventInput>) -> Result<Publication<P>, PublishError> {
+    pub fn publish(&self, event: impl Into<EventInput>) -> Result<Publication, PublishError> {
         self.default_handle().publish(event)
     }
-    pub fn publications(&self) -> Publications<P> {
-        self.publications.clone()
+    /// The current level of every retained publication.
+    pub fn publications(&self) -> PublicationsSnapshot {
+        self.publications.current()
     }
-    pub fn publication(&self, id: PublicationId) -> Option<Publication<P>> {
+    pub fn publication(&self, id: PublicationId) -> Option<Publication> {
         self.publications
             .current()
             .publication(id)
@@ -238,7 +205,7 @@ impl<P: PublicationStore> Fava<P> {
     /// A Fava that is never shut down keeps its store and connections alive.
     /// Drop independently retained owner/store/Publication handles before
     /// reopening storage; immutable snapshots may remain readable throughout.
-    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<P> {
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         let subscriptions = self.subscriptions.shutdown();
         let publications = self.publications.shutdown();
         let relays = self.relays.shutdown();
@@ -251,43 +218,90 @@ impl<P: PublicationStore> Fava<P> {
     }
 }
 
+impl<C: EventStore, Q: PublicationStore> FavaBuilder<C, Q> {
+    /// The policy that answers relays' NIP-42 challenges. Default: decline
+    /// every challenge.
+    pub fn auth_policy(mut self, policy: impl AuthenticationPolicy) -> Self {
+        self.policy = Arc::new(policy);
+        self
+    }
+
+    /// Default: the WebSocket/NIP-11 transport.
+    pub fn transport(mut self, transport: Arc<dyn Transport>) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    /// Builds Accounts, Events, the relay pool, Routing, Publications and
+    /// Subscriptions. Reads the unpublished queue and resumes what it holds.
+    pub fn build(self) -> Result<Fava, StoreFailure> {
+        let Self {
+            stores,
+            transport,
+            policy,
+        } = self;
+        let accounts = Accounts::new();
+        let events = Events::new(stores.event_cache);
+        let signer: Arc<dyn AuthenticationSigner> =
+            Arc::new(AccountAuthenticationSigner(accounts.clone()));
+        let relays = RelayPool::new({
+            let events = events.clone();
+            move |url| {
+                Relay::with_authentication(
+                    url,
+                    transport.clone(),
+                    events.clone(),
+                    policy.clone(),
+                    signer.clone(),
+                )
+            }
+        });
+        let routing = Routing::new();
+        let publications = Publications::new(
+            stores.unpublished_queue,
+            accounts.clone(),
+            events.clone(),
+            relays.clone(),
+            routing.clone(),
+        )?;
+        let subscriptions = Subscriptions::new(events.clone(), publications.clone())
+            .with_relays(Some(routing.clone()), relays.clone());
+        Ok(Fava {
+            accounts,
+            events,
+            subscriptions,
+            publications,
+            relays,
+            routing,
+            defaults: Arc::new(Mutex::new(ResolvedScope::default())),
+        })
+    }
+}
+
 /// A cloneable snapshot of Fava's operation context.
 ///
 /// A handle can perform operations but cannot mutate Fava's shared defaults.
 ///
 /// ```compile_fail
 /// # use fava::{FavaHandle, Scope};
-/// # use fava_publications::PublicationStore;
-/// fn handles_do_not_apply_defaults<P: PublicationStore>(handle: &FavaHandle<P>) {
+/// fn handles_do_not_apply_defaults(handle: &FavaHandle) {
 ///     handle.apply(Scope::default());
 /// }
 /// ```
-///
-/// Publication input carries only an event, not relay selection:
-///
-/// ```compile_fail
-/// use std::collections::BTreeSet;
-/// use fava::EventInput;
-/// use nostr::prelude::{EventBuilder, Kind, RelayUrl};
-///
-/// let builder = EventBuilder::new(Kind::TextNote, "relay-free");
-/// let relays = BTreeSet::<RelayUrl>::new();
-/// let _ = EventInput::Builder(builder, relays);
-/// ```
 #[derive(Clone)]
-pub struct FavaHandle<P: PublicationStore> {
+pub struct FavaHandle {
     accounts: Accounts,
     subscriptions: Subscriptions,
-    publications: Publications<P>,
+    publications: Publications,
     scope: ResolvedScope,
 }
 
-impl<P: PublicationStore> FavaHandle<P> {
+impl FavaHandle {
     pub fn sign(&self, event: EventBuilder) -> Result<Event, SignError> {
         self.accounts.sign(event, self.scope.account())
     }
 
-    pub fn publish(&self, event: impl Into<EventInput>) -> Result<Publication<P>, PublishError> {
+    pub fn publish(&self, event: impl Into<EventInput>) -> Result<Publication, PublishError> {
         self.publications.publish(
             event,
             PublishOptions {
@@ -342,7 +356,7 @@ mod tests {
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_publications::MemoryPublicationStore;
     use fava_relay::{
-        AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture, Decline,
+        AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
         InboundFrame, OutboundFrame, Sent,
         channel_transport::{ChannelConnection, ChannelTransport, Control},
     };
@@ -359,37 +373,26 @@ mod tests {
     const BOUND: Duration = Duration::from_secs(1);
     static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
-    type App<P = MemoryPublicationStore> = Fava<P>;
-
-    fn event_owner() -> Events {
+    fn event_store() -> SqliteEventStore<fava_event_model::SystemClock> {
         let path = std::env::temp_dir().join(format!(
             "fava-unit-{}-{}.db",
             std::process::id(),
             NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
-        Events::new(
-            SqliteEventStore::<fava_event_model::SystemClock>::create(path, Default::default())
-                .unwrap(),
-        )
+        SqliteEventStore::<fava_event_model::SystemClock>::create(path, Default::default())
+            .unwrap()
     }
 
-    fn app_with<P: PublicationStore>(store: P) -> (App<P>, Control) {
-        let accounts = Accounts::new();
-        let events = event_owner();
-        let publications = Publications::new(store, accounts.clone(), events.clone()).unwrap();
+    fn app() -> (Fava, Control) {
         let (transport, control) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events,
-            publications,
-            transport,
-            Arc::new(Decline),
-        );
+        let fava = Fava::builder(Stores {
+            event_cache: event_store(),
+            unpublished_queue: MemoryPublicationStore::new(),
+        })
+        .transport(transport)
+        .build()
+        .unwrap();
         (fava, control)
-    }
-
-    fn app() -> (App, Control) {
-        app_with(MemoryPublicationStore::new())
     }
 
     struct FailingSigner(Keys);
@@ -515,30 +518,23 @@ mod tests {
 
     #[tokio::test]
     async fn scoped_subscription_carries_account_to_distinct_read_connections() {
-        let accounts = Accounts::new();
         let alice = Keys::generate();
         let bob = Keys::generate();
-        accounts
+        let (transport, mut control) = ChannelTransport::new();
+        let fava = Fava::builder(Stores {
+            event_cache: event_store(),
+            unpublished_queue: MemoryPublicationStore::new(),
+        })
+        .transport(transport)
+        .auth_policy(AllowRequired)
+        .build()
+        .unwrap();
+        fava.accounts()
             .add_signer(Arc::new(LocalSigner::new(alice.clone())))
             .unwrap();
-        accounts
+        fava.accounts()
             .add_signer(Arc::new(LocalSigner::new(bob.clone())))
             .unwrap();
-        let events = event_owner();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
-        let (transport, mut control) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events,
-            publications,
-            transport,
-            Arc::new(AllowRequired),
-        );
         let scoped = |account| {
             fava.scoped(Scope {
                 account: Update::set(Some(account)),
@@ -1556,7 +1552,7 @@ mod tests {
         fava.shutdown().await;
     }
 
-    async fn answer_is(publication: &Publication<impl PublicationStore>, answer: Sent) {
+    async fn answer_is(publication: &Publication, answer: Sent) {
         tokio::time::timeout(BOUND, async {
             loop {
                 if publication
@@ -1647,9 +1643,9 @@ mod tests {
         )
         .await;
         assert!(publication.current().unwrap().answers().next().is_none());
-        let revision = fava.publications().current().revision();
+        let revision = fava.publications().revision();
         publication.stop().unwrap();
-        assert_eq!(fava.publications().current().revision(), revision);
+        assert_eq!(fava.publications().revision(), revision);
     }
 
     #[tokio::test]
@@ -1851,7 +1847,7 @@ mod tests {
                 .unwrap();
             fava.scoped(scope).unwrap().publish(event).unwrap()
         };
-        let destinations = |publication: &Publication<MemoryPublicationStore>| {
+        let destinations = |publication: &Publication| {
             publication
                 .current()
                 .unwrap()
@@ -1994,11 +1990,7 @@ mod tests {
         assert!(matches!(disabled, Err(PublishError::NoDeliveryPath { .. })));
         assert_eq!(disabled_calls.load(Ordering::SeqCst), 0);
         assert_eq!(
-            disabled_fava
-                .publications()
-                .current()
-                .publications()
-                .count(),
+            disabled_fava.publications().publications().count(),
             0
         );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -2081,12 +2073,12 @@ mod tests {
             ..Scope::default()
         })
         .unwrap();
-        let before = fava.publications().current().publications().count();
+        let before = fava.publications().publications().count();
         assert!(matches!(
             fava.publish(event()),
             Err(PublishError::NoDeliveryPath { .. })
         ));
-        assert_eq!(fava.publications().current().publications().count(), before);
+        assert_eq!(fava.publications().publications().count(), before);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
         fava.apply(Scope {
@@ -2103,7 +2095,7 @@ mod tests {
             fava.publish(event()),
             Err(PublishError::NoDeliveryPath { .. })
         ));
-        assert_eq!(fava.publications().current().publications().count(), before);
+        assert_eq!(fava.publications().publications().count(), before);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
         fava.apply(Scope {
@@ -2119,7 +2111,7 @@ mod tests {
         let publication = fava.publish(event()).unwrap();
         assert!(publication.current().unwrap().routing());
         assert_eq!(
-            fava.publications().current().publications().count(),
+            fava.publications().publications().count(),
             before + 1
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);

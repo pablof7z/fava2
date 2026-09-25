@@ -1206,9 +1206,10 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
 - A15. `Publication::changed()` waits for that publication's next committed change, each clone
   tracking its own, and returns false once the owner has shut down and the handle has
   reported its last change. Dropping a handle changes nothing durable.
-- A16. An app lists publications through `Publications::current()`, a revisioned
-  `PublicationsSnapshot`, and wakes on `Publications::subscribe_changes()`; there is no separate
-  pending list. The event input (`EventInput`) carries only the event; relays and account come from
+- A16. An app lists publications through `Fava::publications()`, a revisioned
+  `PublicationsSnapshot` (the owner's `current()`), and wakes on one publication's `changed()`;
+  `Publications::subscribe_changes()` wakes on any change but `Fava` does not hand out the owner.
+  There is no separate pending list. The event input (`EventInput`) carries only the event; relays and account come from
   the scope ([Scope](scope.md)).
 - A17. A publish needs a delivery path, relay work on and either a non-empty `on_relays` or routing
   on; otherwise it returns `PublishError::NoDeliveryPath` before anything is retained. Admission
@@ -1229,7 +1230,8 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
   in memory" and written "somewhere durable", and called redb "a research task" (predecessor,
   2026-08-19); on 2026-09-23 the user asked why `fava-publications-redb` is kept. The store's name is
   also open: the user preferred "unpublished queue store" and then "PublishQueue" (2026-09-07); master
-  says `PublicationStore`.
+  says `PublicationStore`. The trait has no `Clone` bound, Publications holds it as a trait
+  object, and the app gives it to `Fava` as `unpublished_queue` ([Fava](fava.md) A1).
 - A19. Every publication is kept durably, whatever its state, until the store is discarded;
   there is no call that removes one. This is master's behavior against the user's 2026-09-07 decision
   ([Requested, not met by master](#requested-not-met-by-master)). Open: only what the user left undecided, such as how an app
@@ -1268,9 +1270,9 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
   publication with a new id and its own sends. There is no retry call on a publication.
 - A26. `Publications::advance_signing()` and `advance_event_acceptance()` are public and drive
   pending work once; the owner calls both itself after every change, so an app never needs them.
-- A27. `Publications::install_relays` and `install_routing` connect the relay pool and the shared
-  routing engine; `Fava::new` calls both. Publications retained before installation start their
-  sends or routes when installed.
+- A27. `Publications::new` takes the relay pool and the shared routing engine and resumes recovered
+  publications there: their waiting sends start and their routes open. There is no install step and
+  no state without a pool or routing engine. `Fava::builder(..).build()` passes both.
 - A28. `Publications::shutdown()` stops admission, ends signing, routing and send work, and keeps
   the durable state; the returned future waits for its tasks. Afterwards `publish` returns
   `PublishError::Closed` and progress calls, `Publication::stop` included, return
@@ -1340,10 +1342,10 @@ answers leaves its destination waiting (A12).
 
 `Publication::stop()` ends a publication's remaining work and keeps what it has (A14).
 `Publication::changed()` wakes on that publication's changes (A15). `Publication::route()` returns
-the retained `Route` of a routed publication once routing is installed and until it is stopped, and
+the retained `Route` of a routed publication until it is stopped, and
 `None` for an explicit one (A23). `Fava::publication(id)` returns
-a handle for a retained id; `Fava::publications()` gives the owner, whose `current()` lists every
-publication and whose `subscribe_changes()` wakes on any change (A16). Retained publications are
+a handle for a retained id; `Fava::publications()` returns the snapshot that lists every
+publication (A16). Retained publications are
 never removed and all survive restart, finished or not (A19).
 
 ### Storage and restart
@@ -1366,8 +1368,8 @@ them ([Protocols](protocols.md), [Scope](scope.md)).
 ### Crates
 
 Among fava crates, `fava-publications` depends on `fava-accounts`, `fava-events`, `fava-event-model`, `fava-live`,
-`fava-relay`, `fava-relay-pools` and `fava-routing`; `Fava::new` installs the relay pool and the
-routing engine into it (A27). `fava-publications-redb` depends only on `fava-publications` and
+`fava-relay`, `fava-relay-pools` and `fava-routing`; `Fava::builder(..).build()` gives it the relay
+pool and the routing engine (A27). `fava-publications-redb` depends only on `fava-publications` and
 `redb`.
 
 ### Requested, not met by master

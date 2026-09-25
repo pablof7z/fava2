@@ -509,7 +509,6 @@ dependencies = [
  "fava",
  "fava-accounts",
  "fava-event-store-sqlite",
- "fava-events",
  "fava-live",
  "fava-publications",
  "fava-signer-local",
@@ -692,7 +691,6 @@ dependencies = [
  "fava-accounts",
  "fava-event-model",
  "fava-event-store-sqlite",
- "fava-events",
  "fava-live",
  "fava-publications",
  "nostr",
@@ -800,11 +798,9 @@ name = "fava-router-hints"
 version = "0.1.0"
 dependencies = [
  "fava",
- "fava-accounts",
  "fava-event-model",
  "fava-event-store",
  "fava-event-store-sqlite",
- "fava-events",
  "fava-live",
  "fava-publications",
  "fava-relay",
@@ -826,7 +822,6 @@ dependencies = [
  "fava-event-model",
  "fava-event-store",
  "fava-event-store-sqlite",
- "fava-events",
  "fava-live",
  "fava-publications",
  "fava-relay",
@@ -870,8 +865,8 @@ dependencies = [
  "fava",
  "fava-accounts",
  "fava-event-model",
+ "fava-event-store",
  "fava-event-store-sqlite",
- "fava-events",
  "fava-live",
  "fava-publications",
  "fava-relay",
@@ -930,9 +925,7 @@ name = "fava2-publication-progress"
 version = "0.1.0"
 dependencies = [
  "fava",
- "fava-accounts",
  "fava-event-store-sqlite",
- "fava-events",
  "fava-live",
  "fava-publications",
  "fava-routing",
@@ -947,12 +940,9 @@ dependencies = [
  "fava",
  "fava-accounts",
  "fava-event-store-sqlite",
- "fava-events",
- "fava-live",
  "fava-publications",
  "fava-relay",
  "fava-signer-local",
- "fava-transport-websocket",
  "nostr",
  "tokio",
 ]
@@ -962,9 +952,7 @@ name = "fava2-reactive-feed"
 version = "0.1.0"
 dependencies = [
  "fava",
- "fava-accounts",
  "fava-event-store-sqlite",
- "fava-events",
  "fava-follows",
  "fava-live",
  "fava-publications",
@@ -980,14 +968,10 @@ name = "fava2-relay-auth"
 version = "0.1.0"
 dependencies = [
  "fava",
- "fava-accounts",
  "fava-event-store-sqlite",
- "fava-events",
- "fava-live",
  "fava-publications",
  "fava-relay",
  "fava-signer-local",
- "fava-transport-websocket",
  "nostr",
  "tokio",
 ]
@@ -997,10 +981,8 @@ name = "fava2-relay-query-routing-explorer"
 version = "0.1.0"
 dependencies = [
  "fava",
- "fava-accounts",
  "fava-event-model",
  "fava-event-store-sqlite",
- "fava-events",
  "fava-follows",
  "fava-live",
  "fava-publications",
@@ -1016,10 +998,8 @@ name = "fava2-replaceable-update"
 version = "0.1.0"
 dependencies = [
  "fava",
- "fava-accounts",
  "fava-event-model",
  "fava-event-store-sqlite",
- "fava-events",
  "fava-follows",
  "fava-live",
  "fava-publications",
@@ -1035,15 +1015,12 @@ name = "fava2-simple-groups"
 version = "0.1.0"
 dependencies = [
  "fava",
- "fava-accounts",
  "fava-event-store-sqlite",
- "fava-events",
  "fava-live",
  "fava-publications",
  "fava-relay",
  "fava-signer-local",
  "fava-simple-groups",
- "fava-transport-websocket",
  "nostr",
  "tokio",
 ]
