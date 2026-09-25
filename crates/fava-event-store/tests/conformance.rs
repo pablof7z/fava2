@@ -26,11 +26,6 @@ trait StoreFixture: Sized {
     /// Creates an empty store at `path` using the supplied shared clock.
     fn create(clock: ManualClock, path: &Path) -> Self;
 
-    /// Opens an existing file store. File-backed fixtures override this.
-    fn open(_clock: ManualClock, _path: &Path) -> Self {
-        panic!("open is only available for file-backed fixtures")
-    }
-
     /// Returns a clone of the fixture's current store handle.
     fn store(&self) -> Self::Store;
 
@@ -638,7 +633,6 @@ mod cases {
                 Filter::new().until(Timestamp::from_secs(15)),
                 vec![third.id, first.id],
             ),
-            (Filter::new().search("hello"), vec![first.id]),
             (
                 Filter::new()
                     .id(first.id)
@@ -646,8 +640,7 @@ mod cases {
                     .kind(Kind::TextNote)
                     .custom_tag(SingleLetterTag::LOWERCASE_T, "x")
                     .since(Timestamp::from_secs(10))
-                    .until(Timestamp::from_secs(10))
-                    .search("WORLD"),
+                    .until(Timestamp::from_secs(10)),
                 vec![first.id],
             ),
         ];
@@ -760,7 +753,7 @@ mod cases {
         );
     }
 
-    pub(super) fn filters_time_limits_distinct_ties_and_search<F: StoreFixture>() {
+    pub(super) fn filters_time_limits_distinct_and_ties<F: StoreFixture>() {
         let harness = Harness::<F>::new(100);
         let store = harness.store();
         let author = Keys::generate();
@@ -828,10 +821,6 @@ mod cases {
             )
             .len(),
             2
-        );
-        assert_eq!(
-            ids(&query(&store, &[Filter::new().search("HELLO")], None)),
-            vec![oldest.id]
         );
     }
 
@@ -1053,7 +1042,7 @@ mod cases {
             .unwrap();
         assert!(!status.success(), "crash child unexpectedly exited cleanly");
 
-        let fixture = F::open(ManualClock::new(Timestamp::from_secs(2_000)), &path);
+        let fixture = F::create(ManualClock::new(Timestamp::from_secs(2_000)), &path);
         let expected: BTreeSet<_> = (0..1_000).map(|index| crash_event(index).id).collect();
         for record in query(&fixture.store(), &[Filter::new()], None) {
             assert!(expected.contains(&record.event().id));
@@ -1175,8 +1164,8 @@ macro_rules! conformance {
             }
 
             #[test]
-            fn filters_time_limits_distinct_ties_and_search() {
-                cases::filters_time_limits_distinct_ties_and_search::<$fixture>();
+            fn filters_time_limits_distinct_and_ties() {
+                cases::filters_time_limits_distinct_and_ties::<$fixture>();
             }
 
             #[test]
@@ -1245,15 +1234,6 @@ impl StoreFixture for SqliteFixture {
         }
     }
 
-    fn open(clock: ManualClock, path: &Path) -> Self {
-        let store = fava_event_store_sqlite::SqliteEventStore::open(path, clock.clone()).unwrap();
-        Self {
-            store: Some(store),
-            clock,
-            path: path.to_path_buf(),
-        }
-    }
-
     fn store(&self) -> Self::Store {
         self.store.as_ref().unwrap().clone()
     }
@@ -1261,7 +1241,7 @@ impl StoreFixture for SqliteFixture {
     fn reopen(&mut self) {
         drop(self.store.take());
         self.store = Some(
-            fava_event_store_sqlite::SqliteEventStore::open(&self.path, self.clock.clone())
+            fava_event_store_sqlite::SqliteEventStore::create(&self.path, self.clock.clone())
                 .unwrap(),
         );
     }

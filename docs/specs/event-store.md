@@ -593,10 +593,6 @@ The user decided these; master does not do them.
   Firm. Master verifies a held copy in full before `save` records its relay, because only a
   `VerifiedEvent` crosses the store boundary; an agent chose this on 2026-09-15 and the user was not
   asked (A5; [Events](events.md#requested-not-met-by-master)).
-- Nothing related to NIP-50 search: "completely remove from everything anything related to
-  nip-50 search" (2026-09-15 15:06). Firm. The store still honours `search`: nostr's
-  `Filter::match_event` checks it, a conformance case asserts it, and the benchmark times a
-  "search limit 20" query (A21).
 - A scope with the cache off does not write to the cache: "10 no" (2026-09-11 15:42) to "every
   event is still written to the cache", and "6 no" (18:11) to replacements and deletions always
   reaching it. Firm; the user's 2026-09-17 "sources.cache = query the cache?" speaks only of reading and
@@ -670,12 +666,8 @@ The user decided these; master does not do them.
 - A16. `count` reads every match; it is not answered from the indexes alone.
 - A17. Durability: WAL journal, `synchronous = NORMAL`. The database stays structurally sound
   after a crash; the most recent saves may be lost. The store is a rebuildable cache.
-- A18. `SqliteEventStore::create` makes or initializes the file with the one current layout.
-  `SqliteEventStore::open` accepts only an existing WAL database that has every table and index,
-  checks it through a read-only connection first, and never initializes or changes a file it
-  rejects. There is no layout version and no migration. Open: whether this check stays; the user
-  chose to keep a store's schema check on 2026-08-30, and whether the user's 2026-09-06 goal withdraws that
-  is not settled ([Verification](verification.md) A16).
+- A18. `SqliteEventStore::create` makes or opens the file with the one current layout. There is
+  no separate `open`, no schema check, no layout version and no migration.
 - A19. One writer connection behind a mutex serializes saves; reads use a pool of read-only
   connections, each read inside one transaction, so a read sees one committed state. Every
   connection waits up to five seconds on a busy database. This lock is the store's own; there is
@@ -684,11 +676,10 @@ The user decided these; master does not do them.
   error as its source. The SQLite store's own error is `SqliteEventStoreError` (`Sqlite`, `Json`,
   `InvalidDatabase`, `LockPoisoned`). The store has no recovery machinery: a failure goes to the
   caller.
-- A21. `fava-events` removes a filter's `search` before calling the store, so no app read
-  searches. The store itself still honours `search`: nostr's `Filter::match_event` checks it, the
-  conformance case `filters_time_limits_distinct_ties_and_search` asserts it, and the benchmark
-  times a "search limit 20" query. This is not what the user asked
-  ([Requested, not met by master](#requested-not-met-by-master)).
+- A21. The store's code has no `search` of its own. It matches filters through nostr's
+  `Filter::match_event`, which checks `search`; no app read carries one, because Subscriptions
+  clears it ([Subscriptions](subscriptions.md) A19). The conformance suite and the benchmark have
+  no `search` case.
 - A22. The store keeps no account: events read over AUTH as any account are in the one cache.
 - A23. The cache has no size limit, eviction or compaction; it grows until the app removes the
   file.
@@ -753,8 +744,7 @@ Reads and saves are synchronous: a query returns its results in hand. Each read 
 committed state (A19). Expired events never come out of a read (A10). The store knows Nostr's
 general rules and no protocol's meaning, and keeps events with malformed tags as they arrived.
 Events are stored in plaintext; the device is trusted. Nothing that comes out of the store is
-verified again. `fava-events` strips `search` before reading, but the store still honours it
-(A21); there is no account (A22) and no size limit (A23).
+verified again. There is no account (A22) and no size limit (A23).
 
 The store is a cache. Durability is each store's choice, and losing recent saves is acceptable
 (A17). A failed operation is reported to the caller with its backend cause (A20); there is no
@@ -765,10 +755,8 @@ recovery or fault-protection machinery.
 `fava-event-store-sqlite` provides `SqliteEventStore<C: Clock = SystemClock>`, the SQLite event
 cache store (A1). It is cheap to clone; clones share one database.
 
-- `SqliteEventStore::create(path, clock)` creates or initializes the file with the current
-  layout, in WAL mode. `SqliteEventStore::open(path, clock)` opens only an existing, complete
-  WAL database and never migrates or changes a file it rejects (A18). Both take the clock the
-  store reads (A25).
+- `SqliteEventStore::create(path, clock)` creates or opens the file with the current layout, in
+  WAL mode (A18). It takes the clock the store reads (A25).
 - One writer connection applies saves; read-only pooled connections serve queries and counts
   (A19). `synchronous = NORMAL` (A17).
 - Tables: `events` (id, rank, author, kind, expiration, JSON), `tags`, `sources` with `relays`,

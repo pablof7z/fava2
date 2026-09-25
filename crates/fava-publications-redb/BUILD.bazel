@@ -9,10 +9,7 @@ rust_library(
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + ["//crates/fava-publications:lib"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    compile_data = [
-        "Cargo.toml",
-        "tests/fixtures/pre_one_event_level_state.hex",
-    ],
+    compile_data = ["Cargo.toml"],
     visibility = ["//visibility:public"],
 )
 
@@ -35,8 +32,5 @@ rust_test(
         "//crates/fava-signer-local:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
-    compile_data = [
-        "Cargo.toml",
-        "tests/fixtures/pre_one_event_level_state.hex",
-    ],
+    compile_data = ["Cargo.toml"],
 )

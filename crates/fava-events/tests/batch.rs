@@ -50,7 +50,7 @@ fn five_relays_at_once_are_all_recorded_as_sources() {
         thread.join().unwrap();
     }
 
-    let records = events.query(&[Filter::new().id(note.id)], None).unwrap();
+    let (_watch, records) = events.watch(vec![Filter::new().id(note.id)]).unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(
         records[0].sources(),

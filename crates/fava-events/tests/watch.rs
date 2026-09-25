@@ -229,15 +229,18 @@ fn source_constrained_watch_matches_history_future_and_new_provenance() {
         .as_ref()
         .unwrap();
     assert_eq!(change_ids(&watch.drain()), vec![(true, local_only.id)]);
-    let queried = events
-        .query(
-            &[Filter::new().kind(Kind::TextNote)],
-            Some(&allowed_sources),
+    let (_fresh, reopened) = events
+        .watch_with_options(
+            vec![Filter::new().kind(Kind::TextNote)],
+            WatchOptions {
+                include_history: true,
+                sources: Some(allowed_sources),
+            },
         )
         .unwrap();
     assert_eq!(
         watch.current().keys().copied().collect::<BTreeSet<_>>(),
-        queried
+        reopened
             .iter()
             .map(|record| record.event().id)
             .collect::<BTreeSet<_>>()

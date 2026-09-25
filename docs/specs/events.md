@@ -430,7 +430,7 @@ settled.
 
 2026-09-14 16:24, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent recommended
 removing `Events::query` and `Events::count`, because only tests used them, leaving `fava-events`
-with `new`, `accept`, `watch` and `shutdown`; the user agreed. They are back on master (A13; [Requested, not met by master](#requested-not-met-by-master)).
+with `new`, `accept`, `watch` and `shutdown`; the user agreed. Both are removed (A13).
 
 > why would fava-router-* talk to fava-events instead of using fava.subscribe(.... like any other caller???
 
@@ -617,10 +617,9 @@ for it to be simplified.
   applies it ([Subscriptions](subscriptions.md)). Kept as built; by the user's 2026-09-11 words that
   `Request::from` is not kept because of a test, and the user's 2026-09-15 07:36 objection to
   source-restricted reads besides the scope, it is a candidate for deletion.
-- A13. `Events::query` and `Events::count` exist and forward to the store with `search` removed. Only
-  `fava-events`' own tests call them (searched `events.query(`, `Events::query`, `store.query(`
-  across `crates` and `examples`). The user said "remove" on 2026-09-14 16:24; an agent added them
-  back on 2026-09-15. Not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+- A13. `Events` has no `query` or `count`: `new`, `accept`, `watch`, `watch_with_options` and
+  `shutdown` are its operations. A test that needs the current records opens a watch and reads its
+  opening records.
 - A14. A watch registers before it reads the store, so nothing accepted in between is lost, and its
   opening records are returned together with it.
 - A15. Each watch keeps its filters, the records it currently holds and its undrained changes. The
@@ -634,11 +633,10 @@ for it to be simplified.
   values as text. Every tag letter is indexed, so the user's 2026-09-15 09:10 event reaches all five
   of the user's observers; preferring `e`, `p`, `a` and `q` is an agent choice that the user's question "why would
   e and p be special in any way?" did not settle.
-- A17. `fava-events` drops `search` from every filter it is given, so no watch, query or count that
-  goes through it searches. The store still searches: the SQLite store applies a filter's `search`
-  through `Filter::match_event` with default options, and the store conformance suite and benchmark
-  test it ("search limit 20"); see [Event store](event-store.md). This does not meet the user's
-  2026-09-15 removal of NIP-50 search ([Requested, not met by master](#requested-not-met-by-master)).
+- A17. `fava-events` does not touch a filter's `search`; the one place that clears it is
+  Subscriptions, through which every app read reaches `fava-events` ([Subscriptions](subscriptions.md)
+  A19). The store's conformance suite and benchmark have no `search` case ([Event store](event-store.md)
+  A21).
 - A18. `fava-relay` hands `fava-events` at most 30 events of one relay subscription per call, in
   arrival order, and ignores the results; see [Relays](relays.md).
 - A19. The app's signed publication event is accepted through `Events::accept` with `Source::Local`.
@@ -728,7 +726,7 @@ each candidate is checked once with its full filter, and every matching watch re
 many relays sent it. How this fan-out is measured is in [Verification](verification.md).
 
 Subscriptions is the only reader of watches ([Subscriptions](subscriptions.md)); routers and apps
-observe through `fava.subscribe`. `Events::query` and `Events::count` also exist (A13).
+observe through `fava.subscribe`.
 `Events::shutdown()` closes the owner (A22).
 
 ### Requested, not met by master
@@ -741,8 +739,6 @@ The user decided these; master does not do them.
   check that the signature is what we expect" (2026-08-12, NMP) and "then just compare the signatures"
   (2026-08-17 15:47). Firm. Master verifies a held copy's id and signature in full before the store
   records its source, an agent's choice of 2026-09-15 (A3).
-- `Events::query` and `Events::count` are removed: "remove" (2026-09-14 16:24), answering an agent's
-  recommendation to remove both. Firm; no later word changes it. Master has both (A13).
 - A scope with the cache off does not write what it brings in to the cache: an agent listed "`cache:
   false` affects reads only, and every event is still written to the cache" and the user answered
   "10 no" (2026-09-11 15:42). Firm. Master saves every accepted non-ephemeral event whatever a
@@ -750,7 +746,3 @@ The user decided these; master does not do them.
   call runs for every batch; the cache setting reaches `fava-events` only as a watch's
   `include_history`, which controls reads (A12). See [Scope](scope.md) and
   [Event store](event-store.md).
-- NIP-50 search is removed from everything: "completely remove from everything anything related to
-  nip-50 search; it's too early to support that" (2026-09-15 15:06). Firm. `fava-events` drops
-  `search`, but the event store still applies it and its conformance suite and benchmark test it
-  (A17; [Event store](event-store.md)).

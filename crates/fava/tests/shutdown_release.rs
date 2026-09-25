@@ -208,8 +208,9 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         assert_eq!(zero.sig, Signature::from_byte_array([0; 64]));
         assert!(
             events
-                .query(std::slice::from_ref(&filter), None)
+                .watch(vec![filter.clone()])
                 .unwrap()
+                .1
                 .is_empty()
         );
         assert_eq!(fava.count(std::slice::from_ref(&filter)).unwrap(), 1);
@@ -239,7 +240,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
             .unwrap();
         reopened_accounts.select_account(keys.public_key()).unwrap();
         let reopened_events = Events::new(
-            SqliteEventStore::open(&event_path, ManualClock::new(Timestamp::from_secs(10)))
+            SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(10)))
                 .unwrap(),
         );
         let reopened_publications = Publications::new(
@@ -260,8 +261,9 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         assert_eq!(publication.current().unwrap().event(), &zero);
         assert!(
             reopened_events
-                .query(std::slice::from_ref(&filter), None)
+                .watch(vec![filter.clone()])
                 .unwrap()
+                .1
                 .is_empty(),
             "the restarted zero-signature record is retained only by Publications"
         );
@@ -484,7 +486,7 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
 
         let reopened_accounts = Accounts::new();
         let reopened_events = Events::new(
-            SqliteEventStore::open(&event_path, ManualClock::new(Timestamp::from_secs(30)))
+            SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(30)))
                 .unwrap(),
         );
         let reopened_publications = Publications::new(
@@ -512,8 +514,8 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         assert!(!accepted_publication.current().unwrap().is_terminal());
         assert_eq!(stopped_publication.current().unwrap().event(), &stopped);
         assert!(stopped_publication.current().unwrap().is_terminal());
-        let accepted_records = reopened_events
-            .query(std::slice::from_ref(&filter), None)
+        let (_accepted_watch, accepted_records) = reopened_events
+            .watch(vec![filter.clone()])
             .unwrap();
         assert_eq!(accepted_records.len(), 2);
         assert!(
@@ -778,7 +780,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
         release.send(()).unwrap();
         shutdown_returned.await.unwrap().await;
         let store: SqliteEventStore =
-            SqliteEventStore::open(&event_path, Default::default()).unwrap();
+            SqliteEventStore::create(&event_path, Default::default()).unwrap();
         let publications = RedbPublicationStore::open(&publication_path).unwrap();
         shutdown_thread.join().unwrap();
         assert!(read.state().is_closed());
@@ -971,7 +973,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         // No scheduling gap: reopen directly after the explicit completion and
         // final independently retained owner release. Closed views remain held.
         let reopened_events = Events::new(
-            SqliteEventStore::open(&event_path, ManualClock::new(Timestamp::from_secs(100)))
+            SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(100)))
                 .unwrap(),
         );
         let reopened_accounts = Accounts::new();
@@ -1114,7 +1116,7 @@ async fn shutdown_releases_a_real_outbox_routers_held_watch_and_live_lookup() {
             RedbPublicationStore::open(&publication_path).is_ok(),
             "shutdown released the publication store for reopening"
         );
-        let reopened = SqliteEventStore::<fava_event_model::SystemClock>::open(
+        let reopened = SqliteEventStore::<fava_event_model::SystemClock>::create(
             &event_path,
             Default::default(),
         );

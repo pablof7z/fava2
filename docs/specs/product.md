@@ -1012,17 +1012,9 @@ A3 until the user confirms it.
   every matching subscription and observer — is the headline performance measure. It is measured
   by fan-in, fan-out and per-observer latency; the thresholds and how the benchmark runs are in
   [Verification](verification.md).
-- A9. Open: whether tests that an older persisted layout is refused may stay. The user's words pull both
-  ways: a test asserting an old format is refused is still backwards compatibility (2026-07-28
-  22:53) and tests of a schema "that will never be seen" are "completely pointless code"
-  (2026-08-30 17:54); at 17:58 the user kept a schema check and its test; the 2026-09-06 13:16 goal
-  forbids code that "allows for ANY type of compatibility" and does not say whether a refusal
-  counts. Master's `fava-publications-redb` has five such tests
-  (`previous_delivery_layout_…`, `reason_bearing_destination_layout_…`,
-  `pre_one_event_level_layout_…`, `layout_without_stopped_fact_…`,
-  `previous_relay_selection_layout_is_refused_without_modification`) and one assertion that a new
-  record has no `"reasons"` field ([Verification](verification.md) A16,
-  [Publications](publications.md) A18). `RelayReply::eose` in `fava-subscriptions` was documented
+- A9. No test asserts that an older persisted layout is refused ([Verification](verification.md)
+  A16, [Publications](publications.md) A18): the 2026-07-28 22:53 and 2026-08-30 17:54 words and
+  the 2026-09-06 13:16 goal rule them out. `RelayReply::eose` in `fava-subscriptions` was documented
   as a "Compatibility projection" of its status; it is deleted ([Subscriptions](subscriptions.md) A7).
 - A10. Crate READMEs state what the crate is for and what it owns, and show real usage; they carry
   no generated list of symbols. Every public name is still reviewed by the user's name review

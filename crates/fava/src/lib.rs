@@ -1340,8 +1340,9 @@ mod tests {
         );
         assert!(
             fava.events
-                .query(std::slice::from_ref(&filter), None)
+                .watch(vec![filter.clone()])
                 .unwrap()
+                .1
                 .is_empty()
         );
 
@@ -1364,8 +1365,9 @@ mod tests {
         .expect("verified relay barrier was not written");
         assert!(
             fava.events
-                .query(std::slice::from_ref(&filter), None)
+                .watch(vec![filter.clone()])
                 .unwrap()
+                .1
                 .is_empty()
         );
         assert_eq!(publication.current().unwrap().event(), &queued);

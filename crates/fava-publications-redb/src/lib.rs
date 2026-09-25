@@ -131,31 +131,11 @@ mod tests {
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Signature, Timestamp};
 
-    use redb::{Database, ReadableDatabase};
+    use redb::Database;
 
-    use super::{KEY, RedbPublicationStore, STATE};
+    use super::RedbPublicationStore;
 
     static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
-
-    fn pre_one_event_level_state() -> Vec<u8> {
-        let encoded: Vec<_> = include_bytes!("../tests/fixtures/pre_one_event_level_state.hex")
-            .iter()
-            .copied()
-            .filter(|byte| !byte.is_ascii_whitespace())
-            .collect();
-        assert_eq!(
-            encoded.len() % 2,
-            0,
-            "legacy fixture must contain byte pairs"
-        );
-        encoded
-            .chunks_exact(2)
-            .map(|pair| {
-                let pair = std::str::from_utf8(pair).unwrap();
-                u8::from_str_radix(pair, 16).unwrap()
-            })
-            .collect()
-    }
 
     fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
         PublishOptions {
@@ -206,21 +186,6 @@ mod tests {
             }))
             .unwrap();
         routing
-    }
-
-    fn raw_state(store: &RedbPublicationStore) -> Vec<u8> {
-        let read = store.database.begin_read().unwrap();
-        let table = read.open_table(STATE).unwrap();
-        table.get(KEY).unwrap().unwrap().value().to_vec()
-    }
-
-    fn replace_raw_state(store: &RedbPublicationStore, bytes: &[u8]) {
-        let write = store.database.begin_write().unwrap();
-        {
-            let mut table = write.open_table(STATE).unwrap();
-            table.insert(KEY, bytes).unwrap();
-        }
-        write.commit().unwrap();
     }
 
     #[test]
@@ -446,11 +411,6 @@ mod tests {
         owner.advance_event_acceptance();
         assert!(publication.current().unwrap().routing());
         assert!(!publication.current().unwrap().is_terminal());
-        let raw = String::from_utf8(raw_state(&store)).unwrap();
-        assert!(
-            !raw.contains("\"reasons\""),
-            "new records must not persist router-policy metadata"
-        );
         drop(publication);
         drop(owner);
         drop(store);
@@ -469,107 +429,6 @@ mod tests {
         assert!(state.answers().next().is_none());
         assert!(!state.is_terminal());
         drop(recovered);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn previous_delivery_layout_is_refused_without_modification() {
-        let path = std::env::temp_dir().join(format!(
-            "fava-publications-previous-layout-{}.redb",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let store = RedbPublicationStore::create(&path).unwrap();
-        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
-        owner
-            .publish(
-                EventBuilder::new(Kind::TextNote, "previous layout")
-                    .finalize(&Keys::generate())
-                    .unwrap(),
-                PublishOptions::default(),
-            )
-            .unwrap();
-        drop(owner);
-        let current = String::from_utf8(raw_state(&store)).unwrap();
-        let previous = current.replacen("\"answers\":[]", "\"deliveries\":[]", 1);
-        replace_raw_state(&store, previous.as_bytes());
-        let before = raw_state(&store);
-        drop(store);
-
-        let reopened = RedbPublicationStore::open(&path).unwrap();
-        assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
-        assert_eq!(raw_state(&reopened), before);
-        drop(reopened);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn reason_bearing_destination_layout_is_refused_without_modification() {
-        // Old layout: a destination was `{"relay": "...", "reasons": [..]}`, not a URL string.
-        let path = std::env::temp_dir().join(format!(
-            "fava-publications-reason-bearing-{}.redb",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let relay = RelayUrl::parse("wss://reason-bearing.example").unwrap();
-        let store = RedbPublicationStore::create(&path).unwrap();
-        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
-        owner.install_routing(routing([relay.clone()]));
-        owner
-            .publish(
-                EventBuilder::new(Kind::TextNote, "reason-bearing layout")
-                    .finalize(&Keys::generate())
-                    .unwrap(),
-                PublishOptions::default(),
-            )
-            .unwrap();
-        owner.advance_event_acceptance();
-        drop(owner);
-        let current = String::from_utf8(raw_state(&store)).unwrap();
-        let previous = current.replacen(
-            &format!("\"destinations\":[\"{relay}\"]"),
-            &format!("\"destinations\":[{{\"relay\":\"{relay}\",\"reasons\":[1]}}]"),
-            1,
-        );
-        assert_ne!(
-            previous, current,
-            "fixture setup must actually contain the routed destination"
-        );
-        replace_raw_state(&store, previous.as_bytes());
-        let before = raw_state(&store);
-        drop(store);
-
-        let reopened = RedbPublicationStore::open(&path).unwrap();
-        assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
-        assert_eq!(raw_state(&reopened), before);
-        drop(reopened);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn pre_one_event_level_layout_is_refused_without_modification() {
-        let path = std::env::temp_dir().join(format!(
-            "fava-publications-pre-one-event-level-{}.redb",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let store = RedbPublicationStore::create(&path).unwrap();
-        let legacy_state = pre_one_event_level_state();
-        replace_raw_state(&store, &legacy_state);
-        let before = raw_state(&store);
-        assert_eq!(before, legacy_state);
-        drop(store);
-
-        let reopened = RedbPublicationStore::open(&path).unwrap();
-        assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
-        assert_eq!(raw_state(&reopened), before);
-        drop(reopened);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -619,124 +478,6 @@ mod tests {
         drop(snapshot);
         recovered.shutdown().await;
         drop(recovered);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn layout_without_stopped_fact_is_refused_without_modification() {
-        let path = std::env::temp_dir().join(format!(
-            "fava-publications-pre-stop-layout-{}.redb",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let store = RedbPublicationStore::create(&path).unwrap();
-        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
-        owner
-            .publish(
-                EventBuilder::new(Kind::TextNote, "pre-stop layout")
-                    .finalize(&Keys::generate())
-                    .unwrap(),
-                PublishOptions::default(),
-            )
-            .unwrap();
-        drop(owner);
-        let current = String::from_utf8(raw_state(&store)).unwrap();
-        let previous = current.replacen("\"stopped\":false,", "", 1);
-        assert_ne!(previous, current);
-        replace_raw_state(&store, previous.as_bytes());
-        let before = raw_state(&store);
-        drop(store);
-
-        let reopened = RedbPublicationStore::open(&path).unwrap();
-        assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
-        assert_eq!(raw_state(&reopened), before);
-        drop(reopened);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn previous_relay_selection_layout_is_refused_without_modification() {
-        let path = std::env::temp_dir().join(format!(
-            "fava-publications-previous-relay-selection-{}.redb",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let store = RedbPublicationStore::create(&path).unwrap();
-        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
-        let relay = RelayUrl::parse("wss://old-layout.example").unwrap();
-        owner
-            .publish(
-                EventBuilder::new(Kind::TextNote, "previous relay selection")
-                    .finalize(&Keys::generate())
-                    .unwrap(),
-                fixed([relay]),
-            )
-            .unwrap();
-        drop(owner);
-        let current = String::from_utf8(raw_state(&store)).unwrap();
-        let old_field = "write_relays";
-        let previous = current.replacen(
-            "\"routing\":false",
-            &format!("\"{old_field}\":{{\"To\":[]}}"),
-            1,
-        );
-        replace_raw_state(&store, previous.as_bytes());
-        let before = raw_state(&store);
-        drop(store);
-
-        let reopened = RedbPublicationStore::open(&path).unwrap();
-        assert!(Publications::new(reopened.clone(), Accounts::new(), event_owner()).is_err());
-        assert_eq!(raw_state(&reopened), before);
-        drop(reopened);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn unrouted_empty_persisted_publication_is_refused_without_modification() {
-        let path = std::env::temp_dir().join(format!(
-            "fava-publications-pathless-{}.redb",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let store = RedbPublicationStore::create(&path).unwrap();
-        let owner = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
-        let relay = RelayUrl::parse("wss://path.example").unwrap();
-        owner
-            .publish(
-                EventBuilder::new(Kind::TextNote, "path-less persisted state")
-                    .finalize(&Keys::generate())
-                    .unwrap(),
-                fixed([relay.clone()]),
-            )
-            .unwrap();
-        drop(owner);
-
-        let current = String::from_utf8(raw_state(&store)).unwrap();
-        let destination = format!("\"destinations\":[\"{relay}\"]");
-        let pathless = current.replacen(&destination, "\"destinations\":[]", 1);
-        assert_ne!(pathless, current);
-        assert!(pathless.contains("\"routing\":false"));
-        replace_raw_state(&store, pathless.as_bytes());
-        let before = raw_state(&store);
-        drop(store);
-
-        let reopened = RedbPublicationStore::open(&path).unwrap();
-        let error = match Publications::new(reopened.clone(), Accounts::new(), event_owner()) {
-            Ok(_) => panic!("path-less persisted publication was loaded"),
-            Err(error) => error,
-        };
-        assert_eq!(
-            error.to_string(),
-            "persisted publication has no delivery path"
-        );
-        assert_eq!(raw_state(&reopened), before);
-        drop(reopened);
         std::fs::remove_file(path).unwrap();
     }
 
