@@ -4,8 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fava_publications::{
-    PublicationStore, PublicationStoreState, StoreCommit, StoreFailure, decode_store_state,
-    encode_store_state,
+    PublicationStore, PublicationStoreState, StoreFailure, decode_store_state, encode_store_state,
 };
 use redb::{Database, Durability, ReadableDatabase, TableDefinition};
 
@@ -81,30 +80,14 @@ impl PublicationStore for RedbPublicationStore {
     /// # Arguments
     ///
     /// * `next` - complete replacement level chosen by Publications
-    fn commit(&self, next: PublicationStoreState) -> StoreCommit {
-        let bytes = match encode_store_state(&next) {
-            Ok(bytes) => bytes,
-            Err(error) => return StoreCommit::Indeterminate(error),
-        };
-        let mut write = match self.database.begin_write() {
-            Ok(write) => write,
-            Err(cause) => return StoreCommit::Indeterminate(error(cause)),
-        };
-        if let Err(cause) = write.set_durability(Durability::Immediate) {
-            return StoreCommit::Indeterminate(error(cause));
-        }
-        let result = (|| -> Result<(), StoreFailure> {
-            let mut table = write.open_table(STATE).map_err(error)?;
-            table.insert(KEY, bytes.as_slice()).map_err(error)?;
-            drop(table);
-            write.commit().map_err(error)
-        })();
-        match result {
-            Ok(()) => StoreCommit::Committed,
-            // redb does not promise rollback plus continued transaction usability
-            // for a failed commit, so this must never be reported as Aborted.
-            Err(error) => StoreCommit::Indeterminate(error),
-        }
+    fn commit(&self, next: PublicationStoreState) -> Result<(), StoreFailure> {
+        let bytes = encode_store_state(&next)?;
+        let mut write = self.database.begin_write().map_err(error)?;
+        write.set_durability(Durability::Immediate).map_err(error)?;
+        let mut table = write.open_table(STATE).map_err(error)?;
+        table.insert(KEY, bytes.as_slice()).map_err(error)?;
+        drop(table);
+        write.commit().map_err(error)
     }
 }
 

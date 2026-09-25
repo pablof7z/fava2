@@ -3,7 +3,7 @@
 //! This crate defines the storage contract.  Backends receive complete opaque
 //! owner levels; publication policy never depends on a database API.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -714,11 +714,10 @@ impl PublicationState {
 }
 
 /// Whether the owner still takes transitions. Private: a call that needs a
-/// write after a store failure or shutdown returns the error instead.
+/// write after shutdown returns the error instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Condition {
     Running,
-    Failed(StoreFailure),
     Closed,
 }
 
@@ -809,15 +808,6 @@ impl fmt::Display for StoreFailure {
 
 impl std::error::Error for StoreFailure {}
 
-/// Physical persistence outcome.  `Aborted` is usable only for initial
-/// acceptance; any later failed transition fails the Publications owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StoreCommit {
-    Committed,
-    Aborted,
-    Indeterminate(StoreFailure),
-}
-
 /// The storage boundary.  `next` is a complete replacement made by
 /// Publications; stores do not interpret publication transitions.
 ///
@@ -827,12 +817,13 @@ pub enum StoreCommit {
 pub trait PublicationStore: Clone + Send + Sync + 'static {
     /// Reads the complete persisted publication owner state.
     fn read(&self) -> Result<PublicationStoreState, StoreFailure>;
-    /// Conditionally persists the complete next owner state.
+    /// Persists the complete next owner state. A failure loses that write:
+    /// admission returns it to the caller, later transitions ignore it.
     ///
     /// # Arguments
     ///
     /// * `next` - The opaque full state chosen by Publications.
-    fn commit(&self, next: PublicationStoreState) -> StoreCommit;
+    fn commit(&self, next: PublicationStoreState) -> Result<(), StoreFailure>;
 }
 
 /// The complete opaque value read from and committed to a PublicationStore.
@@ -851,12 +842,10 @@ impl PublicationStoreState {
     }
 }
 
-/// Volatile fixture-only PublicationStore.  A queued outcome lets tests prove
-/// aborted and indeterminate behavior without pretending this is production.
+/// Volatile fixture-only PublicationStore.
 #[derive(Clone, Default)]
 pub struct MemoryPublicationStore {
     state: Arc<Mutex<PublicationStoreState>>,
-    outcomes: Arc<Mutex<VecDeque<StoreCommit>>>,
 }
 
 impl MemoryPublicationStore {
@@ -872,17 +861,6 @@ impl MemoryPublicationStore {
     pub fn new() -> Self {
         Self::default()
     }
-    /// Queues the outcome returned by the next commit.
-    ///
-    /// # Arguments
-    ///
-    /// * `outcome` - The result the next commit should report.
-    pub fn push_outcome(&self, outcome: StoreCommit) {
-        self.outcomes
-            .lock()
-            .expect("memory publication store poisoned")
-            .push_back(outcome);
-    }
 }
 
 impl PublicationStore for MemoryPublicationStore {
@@ -895,23 +873,13 @@ impl PublicationStore for MemoryPublicationStore {
             .clone())
     }
 
-    /// Replaces the volatile state when the queued outcome commits.
-    fn commit(&self, next: PublicationStoreState) -> StoreCommit {
-        let outcome = self
-            .outcomes
+    /// Replaces the volatile state.
+    fn commit(&self, next: PublicationStoreState) -> Result<(), StoreFailure> {
+        *self
+            .state
             .lock()
-            .expect("memory publication store poisoned")
-            .pop_front();
-        match outcome.unwrap_or(StoreCommit::Committed) {
-            StoreCommit::Committed => {
-                *self
-                    .state
-                    .lock()
-                    .expect("memory publication store poisoned") = next;
-                StoreCommit::Committed
-            }
-            other => other,
-        }
+            .expect("memory publication store poisoned") = next;
+        Ok(())
     }
 }
 
@@ -1027,8 +995,7 @@ impl<P: PublicationStore> Publications<P> {
         self.inner.signal.subscribe()
     }
 
-    /// Stops admission immediately, preserving durable intent and any Failed
-    /// fact. Await the returned future for observer and started signing-job
+    /// Stops admission immediately, preserving durable intent. Await the returned future for observer and started signing-job
     /// teardown. Owner/Publication/store clones still retain storage afterward.
     pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<P> {
         let (routing, routes, route_tasks, relays, sends, signing) = {
@@ -1042,9 +1009,7 @@ impl<P: PublicationStore> Publications<P> {
                 .condition
                 .lock()
                 .expect("Publications lock poisoned");
-            if matches!(*condition, Condition::Running) {
-                *condition = Condition::Closed;
-            }
+            *condition = Condition::Closed;
             self.close_publication_signals_locked();
             let routing = self
                 .inner
@@ -1103,7 +1068,7 @@ impl<P: PublicationStore> Publications<P> {
         }
         drop(relays);
         self.inner.tasks.close();
-        self.notify_changed(true);
+        self.notify_changed();
         let tasks = self.inner.tasks.clone();
         async move { tasks.wait().await }
     }
@@ -1244,12 +1209,7 @@ impl<P: PublicationStore> Publications<P> {
             return Ok(());
         }
         publication.stopped = true;
-        let (result, changed) = self.commit_progress(next, id);
-        if result.is_err() {
-            drop(_transition);
-            self.notify_changed(changed);
-            return result;
-        }
+        self.commit_progress(next, id);
 
         let route = self
             .inner
@@ -1297,15 +1257,15 @@ impl<P: PublicationStore> Publications<P> {
         for task in send_tasks {
             task.abort();
         }
-        self.notify_changed(changed);
+        self.notify_changed();
         Ok(())
     }
 
     /// Accepts a new publication using resolved relay work and account selection.
     ///
     /// Returns [`PublishError::NoDeliveryPath`] when relay work is disabled or
-    /// when no relay is set and routing is off. The attempted id is allocated
-    /// first and names nothing retained.
+    /// when no relay is set and routing is off. A failed store write returns
+    /// [`PublishError::Store`] and retains nothing.
     ///
     /// # Arguments
     ///
@@ -1316,25 +1276,16 @@ impl<P: PublicationStore> Publications<P> {
         event: impl Into<EventInput>,
         options: PublishOptions,
     ) -> Result<Publication<P>, PublishError> {
-        let id = PublicationId::new();
         if !options.relay_work || (options.on_relays.is_empty() && !options.routing) {
-            return Err(PublishError::NoDeliveryPath { id });
+            return Err(PublishError::NoDeliveryPath);
         }
         let _transition = self
             .inner
             .transition
             .lock()
             .expect("Publications lock poisoned");
-        match self
-            .inner
-            .condition
-            .lock()
-            .expect("Publications lock poisoned")
-            .clone()
-        {
-            Condition::Running => {}
-            Condition::Failed(error) => return Err(PublishError::Failed { id, error }),
-            Condition::Closed => return Err(PublishError::Closed { id }),
+        if self.ensure_running().is_err() {
+            return Err(PublishError::Closed);
         }
         let input = event.into();
         let accounts = self.inner.accounts.snapshot();
@@ -1347,10 +1298,7 @@ impl<P: PublicationStore> Publications<P> {
                         .and_then(|account| account.signer_availability())
                         .is_none()
                 {
-                    return Err(PublishError::NoSigner {
-                        id,
-                        account: author,
-                    });
+                    return Err(PublishError::NoSigner { account: author });
                 }
                 let progress = if has_zero_signature(&event) {
                     Progress::Signing
@@ -1363,16 +1311,13 @@ impl<P: PublicationStore> Publications<P> {
                 let author = options
                     .account
                     .or(accounts.current())
-                    .ok_or(PublishError::NoCurrentAccount { id })?;
+                    .ok_or(PublishError::NoCurrentAccount)?;
                 if accounts
                     .account(author)
                     .and_then(|account| account.signer_availability())
                     .is_none()
                 {
-                    return Err(PublishError::NoSigner {
-                        id,
-                        account: author,
-                    });
+                    return Err(PublishError::NoSigner { account: author });
                 }
                 if builder.created_at.is_none() {
                     // Fix time before finalizing the id so signing and restart
@@ -1385,6 +1330,7 @@ impl<P: PublicationStore> Publications<P> {
                 )
             }
         };
+        let id = PublicationId::new();
         let author = event.pubkey;
         let mut next = self
             .inner
@@ -1412,29 +1358,21 @@ impl<P: PublicationStore> Publications<P> {
             .publications
             .get(&id)
             .and_then(PublicationState::routed_description);
-        let (result, changed) = match self.inner.store.commit(next.clone()) {
-            StoreCommit::Committed => {
-                #[cfg(test)]
-                self.pause_after_successful_admission_commit();
-                let revision = next.revision;
-                *self.inner.state.lock().expect("Publications lock poisoned") = next;
-                self.publish_publication_revision_locked(id, revision);
-                (Ok(()), true)
-            }
-            StoreCommit::Aborted => (Err(PublishError::Aborted { id }), false),
-            StoreCommit::Indeterminate(error) => {
-                let changed = self.fail_locked(error.clone());
-                (Err(PublishError::Indeterminate { id, error }), changed)
-            }
-        };
+        self.inner
+            .store
+            .commit(next.clone())
+            .map_err(PublishError::Store)?;
+        #[cfg(test)]
+        self.pause_after_successful_admission_commit();
+        let revision = next.revision;
+        *self.inner.state.lock().expect("Publications lock poisoned") = next;
+        self.publish_publication_revision_locked(id, revision);
         drop(_transition);
-        self.notify_changed(changed);
-        if result.is_ok()
-            && let Some(description) = routed_description
-        {
+        self.notify_changed();
+        if let Some(description) = routed_description {
             self.install_route(id, &description);
         }
-        result.map(|()| self.publication(id))
+        Ok(self.publication(id))
     }
 
     #[cfg(test)]
@@ -1530,10 +1468,10 @@ impl<P: PublicationStore> Publications<P> {
             return Ok(());
         }
         publication.answers.insert(relay, answer);
-        let (result, changed) = self.commit_progress(next, id);
+        self.commit_progress(next, id);
         drop(_transition);
-        self.notify_changed(changed);
-        result
+        self.notify_changed();
+        Ok(())
     }
 
     /// Unit-test-only state injection for persistence transition coverage. The
@@ -1570,10 +1508,10 @@ impl<P: PublicationStore> Publications<P> {
         if publication.answers.remove(&relay).is_none() {
             return Ok(());
         }
-        let (result, changed) = self.commit_progress(next, id);
+        self.commit_progress(next, id);
         drop(_transition);
-        self.notify_changed(changed);
-        result
+        self.notify_changed();
+        Ok(())
     }
 
     fn ensure_sends(&self, id: PublicationId) {
@@ -1660,7 +1598,6 @@ impl<P: PublicationStore> Publications<P> {
                 match outcome {
                     Some(Err(
                         ProgressError::Closed
-                        | ProgressError::Failed(_)
                         | ProgressError::UnknownPublication(_)
                         | ProgressError::WrongDelivery
                         | ProgressError::NotRouted,
@@ -1889,11 +1826,11 @@ impl<P: PublicationStore> Publications<P> {
         if !changed {
             return Ok(());
         }
-        let (result, changed) = self.commit_progress(next, id);
+        self.commit_progress(next, id);
         drop(_transition);
-        self.notify_changed(changed);
+        self.notify_changed();
         self.ensure_sends(id);
-        result
+        Ok(())
     }
 
     fn start_progress_observer(&self) {
@@ -2051,14 +1988,14 @@ impl<P: PublicationStore> Publications<P> {
                     Progress::Failed(PublicationError::Signing(error.to_string()));
             }
         }
-        let (_, changed) = self.commit_progress(next, id);
+        self.commit_progress(next, id);
         self.inner
             .signing
             .lock()
             .expect("Publications signing lock poisoned")
             .remove(&id);
         drop(_transition);
-        self.notify_changed(changed);
+        self.notify_changed();
         true
     }
 
@@ -2121,126 +2058,32 @@ impl<P: PublicationStore> Publications<P> {
             return;
         }
         publication.progress = progress;
-        let (_, changed) = self.commit_progress(next, id);
+        self.commit_progress(next, id);
         drop(_transition);
-        self.notify_changed(changed);
+        self.notify_changed();
         self.ensure_sends(id);
     }
 
-    #[cfg(test)]
-    fn condition(&self) -> Condition {
-        self.inner
-            .condition
-            .lock()
-            .expect("Publications lock poisoned")
-            .clone()
-    }
-
     fn ensure_running(&self) -> Result<(), ProgressError> {
-        match self
+        match *self
             .inner
             .condition
             .lock()
             .expect("Publications lock poisoned")
-            .clone()
         {
             Condition::Running => Ok(()),
-            Condition::Failed(error) => Err(ProgressError::Failed(error)),
             Condition::Closed => Err(ProgressError::Closed),
         }
     }
 
-    fn commit_progress(
-        &self,
-        mut next: PublicationStoreState,
-        publication: PublicationId,
-    ) -> (Result<(), ProgressError>, bool) {
+    /// Replaces the retained state with `next`. A failed store write loses
+    /// that write on restart; the running owner carries on from memory.
+    fn commit_progress(&self, mut next: PublicationStoreState, publication: PublicationId) {
         next.revision += 1;
-        match self.inner.store.commit(next.clone()) {
-            StoreCommit::Committed => {
-                let revision = next.revision;
-                *self.inner.state.lock().expect("Publications lock poisoned") = next;
-                self.publish_publication_revision_locked(publication, revision);
-                (Ok(()), true)
-            }
-            StoreCommit::Aborted => {
-                let error =
-                    StoreFailure::new("publication store aborted a post-acceptance transition");
-                let changed = self.fail_locked(error.clone());
-                (Err(ProgressError::Failed(error)), changed)
-            }
-            StoreCommit::Indeterminate(error) => {
-                let changed = self.fail_locked(error.clone());
-                (Err(ProgressError::Failed(error)), changed)
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn fail(&self, error: StoreFailure) {
-        let changed = {
-            let _transition = self
-                .inner
-                .transition
-                .lock()
-                .expect("Publications lock poisoned");
-            self.fail_locked(error)
-        };
-        self.notify_changed(changed);
-    }
-
-    fn fail_locked(&self, error: StoreFailure) -> bool {
-        let mut condition = self
-            .inner
-            .condition
-            .lock()
-            .expect("Publications lock poisoned");
-        if matches!(*condition, Condition::Running) {
-            *condition = Condition::Failed(error);
-            self.close_publication_signals_locked();
-            let routes = std::mem::take(
-                &mut *self
-                    .inner
-                    .routes
-                    .lock()
-                    .expect("Publications lock poisoned"),
-            );
-            let route_tasks = std::mem::take(
-                &mut *self
-                    .inner
-                    .route_tasks
-                    .lock()
-                    .expect("Publications route-task lock poisoned"),
-            );
-            let signing = std::mem::take(
-                &mut *self
-                    .inner
-                    .signing
-                    .lock()
-                    .expect("Publications signing lock poisoned"),
-            );
-            let sends = std::mem::take(
-                &mut *self
-                    .inner
-                    .sends
-                    .lock()
-                    .expect("Publications send lock poisoned"),
-            );
-            drop(routes);
-            for task in route_tasks.into_values() {
-                task.abort();
-            }
-            for work in signing.into_values() {
-                work.task.abort();
-                drop(work.request);
-            }
-            for send in sends.into_values() {
-                send.abort();
-            }
-            true
-        } else {
-            false
-        }
+        let _ = self.inner.store.commit(next.clone());
+        let revision = next.revision;
+        *self.inner.state.lock().expect("Publications lock poisoned") = next;
+        self.publish_publication_revision_locked(publication, revision);
     }
 
     fn publish_publication_revision_locked(&self, publication: PublicationId, revision: u64) {
@@ -2261,20 +2104,18 @@ impl<P: PublicationStore> Publications<P> {
             .clear();
     }
 
-    fn notify_changed(&self, changed: bool) {
-        if changed {
-            #[cfg(test)]
-            self.pause_before_next_notification();
-            let revision = self
-                .inner
-                .state
-                .lock()
-                .expect("Publications lock poisoned")
-                .revision;
-            self.inner.signal.send_modify(|published| {
-                *published = (*published).max(revision);
-            });
-        }
+    fn notify_changed(&self) {
+        #[cfg(test)]
+        self.pause_before_next_notification();
+        let revision = self
+            .inner
+            .state
+            .lock()
+            .expect("Publications lock poisoned")
+            .revision;
+        self.inner.signal.send_modify(|published| {
+            *published = (*published).max(revision);
+        });
     }
 
     #[cfg(test)]
@@ -2347,21 +2188,21 @@ impl<P: PublicationStore> Publication<P> {
             .and_then(|_| self.publications.route(self.id))
     }
 
-    /// Durably stops this publication, then releases its signing, routing,
+    /// Stops this publication, then releases its signing, routing,
     /// and unanswered relay-send work. Retained event, destinations, and
-    /// answers remain unchanged. Repeating a successful stop is idempotent.
+    /// answers remain unchanged. Repeating a stop is idempotent.
     ///
     /// # Errors
     ///
-    /// Returns the owner failure or closure, or reports that the retained
+    /// Returns the owner closure, or reports that the retained
     /// publication identity is unknown.
     pub fn stop(&self) -> Result<(), ProgressError> {
         self.publications.stop(self.id)
     }
 
     /// Waits for this publication's next retained change. Each clone reports
-    /// revisions independently. Returns `false` after the owner closes or
-    /// fails once this handle has reported its final committed revision.
+    /// revisions independently. Returns `false` after the owner closes
+    /// once this handle has reported its final revision.
     pub async fn changed(&self) -> bool {
         let mut receiver = self.receiver.clone();
         loop {
@@ -2386,54 +2227,29 @@ impl<P: PublicationStore> Publication<P> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublishError {
     /// Relay work is disabled, or no relay is set and routing is off; nothing was admitted.
-    NoDeliveryPath {
-        id: PublicationId,
-    },
-    Closed {
-        id: PublicationId,
-    },
-    NoCurrentAccount {
-        id: PublicationId,
-    },
+    NoDeliveryPath,
+    Closed,
+    NoCurrentAccount,
     /// The builder or all-zero Event author has no attached signing capability.
     NoSigner {
-        id: PublicationId,
         account: PublicKey,
     },
-    Aborted {
-        id: PublicationId,
-    },
-    Indeterminate {
-        id: PublicationId,
-        error: StoreFailure,
-    },
-    Failed {
-        id: PublicationId,
-        error: StoreFailure,
-    },
+    /// The store refused the admission commit; nothing was retained.
+    Store(StoreFailure),
 }
 
 impl fmt::Display for PublishError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoDeliveryPath { id } => write!(
-                f,
-                "publication {id} has no delivery path: relay work is disabled, or no relay is set and routing is off"
+            Self::NoDeliveryPath => f.write_str(
+                "publication has no delivery path: relay work is disabled, or no relay is set and routing is off",
             ),
-            Self::Closed { id } => write!(f, "publication {id} owner is closed"),
-            Self::NoCurrentAccount { id } => {
-                write!(f, "publication {id} has no current account")
+            Self::Closed => f.write_str("publication owner is closed"),
+            Self::NoCurrentAccount => f.write_str("publication has no current account"),
+            Self::NoSigner { account } => {
+                write!(f, "publication has no signer attached for {account}")
             }
-            Self::NoSigner { id, account } => {
-                write!(f, "publication {id} has no signer attached for {account}")
-            }
-            Self::Aborted { id } => write!(f, "publication {id} was not accepted"),
-            Self::Indeterminate { id, error } => {
-                write!(f, "publication {id} acceptance is indeterminate: {error}")
-            }
-            Self::Failed { id, error } => {
-                write!(f, "publication {id} acceptance failed: {error}")
-            }
+            Self::Store(error) => write!(f, "publication was not accepted: {error}"),
         }
     }
 }
@@ -2441,12 +2257,11 @@ impl fmt::Display for PublishError {
 impl std::error::Error for PublishError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Indeterminate { error, .. } | Self::Failed { error, .. } => Some(error),
-            Self::NoDeliveryPath { .. }
-            | Self::Closed { .. }
-            | Self::NoCurrentAccount { .. }
-            | Self::NoSigner { .. }
-            | Self::Aborted { .. } => None,
+            Self::Store(error) => Some(error),
+            Self::NoDeliveryPath
+            | Self::Closed
+            | Self::NoCurrentAccount
+            | Self::NoSigner { .. } => None,
         }
     }
 }
@@ -2455,7 +2270,6 @@ impl std::error::Error for PublishError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProgressError {
     Closed,
-    Failed(StoreFailure),
     UnknownPublication(PublicationId),
     WrongDelivery,
     NotRouted,
@@ -2465,7 +2279,6 @@ impl fmt::Display for ProgressError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Closed => f.write_str("publication owner is closed"),
-            Self::Failed(error) => write!(f, "publication owner failed: {error}"),
             Self::UnknownPublication(id) => write!(f, "publication {id} is not retained"),
             Self::WrongDelivery => f.write_str("relay answer does not name this delivery"),
             Self::NotRouted => f.write_str("publication has no open routed destination set"),
@@ -2473,16 +2286,7 @@ impl fmt::Display for ProgressError {
     }
 }
 
-impl std::error::Error for ProgressError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Failed(error) => Some(error),
-            Self::Closed | Self::UnknownPublication(_) | Self::WrongDelivery | Self::NotRouted => {
-                None
-            }
-        }
-    }
-}
+impl std::error::Error for ProgressError {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2643,8 +2447,6 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex, mpsc};
 
     use fava_accounts::{Signer, SignerAvailability, SignerError};
-    use fava_event_model::{Retention, VerifiedEvent};
-    use fava_event_store::{EventStore, EventStoreError};
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_events::Events;
     use fava_live::Changes;
@@ -2682,7 +2484,7 @@ mod tests {
             self.memory.read()
         }
 
-        fn commit(&self, next: PublicationStoreState) -> StoreCommit {
+        fn commit(&self, next: PublicationStoreState) -> Result<(), StoreFailure> {
             self.commits.fetch_add(1, Ordering::SeqCst);
             self.memory.commit(next)
         }
@@ -2737,48 +2539,6 @@ mod tests {
                 message: String::new()
             }
         );
-    }
-
-    #[derive(Clone)]
-    struct DelayedAcceptanceStore {
-        inner: SqliteEventStore,
-        delay_next: Arc<AtomicBool>,
-        entered: mpsc::Sender<()>,
-        release: Arc<Mutex<mpsc::Receiver<()>>>,
-    }
-
-    impl EventStore for DelayedAcceptanceStore {
-        fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
-            self.inner.has_event_id(id)
-        }
-
-        fn save(
-            &self,
-            events: &[VerifiedEvent],
-            source: &Source,
-        ) -> Result<Vec<Retention>, EventStoreError> {
-            if self.delay_next.swap(false, Ordering::SeqCst) {
-                self.entered.send(()).unwrap();
-                self.release.lock().unwrap().recv().unwrap();
-            }
-            self.inner.save(events, source)
-        }
-
-        fn query(
-            &self,
-            filters: &[Filter],
-            sources: Option<&BTreeSet<Source>>,
-        ) -> Result<Vec<EventRecord>, EventStoreError> {
-            self.inner.query(filters, sources)
-        }
-
-        fn count(
-            &self,
-            filters: &[Filter],
-            sources: Option<&BTreeSet<Source>>,
-        ) -> Result<u64, EventStoreError> {
-            self.inner.count(filters, sources)
-        }
     }
 
     fn event_target(event: Event, relay: Option<RelayUrl>) -> EventTarget {
@@ -3324,7 +3084,6 @@ mod tests {
         let before = publications.current();
         let persisted_before = store.read().unwrap().snapshot();
         let changes = publications.subscribe_changes();
-        let condition_before = publications.condition();
         let commits_before = store.commits.load(Ordering::SeqCst);
         let sign_calls_before = signer_calls.load(Ordering::SeqCst);
         let accepted_before = events
@@ -3343,12 +3102,9 @@ mod tests {
             Ok(_) => panic!("path-less publication was admitted"),
             Err(error) => error,
         };
-        let PublishError::NoDeliveryPath { id } = error else {
-            panic!("expected NoDeliveryPath, got {error:?}")
-        };
+        assert_eq!(error, PublishError::NoDeliveryPath);
 
         let after = publications.current();
-        assert!(after.publication(id).is_none());
         assert_eq!(after.revision(), before.revision());
         assert_eq!(after.publications().count(), before.publications().count());
         assert_eq!(after, before);
@@ -3363,7 +3119,6 @@ mod tests {
                 .len(),
             accepted_before
         );
-        assert_eq!(publications.condition(), condition_before);
         assert_eq!(
             publications
                 .inner
@@ -3432,7 +3187,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_delivery_path_precedes_account_signer_closed_and_failed_errors() {
+    async fn no_delivery_path_precedes_account_signer_and_closed_errors() {
         let no_path = PublishOptions {
             routing: false,
             ..PublishOptions::default()
@@ -3487,34 +3242,6 @@ mod tests {
             &events,
             &closed_calls,
             EventInput::Builder(EventBuilder::new(Kind::TextNote, "closed")),
-            no_path.clone(),
-        )
-        .await;
-
-        let store = RecordingStore::default();
-        let events = event_owner();
-        let failed_calls = Arc::new(AtomicUsize::new(0));
-        let (accounts, failed_keys) = available_accounts(&failed_calls);
-        let publications = Publications::new(store.clone(), accounts, events.clone()).unwrap();
-        store
-            .memory
-            .push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
-                "uncertain fsync",
-            )));
-        assert!(matches!(
-            publications.publish(
-                signed(&failed_keys, "fail owner"),
-                PublishOptions::default()
-            ),
-            Err(PublishError::Indeterminate { .. })
-        ));
-        assert!(matches!(publications.condition(), Condition::Failed(_)));
-        assert_no_delivery_path_has_no_effect(
-            &publications,
-            &store,
-            &events,
-            &failed_calls,
-            EventInput::Builder(EventBuilder::new(Kind::TextNote, "failed")),
             no_path,
         )
         .await;
@@ -3761,42 +3488,23 @@ mod tests {
         assert!(has_zero_signature(publication.current().unwrap().event()));
     }
 
-    #[test]
-    fn aborted_acceptance_has_an_attempted_id_but_no_visible_fact() {
-        let store = MemoryPublicationStore::new();
-        store.push_outcome(StoreCommit::Aborted);
-        let publications = owner(store);
-        let error = match publications
-            .publish(signed(&Keys::generate(), "no"), PublishOptions::default())
-        {
-            Err(error) => error,
-            Ok(_) => panic!("acceptance unexpectedly committed"),
-        };
-        let PublishError::Aborted { id } = error else {
-            panic!("expected aborted")
-        };
-        assert!(publications.current().publication(id).is_none());
-        assert!(matches!(publications.condition(), Condition::Running));
+    /// Fixture store whose writes fail while `failing` is set.
+    #[derive(Clone, Default)]
+    struct FailingStore {
+        inner: MemoryPublicationStore,
+        failing: Arc<AtomicBool>,
     }
 
-    #[test]
-    fn indeterminate_acceptance_fails_the_owner_without_exposing_the_attempt() {
-        let store = MemoryPublicationStore::new();
-        store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
-            "uncertain fsync",
-        )));
-        let publications = owner(store);
-        let error = match publications
-            .publish(signed(&Keys::generate(), "no"), PublishOptions::default())
-        {
-            Err(error) => error,
-            Ok(_) => panic!("acceptance unexpectedly committed"),
-        };
-        let PublishError::Indeterminate { id, .. } = error else {
-            panic!("expected indeterminate")
-        };
-        assert!(publications.current().publication(id).is_none());
-        assert!(matches!(publications.condition(), Condition::Failed(_)));
+    impl PublicationStore for FailingStore {
+        fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
+            self.inner.read()
+        }
+        fn commit(&self, next: PublicationStoreState) -> Result<(), StoreFailure> {
+            if self.failing.load(Ordering::SeqCst) {
+                return Err(StoreFailure::new("injected write failure"));
+            }
+            self.inner.commit(next)
+        }
     }
 
     #[test]
@@ -3935,142 +3643,52 @@ mod tests {
     }
 
     #[test]
-    fn post_acceptance_failure_retains_the_event_and_withdraws_demand() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store.clone());
-        let event = signed(&Keys::generate(), "overlap");
-        let publication = publications
-            .publish(event.clone(), fixed([relay("wss://one.example")]))
-            .unwrap();
-        store.push_outcome(StoreCommit::Aborted);
+    fn a_failed_admission_write_returns_the_failure_and_retains_nothing() {
+        let store = FailingStore::default();
+        let publications =
+            Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
+        store.failing.store(true, Ordering::SeqCst);
 
-        publications.advance_event_acceptance();
-
-        assert!(matches!(publications.condition(), Condition::Failed(_)));
-        let state = publication.current().unwrap();
-        assert_eq!(state.event(), &event);
-        assert!(publications.current().test_pending_sends().is_empty());
-        assert!(!state.is_terminal());
-    }
-
-    #[test]
-    fn indeterminate_after_events_acceptance_retains_the_same_event() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store.clone());
-        let event = signed(&Keys::generate(), "overlap");
-        let publication = publications
-            .publish(event.clone(), fixed([relay("wss://one.example")]))
-            .unwrap();
-        store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new("lost ack")));
-
-        publications.advance_event_acceptance();
-
-        assert!(matches!(
-            publication.publications.condition(),
-            Condition::Failed(_)
-        ));
-        let state = publication.current().unwrap();
-        assert_eq!(state.event(), &event);
-        assert!(publications.current().test_pending_sends().is_empty());
-        assert!(!state.is_terminal());
-    }
-
-    #[test]
-    fn obsolete_events_result_does_not_advance_a_failed_publication_owner() {
-        let (entered, observed_entry) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        let event_store = DelayedAcceptanceStore {
-            inner: event_store(),
-            delay_next: Arc::new(AtomicBool::new(true)),
-            entered,
-            release: Arc::new(Mutex::new(released)),
+        let error = match publications
+            .publish(signed(&Keys::generate(), "no"), PublishOptions::default())
+        {
+            Err(error) => error,
+            Ok(_) => panic!("admission unexpectedly committed"),
         };
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            Accounts::new(),
-            Events::new(event_store),
-        )
-        .unwrap();
-        let publication = publications
-            .publish(
-                signed(&Keys::generate(), "stale Events result"),
-                PublishOptions::default(),
-            )
+        assert!(matches!(error, PublishError::Store(_)));
+        assert_eq!(publications.current().publications().count(), 0);
+        assert_eq!(publications.current().revision(), 0);
+
+        store.failing.store(false, Ordering::SeqCst);
+        publications
+            .publish(signed(&Keys::generate(), "yes"), PublishOptions::default())
             .unwrap();
-        let advancing = publications.clone();
-        let (returned, observed_return) = mpsc::channel();
-        let advance = std::thread::spawn(move || {
-            advancing.advance_event_acceptance();
-            returned.send(()).unwrap();
-        });
-        observed_entry
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("Events acceptance did not reach the delayed store");
-
-        publications.fail(StoreFailure::new("newer owner failure"));
-        release.send(()).unwrap();
-
-        observed_return
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("Events acceptance did not return");
-        advance.join().unwrap();
-        assert!(matches!(
-            publication.publications.condition(),
-            Condition::Failed(_)
-        ));
-        assert_eq!(publication.current().unwrap().progress, Progress::Accepting);
     }
 
     #[test]
-    fn failed_owner_rejects_new_acceptance() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store.clone());
+    fn a_failed_write_after_admission_loses_only_that_write() {
+        let store = FailingStore::default();
+        let publications =
+            Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
+        let event = signed(&Keys::generate(), "overlap");
         let publication = publications
+            .publish(event.clone(), fixed([relay("wss://one.example")]))
+            .unwrap();
+        store.failing.store(true, Ordering::SeqCst);
+
+        publications.advance_event_acceptance();
+
+        let state = publication.current().unwrap();
+        assert_eq!(state.progress, Progress::Accepted);
+        assert_eq!(publications.current().test_pending_sends().len(), 1);
+        store.failing.store(false, Ordering::SeqCst);
+        publications
             .publish(
-                signed(&Keys::generate(), "first"),
+                signed(&Keys::generate(), "later"),
                 PublishOptions::default(),
             )
             .unwrap();
-        store.push_outcome(StoreCommit::Aborted);
-        publications.advance_event_acceptance();
-
-        assert!(matches!(
-            publications.publish(
-                signed(&Keys::generate(), "second"),
-                PublishOptions::default()
-            ),
-            Err(PublishError::Failed { .. })
-        ));
-        assert!(matches!(
-            publication.publications.condition(),
-            Condition::Failed(_)
-        ));
-    }
-
-    #[tokio::test]
-    async fn failed_owner_closes_a_publication_wait_with_no_pending_change() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store.clone());
-        let publication = publications
-            .publish(signed(&Keys::generate(), "wake"), PublishOptions::default())
-            .unwrap();
-        store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new("lost ack")));
-
-        let waiting = publication.clone();
-        let wait = tokio::spawn(async move { waiting.changed().await });
-        tokio::task::yield_now().await;
-        publications.advance_event_acceptance();
-        assert!(
-            !tokio::time::timeout(std::time::Duration::from_secs(1), wait)
-                .await
-                .expect("publication wait did not close")
-                .expect("publication waiter panicked")
-        );
-        assert!(matches!(
-            publication.publications.condition(),
-            Condition::Failed(_)
-        ));
-        assert!(!publication.changed().await);
+        assert!(publications.current().revision() > 1);
     }
 
     #[tokio::test]
@@ -4128,62 +3746,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn committed_change_precedes_later_owner_failure_then_wait_closes() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store.clone());
-        let relay_a = relay("wss://a.example");
-        let relay_b = relay("wss://b.example");
-        let event_a = signed(&Keys::generate(), "committed answer");
-        let event_b = signed(&Keys::generate(), "failed answer");
-        let publication_a = publications
-            .publish(event_a.clone(), fixed([relay_a.clone()]))
-            .unwrap();
-        let publication_b = publications
-            .publish(event_b.clone(), fixed([relay_b.clone()]))
-            .unwrap();
-        publications.advance_event_acceptance();
-        let observer = publications.publication(publication_a.id());
-
-        publications
-            .inject_answer_for_test(
-                publication_a.id(),
-                relay_a.clone(),
-                event_a.id,
-                Sent::Accepted {
-                    message: "committed".into(),
-                },
-            )
-            .unwrap();
-        store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
-            "later failure",
-        )));
-        assert!(matches!(
-            publications.inject_answer_for_test(
-                publication_b.id(),
-                relay_b,
-                event_b.id,
-                Sent::Accepted {
-                    message: String::new(),
-                }
-            ),
-            Err(ProgressError::Failed(_))
-        ));
-
-        assert!(observer.changed().await);
-        assert!(matches!(
-            observer.current().unwrap().answer(&relay_a),
-            Some(Sent::Accepted { message }) if message == "committed"
-        ));
-        assert!(!observer.changed().await);
-        assert!(matches!(observer.stop(), Err(ProgressError::Failed(_))));
-    }
-
-    #[tokio::test]
-    async fn committed_revision_is_published_before_owner_failure_can_close_waiters() {
+    async fn committed_revision_is_published_before_shutdown_can_close_waiters() {
         let store = MemoryPublicationStore::new();
         let publications = owner(store);
-        let relay = relay("wss://committed-before-failure.example");
-        let event = signed(&Keys::generate(), "committed before owner failure");
+        let relay = relay("wss://committed-before-shutdown.example");
+        let event = signed(&Keys::generate(), "committed before shutdown");
         let publication = publications
             .publish(event.clone(), fixed([relay.clone()]))
             .unwrap();
@@ -4220,7 +3787,7 @@ mod tests {
             Some(Sent::Accepted { message }) if message == "committed"
         ));
 
-        publications.fail(StoreFailure::new("failure after committed state"));
+        let _closing = publications.shutdown();
         release.send(()).unwrap();
         answer.join().unwrap().unwrap();
 
@@ -4806,7 +4373,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delayed_signing_does_not_block_other_progress_or_mutate_a_failed_owner() {
+    async fn delayed_signing_does_not_block_other_progress() {
         let accounts = Accounts::new();
         let alice = Keys::generate();
         let bob = Keys::generate();
@@ -4867,7 +4434,6 @@ mod tests {
         .expect("current-state read was blocked by Alice signing")
         .expect("current-state reader panicked");
 
-        publications.fail(StoreFailure::new("injected owner failure"));
         let (released, wake) = &*release;
         *released.lock().expect("delayed signer lock poisoned") = true;
         wake.notify_all();
@@ -4878,18 +4444,10 @@ mod tests {
         })
         .await
         .expect("Alice signing did not finish");
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-
-        assert!(matches!(
-            alice_publication.publications.condition(),
-            Condition::Failed(_)
-        ));
-        assert_eq!(
-            alice_publication.current().unwrap().progress,
-            Progress::Signing
-        );
+        wait_for_state(&alice_publication, |state| {
+            state.progress == Progress::Accepted
+        })
+        .await;
     }
 
     #[test]
@@ -5199,49 +4757,6 @@ mod tests {
         assert!(!state.is_terminal());
     }
 
-    #[tokio::test]
-    async fn failed_route_acquisition_never_exposes_an_unconfirmed_send() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store.clone());
-        let route = TestRoute::new([]);
-        publications.install_routing(route.routing());
-        let event = signed(&Keys::generate(), "unconfirmed route acquisition");
-        let publication = publications
-            .publish(event, PublishOptions::default())
-            .unwrap();
-        publications.advance_event_acceptance();
-        assert!(publications.current().test_pending_sends().is_empty());
-
-        let relay = relay("wss://unconfirmed.example");
-        store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
-            "lost route acquisition acknowledgement",
-        )));
-        let mut owner_changes = publications.subscribe_changes();
-        route.set([relay]);
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while !matches!(publication.publications.condition(), Condition::Failed(_)) {
-                owner_changes.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("failed route acquisition was not observed");
-
-        assert!(matches!(
-            publication.publications.condition(),
-            Condition::Failed(error)
-                if error.to_string() == "lost route acquisition acknowledgement"
-        ));
-        assert!(
-            publication
-                .current()
-                .unwrap()
-                .destinations()
-                .next()
-                .is_none()
-        );
-        assert!(publications.current().test_pending_sends().is_empty());
-    }
-
     #[test]
     fn dropping_a_handle_does_not_cancel_its_durable_publication() {
         let publications = owner(MemoryPublicationStore::new());
@@ -5422,64 +4937,6 @@ mod tests {
             .unwrap();
         assert!(first.current().unwrap().is_terminal());
         assert!(!second.current().unwrap().is_terminal());
-    }
-
-    #[derive(Clone)]
-    struct CommitThenIndeterminateStore(MemoryPublicationStore);
-
-    impl PublicationStore for CommitThenIndeterminateStore {
-        fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
-            self.0.read()
-        }
-        fn commit(&self, next: PublicationStoreState) -> StoreCommit {
-            assert!(matches!(self.0.commit(next), StoreCommit::Committed));
-            StoreCommit::Indeterminate(StoreFailure::new("lost commit acknowledgement"))
-        }
-    }
-
-    #[test]
-    fn indeterminate_acceptance_may_reappear_only_after_reconstruction() {
-        let durable = MemoryPublicationStore::new();
-        let store = CommitThenIndeterminateStore(durable.clone());
-        let events = event_owner();
-        let publications = Publications::new(store, Accounts::new(), events).unwrap();
-        let error = match publications.publish(
-            signed(&Keys::generate(), "maybe"),
-            PublishOptions::default(),
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("must report uncertainty"),
-        };
-        let PublishError::Indeterminate { id, .. } = error else {
-            panic!("expected indeterminate")
-        };
-        assert!(publications.current().publication(id).is_none());
-        drop(publications);
-
-        let recovered_events = event_owner();
-        let recovered = Publications::new(durable, Accounts::new(), recovered_events).unwrap();
-        assert!(recovered.current().publication(id).is_some());
-    }
-
-    #[test]
-    fn indeterminate_acceptance_may_be_absent_after_reconstruction() {
-        let durable = MemoryPublicationStore::new();
-        durable.push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
-            "lost commit acknowledgement",
-        )));
-        let publications = owner(durable.clone());
-        let error = publications.publish(
-            signed(&Keys::generate(), "maybe absent"),
-            PublishOptions::default(),
-        );
-        let Err(PublishError::Indeterminate { id, .. }) = error else {
-            panic!("must report uncertainty")
-        };
-        assert!(publications.current().publication(id).is_none());
-        drop(publications);
-
-        let recovered = owner(durable);
-        assert!(recovered.current().publication(id).is_none());
     }
 
     #[tokio::test]

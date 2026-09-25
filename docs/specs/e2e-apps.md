@@ -527,8 +527,7 @@ The user decided these; master does not do them.
 - A8. Apps reach fava2 only through its public API: no mock, no direct store or transport access,
   no relay socket of their own, no polling; each wait is bounded and ends on a change signal.
   Fixture controls (the simple-groups `enable-self` socket, the publication-progress receipt
-  socket) and publication-progress's labelled fault-injecting `PublicationStore` wrapper sit at
-  fixture or public boundaries, not inside fava2.
+  socket) sit at fixture or public boundaries, not inside fava2.
 - A9. The e2e rules the user gave the fava e2e-builder agent (2026-09-01) are kept in this spec,
   not in a rules directory; fava2 has no `examples/docs/rules`.
 - A10. One example-only engine crate, `examples/crates/e2e-repl`, holds the REPL and the
@@ -598,7 +597,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 | `reactive-feed` | A feed that stays live as the current account changes: the current account feeds its follow list, whose authors feed their saved groups, and each group's state; relay connections open and close with that demand. |
 | `relay-auth` | NIP-42: one app policy, a pending read decision, author-bound sends, a send waiting for a signer, declines, relay rejections, and stale results after reconnect. |
 | `simple-groups` | NIP-29 on two real group relays: group state, metadata and membership changes, one event posted to two groups, saved-group lists, and host keys checked against NIP-11. |
-| `publication-progress` | Publication outcomes: exact per-relay answers, terminal fixed publications, routed ones that stay open, an unanswered relay, and restart over a reopened `RedbPublicationStore`. |
+| `publication-progress` | Publication outcomes: exact per-relay answers, terminal fixed publications, routed ones that stay open, and an unanswered relay. |
 | `replaceable-update` | Editing a follow list from a chosen current record, and an optimistic race where a later replacement wins without the edit absorbing it. |
 | `relay-query-routing-explorer` | NIP-11, a signed round trip, live-filter subscriptions, and routed reads through Outbox then Fallback. |
 

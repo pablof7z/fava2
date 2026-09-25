@@ -810,7 +810,7 @@ message is about relay read states ([Relays](relays.md)).
   Accounts and local storage in Events, and no stopped delivery or owner-condition state; the user
   answered with `/opsx:propose` (2026-09-10 18:55, Claude Code session
   `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`). On master waiting is the absence of an answer (A9); a
-  failed store still stops the owner (A17).
+  failed store write no longer stops the owner (A17).
 - An agent asked to confirm that publishing fixes `created_at` so an unsigned event keeps its id;
   the user answered "that sounds good" (2026-09-10 21:09, Claude Code session
   `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`) (A3).
@@ -971,7 +971,7 @@ feel free to push back"): a finished write is deleted; on master nothing is (A19
 > this is 100% not needed. 100%. Complete deletion. Any type of "persistence error" is completely fine to just lose the data.
 
 2026-08-18 20:29, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.* On
-master a store failure after admission stops the owner (A17, open).
+master a store failure after admission loses that write and the owner carries on (A17).
 
 > … none of that is important to be retained or rescued or any of this shit -- simplification would be a lot better rather than complexity to not lose "on which relays do we need to publish this event?" or something like that
 
@@ -1144,8 +1144,8 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
-  plus a counter), distinct from the event id; the app supplies no id. It is allocated before any
-  check, so a refused publish names an id that nothing retains.
+  plus a counter), distinct from the event id; the app supplies no id. It is allocated only after
+  every check has passed, so no `PublishError` names an id.
 - A2. A builder's author is the scope's account, else the current account; with neither, the
   publish returns `PublishError::NoCurrentAccount`. An input `Event` keeps its own author.
 - A3. Admission fixes the event: a builder without `created_at` gets the current time, then its id
@@ -1204,7 +1204,7 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
   destination stays unanswered, and an answer arriving after the stop is not recorded. A stop has
   no reason.
 - A15. `Publication::changed()` waits for that publication's next committed change, each clone
-  tracking its own, and returns false once the owner has closed or failed and the handle has
+  tracking its own, and returns false once the owner has shut down and the handle has
   reported its last change. Dropping a handle changes nothing durable.
 - A16. An app lists publications through `Publications::current()`, a revisioned
   `PublicationsSnapshot`, and wakes on `Publications::subscribe_changes()`; there is no separate
@@ -1212,18 +1212,16 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
   the scope ([Scope](scope.md)).
 - A17. A publish needs a delivery path, relay work on and either a non-empty `on_relays` or routing
   on; otherwise it returns `PublishError::NoDeliveryPath` before anything is retained. Admission
-  commits the whole new owner state: `Aborted` returns `PublishError::Aborted` with nothing
-  retained, and `Indeterminate` returns `PublishError::Indeterminate` and fails the owner. After
-  admission, a commit that is not `Committed` fails the owner: its snapshot stays readable, its
-  work stops, later calls return `PublishError::Failed` or `ProgressError::Failed`, and recovery is
-  a new `Publications` over the reopened store. Open: the user said a persistence error may simply
-  lose the data and asked to be asked before any fail-safety machinery (predecessor, 2026-08-18).
-  The failed-owner rule was never asked of the user as a decision: it appeared inside agent text the user
-  pasted as "all this insanity" (2026-09-10 08:26), and the user's "Yes. Merge." of 2026-09-11 (A15)
-  answered a question that presumed it without ruling on it.
+  commits the whole new owner state; if the store fails that write, `publish` returns
+  `PublishError::Store(StoreFailure)` and retains nothing. That is the only place a store failure
+  reaches a caller. After admission each transition updates memory and notifies observers whatever
+  the store's result, and logs nothing: a failed write is lost if the process restarts. There is no
+  owner-failure state; the owner is either running or shut down (A28). The user said a persistence
+  error may simply lose the data and that the failure-state machinery needs "Complete deletion"
+  (predecessor, 2026-08-18 20:29).
 - A18. `PublicationStore` reads and commits the complete owner state as one opaque value.
-  `MemoryPublicationStore` is volatile, for tests and examples (`push_outcome` queues a commit
-  result). `RedbPublicationStore` keeps the value, JSON from `encode_store_state`, under one key of
+  `commit` returns `Result<(), StoreFailure>`. `MemoryPublicationStore` is volatile, for tests and
+  examples. `RedbPublicationStore` keeps the value, JSON from `encode_store_state`, under one key of
   one redb table, committed with immediate durability. The format has no version; a value in any
   other layout fails to decode and is never migrated. No test asserts that an old layout is
   refused, and decoding has no check for a publication with no delivery path
@@ -1353,7 +1351,7 @@ never removed and all survive restart, finished or not (A19).
 Publications commits its complete state through a `PublicationStore` on every change (A18):
 `RedbPublicationStore` in `fava-publications-redb` for apps, `MemoryPublicationStore` for tests. A
 new `Publications` over the same store resumes signing, acceptance, routing and unanswered sends
-where they stood (A20). A store failure stops the owner (A17). `shutdown()` ends work without
+where they stood (A20). A store failure fails only the call that hit it, or loses that write (A17). `shutdown()` ends work without
 changing durable state (A28).
 
 ### Building events

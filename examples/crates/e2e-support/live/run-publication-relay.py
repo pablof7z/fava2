@@ -107,27 +107,9 @@ async def event_frame(reader, buffer):
             return None
 
 
-async def serve(mode, ready_fd, silence_receipt_socket):
-    ready = asyncio.Event()
-    loop = asyncio.get_running_loop()
+async def serve(mode, silence_receipt_socket):
     silence_event = asyncio.Event()
     silence_event_id = None
-    if ready_fd is not None:
-        os.set_blocking(ready_fd, False)
-
-        def readable():
-            try:
-                data = os.read(ready_fd, 4_096)
-            except BlockingIOError:
-                return
-            if data:
-                ready.set()
-            loop.remove_reader(ready_fd)
-            os.close(ready_fd)
-
-        loop.add_reader(ready_fd, readable)
-    else:
-        ready.set()
 
     async def receipt_handle(reader, writer):
         await silence_event.wait()
@@ -154,16 +136,12 @@ async def serve(mode, ready_fd, silence_receipt_socket):
         if mode == "refuse":
             await send_json(writer, ["OK", event_id, False, "refused by owned fixture"])
             await reader.read()
-        elif mode == "silence":
+        else:
             if silence_event_id is not None:
                 raise RuntimeError("silence relay received more than one event")
             silence_event_id = event_id
             silence_event.set()
             await reader.read()
-        else:
-            # The app marker and this wire EVENT may arrive in either order;
-            # never close on either fact alone.
-            await ready.wait()
         writer.write(b"\x88\x00")
         await writer.drain()
         writer.close()
@@ -179,11 +157,6 @@ async def serve(mode, ready_fd, silence_receipt_socket):
             async with receipt_server:
                 await server.serve_forever()
     finally:
-        if ready_fd is not None:
-            with contextlib.suppress(ValueError):
-                loop.remove_reader(ready_fd)
-            with contextlib.suppress(OSError):
-                os.close(ready_fd)
         if silence_receipt_socket is not None:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(silence_receipt_socket)
@@ -191,19 +164,12 @@ async def serve(mode, ready_fd, silence_receipt_socket):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["refuse", "silence", "store-barrier"], required=True)
+    parser.add_argument("--mode", choices=["refuse", "silence"], required=True)
     parser.add_argument("--silence-receipt-socket")
     args = parser.parse_args()
-    ready_fd = os.environ.get("FAVA_E2E_STORE_READY_FD") if args.mode == "store-barrier" else None
     if args.mode == "silence" and not args.silence_receipt_socket:
         raise SystemExit("silence requires --silence-receipt-socket")
-    asyncio.run(
-        serve(
-            args.mode,
-            int(ready_fd) if ready_fd else None,
-            args.silence_receipt_socket,
-        )
-    )
+    asyncio.run(serve(args.mode, args.silence_receipt_socket))
 
 
 if __name__ == "__main__":

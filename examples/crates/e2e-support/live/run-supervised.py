@@ -33,7 +33,6 @@ class Launcher:
         self.group_readers = {}
         self.decline_audit_reader = None
         self.decline_audit_expected_closes = None
-        self.store_ready_writer = None
         self.silence_receipt_socket = None
         self.drainers = []
         self.work = Path(
@@ -377,11 +376,6 @@ class Launcher:
         return endpoint
 
     async def start_publication_relay(self, label, mode):
-        ready_reader = ready_writer = None
-        environment = os.environ.copy()
-        if mode == "store-barrier":
-            ready_reader, ready_writer = os.pipe()
-            environment["FAVA_E2E_STORE_READY_FD"] = str(ready_reader)
         if mode == "silence":
             self.silence_receipt_socket = "silence-receipt.sock"
         process = await self.spawn(
@@ -397,15 +391,10 @@ class Launcher:
                 if mode == "silence"
                 else []
             ),
-            env=environment,
             cwd=str(self.work) if mode == "silence" else None,
-            pass_fds=() if ready_reader is None else (ready_reader,),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-        if ready_reader is not None:
-            os.close(ready_reader)
-            self.store_ready_writer = ready_writer
         return await self.read_relay_ready(
             label,
             process,
@@ -452,11 +441,7 @@ class Launcher:
             command,
             env=environment,
             cwd=None if cwd is None else str(cwd),
-            stdout=asyncio.subprocess.PIPE if self.store_ready_writer is not None else None,
         )
-        app_output = None
-        if app.stdout is not None:
-            app_output = asyncio.create_task(self.watch_publication_app_output(app.stdout))
         fault = os.environ.get("FAVA_E2E_FAULT_REQUIRED_FIXTURE")
         if fault:
             labels = {
@@ -490,30 +475,11 @@ class Launcher:
             raise RuntimeError(f"required fixture exited while the app was running: {label}")
         if status != 0:
             raise RuntimeError(f"app exited {status}")
-        if app_output is not None:
-            await app_output
-        if self.store_ready_writer is not None:
-            raise RuntimeError("publication-progress exited without its store-failure readiness marker")
         for required_label in required:
             if self.processes[required_label].returncode is not None:
                 raise RuntimeError(
                     f"required fixture exited before the app completed: {required_label}"
                 )
-
-    async def watch_publication_app_output(self, stream):
-        marker = re.compile(
-            r"publication-progress store-failure-ready publication=[0-9a-f]{32} event=[0-9a-f]{64}\n"
-        )
-        while line := await stream.readline():
-            sys.stdout.buffer.write(line)
-            sys.stdout.buffer.flush()
-            text = line.decode(errors="replace")
-            if marker.fullmatch(text):
-                if self.store_ready_writer is None:
-                    raise RuntimeError("publication-progress emitted more than one store-failure readiness marker")
-                os.write(self.store_ready_writer, b"ready\n")
-                os.close(self.store_ready_writer)
-                self.store_ready_writer = None
 
     async def start_auth_relay(self, mode, verify_bin, audit_expected_closes=None):
         audit_reader = audit_writer = None
@@ -678,7 +644,6 @@ class Launcher:
             failure = await self.start_post_handshake_close_endpoint()
             indexer = await self.start_relay("indexer relay", binary)
             later = await self.start_relay("later relay", binary)
-            store_failure = await self.start_publication_relay("store failure relay", "store-barrier")
             required = [
                 "accept relay",
                 "refuse relay",
@@ -686,7 +651,6 @@ class Launcher:
                 "post-handshake close endpoint",
                 "indexer relay",
                 "later relay",
-                "store failure relay",
             ]
             environment.update(
                 FAVA_E2E_ACCEPT_URL=accept,
@@ -696,8 +660,6 @@ class Launcher:
                 FAVA_E2E_FAILURE_URL=failure,
                 FAVA_E2E_INDEXER_URL=indexer,
                 FAVA_E2E_LATER_URL=later,
-                FAVA_E2E_STORE_FAILURE_URL=store_failure,
-                FAVA_E2E_PUBLICATION_STORE_PATH=str(self.work / "publication-store.redb"),
             )
         elif profile == "reactive-feed":
             binary = self.required_executable("FAVA_E2E_ORDINARY_RELAY_BIN")
@@ -849,10 +811,6 @@ class Launcher:
                 os.close(self.decline_audit_reader)
             self.decline_audit_reader = None
             self.decline_audit_expected_closes = None
-        if self.store_ready_writer is not None:
-            with contextlib.suppress(OSError):
-                os.close(self.store_ready_writer)
-            self.store_ready_writer = None
 
         leader_waits = [asyncio.create_task(process.wait()) for process in self.processes.values()]
         leader_pending = set(leader_waits)

@@ -12,7 +12,6 @@ rust_binary(
         "//crates/fava-event-store-sqlite:lib",
         "//crates/fava-events:lib",
         "//crates/fava-live:lib",
-        "//crates/fava-publications-redb:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-routing:lib",
         "//crates/fava:lib",
@@ -20,26 +19,6 @@ rust_binary(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml"],
     visibility = ["//visibility:public"],
-)
-
-rust_test(
-    name = "test",
-    crate_name = "fava2_publication_progress_tests",
-    srcs = ["src/main.rs"],
-    edition = crate_edition(),
-    aliases = aliases(normal_dev = True, proc_macro_dev = True),
-    deps = all_crate_deps(normal = True, normal_dev = True) + [
-        "//crates/fava-accounts:lib",
-        "//crates/fava-event-store-sqlite:lib",
-        "//crates/fava-events:lib",
-        "//crates/fava-live:lib",
-        "//crates/fava-publications-redb:lib",
-        "//crates/fava-publications:lib",
-        "//crates/fava-routing:lib",
-        "//crates/fava:lib",
-    ],
-    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
-    compile_data = ["Cargo.toml"],
 )
 
 rust_test(

@@ -340,9 +340,7 @@ mod tests {
     use super::*;
     use fava_accounts::{Signer, SignerAvailability, SignerError};
     use fava_event_store_sqlite::SqliteEventStore;
-    use fava_publications::{
-        MemoryPublicationStore, PublicationStore, PublicationStoreState, StoreCommit, StoreFailure,
-    };
+    use fava_publications::MemoryPublicationStore;
     use fava_relay::{
         AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture, Decline,
         InboundFrame, OutboundFrame, Sent,
@@ -1558,18 +1556,6 @@ mod tests {
         fava.shutdown().await;
     }
 
-    /// Whether the publication owner stopped after a store failure: a call
-    /// that needs a write returns the error.
-    fn owner_failed<P: PublicationStore>(publications: &Publications<P>) -> bool {
-        let probe = EventBuilder::new(Kind::TextNote, "probe")
-            .finalize(&Keys::generate())
-            .unwrap();
-        matches!(
-            publications.publish(probe, PublishOptions::default()),
-            Err(PublishError::Failed { .. })
-        )
-    }
-
     async fn answer_is(publication: &Publication<impl PublicationStore>, answer: Sent) {
         tokio::time::timeout(BOUND, async {
             loop {
@@ -2139,114 +2125,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    #[derive(Clone)]
-    struct FailThirdCommit {
-        durable: MemoryPublicationStore,
-        attempted: MemoryPublicationStore,
-        commits: Arc<AtomicUsize>,
-    }
-    impl PublicationStore for FailThirdCommit {
-        fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
-            self.durable.read()
-        }
-        fn commit(&self, next: PublicationStoreState) -> StoreCommit {
-            if self.commits.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
-                assert_eq!(self.attempted.commit(next), StoreCommit::Committed);
-                StoreCommit::Aborted
-            } else {
-                self.durable.commit(next)
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn publication_failure_withdraws_its_send_without_stopping_an_unrelated_req() {
-        let store = MemoryPublicationStore::new();
-        let (fava, mut control) = app_with(store.clone());
-        let relay = fava.relays().relay(relay());
-        let req = relay.req([Filter::new().kind(Kind::Metadata)]);
-        let mut connection = connect(&mut control).await;
-        let OutboundFrame::Req {
-            subscription_id, ..
-        } = written(&mut connection).await
-        else {
-            panic!("expected REQ");
-        };
-
-        let event = EventBuilder::new(Kind::TextNote, "withdraw while waiting")
-            .finalize(&Keys::generate())
-            .unwrap();
-        let publication = fava
-            .scoped(Scope {
-                sources: Sources {
-                    on_relays: Some(BTreeSet::from([relay.url().clone()])),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap()
-            .publish(event.clone())
-            .unwrap();
-        let id = publication.id();
-        drop(publication); // UI lifetime does not withdraw the durable demand.
-        assert!(matches!(
-            written(&mut connection).await,
-            OutboundFrame::Event { event: written } if written.id == event.id
-        ));
-
-        store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
-            "durable admission became indeterminate",
-        )));
-        let another = EventBuilder::new(Kind::TextNote, "failed durable admission")
-            .finalize(&Keys::generate())
-            .unwrap();
-        assert!(matches!(
-            fava.scoped(Scope {
-                sources: Sources {
-                    on_relays: Some(BTreeSet::from([relay.url().clone()])),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap()
-            .publish(another),
-            Err(PublishError::Indeterminate { .. })
-        ));
-        let publications = fava.publications();
-        assert!(owner_failed(&publications));
-
-        connection
-            .incoming
-            .send(Ok(InboundFrame::Eose { subscription_id }))
-            .await
-            .unwrap();
-        let mut live = req.state();
-        let answer = tokio::time::timeout(BOUND, async {
-            loop {
-                let value = (*live.snapshot()).clone();
-                if !matches!(value, ReqState::WaitingRelay | ReqState::Asked) {
-                    return value;
-                }
-                if live.changed().await.is_err() {
-                    return (*live.snapshot()).clone();
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            answer,
-            ReqState::Eosed,
-            "publication withdrawal stopped an unrelated REQ"
-        );
-        let state = publications.current();
-        let publication = state.publication(id).unwrap();
-        assert_eq!(publication.event().id, event.id);
-        assert_eq!(publication.destinations().next(), Some(relay.url()));
-        assert_eq!(publication.answer(relay.url()), None);
-        assert!(control.connects.try_recv().is_err());
-    }
-
     #[tokio::test]
     async fn the_relays_answer_finishes_a_delivery_and_releases_its_connection() {
         for accepted in [true, false] {
@@ -2296,92 +2174,5 @@ mod tests {
             );
             fava.shutdown().await;
         }
-    }
-
-    #[tokio::test]
-    async fn ack_survives_failed_delivery_record_without_resend_or_false_nonacceptance() {
-        let store = FailThirdCommit {
-            durable: MemoryPublicationStore::new(),
-            attempted: MemoryPublicationStore::new(),
-            commits: Arc::new(AtomicUsize::new(0)),
-        };
-        let attempted = store.attempted.clone();
-        let commits = Arc::clone(&store.commits);
-        let (fava, mut control) = app_with(store);
-        let event = EventBuilder::new(Kind::TextNote, "record failure")
-            .finalize(&Keys::generate())
-            .unwrap();
-        let publication = fava
-            .scoped(Scope {
-                sources: Sources {
-                    on_relays: Some(BTreeSet::from([relay()])),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap()
-            .publish(event.clone())
-            .unwrap();
-        let id = publication.id();
-        drop(publication); // transient observation is unrelated to durable intent
-        let mut connection = connect(&mut control).await;
-        written(&mut connection).await;
-        connection
-            .incoming
-            .send(Ok(InboundFrame::Ok {
-                event_id: event.id,
-                accepted: true,
-                message: None,
-            }))
-            .await
-            .unwrap();
-        let publications = fava.publications();
-        let mut changes = publications.subscribe_changes();
-        tokio::time::timeout(BOUND, async {
-            while commits.load(Ordering::SeqCst) < 3 {
-                changes.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("the delivery was never recorded");
-        assert!(
-            owner_failed(&publications),
-            "delivery recording failure was not surfaced"
-        );
-        tokio::time::timeout(BOUND, &mut connection.closed)
-            .await
-            .expect("the answered send kept its connection")
-            .unwrap();
-        // Inspect the actual rejected commit through the public store/owner
-        // boundary, independently of the durable state that remained Waiting.
-        let attempted = Publications::new(attempted, fava.accounts(), event_owner())
-            .unwrap()
-            .current();
-        let attempted_publication = attempted.publication(id).unwrap();
-        assert_eq!(attempted_publication.event().id, event.id);
-        assert_eq!(
-            attempted_publication.answer(&relay()),
-            Some(&Sent::Accepted {
-                message: String::new()
-            })
-        );
-        let current = publications.current();
-        let durable_publication = current.publication(id).unwrap();
-        assert_eq!(durable_publication.answer(&relay()), None);
-        assert_eq!(durable_publication.event().id, event.id);
-        assert!(
-            control.connects.try_recv().is_err(),
-            "failed recording started a new send"
-        );
-        fava.shutdown().await;
-        assert_eq!(
-            publications
-                .current()
-                .publication(id)
-                .unwrap()
-                .answer(&relay()),
-            None,
-            "shutdown leaves the failed owner's unrecorded delivery Waiting"
-        );
     }
 }

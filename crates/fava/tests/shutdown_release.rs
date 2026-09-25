@@ -12,9 +12,7 @@ use fava_event_model::{EventRecord, ManualClock, Retention, Source, VerifiedEven
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{AcceptError, Events};
-use fava_publications::{
-    MemoryPublicationStore, Publications, PublishError, PublishOptions, StoreCommit, StoreFailure,
-};
+use fava_publications::{MemoryPublicationStore, Publications, PublishError, PublishOptions};
 use fava_publications_redb::RedbPublicationStore;
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -206,13 +204,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         let publication_id = publication.id();
         let zero = publication.current().unwrap().event().clone();
         assert_eq!(zero.sig, Signature::from_byte_array([0; 64]));
-        assert!(
-            events
-                .watch(vec![filter.clone()])
-                .unwrap()
-                .1
-                .is_empty()
-        );
+        assert!(events.watch(vec![filter.clone()]).unwrap().1.is_empty());
         assert_eq!(fava.count(std::slice::from_ref(&filter)).unwrap(), 1);
         assert_eq!(
             fava.query(std::slice::from_ref(&filter)).unwrap()[0]
@@ -514,9 +506,8 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         assert!(!accepted_publication.current().unwrap().is_terminal());
         assert_eq!(stopped_publication.current().unwrap().event(), &stopped);
         assert!(stopped_publication.current().unwrap().is_terminal());
-        let (_accepted_watch, accepted_records) = reopened_events
-            .watch(vec![filter.clone()])
-            .unwrap();
+        let (_accepted_watch, accepted_records) =
+            reopened_events.watch(vec![filter.clone()]).unwrap();
         assert_eq!(accepted_records.len(), 2);
         assert!(
             accepted_records
@@ -571,82 +562,60 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
 }
 
 #[tokio::test]
-async fn publications_shutdown_tracks_started_signing_and_preserves_failed_facts() {
+async fn publications_shutdown_tracks_started_signing() {
     tokio::time::timeout(Duration::from_secs(3), async {
-        for failed in [false, true] {
-            let keys = Keys::generate();
-            let (entered, mut signing) = mpsc::unbounded_channel();
-            let (release, signer_release) = std::sync::mpsc::channel();
-            let (signer_lifetime, mut signer_dropped) = oneshot::channel();
-            let accounts = Accounts::new();
-            accounts
-                .add_signer(Arc::new(HeldSigner {
-                    keys: keys.clone(),
-                    entered,
-                    release: Mutex::new(signer_release),
-                    _drop_witness: signer_lifetime,
-                }))
-                .unwrap();
-            let store = MemoryPublicationStore::new();
-            let publications = Publications::new(store.clone(), accounts, event_owner()).unwrap();
-            let publication = publications
-                .publish(
-                    EventBuilder::new(Kind::TextNote, "held publication signer"),
-                    PublishOptions {
-                        account: Some(keys.public_key()),
-                        ..PublishOptions::default()
-                    },
-                )
-                .unwrap();
-            signing.recv().await.unwrap();
-            let before = publication.current().unwrap();
-            let failure = StoreFailure::new("preserved shutdown failure");
-            if failed {
-                store.push_outcome(StoreCommit::Indeterminate(failure.clone()));
-                assert!(matches!(
-                    publications.publish(
-                        EventBuilder::new(Kind::TextNote, "indeterminate attempt")
-                            .finalize(&keys)
-                            .unwrap(),
-                        PublishOptions::default()
-                    ),
-                    Err(PublishError::Indeterminate { .. })
-                ));
-            }
-            let done = publications.shutdown();
-            let after = publications.publish(
-                EventBuilder::new(Kind::TextNote, "after shutdown")
-                    .finalize(&keys)
-                    .unwrap(),
-                PublishOptions::default(),
-            );
-            if failed {
-                assert!(
-                    matches!(&after, Err(PublishError::Failed { error, .. }) if *error == failure),
-                    "shutdown keeps the store failure"
-                );
-            } else {
-                assert!(matches!(after, Err(PublishError::Closed { .. })));
-            }
-            tokio::pin!(done);
-            assert!(matches!(
-                done.as_mut().poll(&mut Context::from_waker(Waker::noop())),
-                Poll::Pending
-            ));
-            release.send(()).unwrap();
-            done.await;
-            assert_eq!(
-                publication.current().unwrap(),
-                before,
-                "closed owner installed a late signing result"
-            );
-            drop(publication);
-            drop(publications);
-            assert!(matches!(
-                signer_dropped.try_recv(),
-                Err(oneshot::error::TryRecvError::Closed)
-            ));
-        }
+        let keys = Keys::generate();
+        let (entered, mut signing) = mpsc::unbounded_channel();
+        let (release, signer_release) = std::sync::mpsc::channel();
+        let (signer_lifetime, mut signer_dropped) = oneshot::channel();
+        let accounts = Accounts::new();
+        accounts
+            .add_signer(Arc::new(HeldSigner {
+                keys: keys.clone(),
+                entered,
+                release: Mutex::new(signer_release),
+                _drop_witness: signer_lifetime,
+            }))
+            .unwrap();
+        let publications =
+            Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publication = publications
+            .publish(
+                EventBuilder::new(Kind::TextNote, "held publication signer"),
+                PublishOptions {
+                    account: Some(keys.public_key()),
+                    ..PublishOptions::default()
+                },
+            )
+            .unwrap();
+        signing.recv().await.unwrap();
+        let before = publication.current().unwrap();
+        let done = publications.shutdown();
+        let after = publications.publish(
+            EventBuilder::new(Kind::TextNote, "after shutdown")
+                .finalize(&keys)
+                .unwrap(),
+            PublishOptions::default(),
+        );
+        assert!(matches!(after, Err(PublishError::Closed)));
+        tokio::pin!(done);
+        assert!(matches!(
+            done.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
+        release.send(()).unwrap();
+        done.await;
+        assert_eq!(
+            publication.current().unwrap(),
+            before,
+            "closed owner installed a late signing result"
+        );
+        drop(publication);
+        drop(publications);
+        assert!(matches!(
+            signer_dropped.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
     })
     .await
     .expect("publication signing did not tear down");
