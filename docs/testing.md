@@ -24,13 +24,10 @@ repo_root="$(git rev-parse --show-toplevel)"
 export FAVA_E2E_ORDINARY_RELAY_BIN="$repo_root/$(tools/bazelw cquery --repository_disable_download --output=files //:nostr-rs-relay)"
 export FAVA_E2E_GROUP_RELAY_BIN="$repo_root/$(tools/bazelw cquery --repository_disable_download --output=files //:verse-groups-relay)"
 export FAVA_E2E_NIP01_WIRE_BIN="$repo_root/$(tools/bazelw cquery --repository_disable_download --output=files //examples/crates/e2e-support:nip01-wire)"
-
-unset FAVA_TEST_RELAY_URL FAVA_READ_RELAY
 ```
 
 absolute paths matter: Cargo tests can run from their package directories, not
-the repository root. the optional external SDK endpoints are unset so this run
-uses only owned local fixtures.
+the repository root.
 
 ## checks
 
