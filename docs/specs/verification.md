@@ -582,7 +582,9 @@ numbers in it are the user's example. A performance result is reported with how 
   choice of relays is the agent's; the user named Croissant in the predecessor repository, which
   fava2 does not use because no verified Croissant binary is in the checkout.
 - A6. Relay-fixture processes are owned by one launcher, `examples/crates/e2e-support/live/run-supervised.py`, which kills every
-  process group it started and records what it launched. These Python fixture scripts are part of
+  process group it started and records what it launched. Group survival is judged by live members:
+  macOS answers `killpg(group, 0)` with `EPERM` for a group holding only zombies, so the launcher
+  reads that as dead unless the process table shows a non-zombie member. These Python fixture scripts are part of
   the test suite, unlike the agent-side Python wrappers the user rejected on 2026-09-09.
 - A7. Tests and example apps generate their own keys (`Keys::generate`); nothing guards test secrets.
 - A8. Benchmarks are release-only `#[ignore]` tests, run by hand from an idle checkout, not gates.

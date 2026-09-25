@@ -9,6 +9,7 @@ import shutil
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -736,7 +737,7 @@ class Launcher:
 
     @staticmethod
     def signal_group(process, sig):
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, sig)
 
     @staticmethod
@@ -762,13 +763,28 @@ class Launcher:
 
     @staticmethod
     def group_exists(group):
-        """Make one post-cleanup POSIX group-existence observation."""
+        """Report whether any live (non-zombie) process remains in the group.
+
+        macOS answers killpg(group, 0) with EPERM for a group whose only members
+        are zombies awaiting their reaper, so EPERM is resolved by scanning the
+        process table instead of being read as survival.
+        """
         try:
             os.killpg(group, 0)
         except ProcessLookupError:
             return False
         except PermissionError:
-            return True
+            listing = subprocess.run(
+                ["ps", "-A", "-o", "pgid=,stat="],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            for line in listing.splitlines():
+                fields = line.split()
+                if len(fields) == 2 and fields[0] == str(group) and not fields[1].startswith("Z"):
+                    return True
+            return False
         return True
 
     async def cleanup(self):
