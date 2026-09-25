@@ -1709,22 +1709,24 @@ impl Publications {
     }
 
     fn consume_route(&self, id: PublicationId, route: &Route) -> Result<(), ProgressError> {
-        let destinations = route
-            .snapshot()
+        let state = route.snapshot();
+        let destinations = state
             .destinations()
             .iter()
             .map(|destination| destination.relay().clone())
             .collect();
-        self.acquire_route_destinations(id, &destinations)
+        self.acquire_route_destinations(id, &destinations, state.finished())
     }
 
     /// Atomically commits a complete Route level before it may create send
     /// demand. This is deliberately owner-local; callers cannot add a routed
-    /// relay outside the retained route relationship.
+    /// relay outside the retained route relationship. A finished route closes
+    /// the destination set in the same commit and is dropped.
     fn acquire_route_destinations(
         &self,
         id: PublicationId,
         destinations: &BTreeSet<RelayUrl>,
+        finished: bool,
     ) -> Result<(), ProgressError> {
         let _transition = self
             .inner
@@ -1748,11 +1750,33 @@ impl Publications {
         for destination in destinations {
             changed |= publication.destinations.insert(destination.clone());
         }
-        if !changed {
+        if finished {
+            publication.routing = false;
+        } else if !changed {
             return Ok(());
         }
         self.commit_progress(next, id);
+        let closed = finished.then(|| {
+            (
+                self.inner
+                    .routes
+                    .lock()
+                    .expect("Publications lock poisoned")
+                    .remove(&id),
+                self.inner
+                    .route_tasks
+                    .lock()
+                    .expect("Publications route-task lock poisoned")
+                    .remove(&id),
+            )
+        });
         drop(_transition);
+        if let Some((route, task)) = closed {
+            drop(route);
+            if let Some(task) = task {
+                task.abort();
+            }
+        }
         self.notify_changed();
         self.ensure_sends(id);
         Ok(())
@@ -2872,17 +2896,28 @@ mod tests {
     #[derive(Clone)]
     struct TestRoute {
         value: Value<Vec<RelayUrl>>,
+        done: Arc<AtomicBool>,
     }
 
     impl TestRoute {
+        /// A route that keeps looking until `finish`.
         fn new(destinations: impl IntoIterator<Item = RelayUrl>) -> Self {
             Self {
                 value: Value::new(destinations.into_iter().collect()),
+                done: Arc::new(AtomicBool::new(false)),
             }
         }
 
         fn set(&self, destinations: impl IntoIterator<Item = RelayUrl>) {
             self.value.set(destinations.into_iter().collect()).unwrap();
+        }
+
+        /// The router has nothing more to add.
+        fn finish(&self) {
+            self.done.store(true, Ordering::SeqCst);
+            self.value
+                .set(self.value.snapshot().as_ref().clone())
+                .unwrap();
         }
 
         fn routing(&self) -> Routing {
@@ -2915,6 +2950,10 @@ mod tests {
 
         fn changes(&self) -> Option<Changes> {
             Some(self.value.live().changes())
+        }
+
+        fn finished(&self) -> bool {
+            self.done.load(Ordering::SeqCst)
         }
     }
 
@@ -2960,6 +2999,10 @@ mod tests {
 
         fn changes(&self) -> Option<Changes> {
             Some(self.value.live().changes())
+        }
+
+        fn finished(&self) -> bool {
+            false
         }
     }
 
@@ -4397,17 +4440,45 @@ mod tests {
         .await;
     }
 
-    #[test]
-    fn routed_work_is_never_terminal_and_wrong_event_cannot_settle_a_delivery() {
-        let publications = owner(MemoryPublicationStore::new());
+    #[tokio::test]
+    async fn routed_work_is_terminal_once_the_routers_finish_and_its_relays_answer() {
         let event = signed(&Keys::generate(), "routed");
+        let relay = relay("wss://found.example");
+        let route = TestRoute::new([relay.clone()]);
+        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
         let routed = publications
             .publish(event.clone(), PublishOptions::default())
             .unwrap();
         publications.advance_event_acceptance();
+        assert!(routed.current().unwrap().routing());
+        assert!(routed.route().is_some());
         assert!(!routed.current().unwrap().is_terminal());
-        assert!(!routed.current().unwrap().all_destinations_accepted());
 
+        route.finish();
+        wait_for_state(&routed, |state| !state.routing()).await;
+        assert!(routed.route().is_none(), "a finished route is released");
+        assert!(routed.current().unwrap().routed_description().is_none());
+        assert!(
+            !routed.current().unwrap().is_terminal(),
+            "the found relay has not answered"
+        );
+        publications
+            .inject_answer_for_test(
+                routed.id(),
+                relay,
+                event.id,
+                Sent::Accepted {
+                    message: String::new(),
+                },
+            )
+            .unwrap();
+        assert!(routed.current().unwrap().is_terminal());
+    }
+
+    #[test]
+    fn a_wrong_event_cannot_settle_a_delivery() {
+        let publications = owner(MemoryPublicationStore::new());
+        let event = signed(&Keys::generate(), "routed");
         let relay = relay("wss://one.example");
         let explicit = publications
             .publish(event.clone(), fixed([relay.clone()]))
@@ -4519,11 +4590,10 @@ mod tests {
         let value = Value::new(vec![first_relay.clone()]);
         let active = Arc::new(AtomicUsize::new(0));
         let routing = Routing::new();
-        routing
-            .install(Routers::new().with(CountingRouter {
-                value: value.clone(),
-                active: Arc::clone(&active),
-            }));
+        routing.install(Routers::new().with(CountingRouter {
+            value: value.clone(),
+            active: Arc::clone(&active),
+        }));
         let publications = owner_routed(MemoryPublicationStore::new(), routing);
         let first = publications
             .publish(
@@ -4591,11 +4661,10 @@ mod tests {
     async fn stop_between_route_construction_and_insertion_releases_route_work() {
         let active = Arc::new(AtomicUsize::new(0));
         let routing = Routing::new();
-        routing
-            .install(Routers::new().with(CountingRouter {
-                value: Value::new(vec![relay("wss://install-race.example")]),
-                active: Arc::clone(&active),
-            }));
+        routing.install(Routers::new().with(CountingRouter {
+            value: Value::new(vec![relay("wss://install-race.example")]),
+            active: Arc::clone(&active),
+        }));
         let publications = owner_routed(MemoryPublicationStore::new(), routing);
         let (entered, observed_entry) = mpsc::channel();
         let (release, released) = mpsc::channel();
