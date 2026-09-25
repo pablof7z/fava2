@@ -78,8 +78,9 @@ No later words on combinators or waits: searched `combinator|wait_(for|until|tru
 after 09-15 09:58. The only hits are about scope shorthands.
 
 Verdict: SETTLED: no wait helper in the library. The e2e-apps "fava should provide it" rule does not override his
-explicit no on this exact API. Allowed: one shared helper in app code, `examples/crates/e2e-support` (the directory
-exists on master). Drop e2e-apps step 7's "live wait helper".
+explicit no on this exact API. Allowed: one shared helper in app code, `e2e_repl::wait_until` in
+`examples/crates/e2e-repl` (`e2e-support` has no library and no fava dependency; e2e-apps A10 gives shared
+plumbing to `e2e-repl`). Drop e2e-apps step 7's "live wait helper".
 
 ### 4. `/profile` in the account REPL
 

@@ -7,6 +7,7 @@ use nostr::prelude::{Event, EventBuilder, Filter, PublicKey, RelayUrl};
 
 use crate::output::{CommandError, Output};
 use crate::run::Session;
+use crate::wait::wait_until;
 
 /// `--relay <url>`... and `--as <public_key>`: where and as whom to publish.
 #[derive(Args)]
@@ -178,14 +179,6 @@ impl ReadArgs {
         &self,
         live: &mut Live<Results>,
     ) -> Result<Level<Results>, CommandError> {
-        loop {
-            let level = live.level();
-            if self.answered(level.value()) {
-                return Ok(level);
-            }
-            live.changed()
-                .await
-                .map_err(|_| CommandError::new("the subscription closed"))?;
-        }
+        wait_until(live, |results| Ok(self.answered(results))).await
     }
 }

@@ -530,7 +530,9 @@ The user decided these; master does not do them.
   owner. It uses `clap` (arguments and help), `reedline` (line editing, session history) and
   its terminal backend `crossterm`, which the engine does not call itself. The user asked for "a proper and good repl crate" and floated shared crates as an
   idea; the one-crate split and the crate choices are the agent's. The user's words for the
-  scope of a REPL are "across different verticals" (2026-09-12).
+  scope of a REPL are "across different verticals" (2026-09-12). Shared waiting is
+  `e2e_repl::wait_until` over a `Live`; the library adds no wait combinator (`live-values.md` A12),
+  and each app uses it when it becomes a REPL instead of a local wait helper.
 - A11. The line grammar is `/command words`; `$name = /command words` binds the command's whole
   result; `$name.field.N` reads into it; `$env.NAME` reads the environment; `"…"` keeps spaces;
   `#` starts a comment. The user offered `=> $variable` (2026-08-27) and then both
