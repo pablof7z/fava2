@@ -150,6 +150,12 @@ pub trait RouterWork: Send + Sync {
     fn changes(&self) -> Option<Changes> {
         None
     }
+
+    /// Whether the last `routes` answer is everything this work will add.
+    /// The engine reads it right after `routes`, in the same pass.
+    fn finished(&self) -> bool {
+        true
+    }
 }
 
 /// The app's routers, in the order they run.
@@ -192,10 +198,16 @@ impl SelectedDestination {
 pub struct RouteState {
     revision: RouteRevision,
     destinations: Arc<[SelectedDestination]>,
+    finished: bool,
 }
 impl RouteState {
     pub fn revision(&self) -> RouteRevision {
         self.revision
+    }
+    /// Every router's work has finished, so `destinations` is complete. False
+    /// until routers are installed.
+    pub fn finished(&self) -> bool {
+        self.finished
     }
     pub fn destinations(&self) -> &[SelectedDestination] {
         &self.destinations
@@ -354,6 +366,7 @@ impl Registration {
             let picked = router.routes(&earlier);
             earlier.extend(picked);
         }
+        let finished = work.works.iter().all(|work| work.finished());
         let notification = {
             let mut state = self.transition.lock().expect("route transition poisoned");
             if state.closed
@@ -365,7 +378,8 @@ impl Registration {
             {
                 return;
             }
-            let mut changed = false;
+            let previous = self.value.snapshot();
+            let mut changed = previous.finished != finished;
             for destination in earlier {
                 let filters = state.selected.entry(destination.relay).or_insert_with(|| {
                     changed = true;
@@ -386,11 +400,11 @@ impl Registration {
                         filters: filters.iter().cloned().collect(),
                     })
                     .collect();
-                let previous = self.value.snapshot();
                 self.value
                     .replace(RouteState {
                         revision: RouteRevision(previous.revision.0 + 1),
                         destinations,
+                        finished,
                     })
                     .ok()
             }
@@ -517,6 +531,7 @@ impl Routing {
                 value: Value::new(RouteState {
                     revision: RouteRevision::default(),
                     destinations: Arc::from([]),
+                    finished: false,
                 }),
                 transition: Mutex::new(RouteTransition {
                     closed: false,
