@@ -14,7 +14,7 @@ use fava_relay::{
 use fava_router_fallback::Fallback;
 use fava_router_hints::RelayHints;
 use fava_router_outbox::Outbox;
-use fava_routing::{RouteRequest, RoutedRead, Routers, Routing};
+use fava_routing::{RouteRequest, Routers, Routing};
 use fava_subscriptions::Request;
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::{Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Tag};
@@ -150,12 +150,10 @@ async fn hint_router_reads_only_the_local_cache_and_uses_reference_hints() {
     accept(&events, event.clone(), Source::Relay(relay("observed")));
     let (fava, mut transport) = app(events);
     let routing = Routing::new();
-    routing
-        .install(Routers::new().with(RelayHints::new(&fava, [])))
-        .unwrap();
+    routing.install(Routers::new().with(RelayHints::new(&fava)));
     let route = routing.route(RouteRequest::read(
         [Filter::new().id(event.id)],
-        &RoutedRead::with_event_references([Nip19Event::new(event.id).relays([relay("hint")])]),
+        [Nip19Event::new(event.id).relays([relay("hint")])],
     ));
     assert_eq!(
         route

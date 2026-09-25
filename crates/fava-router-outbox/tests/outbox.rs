@@ -19,7 +19,7 @@ use fava_relay::{
 };
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
-use fava_routing::{Route, RouteRequest, RouteState, RoutedRead, Routers, Routing};
+use fava_routing::{Route, RouteRequest, RouteState, Routers, Routing};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
     SecretKey, Signature, Tag, Tags, Timestamp, UnsignedEvent,
@@ -78,13 +78,13 @@ fn engine(fava: &App, fallback: bool) -> Routing {
         routers = routers.with(Fallback::new([relay("fallback")]));
     }
     let routing = Routing::new();
-    routing.install(routers).unwrap();
+    routing.install(routers);
     routing
 }
 fn engine_with_indexers(fava: &App, indexers: &[RelayUrl]) -> Routing {
     let routers = Routers::new().with(Outbox::new(fava, indexers.to_vec()).unwrap());
     let routing = Routing::new();
-    routing.install(routers).unwrap();
+    routing.install(routers);
     routing
 }
 fn store_path(label: &str) -> std::path::PathBuf {
@@ -143,7 +143,7 @@ fn pubkeys(keys: &[&Keys]) -> BTreeSet<PublicKey> {
 fn read(authors: &[&Keys]) -> RouteRequest {
     RouteRequest::read(
         [Filter::new().kind(Kind::TextNote).authors(pubkeys(authors))],
-        &RoutedRead::default(),
+        [],
     )
 }
 /// Each selected relay, with the authors of each filter sent there.
@@ -974,7 +974,7 @@ async fn store_failure_after_construction_leaves_pubkeys_unknown_for_retry() {
     let (fava, mut transport) = app(events);
     let outbox = Outbox::new(&fava, [relay("indexer")]).unwrap();
     let routing = Routing::new();
-    routing.install(Routers::new().with(outbox)).unwrap();
+    routing.install(Routers::new().with(outbox));
 
     failing.store(true, Ordering::SeqCst);
     let route = routing.route(read(&[&bob]));

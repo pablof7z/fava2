@@ -192,8 +192,7 @@ mod tests {
         routing
             .install(Routers::new().with(TestRouter {
                 destinations: destinations.into_iter().collect::<Vec<_>>().into(),
-            }))
-            .unwrap();
+            }));
         routing
     }
 

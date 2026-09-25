@@ -11,7 +11,7 @@ fn filter(authors: impl IntoIterator<Item = PublicKey>) -> Filter {
     Filter::new().kind(Kind::Metadata).authors(authors)
 }
 fn read(authors: impl IntoIterator<Item = PublicKey>) -> RouteRequest {
-    RouteRequest::read([filter(authors)], &RoutedRead::default())
+    RouteRequest::read([filter(authors)], [])
 }
 fn pick(name: &str, authors: impl IntoIterator<Item = PublicKey> + Clone) -> Destination {
     Destination {
@@ -145,9 +145,7 @@ impl Router for Include {
 #[test]
 fn routers_without_changes_need_no_runtime_and_owner_drop_closes_views() {
     let engine = Routing::new();
-    engine
-        .install(Routers::new().with(Include(relay("app"))))
-        .unwrap();
+    engine.install(Routers::new().with(Include(relay("app"))));
     let route = engine.route(read([Keys::generate().public_key()]));
     assert_eq!(relays(&route), vec![relay("app")]);
     drop(engine);
@@ -162,9 +160,7 @@ async fn each_router_sees_what_earlier_routers_picked_in_this_pass() {
     let first = Controlled::default();
     let second = Controlled::default();
     let engine = Routing::new();
-    engine
-        .install(Routers::new().with(first.clone()).with(second.clone()))
-        .unwrap();
+    engine.install(Routers::new().with(first.clone()).with(second.clone()));
     let route = engine.route(read([alice, bob]));
     first
         .work(0)
@@ -184,13 +180,11 @@ async fn the_last_router_covers_only_what_nothing_earlier_covers_and_its_picks_s
     let bob = Keys::generate().public_key();
     let outbox = Controlled::default();
     let engine = Routing::new();
-    engine
-        .install(
-            Routers::new()
-                .with(outbox.clone())
-                .with(CoverRest(relay("fallback"))),
-        )
-        .unwrap();
+    engine.install(
+        Routers::new()
+            .with(outbox.clone())
+            .with(CoverRest(relay("fallback"))),
+    );
     let route = engine.route(read([alice, bob]));
     assert_eq!(
         filters_on(&route, &relay("fallback")),
@@ -227,13 +221,11 @@ async fn the_last_router_covers_only_what_nothing_earlier_covers_and_its_picks_s
 async fn an_included_relay_that_covers_no_one_does_not_stop_the_last_router() {
     let alice = Keys::generate().public_key();
     let engine = Routing::new();
-    engine
-        .install(
-            Routers::new()
-                .with(Include(relay("app")))
-                .with(CoverRest(relay("fallback"))),
-        )
-        .unwrap();
+    engine.install(
+        Routers::new()
+            .with(Include(relay("app")))
+            .with(CoverRest(relay("fallback"))),
+    );
     let route = engine.route(read([alice]));
     assert_eq!(relays(&route), vec![relay("app"), relay("fallback")]);
     engine.shutdown().await;
@@ -253,7 +245,7 @@ async fn reads_and_publications_follow_the_same_rules() {
     );
     let router = Controlled::default();
     let engine = Routing::new();
-    engine.install(Routers::new().with(router.clone())).unwrap();
+    engine.install(Routers::new().with(router.clone()));
     let route = engine.route(request);
     router
         .work(0)
@@ -271,20 +263,21 @@ async fn reads_and_publications_follow_the_same_rules() {
 }
 
 #[tokio::test]
-async fn routes_opened_before_installation_stay_empty_and_install_is_once() {
+async fn routes_opened_before_installation_stay_empty_until_routers_arrive() {
     let engine = Routing::new();
     let route = engine.route(read([Keys::generate().public_key()]));
     assert!(route.snapshot().destinations().is_empty());
-    engine
-        .install(Routers::new().with(CoverRest(relay("fallback"))))
-        .unwrap();
+    engine.install(Routers::new().with(CoverRest(relay("fallback"))));
     assert_eq!(relays(&route), vec![relay("fallback")]);
-    assert_eq!(
-        engine.install(Routers::new()),
-        Err(InstallError::AlreadyInstalled)
-    );
     engine.shutdown().await;
-    assert_eq!(engine.install(Routers::new()), Err(InstallError::Closed));
+}
+
+#[test]
+#[should_panic(expected = "routers installed twice")]
+fn installing_twice_panics() {
+    let engine = Routing::new();
+    engine.install(Routers::new());
+    engine.install(Routers::new());
 }
 
 struct Dropped(Arc<AtomicUsize>);
@@ -325,12 +318,10 @@ async fn final_route_release_drops_only_its_work_and_obsolete_updates_cannot_res
     let router = Controlled::default();
     let dropped = Arc::new(AtomicUsize::new(0));
     let engine = Routing::new();
-    engine
-        .install(Routers::new().with(Retaining {
-            inner: router.clone(),
-            dropped: dropped.clone(),
-        }))
-        .unwrap();
+    engine.install(Routers::new().with(Retaining {
+        inner: router.clone(),
+        dropped: dropped.clone(),
+    }));
     let alice = Keys::generate().public_key();
     let first = engine.route(read([alice]));
     let weak = first.downgrade();
@@ -372,7 +363,7 @@ async fn coalesced_router_updates_are_reread_and_route_notifications_allow_reent
     let bob = Keys::generate().public_key();
     let router = Controlled::default();
     let engine = Routing::new();
-    engine.install(Routers::new().with(router.clone())).unwrap();
+    engine.install(Routers::new().with(router.clone()));
     let route = engine.route(read([alice, bob]));
     let wakes = Arc::new(AtomicUsize::new(0));
     let waker = Waker::from(Arc::new(Reenter {
@@ -403,7 +394,7 @@ async fn router_signals_trigger_a_new_pass_without_manual_refresh() {
     let alice = Keys::generate().public_key();
     let router = Controlled::default();
     let engine = Routing::new();
-    engine.install(Routers::new().with(router.clone())).unwrap();
+    engine.install(Routers::new().with(router.clone()));
     let route = engine.route(read([alice]));
     let mut live = route.live();
     router
@@ -435,9 +426,7 @@ impl Router for HoldsSomething {
 async fn shutdown_drops_the_routers() {
     let dropped = Arc::new(AtomicUsize::new(0));
     let engine = Routing::new();
-    engine
-        .install(Routers::new().with(HoldsSomething(Counted(dropped.clone()))))
-        .unwrap();
+    engine.install(Routers::new().with(HoldsSomething(Counted(dropped.clone()))));
     let keep = engine.clone();
     engine.shutdown().await;
     assert_eq!(
@@ -508,7 +497,7 @@ async fn shutdown_during_install_waits_for_prepared_work_destruction() {
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
     }
-    assert_eq!(install.join().unwrap(), Ok(()));
+    install.join().unwrap();
     tokio::time::timeout(Duration::from_secs(1), done)
         .await
         .unwrap();

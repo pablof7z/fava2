@@ -22,7 +22,7 @@ use fava_live::{Input, Live, Value};
 use fava_publications::Publications;
 use fava_relay::{Req, ReqPhase, ReqState};
 use fava_relay_pools::RelayPool;
-use fava_routing::{Route, RouteRequest, RoutedRead, Routing};
+use fava_routing::{Route, RouteRequest, Routing};
 use imbl::OrdMap;
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::{
@@ -2760,11 +2760,11 @@ async fn run_network(
                 {
                     reused
                 } else {
-                    let references = RoutedRead::with_event_references(
-                        core.request.event_references.iter().cloned(),
-                    );
                     applied_route_filters = Some(filters.clone());
-                    routing.route(RouteRequest::read(filters.clone(), &references))
+                    routing.route(RouteRequest::read(
+                        filters.clone(),
+                        core.request.event_references.iter().cloned(),
+                    ))
                 }
             })
         } else {
@@ -5308,9 +5308,7 @@ mod tests {
         let pool =
             RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
         let routing = Routing::new();
-        routing
-            .install(fava_routing::Routers::new().with(FixedRouter(relay.clone())))
-            .unwrap();
+        routing.install(fava_routing::Routers::new().with(FixedRouter(relay.clone())));
         let subscriptions = subscriptions(owner.events.clone()).with_relays(Some(routing), pool);
         let subscription = subscriptions
             .subscribe(
@@ -5341,9 +5339,7 @@ mod tests {
         let pool =
             RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
         let routing = Routing::new();
-        routing
-            .install(fava_routing::Routers::new().with(FixedRouter(relay.clone())))
-            .unwrap();
+        routing.install(fava_routing::Routers::new().with(FixedRouter(relay.clone())));
         let subscriptions = subscriptions(owner.events.clone()).with_relays(Some(routing), pool);
         let (alice, bob) = (Keys::generate().public_key(), Keys::generate().public_key());
         let authors = Value::new(BTreeSet::from([alice]));

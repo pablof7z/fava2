@@ -6,14 +6,13 @@ use nostr::prelude::{EventId, Filter, RelayUrl};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-/// Offers its configured relays, the relays a request names, and the relays
-/// where the local cache has seen the events it references. It only reads the
-/// local cache and covers no one specific.
+/// Offers the relays a request names and the relays where the local cache has
+/// seen the events it references. It only reads the local cache and covers no
+/// one specific.
 pub struct RelayHints {
     shared: Arc<Shared>,
 }
 struct Shared {
-    relays: BTreeSet<RelayUrl>,
     watch: Subscription,
     ids: Value<BTreeSet<EventId>>,
     references: Mutex<References>,
@@ -23,7 +22,7 @@ struct References {
     counts: BTreeMap<EventId, usize>,
 }
 impl RelayHints {
-    pub fn new(fava: &Fava, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
+    pub fn new(fava: &Fava) -> Self {
         let ids = Value::new(BTreeSet::new());
         let local = fava
             .scoped(Scope {
@@ -42,7 +41,6 @@ impl RelayHints {
             .expect("the live referenced-event observation is valid");
         Self {
             shared: Arc::new(Shared {
-                relays: relays.into_iter().collect(),
                 watch,
                 ids,
                 references: Mutex::new(References::default()),
@@ -52,7 +50,7 @@ impl RelayHints {
 }
 impl Router for RelayHints {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
-        let mut hints = self.shared.relays.clone();
+        let mut hints = BTreeSet::new();
         let (ids, filters): (BTreeSet<EventId>, Vec<Filter>) = match request {
             RouteRequest::Read(read) => {
                 hints.extend(
@@ -143,7 +141,7 @@ impl Shared {
 }
 
 struct HintsWork {
-    /// Configured and named relays, plus where referenced events were seen.
+    /// Named relays, plus where referenced events were seen.
     shared: Arc<Shared>,
     hints: BTreeSet<RelayUrl>,
     filters: Vec<Filter>,
@@ -193,7 +191,6 @@ mod tests {
     use fava_event_store::EventStore;
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_publications::MemoryPublicationStore;
-    use fava_routing::RoutedRead;
     use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -224,7 +221,7 @@ mod tests {
     }
 
     fn read(ids: impl IntoIterator<Item = EventId>) -> RouteRequest {
-        RouteRequest::read([Filter::new().ids(ids)], &RoutedRead::default())
+        RouteRequest::read([Filter::new().ids(ids)], [])
     }
 
     fn relays(work: &dyn RouterWork) -> BTreeSet<RelayUrl> {
@@ -254,7 +251,7 @@ mod tests {
             )
             .unwrap();
         let fava = app(store);
-        let router = RelayHints::new(&fava, []);
+        let router = RelayHints::new(&fava);
         assert_eq!(router.shared.ids.revision(), 0);
 
         let first_work = router.open(&read([first.id]));
@@ -300,7 +297,7 @@ mod tests {
             },
         })
         .unwrap();
-        let router = RelayHints::new(&fava, []);
+        let router = RelayHints::new(&fava);
 
         let work = router.open(&read([event.id]));
         assert_eq!(relays(work.as_ref()), BTreeSet::from([relay]));

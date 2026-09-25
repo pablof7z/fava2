@@ -91,10 +91,6 @@ impl Outbox {
         Ok(Self { shared })
     }
 
-    pub fn indexers(&self) -> &BTreeSet<RelayUrl> {
-        &self.shared.indexers
-    }
-
     /// Resolves every requested pubkey against the map, joining any live
     /// lookup already covering it and starting one for the rest. Runs under
     /// one lock so two routes can never start a duplicate lookup for the

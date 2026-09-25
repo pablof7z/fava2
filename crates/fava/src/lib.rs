@@ -148,9 +148,7 @@ impl Fava {
     /// use it like any app code. Call it once.
     pub fn routers(self, build: impl FnOnce(&Self) -> Routers) -> Self {
         let routers = build(&self);
-        self.routing
-            .install(routers)
-            .expect("a Fava being built installs its routers once");
+        self.routing.install(routers);
         self
     }
 

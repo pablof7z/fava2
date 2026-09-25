@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 
 use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
-use fava_routing::RoutedRead;
 use fava_routing::{Destination, Route, RouteRequest, Router, RouterWork, Routers, Routing};
 use nostr::prelude::RelayUrl;
 use nostr::prelude::{Filter, Keys, Kind, PublicKey, Tag, Tags};
@@ -22,11 +21,11 @@ fn picks(route: &Route) -> BTreeSet<(RelayUrl, Vec<Filter>)> {
 }
 fn route(routers: Routers, request: RouteRequest) -> Route {
     let routing = Routing::new();
-    routing.install(routers).unwrap();
+    routing.install(routers);
     routing.route(request)
 }
 fn read(filter: Filter) -> RouteRequest {
-    RouteRequest::read([filter], &RoutedRead::default())
+    RouteRequest::read([filter], [])
 }
 
 /// Covers some pubkeys on one relay, as an outbox router that knows their lists would.
