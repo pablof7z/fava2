@@ -3,18 +3,17 @@
 run these commands from the repository root. use repository tooling directly;
 no agent-owned files or launchers are required.
 
+Bazel is the only test runner. `tools/bazelw` runs Bazel with a per-checkout
+output root and the shared disk cache from `.bazelrc`, so worktrees share build
+results and keep their own outputs. Cargo builds and runs the apps and the
+release benchmarks by hand; it runs no gate.
+
 ## preparation
 
-fetch locked Cargo dependencies explicitly before an offline run:
-
-```sh
-tools/cargow fetch --locked
-```
-
-for the full workspace or relay-backed E2E packages, also prepare the declared
-fixture executables. the ordinary relay lives in its own Cargo workspace and
-Bazel dependency graph so its SQLite dependency does not enter the root Cargo
-lockfile. library-only tests do not need these fixtures.
+Bazel builds the fixture executables its tests need. To run an app or a
+launcher by hand with Cargo, build the declared fixtures and export their
+paths. the ordinary relay lives in its own Cargo workspace and Bazel dependency
+graph so its SQLite dependency does not enter the root Cargo lockfile.
 
 ```sh
 tools/bazelw build //:nostr-rs-relay //:verse-groups-relay \
@@ -26,34 +25,29 @@ export FAVA_E2E_GROUP_RELAY_BIN="$repo_root/$(tools/bazelw cquery --repository_d
 export FAVA_E2E_NIP01_WIRE_BIN="$repo_root/$(tools/bazelw cquery --repository_disable_download --output=files //examples/crates/e2e-support:nip01-wire)"
 ```
 
-absolute paths matter: Cargo tests can run from their package directories, not
-the repository root.
+absolute paths matter: a Cargo-run app can start from its package directory,
+not the repository root.
 
 ## checks
 
 ```sh
-tools/cargow nextest run --workspace --all-targets --locked --offline
-tools/cargow test --workspace --doc --locked --offline
-tools/cargow fmt --all -- --check
-tools/cargow clippy --workspace --all-targets --locked --offline -- -D warnings
-tools/check-build-parity.sh
-tools/bazelw test //:all --nocache_test_results --repository_disable_download
+tools/bazelw test //crates/... //examples/... --nocache_test_results --repository_disable_download
+tools/bazelw build --config=fmt-check //crates/... //examples/...
+tools/bazelw build --config=clippy //crates/... //examples/...
 ```
 
-`cargo-nextest` must satisfy the minimum version in `.config/nextest.toml`.
-its ordinary default profile applies to every unit and integration test, not
-just the owner regressions. each test has a 360-second deadline, followed by a
-10-second termination grace period. on Unix, nextest terminates the test's
-process group. the 20-minute global deadline bounds test execution, with
-termination cleanup afterward; it is not a deadline for Cargo compilation.
+The first command runs every test target under `//crates` and `//examples`,
+unit, integration, end-to-end and doctests. A new test target is picked up
+without listing it anywhere. Each crate's `doc` target compiles and runs the
+Rust samples in its `README.md`, which the crate root includes as its
+documentation; a sample that needs a relay or an endless loop is `no_run`, so
+it still compiles. `--keep_going` shows every failure in one run;
+`--test_output=errors` prints a failing test's output at once, and each target
+keeps its own `test.log` under `bazel-testlogs`.
 
-retries are disabled. captured failure output is printed immediately and again
-in the final summary. tests also fail when inherited stdout/stderr handles
-remain open beyond the configured leak timeout. these are native runner
-settings, not timeouts added to the SDK.
-
-nextest does not run doctests, so keep the separate Cargo doctest command.
-Bazel uses its own native test timeouts; nextest settings do not govern Bazel.
+Bazel gives each test target its own timeout. The batch-head latency test in
+`fava-relay` shares the `//crates/fava-relay:tests` target, which is tagged
+`exclusive` so nothing else runs beside its 10 ms bound.
 
 ## performance
 
@@ -96,15 +90,11 @@ any structurally unavailable cell in the owning change's `benchmarks.md`.
 
 the shared `examples/crates/e2e-support/live/run-supervised.py` launcher owns
 real relay process groups, post-bind readiness, a 300-second fixture/app
-deadline, and fixture cleanup. nextest's process-group timeout complements
-that supervision; its leak check detects inherited stdout/stderr handles,
-not arbitrary detached children.
+deadline, and fixture cleanup. Bazel's test timeout bounds the whole run.
 
 the supervisor-lifetime, fixture-lifetime and ordinary AUTH-decline checks
-(including deliberate AUTH rejection) also run in the ordinary workspace and
-root Bazel suites. after fixture preparation, their focused commands are:
+(including deliberate AUTH rejection) run in Bazel. their focused command is:
 
 ```sh
-tools/cargow nextest run -p e2e-support --test ordinary_checks --locked --offline
 tools/bazelw test //examples/crates/e2e-support:ordinary-checks --nocache_test_results --repository_disable_download
 ```

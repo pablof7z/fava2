@@ -498,7 +498,7 @@ The user decided these; master does not do them.
 ## Assumptions
 
 - A1. Apps live in `examples/e2e/<app>`, one Cargo package `fava2-<app>` each, every one a root
-  workspace member with its Bazel tests in `//:all`. Example-only shared crates live in
+  workspace member with its Bazel tests under `//examples/...`. Example-only shared crates live in
   `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
 - A2. Only `account` is a REPL. The other seven apps are fixed scenario runs: each runs its
