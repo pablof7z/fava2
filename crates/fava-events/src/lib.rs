@@ -519,23 +519,21 @@ impl Events {
                     results[index] = Some(Err(AcceptError::Store(error)));
                     continue;
                 }
-                Ok(true) => {
-                    match self.held_copy(&event) {
-                        Err(error) => {
-                            results[index] = Some(Err(error));
-                            continue;
-                        }
-                        Ok(Some(held)) => {
-                            let mut sources = held.sources().clone();
-                            sources.insert(source.clone());
-                            let updated = EventRecord::new(held.event_arc(), sources);
-                            valid.push(VerifiedEvent::from_held(&held));
-                            valid_work.push((index, Stream::Added(updated)));
-                            continue;
-                        }
-                        Ok(None) => {}
+                Ok(true) => match self.held_copy(&event) {
+                    Err(error) => {
+                        results[index] = Some(Err(error));
+                        continue;
                     }
-                }
+                    Ok(Some(held)) => {
+                        let mut sources = held.sources().clone();
+                        sources.insert(source.clone());
+                        let updated = EventRecord::new(held.event_arc(), sources);
+                        valid.push(VerifiedEvent::from_held(&held));
+                        valid_work.push((index, Stream::Added(updated)));
+                        continue;
+                    }
+                    Ok(None) => {}
+                },
                 Ok(false) => {}
             }
 
@@ -1049,11 +1047,7 @@ mod tests {
             Ok(self.records.lock().unwrap().contains_key(id))
         }
 
-        fn save(
-            &self,
-            events: &[VerifiedEvent],
-            source: &Source,
-        ) -> Result<(), EventStoreError> {
+        fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError> {
             if self.fail_save.load(Ordering::Relaxed) {
                 return Err(EventStoreError::new(TestError));
             }
@@ -1127,11 +1121,7 @@ mod tests {
             self.inner.has_event_id(id)
         }
 
-        fn save(
-            &self,
-            events: &[VerifiedEvent],
-            source: &Source,
-        ) -> Result<(), EventStoreError> {
+        fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError> {
             self.inner.save(events, source)
         }
 

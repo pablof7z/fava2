@@ -153,7 +153,6 @@ fn relay_list(keys: &Keys, time: u64, relay: &RelayUrl) -> Event {
         .unwrap()
 }
 
-
 async fn has_event(subscription: &Subscription, id: EventId) {
     let results = subscription.live();
     while !results.snapshot().events.contains_key(&id) {
@@ -305,9 +304,8 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
 async fn subscriptions_with_the_same_filter_share_one_req_until_the_last_is_dropped() {
     tokio::time::timeout(Duration::from_secs(8), async {
         let relay = Relay::bind().await;
-        let fava = app("shared").routers(|_| {
-            Routers::new().with(AppRelays::new([relay.url.clone()]))
-        });
+        let fava =
+            app("shared").routers(|_| Routers::new().with(AppRelays::new([relay.url.clone()])));
         let alice = Keys::generate();
         let first = fava.subscribe(profile_filter(alice.public_key())).unwrap();
         let mut wire = relay.accept().await;
@@ -343,9 +341,8 @@ async fn subscriptions_with_the_same_filter_share_one_req_until_the_last_is_drop
 async fn changing_one_subscriptions_authors_preserves_another_subscriptions_req() {
     tokio::time::timeout(Duration::from_secs(8), async {
         let relay = Relay::bind().await;
-        let fava = app("changing").routers(|_| {
-            Routers::new().with(AppRelays::new([relay.url.clone()]))
-        });
+        let fava =
+            app("changing").routers(|_| Routers::new().with(AppRelays::new([relay.url.clone()])));
         // Keep the connection's lifetime separate from each metadata REQ's.
         let keeper = fava
             .relays()

@@ -6,11 +6,11 @@ use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
+use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
 use fava_relay::Relay;
 use fava_relay::channel_transport::ChannelTransport;
 use fava_relay_pools::RelayPool;
 use fava_routing::Routing;
-use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
 use fava_subscriptions::Subscriptions;
 use nostr::prelude::*;
 

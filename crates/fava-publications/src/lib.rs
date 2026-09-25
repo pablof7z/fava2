@@ -2797,8 +2797,7 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
-        let publications =
-            open(store.clone(), accounts.clone(), event_owner()).unwrap();
+        let publications = open(store.clone(), accounts.clone(), event_owner()).unwrap();
         let builder = EventBuilder::new(Kind::TextNote, "durable tagged builder")
             .tag_value(Tag::parse(["unknown", "raw"]).unwrap())
             .unwrap()
@@ -2977,8 +2976,7 @@ mod tests {
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
         let events = event_owner();
-        let publications =
-            open(MemoryPublicationStore::new(), accounts, events).unwrap();
+        let publications = open(MemoryPublicationStore::new(), accounts, events).unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "offline routed").tag(
@@ -3155,8 +3153,7 @@ mod tests {
         let store = RecordingStore::default();
         let events = event_owner();
         let no_account_calls = Arc::new(AtomicUsize::new(0));
-        let publications =
-            open(store.clone(), Accounts::new(), events.clone()).unwrap();
+        let publications = open(store.clone(), Accounts::new(), events.clone()).unwrap();
         assert_no_delivery_path_has_no_effect(
             &publications,
             &store,
@@ -3334,8 +3331,7 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
-        let publications =
-            open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
         let relay = relay("wss://one.example");
 
         let builder = publications
@@ -3604,8 +3600,7 @@ mod tests {
     #[test]
     fn a_failed_admission_write_returns_the_failure_and_retains_nothing() {
         let store = FailingStore::default();
-        let publications =
-            open(store.clone(), Accounts::new(), event_owner()).unwrap();
+        let publications = open(store.clone(), Accounts::new(), event_owner()).unwrap();
         store.failing.store(true, Ordering::SeqCst);
 
         let error = match publications
@@ -3627,8 +3622,7 @@ mod tests {
     #[test]
     fn a_failed_write_after_admission_loses_only_that_write() {
         let store = FailingStore::default();
-        let publications =
-            open(store.clone(), Accounts::new(), event_owner()).unwrap();
+        let publications = open(store.clone(), Accounts::new(), event_owner()).unwrap();
         let event = signed(&Keys::generate(), "overlap");
         let publication = publications
             .publish(event.clone(), fixed([relay("wss://one.example")]))
@@ -3766,8 +3760,7 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner { keys: keys.clone() }))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications =
-            open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
         let id = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "shutdown"),
@@ -3941,8 +3934,7 @@ mod tests {
     async fn stop_retains_event_destinations_and_answers_and_survives_restart() {
         let store = MemoryPublicationStore::new();
         let events = event_owner();
-        let publications =
-            open(store.clone(), Accounts::new(), events.clone()).unwrap();
+        let publications = open(store.clone(), Accounts::new(), events.clone()).unwrap();
         let event = signed(&Keys::generate(), "stopped publication");
         let one = relay("wss://one.example");
         let two = relay("wss://two.example");
@@ -4208,8 +4200,7 @@ mod tests {
             .add_signer(Arc::new(Refusing(keys.clone())))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications =
-            open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "refused"),
@@ -4280,8 +4271,7 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner { keys: keys.clone() }))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications =
-            open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
 
         let publication = publications
             .publish(
@@ -4350,8 +4340,7 @@ mod tests {
         accounts
             .add_signer(Arc::new(LocalSigner::new(bob.clone())))
             .unwrap();
-        let publications =
-            open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
 
         let alice_publication = publications
             .publish(

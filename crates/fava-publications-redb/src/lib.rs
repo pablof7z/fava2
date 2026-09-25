@@ -137,7 +137,7 @@ mod tests {
         Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap())
     }
 
-    fn pool(transport: Arc<ChannelTransport>,events: Events) -> RelayPool {
+    fn pool(transport: Arc<ChannelTransport>, events: Events) -> RelayPool {
         RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()))
     }
 

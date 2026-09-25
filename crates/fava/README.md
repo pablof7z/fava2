@@ -62,9 +62,9 @@ both relay work and routing off: it consults no router and opens no relay
 request, regardless of that snapshot.
 
 `sources.on_relays` names relay URLs to ask or publish on. Routers may add URLs
-when `routing` is true. `exclusive_relays` constrains admitted event sources
-only; on its own it also supplies `on_relays`, but it never filters publication
-destinations. Supplying either URL set defaults `routing` to false unless that
+when `routing` is true. `exclusive_relays` limits admitted event sources to
+those relays and the app's own events; on its own it also supplies `on_relays`,
+and it limits publication destinations to those relays. Supplying either URL set defaults `routing` to false unless that
 same scope explicitly sets it true. `relays: false` opens no REQ, and a publish
 under it returns `PublishError::NoDeliveryPath`.
 `cache: false` omits accepted history selected by the caller's filters. Query

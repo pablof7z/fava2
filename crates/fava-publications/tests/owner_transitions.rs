@@ -93,7 +93,7 @@ fn assert_reentry_returns(run: impl FnOnce(mpsc::Sender<&'static str>) + Send + 
 
 /// A relay pool over `transport`; its connections complete only as the
 /// transport's control end allows.
-fn pool(transport: Arc<ChannelTransport>,events: Events) -> RelayPool {
+fn pool(transport: Arc<ChannelTransport>, events: Events) -> RelayPool {
     RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()))
 }
 
@@ -156,11 +156,7 @@ impl EventStore for DelayedEventStore {
         self.inner.has_event_id(id)
     }
 
-    fn save(
-        &self,
-        events: &[VerifiedEvent],
-        source: &Source,
-    ) -> Result<(), EventStoreError> {
+    fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError> {
         self.gate.entered.send(()).unwrap();
         self.gate.release.lock().unwrap().recv().unwrap();
         self.inner.save(events, source)
