@@ -179,7 +179,7 @@ while True:
         print("exited-leader group cleanup: passed")
     finally:
         if process is not None:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGKILL)
             await asyncio.wait_for(read_pipe(reader, 1), 3)
         if writer is not None:
