@@ -2,8 +2,9 @@
 
 mod matcher;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -12,6 +13,7 @@ use fava_event_model::{VerifiedEvent, VerifyEventError};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_live::{Live, Value};
 use imbl::OrdMap;
+use lru::LruCache;
 use matcher::{Matcher, WatchId};
 use nostr::prelude::{
     Coordinate, Event, EventId, Filter, Kind, MatchEventOptions, SingleLetterTag, Timestamp,
@@ -417,47 +419,14 @@ impl Version {
     }
 }
 
-struct LruMap<K, V> {
-    capacity: usize,
-    entries: BTreeMap<K, V>,
-    order: VecDeque<K>,
-}
-
-impl<K: Clone + Ord, V: Clone> LruMap<K, V> {
-    fn new(capacity: usize) -> Self {
-        Self {
-            capacity,
-            entries: BTreeMap::new(),
-            order: VecDeque::new(),
-        }
-    }
-
-    fn get(&mut self, key: &K) -> Option<V> {
-        let value = self.entries.get(key).cloned()?;
-        self.touch(key.clone());
-        Some(value)
-    }
-
-    fn insert(&mut self, key: K, value: V) {
-        self.entries.insert(key.clone(), value);
-        self.touch(key);
-        while self.entries.len() > self.capacity {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            }
-        }
-    }
-
-    fn touch(&mut self, key: K) {
-        self.order.retain(|candidate| candidate != &key);
-        self.order.push_back(key);
-    }
+fn lru<K: std::hash::Hash + Eq, V>(capacity: usize) -> LruCache<K, V> {
+    LruCache::new(NonZeroUsize::new(capacity).expect("LRU capacity is not zero"))
 }
 
 struct EventsInner {
     store: Arc<dyn EventStore>,
-    versions: Mutex<LruMap<Coordinate, Version>>,
-    recent: Mutex<LruMap<EventId, ()>>,
+    versions: Mutex<LruCache<Coordinate, Version>>,
+    recent: Mutex<LruCache<EventId, ()>>,
     registry: Arc<Registry>,
     closed: AtomicBool,
 }
@@ -493,8 +462,8 @@ impl Events {
         Self {
             inner: Arc::new(EventsInner {
                 store: Arc::new(store),
-                versions: Mutex::new(LruMap::new(VERSIONS_CAPACITY)),
-                recent: Mutex::new(LruMap::new(RECENT_CAPACITY)),
+                versions: Mutex::new(lru(VERSIONS_CAPACITY)),
+                recent: Mutex::new(lru(RECENT_CAPACITY)),
                 registry: Arc::new(Registry::new()),
                 closed: AtomicBool::new(false),
             }),
@@ -536,7 +505,7 @@ impl Events {
                                 .recent
                                 .lock()
                                 .expect("recent event lock poisoned")
-                                .insert(event_id, ());
+                                .put(event_id, ());
                             self.stream_added(record(&verified, &source), true);
                             results[index] = Some(Ok(()));
                         }
@@ -778,6 +747,7 @@ impl Events {
             .lock()
             .expect("versions lock poisoned")
             .get(coordinate)
+            .copied()
         {
             return Ok(Some(version));
         }
@@ -806,9 +776,9 @@ impl Events {
         let mut versions = self.inner.versions.lock().expect("versions lock poisoned");
         if versions
             .get(&coordinate)
-            .is_none_or(|known| version.is_newer_than(known))
+            .is_none_or(|known| version.is_newer_than(*known))
         {
-            versions.insert(coordinate, version);
+            versions.put(coordinate, version);
         }
     }
 
