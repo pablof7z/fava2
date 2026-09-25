@@ -632,12 +632,12 @@ for it to be simplified.
   returns the net changes since the last drain (additions, then ephemeral events, then removals)
   with the current records they lead to. `live()` only wakes; it carries no events.
 - A16. Watches with the same filter, ignoring `limit`, `since` and `until`, share one matcher entry.
-  An entry is filed under its most selective values: ids; otherwise the smallest set among `e`, `p`,
-  `a` and `q` tag values; otherwise authors; otherwise the smallest other tag set; otherwise kinds;
-  otherwise it is checked for every event. `e` and `p` values are keyed as 32-byte values, other tag
-  values as text. Every tag letter is indexed, so the user's 2026-09-15 09:10 event reaches all five
-  of the user's observers; preferring `e`, `p`, `a` and `q` is an agent choice that the user's question "why would
-  e and p be special in any way?" did not settle.
+  An entry is filed under its most selective values: ids; otherwise the smallest tag set of any
+  letter; otherwise authors; otherwise kinds; otherwise it is checked for every event. Every tag
+  value is keyed as text, whatever its letter, so `e` and `p` are not special (the user's question
+  "why would e and p be special in any way?", 2026-09-15 09:10) and a filter value that is not hex
+  still receives the events that carry it. The order (tags, then authors, then kinds) is an agent
+  choice.
 - A17. `fava-events` does not touch a filter's `search`; the one place that clears it is
   Subscriptions, through which every app read reaches `fava-events` ([Subscriptions](subscriptions.md)
   A19). The store's conformance suite and benchmark have no `search` case ([Event store](event-store.md)
