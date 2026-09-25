@@ -73,7 +73,7 @@ whoever implements it. The not-active marker is a mechanism of that repository.
 proposed rules, one of which was a test asserting that an old stored row cannot be read. See also
 2026-08-30 17:54 below, and A16. The second paragraph answers another proposed rule, evidently a
 gate against `_compat`, `_legacy` and deprecated code (the agent's proposal is not in the
-archives). It predates the user's 2026-08-15 demands to delete the CI checks (A22).
+archives). It predates the user's 2026-08-15 demands to delete the CI checks (A21).
 
 > /goal ok, its completly hallucinated; also delete, delete the files, delete the script, delete the
 > CI bullshit, delete the agents.md comment, delte, delete, delete -- we are REMOVING stupid things,
@@ -565,10 +565,9 @@ numbers in it are the user's example. A performance result is reported with how 
 - A3. Gates run offline against owned local fixtures only; the user never asked for this (searched
   for `no network|without network|offline`: every hit is about the app being offline). Network is used only to prepare: fetching
   locked dependencies and building fixture binaries, and fetching benchmark samples by hand.
-  Two tests in `crates/fava/tests/autonomous_relay.rs` talk to an external relay only when
-  `FAVA_TEST_RELAY_URL` or `FAVA_READ_RELAY` is set; the gates unset both, so there the tests return
-  without testing anything. The user rejected opt-in live tests (2026-08-26 14:46–14:48): see
-  [Requested, not met by master](#requested-not-met-by-master).
+  No test talks to an external relay: the two opt-in tests that did
+  (`crates/fava/tests/autonomous_relay.rs`) were deleted in commit `cacb8b0`. The user rejected opt-in
+  live tests (2026-08-26 14:46–14:48).
 - A4. The test runner owns deadlines and output (answering 2026-09-09 14:57): each nextest test has
   a 360-second deadline with a 10-second grace, the whole run 20 minutes; retries are off; a test
   whose inherited output handles outlive it by 1 second fails; failure output is printed at once and
@@ -579,7 +578,7 @@ numbers in it are the user's example. A performance result is reported with how 
   and a NIP-01 wire helper behind the NIP-42 AUTH profiles. Every fixture binds `127.0.0.1:0`. The
   choice of relays is the agent's; the user named Croissant in the predecessor repository, which
   fava2 does not use because no verified Croissant binary is in the checkout.
-- A6. Relay-fixture processes are owned by one launcher, `run-supervised.py`, which kills every
+- A6. Relay-fixture processes are owned by one launcher, `examples/crates/e2e-support/live/run-supervised.py`, which kills every
   process group it started and records what it launched. These Python fixture scripts are part of
   the test suite, unlike the agent-side Python wrappers the user rejected on 2026-09-09.
 - A7. Tests and example apps generate their own keys (`Keys::generate`); nothing guards test secrets.
@@ -596,8 +595,8 @@ numbers in it are the user's example. A performance result is reported with how 
   runs at 10k, 100k and 1M events, the realistic size the user asked for (2026-07-13).
 - A11. A measurement is recorded with its commands, corpus size, machine core count, every threshold
   result, and any cell that could not be measured, in a `benchmarks.md` beside the design record
-  of the change that ran it; the SQLite store's numbers are in `after-numbers.md` at the repository
-  root. Open: where measurement records live once the design-record process is settled
+  of the change that ran it; the SQLite store's numbers (`after-numbers.md`) are in git history, at
+  commit `cacb8b0^`. Open: where measurement records live once the design-record process is settled
   ([Miscellaneous](misc.md)).
 - A12. The event store's behavior is checked by one conformance suite
   (`crates/fava-event-store/tests/conformance.rs`) written against the `EventStore` trait. SQLite is
@@ -643,13 +642,11 @@ numbers in it are the user's example. A performance result is reported with how 
 - A19. Build parity is `tools/check-build-parity.sh`: every listed package has a Cargo manifest, a
   `BUILD.bazel` that declares its sources and manifest, and no absolute Cargo path. It does not check
   per-target dependencies.
-- A20. Experiments and spikes (`experiments/`, `spikes/`) are standalone crates outside the Cargo
-  workspace and the gates.
-- A21. `//:all` is a hand-kept list. `//crates/fava:scoped_api` and `//crates/fava-router-hints:tests`
+- A20. `//:all` is a hand-kept list. `//crates/fava:scoped_api` and `//crates/fava-router-hints:tests`
   are declared Bazel tests missing from it, so Bazel runs fewer tests than nextest; they should be
   added. `//crates/fava-events:workload` is also missing, but its tests already run inside
   `//crates/fava-events:ingest_bench`, which compiles the same file.
-- A22. fava2 has no gate against `_compat`, `_legacy` or deprecated code. Open: whether the user's
+- A21. fava2 has no gate against `_compat`, `_legacy` or deprecated code. Open: whether the user's
   2026-07-28 support for such a gate survives the user's 2026-08-15 demands to delete CI checks;
   recommendation: no gate, following the 2026-08-15 demands.
 
@@ -663,7 +660,7 @@ fava2 is verified locally, by agents, with the repository's own tools. There is 
 Cargo and Bazel both build the whole workspace. `Cargo.toml`/`Cargo.lock` carry dependency
 metadata; Bazel (9.2.0 through Bazelisk, `rules_rust` with Crate Universe) builds the same crates and
 the fixture binaries, and its `//:all` test suite lists the crate, example and fixture test targets
-(A21). The Rust toolchain is pinned to 1.90 (`rust-toolchain.toml`); the Verse relay fixture
+(A20). The Rust toolchain is pinned to 1.90 (`rust-toolchain.toml`); the Verse relay fixture
 builds with its own 1.91 toolchain. `tools/cargow` and `tools/bazelw` run Cargo and Bazel with
 temporary files under the checkout's `tmp/`; `tools/bazelw` also gives each checkout its own Bazel
 output root and disk cache there, so worktrees do not share build outputs (A17). `tools/check-build-parity.sh` checks that each
@@ -674,9 +671,7 @@ package on its own list is declared to both Cargo and Bazel (A19). Those three s
 After a one-time preparation (fetch locked dependencies; build and export the three fixture
 binaries), six commands must pass on one tree: workspace nextest over all targets, doctests,
 `fmt --check`, clippy with `-D warnings`, build parity, and Bazel `//:all` without cached results
-(A1). They run offline with only local fixtures (A3). The two external-relay tests in
-`crates/fava/tests/autonomous_relay.rs` return at once in the gates, because both relay variables
-are unset. The nextest profile in
+(A1). They run offline with only local fixtures (A3). The nextest profile in
 `.config/nextest.toml` gives every test a deadline, runs no retries, fails leaked output handles and
 prints failures at once (A4). Bazel applies its own test timeouts.
 
@@ -726,9 +721,6 @@ older stored layouts are refused, and one asserts the old `"reasons"` field is a
 
 The user decided these; master does not do them.
 
-- Live tests are not opt-in: the test that proves something works starts a local relay, makes its
-  own keys and runs every time ("we are FUCKING TESTING THINGS!", 2026-08-26). Firm. Master's two
-  `autonomous_relay` tests run only when an external relay URL is set, and the gates unset it (A3).
 - A list of fava2's public symbols the user can sign ("I just want to have a list of public symbols and be
   able to sign acceptance of them", 2026-09-06 13:20). Firm. Master's Symbol Gate policy names
   `crates/fava-relays` and `examples/e2e/events-lifecycle`, which do not exist, and leaves out
