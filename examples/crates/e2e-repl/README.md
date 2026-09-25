@@ -26,8 +26,9 @@ $me = /account add-signer $bob.secret_key
   `/shutdown` (shuts the app's `Fava` down; lines keep running so closure can be
   read), `/help`.
 - **Deadline.** Every command ends within 30 s or fails naming the deadline.
-- **Account watches.** `/account watch` keeps a live view past its line and
-  returns its number; `/account changed <n>` waits for its next change.
+- **Watches.** `/account watch` and `/event follow` keep a live view past their
+  line and return its number; `/account changed <n>` and `/event changed <n>` wait
+  for its next change. Both share one numbering.
 
 ## Modules
 
@@ -38,12 +39,13 @@ $me = /account add-signer $bob.secret_key
 | `input` | the input thread: `Terminal` (reedline, crossterm), `Script`, one request at a time |
 | `run` | modes, prompting, the deadline, `Session`, the built-ins |
 | `account` | `KeyCommand`, `AccountCommand` |
+| `event` | `EventCommand`: `/event publish`, `read`, `follow`, `changed`; the kind is always given |
 | `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share |
 
 ## Public surface
 
 `run`, `Commands`, `Session` (`fava()`), `Output`, `CommandError`,
-`KeyCommand`, `AccountCommand`, `PublishArgs`, `ReadArgs`. An app defines one clap `Subcommand` enum that mounts
-`KeyCommand` and `AccountCommand` beside its own commands, implements
+`KeyCommand`, `AccountCommand`, `EventCommand`, `PublishArgs`, `ReadArgs`. An app defines one clap `Subcommand` enum that mounts
+`KeyCommand`, `AccountCommand` and `EventCommand` beside its own commands, implements
 `Commands::run` and calls `e2e_repl::run::<App>()`. See
 `examples/e2e/account/src/main.rs`.

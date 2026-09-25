@@ -66,5 +66,5 @@ $l = /account list
 /expect-failure /account sign hi --kind 1 --as $carol.public_key
 
 # A read with no relay shows only what this process holds.
-$r = /profile show $carol.public_key
+$r = /event read --kind 0 --author $carol.public_key
 /expect $r null

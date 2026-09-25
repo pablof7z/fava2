@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Write as _};
 
-use nostr::prelude::{EventId, PublicKey, RelayUrl, ToBech32};
+use nostr::prelude::{Event, EventId, PublicKey, RelayUrl, ToBech32};
 
 /// A command's whole result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +135,17 @@ impl<T: Into<Output>> From<Vec<T>> for Output {
     fn from(items: Vec<T>) -> Self {
         Self::List(items.into_iter().map(Into::into).collect())
     }
+}
+
+/// An event as a command returns it: `{ id, author, kind, created_at, content }`.
+pub(crate) fn event_output(event: &Event) -> Output {
+    Output::record([
+        ("id", event.id.into()),
+        ("author", event.pubkey.into()),
+        ("kind", event.kind.as_u16().into()),
+        ("created_at", event.created_at.as_secs().into()),
+        ("content", event.content.as_str().into()),
+    ])
 }
 
 /// A command failure: the message names the fava2 error it came from.

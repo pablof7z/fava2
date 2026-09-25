@@ -19,6 +19,7 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_live::Live;
 use fava_publications::MemoryPublicationStore;
 
+use crate::event::Feed;
 use crate::input::{Reader, Script, Terminal};
 use crate::line::{self, Variables, Word};
 use crate::output::{CommandError, Output};
@@ -41,6 +42,8 @@ pub trait Commands: Subcommand + Send + 'static {
 pub struct Session {
     fava: Fava,
     watches: BTreeMap<u64, Live<AccountsSnapshot>>,
+    feeds: BTreeMap<u64, Feed>,
+    /// Watches and feeds share one numbering.
     last_watch: u64,
     shut_down: bool,
     store: PathBuf,
@@ -63,6 +66,7 @@ impl Session {
         Ok(Self {
             fava,
             watches: BTreeMap::new(),
+            feeds: BTreeMap::new(),
             last_watch: 0,
             shut_down: false,
             store,
@@ -91,6 +95,20 @@ impl Session {
             .ok_or_else(|| CommandError::new(format!("no account watch {number}")))
     }
 
+    /// Keeps `feed` past this line and returns the number later lines name it by.
+    pub(crate) fn add_feed(&mut self, feed: Feed) -> u64 {
+        self.last_watch += 1;
+        self.feeds.insert(self.last_watch, feed);
+        self.last_watch
+    }
+
+    /// The feed under `number`.
+    pub(crate) fn feed(&mut self, number: u64) -> Result<&mut Feed, CommandError> {
+        self.feeds
+            .get_mut(&number)
+            .ok_or_else(|| CommandError::new(format!("no event feed {number}")))
+    }
+
     /// Stops keeping the watch under `number`.
     pub(crate) fn remove_watch(&mut self, number: u64) {
         self.watches.remove(&number);
@@ -107,6 +125,7 @@ impl Session {
     /// `/shutdown` already did.
     async fn finish(mut self) {
         self.watches.clear();
+        self.feeds.clear();
         self.shutdown().await;
         let _ = std::fs::remove_file(&self.store);
     }

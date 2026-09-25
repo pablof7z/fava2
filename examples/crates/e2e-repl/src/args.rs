@@ -1,9 +1,8 @@
 //! The flags every publishing and reading command shares.
 
-use std::collections::BTreeSet;
-
 use clap::Args;
-use fava::{Request, Scope, Sent, Sources, Update};
+use fava::{FavaHandle, Request, Results, Scope, Sent, Sources, Update};
+use fava_live::{Level, Live};
 use nostr::prelude::{Event, EventBuilder, Filter, PublicKey, RelayUrl};
 
 use crate::output::{CommandError, Output};
@@ -85,7 +84,7 @@ impl PublishArgs {
 }
 
 /// `--relay <url>`... and `--no-cache`: where to read from.
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub struct ReadArgs {
     /// A relay to ask. With none, no relay is asked.
     #[arg(long = "relay")]
@@ -96,6 +95,36 @@ pub struct ReadArgs {
 }
 
 impl ReadArgs {
+    /// A handle whose reads ask exactly the named relays and honour `--no-cache`.
+    fn handle(&self, session: &Session) -> Result<FavaHandle, CommandError> {
+        let scope = Scope {
+            sources: Sources {
+                cache: self.no_cache.then_some(false),
+                exclusive_relays: if self.relays.is_empty() {
+                    Update::Inherit
+                } else {
+                    Update::set(Some(self.relays.iter().cloned().collect()))
+                },
+                ..Sources::default()
+            },
+            ..Scope::default()
+        };
+        session
+            .fava()
+            .scoped(scope)
+            .map_err(|error| CommandError::from_error(&error))
+    }
+
+    /// Whether every named relay has sent EOSE or closed the request.
+    fn answered(&self, results: &Results) -> bool {
+        self.relays.iter().all(|relay| {
+            results
+                .relays
+                .get(relay)
+                .is_some_and(|reply| reply.eosed || reply.closed.is_some())
+        })
+    }
+
     /// The newest event matching `filter`.
     ///
     /// With relays, asks exactly those and returns once each has sent EOSE or
@@ -106,24 +135,8 @@ impl ReadArgs {
         session: &Session,
         filter: Filter,
     ) -> Result<Option<Event>, CommandError> {
-        let relays: BTreeSet<RelayUrl> = self.relays.iter().cloned().collect();
-        let scope = Scope {
-            sources: Sources {
-                cache: self.no_cache.then_some(false),
-                exclusive_relays: if relays.is_empty() {
-                    Update::Inherit
-                } else {
-                    Update::set(Some(relays.clone()))
-                },
-                ..Sources::default()
-            },
-            ..Scope::default()
-        };
-        let handle = session
-            .fava()
-            .scoped(scope)
-            .map_err(|error| CommandError::from_error(&error))?;
-        let events: Vec<Event> = if relays.is_empty() {
+        let handle = self.handle(session)?;
+        let events: Vec<Event> = if self.relays.is_empty() {
             let records = handle
                 .query(&[filter])
                 .map_err(|error| CommandError::from_error(&error))?;
@@ -136,27 +149,43 @@ impl ReadArgs {
                 .subscribe(Request::new([filter]))
                 .map_err(|error| CommandError::from_error(&error))?;
             let mut live = subscription.live();
-            loop {
-                let level = live.level();
-                let results = level.value();
-                let answered = relays.iter().all(|relay| {
-                    results
-                        .relays
-                        .get(relay)
-                        .is_some_and(|reply| reply.eosed || reply.closed.is_some())
-                });
-                if answered {
-                    break results
-                        .events
-                        .values()
-                        .map(|record| record.event().clone())
-                        .collect();
-                }
-                live.changed()
-                    .await
-                    .map_err(|_| CommandError::new("the subscription closed"))?;
-            }
+            self.settled(&mut live)
+                .await?
+                .value()
+                .events
+                .values()
+                .map(|record| record.event().clone())
+                .collect()
         };
         Ok(events.into_iter().max_by_key(|event| event.created_at))
+    }
+
+    /// Opens a subscription the session keeps past this line.
+    pub(crate) fn subscribe(
+        &self,
+        session: &Session,
+        request: Request,
+    ) -> Result<Live<Results>, CommandError> {
+        let subscription = self
+            .handle(session)?
+            .subscribe(request)
+            .map_err(|error| CommandError::from_error(&error))?;
+        Ok(subscription.live())
+    }
+
+    /// The results once every named relay has answered.
+    pub(crate) async fn settled(
+        &self,
+        live: &mut Live<Results>,
+    ) -> Result<Level<Results>, CommandError> {
+        loop {
+            let level = live.level();
+            if self.answered(level.value()) {
+                return Ok(level);
+            }
+            live.changed()
+                .await
+                .map_err(|_| CommandError::new("the subscription closed"))?;
+        }
     }
 }

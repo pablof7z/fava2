@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 mod scenarios;
 
 #[test]
-fn profile_script_runs_against_the_ordinary_fixture() {
+fn events_script_runs_against_the_ordinary_fixture() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let runner = manifest.join("../../crates/e2e-support/live/run-supervised.py");
     let ordinary_relay = PathBuf::from(
@@ -15,8 +15,8 @@ fn profile_script_runs_against_the_ordinary_fixture() {
         std::env::var_os("FAVA_E2E_NIP01_WIRE_BIN")
             .expect("FAVA_E2E_NIP01_WIRE_BIN must name the declared NIP-01 verifier executable"),
     );
-    let script = std::fs::read_to_string(manifest.join("scripts/profile.txt"))
-        .expect("read scripts/profile.txt");
+    let script = std::fs::read_to_string(manifest.join("scripts/events.txt"))
+        .expect("read scripts/events.txt");
     scenarios::against_the_ordinary_relay(
         &runner,
         Path::new(env!("CARGO_BIN_EXE_account")),
