@@ -623,6 +623,28 @@ fn mention(pubkeys: &[&Keys]) -> Tags {
 }
 
 #[tokio::test]
+async fn a_read_naming_only_p_tags_goes_to_those_pubkeys_read_relays_two_each() {
+    let bob = Keys::generate();
+    let (fava, _transport) = app(event_owner());
+    accept(&fava, relay_list(&bob, 100, &["bob-out"], &["r1", "r2", "r3"]));
+    let routing = engine(&fava, false);
+    let route = routing.route(RouteRequest::read(
+        [Filter::new().kind(Kind::Reaction).pubkey(bob.public_key())],
+        [],
+    ));
+    let state = route.snapshot();
+    assert_eq!(relays(&state), BTreeSet::from([relay("r1"), relay("r2")]));
+    for destination in state.destinations() {
+        assert_eq!(
+            destination.filters(),
+            [Filter::new().kind(Kind::Reaction).pubkey(bob.public_key())]
+        );
+    }
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_recipient_with_five_read_relays_gets_two_of_them() {
     let alice = Keys::generate();
     let bob = Keys::generate();

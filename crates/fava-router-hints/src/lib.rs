@@ -2,7 +2,7 @@
 use fava::{Fava, LiveFilter, Request, Scope, Source, Sources, Subscription, Update};
 use fava_live::{Changes, Value};
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
-use nostr::prelude::{EventId, Filter, RelayUrl};
+use nostr::prelude::{EventId, Filter, RelayUrl, SingleLetterTag};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -59,10 +59,7 @@ impl Router for RelayHints {
                         .flat_map(|reference| reference.relays.iter().cloned()),
                 );
                 (
-                    read.filters()
-                        .iter()
-                        .flat_map(|filter| filter.ids.iter().flatten().copied())
-                        .collect(),
+                    read.filters().iter().flat_map(named_events).collect(),
                     read.filters().to_vec(),
                 )
             }
@@ -94,6 +91,23 @@ impl Router for RelayHints {
             ids,
         })
     }
+}
+
+/// The events a read filter names: its `ids`, and its `#e` and `#q` values.
+fn named_events(filter: &Filter) -> Vec<EventId> {
+    filter
+        .ids
+        .iter()
+        .flatten()
+        .copied()
+        .chain(
+            [SingleLetterTag::LOWERCASE_E, SingleLetterTag::LOWERCASE_Q]
+                .iter()
+                .filter_map(|letter| filter.generic_tags.get(letter))
+                .flatten()
+                .filter_map(|value| EventId::parse(value).ok()),
+        )
+        .collect()
 }
 
 impl Shared {
@@ -269,6 +283,39 @@ mod tests {
         assert_eq!(router.shared.ids.revision(), 3);
         drop(second_work);
         assert_eq!(router.shared.ids.revision(), 4);
+        assert!(router.shared.references.lock().unwrap().counts.is_empty());
+        fava.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn e_and_q_tag_values_route_like_ids() {
+        let store = sqlite();
+        let target = note("target");
+        let quoted = note("quoted");
+        let target_relay = RelayUrl::parse("wss://target.example").unwrap();
+        let quoted_relay = RelayUrl::parse("wss://quoted.example").unwrap();
+        for (event, relay) in [(&target, &target_relay), (&quoted, &quoted_relay)] {
+            store
+                .save(
+                    &[VerifiedEvent::new(event.clone()).unwrap()],
+                    &Source::Relay(relay.clone()),
+                )
+                .unwrap();
+        }
+        let fava = app(store);
+        let router = RelayHints::new(&fava);
+
+        let replies = router.open(&RouteRequest::read(
+            [Filter::new().kind(Kind::TextNote).event(target.id)],
+            [],
+        ));
+        assert_eq!(relays(replies.as_ref()), BTreeSet::from([target_relay]));
+        let quotes = router.open(&RouteRequest::read(
+            [Filter::new().custom_tag(SingleLetterTag::LOWERCASE_Q, quoted.id)],
+            [],
+        ));
+        assert_eq!(relays(quotes.as_ref()), BTreeSet::from([quoted_relay]));
+        drop((replies, quotes));
         assert!(router.shared.references.lock().unwrap().counts.is_empty());
         fava.shutdown().await;
     }

@@ -482,20 +482,26 @@ impl Routing {
     /// Installs the app's routers, once. Panics if routers are already
     /// installed or the engine is shut down.
     pub fn install(&self, routers: Routers) {
-        let (routes, reservation) = {
+        let installed = {
             let mut state = self.owner.state.lock().expect("routing owner poisoned");
-            assert!(!state.closed, "routers installed on a shut-down engine");
-            assert!(state.routers.is_none(), "routers installed twice");
-            state.routers = Some(routers.clone());
-            (
-                state
-                    .routes
-                    .iter()
-                    .filter_map(Weak::upgrade)
-                    .collect::<Vec<_>>(),
-                self.owner.tasks.token(),
-            )
+            if state.closed {
+                Err("routers installed on a shut-down engine")
+            } else if state.routers.is_some() {
+                Err("routers installed twice")
+            } else {
+                state.routers = Some(routers.clone());
+                Ok((
+                    state
+                        .routes
+                        .iter()
+                        .filter_map(Weak::upgrade)
+                        .collect::<Vec<_>>(),
+                    self.owner.tasks.token(),
+                ))
+            }
         };
+        // Panics outside the lock, so misuse does not poison the owner.
+        let (routes, reservation) = installed.unwrap_or_else(|misuse| panic!("{misuse}"));
         for route in routes {
             route.start(&routers);
         }

@@ -9,7 +9,7 @@ use fava_live::{Changes, Value};
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
 use lru::LruCache;
 use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, Timestamp};
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -366,18 +366,28 @@ impl RouterWork for OutboxWork {
             RouteRequest::Read(read) => {
                 let mut picked = self.picked.lock().expect("outbox picks poisoned");
                 for (filter, picked) in read.filters().iter().zip(picked.iter_mut()) {
+                    let (basis, keys) = basis(filter);
                     let mut candidates: BTreeMap<PublicKey, Vec<RelayUrl>> = BTreeMap::new();
-                    for author in filter.authors.iter().flatten() {
-                        if let Some(list) = lists.routes(author) {
-                            candidates.insert(*author, list.write.clone());
+                    for key in &keys {
+                        if let Some(list) = lists.routes(key) {
+                            candidates.insert(
+                                *key,
+                                match basis {
+                                    Basis::Authors => list.write.clone(),
+                                    Basis::Tagged => list.read.clone(),
+                                },
+                            );
                         }
                     }
                     pick_relays(picked, &candidates);
-                    for (relay, authors) in picked.iter() {
+                    for (relay, served) in picked.iter() {
                         destinations.push(Destination {
                             relay: relay.clone(),
-                            filters: vec![narrow(filter, authors)],
-                            covers: authors.clone(),
+                            filters: vec![narrow(filter, basis, served)],
+                            covers: match basis {
+                                Basis::Authors => served.clone(),
+                                Basis::Tagged => BTreeSet::new(),
+                            },
                         });
                     }
                 }
@@ -434,7 +444,7 @@ fn pubkeys(request: &RouteRequest) -> BTreeSet<PublicKey> {
         RouteRequest::Read(read) => read
             .filters()
             .iter()
-            .flat_map(|filter| filter.authors.iter().flatten().copied())
+            .flat_map(|filter| basis(filter).1)
             .collect(),
         RouteRequest::Publication(publication) => {
             let mut pubkeys = publication.recipients();
@@ -444,11 +454,45 @@ fn pubkeys(request: &RouteRequest) -> BTreeSet<PublicKey> {
     }
 }
 
+/// Which of a read filter's pubkeys pick its relays.
+#[derive(Clone, Copy)]
+enum Basis {
+    /// The filter's `authors`, read from their write relays.
+    Authors,
+    /// The filter's `#p` pubkeys, read from their read relays. Used only when
+    /// the filter names no authors.
+    Tagged,
+}
+
+/// The pubkeys that route a read filter: its authors, or without authors its
+/// `#p` values.
+fn basis(filter: &Filter) -> (Basis, BTreeSet<PublicKey>) {
+    if let Some(authors) = &filter.authors {
+        return (Basis::Authors, authors.clone());
+    }
+    let tagged = filter
+        .generic_tags
+        .get(&SingleLetterTag::LOWERCASE_P)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| PublicKey::parse(value).ok())
+        .collect();
+    (Basis::Tagged, tagged)
+}
+
 /// A limited filter stays whole: splitting it changes what it returns.
-fn narrow(filter: &Filter, authors: &BTreeSet<PublicKey>) -> Filter {
+fn narrow(filter: &Filter, basis: Basis, served: &BTreeSet<PublicKey>) -> Filter {
     let mut narrow = filter.clone();
     if filter.limit.is_none() {
-        narrow.authors = Some(authors.clone());
+        match basis {
+            Basis::Authors => narrow.authors = Some(served.clone()),
+            Basis::Tagged => {
+                narrow.generic_tags.insert(
+                    SingleLetterTag::LOWERCASE_P,
+                    served.iter().map(PublicKey::to_hex).collect(),
+                );
+            }
+        }
     }
     narrow
 }
