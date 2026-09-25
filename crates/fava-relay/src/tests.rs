@@ -1163,7 +1163,7 @@ async fn an_eose_handled_while_reconnecting_is_not_yielded() {
     .await;
 
     drop(connection);
-    // The drop's own WaitingRelay transition is unrelated to what this
+    // The drop's own Pending transition is unrelated to what this
     // assertion proves; settle past it before checking nothing else changes.
     wait_for(|| *req.state().snapshot() == pending()).await;
     recorder.release(0);

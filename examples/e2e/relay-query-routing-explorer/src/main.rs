@@ -783,7 +783,7 @@ mod tests {
         };
 
         let pending = RelayReply::default();
-        assert_eq!(reply_name(&pending), "waiting-relay");
+        assert_eq!(reply_name(&pending), "pending");
         assert!(failure(&results(pending)).is_ok());
 
         let eose = RelayReply {

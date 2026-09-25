@@ -989,7 +989,7 @@ async fn scenario_connection_drops_after_eose() {
         .unwrap();
     // relay-req-current-state / subscription-demand-composition: the REQ is
     // not written on the relay's current (no) connection, so it reads
-    // WaitingRelay, not Asked, until it is written again below.
+    // Pending, not Active, until it is written again below.
     wait_for(|| results.snapshot().relays[&relay].status == RelayStatus::Pending).await;
 
     let (_, mut second) = connect(&mut net.control).await;
