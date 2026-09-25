@@ -524,11 +524,12 @@ async fn a_queued_relay_list_updates_routing_through_the_fava_event_level() {
         .unwrap();
     let list = publication.current().unwrap().event().clone();
     assert_eq!(list.sig, Signature::from_byte_array([0; 64]));
-    assert_eq!(stored(&fava, list.id), 0);
+    // The exclusive scope admits the app's own queued event (scope A6).
+    assert_eq!(stored(&fava, list.id), 1);
 
     let state = wait_route(&route, |state| relays(state).contains(&relay("queued"))).await;
     assert_eq!(relays(&state), BTreeSet::from([relay("queued")]));
-    assert_eq!(stored(&fava, list.id), 0);
+    assert_eq!(stored(&fava, list.id), 1);
 
     drop(attempt);
     routing.shutdown().await;
