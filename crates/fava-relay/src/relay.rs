@@ -621,66 +621,75 @@ enum Cover {
     Nothing,
 }
 
-fn common_values(open: &Filter, new: &Filter, field: Field) -> Option<Values> {
+/// How much of one field's values in the new filter the open filter has.
+#[derive(PartialEq, Eq)]
+enum Overlap {
+    /// Every new value is in the open filter.
+    Whole,
+    /// Some new values are in the open filter and some are not.
+    Partial,
+    /// None is.
+    Disjoint,
+}
+
+fn intersect<T: Ord + Clone>(
+    open: Option<&BTreeSet<T>>,
+    new: Option<&BTreeSet<T>>,
+) -> Option<(BTreeSet<T>, Overlap)> {
+    let (open, new) = (open?, new?);
+    let common: BTreeSet<T> = open.intersection(new).cloned().collect();
+    let overlap = if common.len() == new.len() {
+        Overlap::Whole
+    } else if common.is_empty() {
+        Overlap::Disjoint
+    } else {
+        Overlap::Partial
+    };
+    Some((common, overlap))
+}
+
+/// The values the two filters share on `field`, and how much of the new
+/// filter's values they are. `None` when the new filter does not constrain a
+/// field the open one does: it asks for every value there.
+fn common_values(open: &Filter, new: &Filter, field: Field) -> Option<(Values, Overlap)> {
     match field {
-        Field::Ids => Some(Values::Ids(
-            open.ids
-                .as_ref()?
-                .intersection(new.ids.as_ref()?)
-                .cloned()
-                .collect(),
-        )),
-        Field::Authors => Some(Values::Authors(
-            open.authors
-                .as_ref()?
-                .intersection(new.authors.as_ref()?)
-                .cloned()
-                .collect(),
-        )),
-        Field::Kinds => Some(Values::Kinds(
-            open.kinds
-                .as_ref()?
-                .intersection(new.kinds.as_ref()?)
-                .cloned()
-                .collect(),
-        )),
-        Field::Tag(tag) => Some(Values::Tag(
-            tag,
-            open.generic_tags
-                .get(&tag)?
-                .intersection(new.generic_tags.get(&tag)?)
-                .cloned()
-                .collect(),
-        )),
+        Field::Ids => intersect(open.ids.as_ref(), new.ids.as_ref())
+            .map(|(values, overlap)| (Values::Ids(values), overlap)),
+        Field::Authors => intersect(open.authors.as_ref(), new.authors.as_ref())
+            .map(|(values, overlap)| (Values::Authors(values), overlap)),
+        Field::Kinds => intersect(open.kinds.as_ref(), new.kinds.as_ref())
+            .map(|(values, overlap)| (Values::Kinds(values), overlap)),
+        Field::Tag(tag) => intersect(open.generic_tags.get(&tag), new.generic_tags.get(&tag))
+            .map(|(values, overlap)| (Values::Tag(tag, values), overlap)),
     }
 }
 
-/// How much of `new` an open relay subscription's filter covers.
+/// How much of `new` an open relay subscription's filter covers. The open
+/// filter covers all of it when every field it constrains is constrained by
+/// the new one to a subset of its values; `since` and `until` must be equal
+/// and neither may have a `limit` unless the filters are equal. When exactly
+/// one constrained field overlaps only partly, the shared values of that
+/// field are covered and the rest is not.
 fn covers(open: &Filter, new: &Filter) -> Cover {
     if open == new {
         return Cover::All;
     }
-    if open.limit.is_some() || new.limit.is_some() {
+    if open.limit.is_some()
+        || new.limit.is_some()
+        || open.since != new.since
+        || open.until != new.until
+    {
         return Cover::Nothing;
     }
-    for field in all_fields(open, new) {
-        if without(open, field) == without(new, field)
-            && let Some(values) = common_values(open, new, field)
-        {
-            let empty = match &values {
-                Values::Ids(values) => values.is_empty(),
-                Values::Authors(values) => values.is_empty(),
-                Values::Kinds(values) => values.is_empty(),
-                Values::Tag(_, values) => values.is_empty(),
-            };
-            return if empty {
-                Cover::Nothing
-            } else {
-                Cover::Values(values)
-            };
+    let mut partial = None;
+    for field in fields(open) {
+        match common_values(open, new, field) {
+            Some((_, Overlap::Whole)) => {}
+            Some((values, Overlap::Partial)) if partial.is_none() => partial = Some(values),
+            _ => return Cover::Nothing,
         }
     }
-    Cover::Nothing
+    partial.map_or(Cover::All, Cover::Values)
 }
 
 /// Removes covered values and returns whether the filter is now fully covered.
@@ -2098,10 +2107,7 @@ mod cover_tests {
     fn covers_ids_for_superset_and_partial_overlap() {
         let (a, b, c) = ids();
         let open = Filter::new().ids([a, b]);
-        assert_eq!(
-            covers(&open, &Filter::new().id(b)),
-            Cover::Values(Values::Ids(BTreeSet::from([b])))
-        );
+        assert_eq!(covers(&open, &Filter::new().id(b)), Cover::All);
         assert_eq!(
             covers(&open, &Filter::new().ids([b, c])),
             Cover::Values(Values::Ids(BTreeSet::from([b])))
@@ -2112,10 +2118,7 @@ mod cover_tests {
     fn covers_authors_for_superset_and_partial_overlap() {
         let (alice, bob, carol) = authors();
         let open = Filter::new().authors([alice, bob]);
-        assert_eq!(
-            covers(&open, &Filter::new().author(bob)),
-            Cover::Values(Values::Authors(BTreeSet::from([bob])))
-        );
+        assert_eq!(covers(&open, &Filter::new().author(bob)), Cover::All);
         assert_eq!(
             covers(&open, &Filter::new().authors([bob, carol])),
             Cover::Values(Values::Authors(BTreeSet::from([bob])))
@@ -2127,7 +2130,7 @@ mod cover_tests {
         let open = Filter::new().kinds([Kind::Metadata, Kind::TextNote]);
         assert_eq!(
             covers(&open, &Filter::new().kind(Kind::TextNote)),
-            Cover::Values(Values::Kinds(BTreeSet::from([Kind::TextNote])))
+            Cover::All
         );
         assert_eq!(
             covers(
@@ -2144,7 +2147,7 @@ mod cover_tests {
         let open = Filter::new().custom_tags(tag, ["a", "b"]);
         assert_eq!(
             covers(&open, &Filter::new().custom_tag(tag, "b")),
-            Cover::Values(Values::Tag(tag, BTreeSet::from(["b".into()])))
+            Cover::All
         );
         assert_eq!(
             covers(&open, &Filter::new().custom_tags(tag, ["b", "c"])),
@@ -2184,6 +2187,84 @@ mod cover_tests {
             .kinds([Kind::TextNote, Kind::Reaction])
             .authors([alice, bob]);
         assert_eq!(covers(&open, &new), Cover::Nothing);
+    }
+
+    #[test]
+    fn covers_a_narrower_filter_that_adds_a_constraint() {
+        let (alice, _, _) = authors();
+        let open = Filter::new().kind(Kind::TextNote);
+        let new = Filter::new().kind(Kind::TextNote).author(alice);
+        assert_eq!(covers(&open, &new), Cover::All);
+    }
+
+    #[test]
+    fn covers_a_subset_on_every_constrained_field() {
+        let (alice, bob, _) = authors();
+        let open = Filter::new()
+            .kinds([Kind::Metadata, Kind::TextNote])
+            .authors([alice, bob]);
+        let new = Filter::new().kind(Kind::TextNote).author(alice);
+        assert_eq!(covers(&open, &new), Cover::All);
+    }
+
+    #[test]
+    fn covers_the_shared_part_of_one_field_when_others_are_contained() {
+        let (alice, bob, carol) = authors();
+        let open = Filter::new()
+            .kinds([Kind::Metadata, Kind::TextNote])
+            .authors([alice, bob]);
+        let new = Filter::new()
+            .kind(Kind::TextNote)
+            .authors([bob, carol])
+            .hashtag("fava");
+        assert_eq!(
+            covers(&open, &new),
+            Cover::Values(Values::Authors(BTreeSet::from([bob])))
+        );
+    }
+
+    #[test]
+    fn covers_nothing_when_a_field_is_disjoint_beside_a_contained_one() {
+        let (alice, bob, _) = authors();
+        let open = Filter::new().kind(Kind::TextNote).author(alice);
+        let new = Filter::new().kind(Kind::TextNote).author(bob);
+        assert_eq!(covers(&open, &new), Cover::Nothing);
+    }
+
+    #[test]
+    fn covers_nothing_with_equal_limits_only_when_filters_differ() {
+        let open = Filter::new().kind(Kind::TextNote).limit(20);
+        let new = Filter::new().kind(Kind::TextNote).hashtag("fava").limit(20);
+        assert_eq!(covers(&open, &new), Cover::Nothing);
+    }
+
+    #[test]
+    fn covers_nothing_when_since_or_until_differ_on_a_superset() {
+        let (alice, _, _) = authors();
+        let open = Filter::new()
+            .kind(Kind::TextNote)
+            .since(Timestamp::from_secs(1));
+        let new = Filter::new().kind(Kind::TextNote).author(alice);
+        assert_eq!(covers(&open, &new), Cover::Nothing);
+        let open = Filter::new().kind(Kind::TextNote);
+        let new = Filter::new()
+            .kind(Kind::TextNote)
+            .author(alice)
+            .until(Timestamp::from_secs(9));
+        assert_eq!(covers(&open, &new), Cover::Nothing);
+    }
+
+    #[test]
+    fn covers_a_superset_with_equal_since_and_until() {
+        let (alice, _, _) = authors();
+        let window = |filter: Filter| {
+            filter
+                .since(Timestamp::from_secs(1))
+                .until(Timestamp::from_secs(9))
+        };
+        let open = window(Filter::new().kind(Kind::TextNote));
+        let new = window(Filter::new().kind(Kind::TextNote).author(alice));
+        assert_eq!(covers(&open, &new), Cover::All);
     }
 
     #[test]

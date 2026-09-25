@@ -41,7 +41,8 @@ let connected = relay.connected();        // Live<bool>
   sent exactly as written.
 - REQs share relay subscriptions by reference. A new REQ compares its filters
   against open relay subscriptions, referencing those that cover part of its
-  filters (same filters, or a superset in one set field) and writing a new
+  filters (the same filters, or a superset with the same `since` and `until`
+  and no `limit`) and writing a new
   relay subscription only for what is not covered. New relay subscriptions are
   batched for up to 5 ms before being sent, so filters made at the same instant
   combine into one.

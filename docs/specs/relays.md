@@ -143,7 +143,7 @@ Pasted agent text inside a message is not quoted as the user's.
 >
 > that whole hashing thing is completely stupid I think
 
-2026-08-17 20:27, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. Answering an agent's filter-hashing design for sharing REQs. The coverage fava2 applies is narrower than any superset (A8).
+2026-08-17 20:27, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. Answering an agent's filter-hashing design for sharing REQs. fava2 covers a filter by any open superset with the same `since` and `until` (A8, A31).
 
 > jesus, all this is suppsoed to already exist, I've talked about this a million times; how is this not already written as some fucking docs/ thing???!
 
@@ -184,7 +184,7 @@ Pasted agent text inside a message is not quoted as the user's.
 >
 > If query kinds 0 authors [1, 2] has been ran then kinds 0 authors [1] should match
 
-2026-08-24 05:41, Pi session `01a03078-d129-7825-a2d9-4cfe4666ef31`. Answering an agent's plan for fava's outbox routing to reuse only "exact" earlier indexer queries. It was said of reusing a completed query, which is [Routing](routing.md)'s, not of sharing open REQs; it is the same containment rule as "= or a superset" (2026-08-17 20:27) and bears on it by analogy ([Requested, not met by master](#requested-not-met-by-master)). Reusing completed queries itself was kept out of the primitives on 2026-09-12 09:19 (below).
+2026-08-24 05:41, Pi session `01a03078-d129-7825-a2d9-4cfe4666ef31`. Answering an agent's plan for fava's outbox routing to reuse only "exact" earlier indexer queries. It was said of reusing a completed query, which is [Routing](routing.md)'s, not of sharing open REQs; it is the same containment rule as "= or a superset" (2026-08-17 20:27) and bears on it by analogy (A8). Reusing completed queries itself was kept out of the primitives on 2026-09-12 09:19 (below).
 
 > The problem where running a simple observe would create relay connection right of the gate and, you know, in a synchronous way and all that stuff where if the relay is not online, it blocks the app and whatnot.
 > …
@@ -851,11 +851,6 @@ The user decided these; master does not do them.
   `generation`, against the user's ban on that word (2026-08-31 21:26, firm) and the same
   under-validate rule (firm as a rule; hedged as applied). Both are gone; see
   [Authentication](authentication.md#requested-not-met-by-master), which owns them.
-- A broader open filter covers a narrower new one: "does a filter that is = or a superset of this
-  other filter already exist or is scheduled to exist" (2026-08-17 20:27, fava); the same rule for
-  completed queries, "If query kinds 0 authors [1, 2] has been ran then kinds 0 authors [1] should
-  match" (2026-08-24 05:41, fava). Firm. Master covers only across one differing set field, so
-  `kinds:[1]` does not cover `kinds:[1], authors:[a]` (A8).
 - A relay that keeps failing is given up on: "yes, give up after a while" (2026-08-18 21:01,
   answering an agent's NMP design); a relay offline "shouldn't be attempted forver"
   (2026-07-29 13:37, NMP). Firm, with no stated limit. Master reconnects and rewrites sends for as
@@ -907,14 +902,16 @@ The user decided these; master does not do them.
   wrong without saying which part (2026-09-03 11:38). Once written, a relay subscription is never
   merged, narrowed, widened or replaced.
 - A8. A new REQ's filter is compared with every relay subscription on that relay, sent or
-  pending. One covers part of it when every field but one set field is equal and that field's
-  values overlap (or the filters are equal); the covered values are removed from the new filter
-  and the REQ holds a reference to each covering relay subscription. What remains is joined to a
-  pending relay subscription (A7) or becomes a new one; if nothing remains, nothing is written.
-  A filter with `limit`, or with a different `since` or `until`, is covered only by an equal
-  filter. A broader filter does not cover a narrower one (`kinds:[1]` does not cover
-  `kinds:[1], authors:[a]`): the user's words were "= or a superset" (2026-08-17 20:27); see
-  A31.
+  pending. One covers all of it when every field it constrains (`ids`, `authors`, `kinds`, each
+  single-letter tag) is constrained by the new filter to a subset of its values, so `kinds:[1]`
+  covers `kinds:[1], authors:[a]` and `kinds:[0,1], authors:[a,b]` covers `kinds:[1], authors:[a]`.
+  It covers part of it when exactly one such field overlaps only partly and the rest are subsets;
+  the shared values of that field are removed from the new filter. The REQ holds a reference to
+  each covering relay subscription. What remains is joined to a pending relay subscription (A7)
+  or becomes a new one; if nothing remains, nothing is written. `since` and `until` must be
+  equal, as the user said of time windows ("if a filter has since/until that doesn't precisely
+  match the other filter we're comparing against, we determine that's not a match", 2026-08-15
+  11:07, fava); a filter with `limit` is covered only by an equal filter. See A31.
 - A9. A relay subscription stays open while any REQ references it and is `CLOSE`d when the last
   one drops. One never written is removed without a frame. A REQ that references a relay
   subscription that has already sent `EOSE` reads `eosed` at once; the events that subscription
@@ -1007,8 +1004,10 @@ The user decided these; master does not do them.
   limit (A4, A16); the user said otherwise
   ([Requested, not met by master](#requested-not-met-by-master)). How long "a while" is was never
   said.
-- A31. Coverage is the one-field rule of A8, narrower than the user's "= or a superset"
-  ([Requested, not met by master](#requested-not-met-by-master)).
+- A31. Coverage is containment, as the user's "= or a superset" (2026-08-17 20:27) says; the
+  partial case is his "b,c - a,b = [c]" (2026-09-14 12:17). The `since`/`until` rule is his
+  (2026-08-15 11:07); the `limit` rule is the agent's (a covering REQ may have left events out at
+  its limit).
 - A32. Open: what a relay does at its subscription limit (NIP-11 `max_subscriptions`, or refusals
   as `NOTICE` or `CLOSED`): hold new REQs pending until a relay subscription closes, or send the
   whole filter as one REQ and close older ones. Neither is built. Recommendation: hold them

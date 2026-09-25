@@ -1347,12 +1347,9 @@ async fn a_covered_req_asks_nothing() {
         let bob = Keys::generate();
         let _broad = relay.req([Filter::new().kind(Kind::TextNote)]);
         let _ = written(&mut connection).await;
-        let _narrow = relay.req([Filter::new().kind(Kind::TextNote).author(bob.public_key())]);
-        let (_, filters) = req_of(written(&mut connection).await);
-        assert_eq!(
-            filters,
-            [Filter::new().kind(Kind::TextNote).author(bob.public_key())]
-        );
+        let narrow = relay.req([Filter::new().kind(Kind::TextNote).author(bob.public_key())]);
+        nothing_written(&mut connection).await;
+        assert_eq!(*narrow.state().snapshot(), active());
     }
 
     {
