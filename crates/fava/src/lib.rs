@@ -1767,7 +1767,7 @@ mod tests {
                 .snapshot()
                 .relays
                 .get(&relay())
-                .is_some_and(|reply| reply.eose)
+                .is_some_and(|reply| reply.status == RelayStatus::Eosed)
             {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }

@@ -806,9 +806,12 @@ async fn one_event_from_five_relays() {
         loop {
             let results = live.snapshot();
             if results.events.contains_key(&note_n.id)
-                && relays
-                    .iter()
-                    .all(|relay| results.relays.get(relay).is_some_and(|reply| reply.eose))
+                && relays.iter().all(|relay| {
+                    results
+                        .relays
+                        .get(relay)
+                        .is_some_and(|reply| reply.status == fava::RelayStatus::Eosed)
+                })
             {
                 break;
             }

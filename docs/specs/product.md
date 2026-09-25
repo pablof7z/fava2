@@ -1022,9 +1022,8 @@ A3 until the user confirms it.
   `pre_one_event_level_layout_…`, `layout_without_stopped_fact_…`,
   `previous_relay_selection_layout_is_refused_without_modification`) and one assertion that a new
   record has no `"reasons"` field ([Verification](verification.md) A16,
-  [Publications](publications.md) A18). `RelayReply::eose` in `fava-subscriptions` is documented
-  as a "Compatibility projection" of its status; whether it goes belongs to
-  [Subscriptions](subscriptions.md).
+  [Publications](publications.md) A18). `RelayReply::eose` in `fava-subscriptions` was documented
+  as a "Compatibility projection" of its status; it is deleted ([Subscriptions](subscriptions.md) A7).
 - A10. Crate READMEs state what the crate is for and what it owns, and show real usage; they carry
   no generated list of symbols. Every public name is still reviewed by the user's name review
   (2026-08-25 16:33); the user signs acceptance of names in Symbol Gate (2026-09-06 13:20), and no

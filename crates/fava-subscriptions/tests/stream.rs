@@ -610,7 +610,7 @@ async fn scenario_waiting_for_relay_r() {
         .unwrap();
     assert_eq!(added(next(&mut notes).await), note.id);
     assert_eq!(next(&mut notes).await, Item::Eose(relay_of("a")));
-    assert!(notes.live().snapshot().relays[&relay_of("a")].eose);
+    assert!(notes.live().snapshot().relays[&relay_of("a")].status == RelayStatus::Eosed);
     assert!(is_stored(&net.events, note.id));
 }
 
@@ -706,7 +706,7 @@ async fn another_reqs_eose_keeps_a_relays_closed_message() {
             .snapshot()
             .relays
             .get(&relay_of("a"))
-            .is_some_and(|reply| reply.eose)
+            .is_some_and(|reply| reply.status == RelayStatus::Eosed)
     })
     .await;
     assert_eq!(
@@ -1034,7 +1034,7 @@ async fn a_relays_eose_resets_when_the_request_grows_on_it() {
             .snapshot()
             .relays
             .get(&relay_of("r"))
-            .is_some_and(|r| r.eose)
+            .is_some_and(|r| r.status == RelayStatus::Eosed)
     })
     .await;
 
@@ -1048,7 +1048,7 @@ async fn a_relays_eose_resets_when_the_request_grows_on_it() {
             .snapshot()
             .relays
             .get(&relay_of("r"))
-            .is_some_and(|r| !r.eose)
+            .is_some_and(|r| r.status != RelayStatus::Eosed)
     })
     .await;
     connection
@@ -1063,7 +1063,7 @@ async fn a_relays_eose_resets_when_the_request_grows_on_it() {
             .snapshot()
             .relays
             .get(&relay_of("r"))
-            .is_some_and(|r| r.eose)
+            .is_some_and(|r| r.status == RelayStatus::Eosed)
     })
     .await;
 }
@@ -1347,7 +1347,7 @@ fn r_shows_eose(results: &fava_live::Live<fava_subscriptions::Results>) -> bool 
         .snapshot()
         .relays
         .get(&relay_of("r"))
-        .is_some_and(|reply| reply.eose)
+        .is_some_and(|reply| reply.status == RelayStatus::Eosed)
 }
 
 #[tokio::test]
@@ -1393,7 +1393,7 @@ async fn a_relays_eose_is_for_the_request_the_results_show() {
         !snapshot
             .relays
             .get(&relay_of("r"))
-            .is_some_and(|reply| reply.eose),
+            .is_some_and(|reply| reply.status == RelayStatus::Eosed),
         "R must show no EOSE: its EOSE was for the request the results no longer reflect"
     );
 

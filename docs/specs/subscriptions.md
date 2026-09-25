@@ -777,16 +777,12 @@ follow it while adding relay demand; the separate pending machinery goes. The us
 - A6. A relay's `RelayStatus` is `WaitingRelay`, `Asked`, `Eosed` or `Closed(message)`, folded from
   the states of the REQs the subscription holds there: Closed when none is open, Eosed when every
   open one is, WaitingRelay when every open one is unwritten on the current connection, Asked
-  otherwise. Master has EOSE both as a per-relay status value and as the aggregate `eose` flag.
+  otherwise. Master has EOSE as a per-relay status value and as the aggregate `eose` flag.
   Whether EOSE is a state or a flag is open in [Relays](relays.md) A29 (the user's 2026-09-10 and
   2026-09-14 words, in Requested).
-- A7. `RelayReply` also carries `eose`, documented in the code as a "Compatibility projection of
-  `status == RelayStatus::Eosed`", and `closed`, the last CLOSED message from the relay even while
-  another REQ is open there, which `status` does not carry. `eose` is a second way to read the
-  status, against the user's words against backwards compatibility for users that do not exist
-  (2026-07-28 21:46; 2026-09-06 20:25 for one change) and for one way of doing things
-  (2026-08-19 21:01). Master keeps it; removing it is a requirement, not an assumption
-  ([Requested, not met by master](#requested-not-met-by-master)).
+- A7. `RelayReply` carries `filters`, `status` and `closed`, the last CLOSED message from the
+  relay even while another REQ is open there, which `status` does not carry. It has no `eose`
+  field: the per-relay EOSE is `status == RelayStatus::Eosed`.
 - A8. The aggregate `eose` is true when the subscription asks no relay, false while its held
   relay demand has not caught up with the current request, and otherwise true when every routed
   relay is Eosed or Closed. A relay's `Eose` item comes once it sent EOSE for every REQ the
@@ -970,8 +966,8 @@ The user decided these; master does not do them.
   `search` from every read (A19), but `search` is still accepted rather than removed, and the event
   store still honours it: its conformance suite tests search matching and its benchmark runs a
   search filter ([Event store](event-store.md) A21).
-- No compatibility code: `RelayReply::eose` is documented as a "Compatibility projection" of
-  `status` and should go (A7). Firm: the codebase "MUST remain completely free of … any type of
+- No compatibility code: `RelayReply::eose` was documented as a "Compatibility projection" of
+  `status`; it is gone (A7). Firm: the codebase "MUST remain completely free of … any type of
   code that allows for ANY type of compatibility with prior versions of fava" (2026-09-06 13:16,
   quoted in [Product](product.md), which leaves this item to this spec in its A9). `closed` is not
   a projection and stays.
