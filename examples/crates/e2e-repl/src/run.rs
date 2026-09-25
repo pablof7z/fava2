@@ -18,6 +18,7 @@ use fava_accounts::AccountsSnapshot;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_live::Live;
 use fava_publications::MemoryPublicationStore;
+use nostr::prelude::ToBech32;
 
 use crate::event::Feed;
 use crate::input::{Reader, Script, Terminal};
@@ -76,6 +77,16 @@ impl Session {
     /// The app's `Fava`.
     pub fn fava(&self) -> &Fava {
         &self.fava
+    }
+
+    /// The terminal prompt: the current account, shortened, or `fava`.
+    fn prompt(&self) -> String {
+        self.fava
+            .accounts()
+            .snapshot()
+            .current()
+            .and_then(|account| account.to_bech32().ok())
+            .map_or_else(|| "fava".to_owned(), |npub| format!("{}…", &npub[..12]))
     }
 
     /// Keeps `watch` past this line and returns the number later lines name it by.
@@ -178,21 +189,26 @@ struct Repl<C> {
 
 type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
+/// The clap command tree of an app: the built-ins and its own commands.
+fn command_tree<C: Commands>() -> Command {
+    let mut command = Any::<C>::augment_subcommands(
+        Command::new("")
+            .no_binary_name(true)
+            .subcommand_required(true)
+            .disable_version_flag(true)
+            .about("One command per line, starting with `/`.")
+            .override_usage("/<command> [arguments]"),
+    );
+    command.build();
+    command
+}
+
 impl<C: Commands> Repl<C> {
     fn new(session: Session) -> Self {
-        let mut command = Any::<C>::augment_subcommands(
-            Command::new("")
-                .no_binary_name(true)
-                .subcommand_required(true)
-                .disable_version_flag(true)
-                .about("One command per line, starting with `/`.")
-                .override_usage("/<command> [arguments]"),
-        );
-        command.build();
         Self {
             session,
             variables: Variables::default(),
-            command,
+            command: command_tree::<C>(),
             app: PhantomData,
         }
     }
@@ -425,7 +441,7 @@ fn clap_error(error: &clap::Error) -> CommandError {
 /// command line is echoed, and the run stops at the first failure.
 pub fn run<C: Commands>() -> ExitCode {
     let reader = if io::stdin().is_terminal() {
-        Reader::spawn(Terminal::new())
+        Reader::spawn(Terminal::new(command_tree::<C>()))
     } else {
         Reader::spawn(Script(io::BufReader::new(io::stdin())))
     };
@@ -464,10 +480,11 @@ async fn drive<C: Commands>(
     err: &mut dyn Write,
 ) -> bool {
     let interactive = reader.interactive();
+    let styled = reader.styled();
     let mut repl = Repl::<C>::new(session);
     let mut number = 0;
     let mut passed = true;
-    while let Some(text) = reader.line().await {
+    while let Some(text) = reader.line(&repl.session.prompt()).await {
         number += 1;
         let is_command = !text.trim().is_empty() && !text.trim_start().starts_with('#');
         if !interactive && is_command {
@@ -478,8 +495,14 @@ async fn drive<C: Commands>(
             Ok(Reply::Help(help)) => {
                 let _ = writeln!(out, "{}", help.trim_end());
             }
+            Ok(Reply::Result(output)) if styled => {
+                let _ = writeln!(out, "{}", output.render_styled());
+            }
             Ok(Reply::Result(output)) => {
                 let _ = writeln!(out, "{}", output.render());
+            }
+            Err(error) if styled => {
+                let _ = writeln!(err, "\x1b[1;31merror:\x1b[0m \x1b[31m{error}\x1b[0m");
             }
             Err(error) if interactive => {
                 let _ = writeln!(err, "error: {error}");
@@ -549,7 +572,7 @@ mod tests {
             self.interactive
         }
 
-        fn line(&mut self) -> Option<String> {
+        fn line(&mut self, _label: &str) -> Option<String> {
             self.lines.pop_front()
         }
 

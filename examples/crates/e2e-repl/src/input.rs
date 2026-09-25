@@ -8,15 +8,25 @@
 use std::io::BufRead;
 use std::sync::mpsc;
 
-use reedline::{DefaultPrompt, DefaultPromptSegment, Reedline, Signal};
+use clap::Command;
+use reedline::{
+    ColumnarMenu, Completer, DefaultPrompt, DefaultPromptSegment, Emacs, KeyCode, KeyModifiers,
+    MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal, Span, Suggestion,
+    default_emacs_keybindings,
+};
 use tokio::sync::mpsc as async_mpsc;
 
 /// A blocking source of lines and answers.
 pub(crate) trait Input: Send + 'static {
     /// Whether a person is typing: prompts are asked, not failed.
     fn interactive(&self) -> bool;
-    /// The next command line, or `None` at the end of input.
-    fn line(&mut self) -> Option<String>;
+    /// Whether results and errors are coloured and laid out for a terminal.
+    fn styled(&self) -> bool {
+        false
+    }
+    /// The next command line, or `None` at the end of input. A terminal shows
+    /// `label` as its prompt.
+    fn line(&mut self, label: &str) -> Option<String>;
     /// One answer to a prompt for `name`.
     fn answer(&mut self, name: &str) -> Option<String>;
 }
@@ -29,7 +39,7 @@ impl<R: BufRead + Send + 'static> Input for Script<R> {
         false
     }
 
-    fn line(&mut self) -> Option<String> {
+    fn line(&mut self, _label: &str) -> Option<String> {
         let mut line = String::new();
         match self.0.read_line(&mut line) {
             Ok(0) | Err(_) => None,
@@ -47,10 +57,88 @@ pub(crate) struct Terminal {
     editor: Reedline,
 }
 
+/// Completes command names and flags from the clap command tree.
+struct TreeCompleter {
+    root: Command,
+}
+
+impl Completer for TreeCompleter {
+    fn complete(&mut self, line: &str, pos: usize) -> Vec<Suggestion> {
+        let before = line.get(..pos).unwrap_or(line);
+        let start = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+        let word = &before[start..];
+        let mut done: &[&str] = &before[..start].split_whitespace().collect::<Vec<_>>();
+        // A binding `$name =` leads the command.
+        if done.len() >= 2 && done[0].starts_with('$') && done[1] == "=" {
+            done = &done[2..];
+        }
+        let span = Span::new(start, pos);
+        let suggestion = |value: String, about: Option<String>| Suggestion {
+            value,
+            description: about,
+            span,
+            append_whitespace: true,
+            ..Suggestion::default()
+        };
+        let mut command = &self.root;
+        for (index, name) in done.iter().enumerate() {
+            let name = if index == 0 {
+                name.strip_prefix('/').unwrap_or(name)
+            } else {
+                name
+            };
+            match command.find_subcommand(name) {
+                Some(sub) => command = sub,
+                None => break,
+            }
+        }
+        let about = |command: &Command| command.get_about().map(ToString::to_string);
+        if word.starts_with("--") {
+            return command
+                .get_arguments()
+                .filter_map(|arg| arg.get_long().map(|long| (format!("--{long}"), arg)))
+                .filter(|(flag, _)| flag.starts_with(word))
+                .map(|(flag, arg)| suggestion(flag, arg.get_help().map(ToString::to_string)))
+                .collect();
+        }
+        let top = done.is_empty();
+        if top && !(word.is_empty() || word.starts_with('/') || word.starts_with('$')) {
+            return Vec::new();
+        }
+        command
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set())
+            .map(|sub| {
+                let name = if top {
+                    format!("/{}", sub.get_name())
+                } else {
+                    sub.get_name().to_owned()
+                };
+                (name, about(sub))
+            })
+            .filter(|(name, _)| name.starts_with(word))
+            .map(|(name, about)| suggestion(name, about))
+            .collect()
+    }
+}
+
 impl Terminal {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(root: Command) -> Self {
+        let menu = ColumnarMenu::default().with_name("completion_menu");
+        let mut keybindings = default_emacs_keybindings();
+        keybindings.add_binding(
+            KeyModifiers::NONE,
+            KeyCode::Tab,
+            ReedlineEvent::UntilFound(vec![
+                ReedlineEvent::Menu("completion_menu".to_owned()),
+                ReedlineEvent::MenuNext,
+            ]),
+        );
         Self {
-            editor: Reedline::create(),
+            editor: Reedline::create()
+                .with_completer(Box::new(TreeCompleter { root }))
+                .with_menu(ReedlineMenu::EngineCompleter(Box::new(menu)))
+                .with_edit_mode(Box::new(Emacs::new(keybindings))),
         }
     }
 
@@ -75,8 +163,12 @@ impl Input for Terminal {
         true
     }
 
-    fn line(&mut self) -> Option<String> {
-        self.read("fava")
+    fn styled(&self) -> bool {
+        true
+    }
+
+    fn line(&mut self, label: &str) -> Option<String> {
+        self.read(label)
     }
 
     fn answer(&mut self, name: &str) -> Option<String> {
@@ -85,13 +177,14 @@ impl Input for Terminal {
 }
 
 enum Ask {
-    Line,
+    Line { label: String },
     Answer { name: String },
 }
 
 /// The engine's end of an input thread.
 pub(crate) struct Reader {
     interactive: bool,
+    styled: bool,
     asks: mpsc::Sender<Ask>,
     replies: async_mpsc::UnboundedReceiver<Option<String>>,
 }
@@ -99,12 +192,13 @@ pub(crate) struct Reader {
 impl Reader {
     pub(crate) fn spawn(mut input: impl Input) -> Self {
         let interactive = input.interactive();
+        let styled = input.styled();
         let (asks, requests) = mpsc::channel::<Ask>();
         let (reply, replies) = async_mpsc::unbounded_channel();
         std::thread::spawn(move || {
             while let Ok(ask) = requests.recv() {
                 let text = match ask {
-                    Ask::Line => input.line(),
+                    Ask::Line { label } => input.line(&label),
                     Ask::Answer { name } => input.answer(&name),
                 };
                 if reply.send(text).is_err() {
@@ -114,6 +208,7 @@ impl Reader {
         });
         Self {
             interactive,
+            styled,
             asks,
             replies,
         }
@@ -123,8 +218,15 @@ impl Reader {
         self.interactive
     }
 
-    pub(crate) async fn line(&mut self) -> Option<String> {
-        self.request(Ask::Line).await
+    pub(crate) fn styled(&self) -> bool {
+        self.styled
+    }
+
+    pub(crate) async fn line(&mut self, label: &str) -> Option<String> {
+        self.request(Ask::Line {
+            label: label.to_owned(),
+        })
+        .await
     }
 
     pub(crate) async fn answer(&mut self, name: &str) -> Option<String> {
@@ -137,5 +239,48 @@ impl Reader {
     async fn request(&mut self, ask: Ask) -> Option<String> {
         self.asks.send(ask).ok()?;
         self.replies.recv().await.flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Arg;
+
+    use super::*;
+
+    fn tree() -> TreeCompleter {
+        let mut root = Command::new("").no_binary_name(true).subcommand(
+            Command::new("account")
+                .about("Accounts.")
+                .subcommand(
+                    Command::new("sign")
+                        .arg(Arg::new("kind").long("kind"))
+                        .arg(Arg::new("as").long("as")),
+                )
+                .subcommand(Command::new("select")),
+        );
+        root.build();
+        TreeCompleter { root }
+    }
+
+    fn values(line: &str) -> Vec<String> {
+        tree()
+            .complete(line, line.len())
+            .into_iter()
+            .map(|suggestion| suggestion.value)
+            .collect()
+    }
+
+    #[test]
+    fn a_command_name_completes_from_the_tree() {
+        assert_eq!(values("/ac"), ["/account"]);
+        assert_eq!(values("/account s"), ["sign", "select"]);
+        assert_eq!(values("$a = /acc"), ["/account"]);
+    }
+
+    #[test]
+    fn a_flag_completes_from_the_deepest_command() {
+        assert_eq!(values("/account sign --k"), ["--kind"]);
+        assert_eq!(values("/account sign hi --"), ["--kind", "--as", "--help"]);
     }
 }

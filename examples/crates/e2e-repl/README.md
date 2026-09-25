@@ -20,8 +20,11 @@ $me = /account add-signer $bob.secret_key
   missing required argument is asked for). Any
   other input is a script: each command line is echoed as `> line`, the run stops
   at the first failure with `line N: message` on stderr and exit status 1.
-- **Results** are one JSON value on stdout: public keys as `npub`, event ids as
-  hex. Keys are test data and print in full. Errors name the fava2 error's `Debug` form.
+- **Results** in a script are one JSON value on one line on stdout: public keys as
+  `npub`, event ids as hex. Keys are test data and print in full. Errors name the
+  fava2 error's `Debug` form. At a terminal only, results are indented and
+  coloured, errors are red, Tab completes command names and flags, and the prompt
+  shows the current account.
 - **Built-ins.** `/expect <actual> <expected>`, `/expect-failure <line>`,
   `/shutdown` (shuts the app's `Fava` down; lines keep running so closure can be
   read), `/help`.

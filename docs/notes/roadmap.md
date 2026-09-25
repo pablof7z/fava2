@@ -338,10 +338,8 @@ subscriptions, verification) and delete the pad lines they answer. Delete what n
 8. The store's binary form, measured against JSON with about a million events (event-store review; M). Basis: his NMP direction on the store (2026-07-12 21:08 and 2026-07-13 07:45, predecessor, not quoted in the specs).
 
 **P4. Proofs (M-L; after the code they exercise).**
-1. Account REPL: the query that follows the current account across a switch; drop `/profile`; README written as a showcase for an outside developer (e2e-apps review). Basis: 2026-08-30 11:46 and 2026-08-27 20:50.
-2. Polished REPL: colour, completion, contextual prompt (e2e-apps review). Basis: 2026-08-28 21:48, where he asks for "colors" and "a polished repl"; completion and a contextual prompt are the review's additions. Master: no colour or styling code in `examples/crates/e2e-repl/src` (the `reedline` input is present).
-3. Convert the remaining app groups to vertical REPLs, one change each (e2e-apps review; L). Basis: 2026-08-27 20:24.
-4. Live tests always run; README samples compiled as doctests; worktrees share one Bazel disk cache; Bazel as the one runner (verification review). Master: `tools/bazelw` exists; the two `autonomous_relay` tests run only when an external relay URL is set.
+1. Convert the remaining app groups to vertical REPLs, one change each (e2e-apps review; L). Basis: 2026-08-27 20:24. Each app's README follows the `account` README: a session, then the Rust.
+2. Live tests always run; README samples compiled as doctests; worktrees share one Bazel disk cache; Bazel as the one runner (verification review). Master: `tools/bazelw` exists; the two `autonomous_relay` tests run only when an external relay URL is set.
 
 **Also in the reviews, not ordered above.** Settled or rule-decided items I left out; read the
 review before building: events (`Watch::current`, `WatchOptions.sources`, O(1) LRU, matcher without

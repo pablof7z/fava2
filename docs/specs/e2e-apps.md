@@ -482,15 +482,8 @@ The user decided these; master does not do them.
 - Every e2e app is a REPL a person uses and a script drives ("the idea is that e2e apps is a repl
   that allows the user to do real things with it", 2026-08-27 20:24). Firm. Master: only `account`
   is a REPL (A2).
-- A polished REPL with colours ("We want it to have a nice experience and be a polished repl",
-  2026-08-28 21:48; "Yeah let’s do it.", 21:52). Firm. Master: results and errors carry no colour
-  (A14).
 - The README shows an external developer how the app uses fava2 (2026-08-27 20:50). Firm. Master:
-  most READMEs describe fixture contracts and scenarios (A7).
-- The account app shows queries that follow the current account across a switch (2026-08-30
-  11:46, the agent's plan agreed 11:52). Firm. Master: no command or script does (A21).
-- The account app leaves out profile work: the user answered "Yes" (2026-08-30 11:52) to a plan
-  that removed it. Firm as an agreement to the agent's plan. Master: `/profile set|show` (A21).
+  the `account` README does; the other seven describe fixture contracts and scenarios (A7).
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. Master: no app calls several `Fava` and `FavaHandle` methods ([Public API owed an
   app](#public-api-owed-an-app)).
@@ -521,9 +514,11 @@ The user decided these; master does not do them.
   material.
 - A6. An automated run never reaches the network. A person may give the explorer up to three
   `--relay wss://…` relays for read-only reads; these are never publication destinations.
-- A7. Each app's README says what it proves, how to run it, and the public API it exercises.
-  Today most describe their fixture contracts and scenarios in detail; the user asked for a README
-  that shows an app developer how the app uses fava2 (2026-08-27 20:50).
+- A7. Each app's README says what a person can do with it (a short session), then the Rust that
+  does it, taken from the app, and how to run it. The `account` README does; the other seven still
+  describe their fixture contracts and scenarios in detail and change as each becomes a REPL
+  (A19). The user asked for a README that shows an app developer how the app uses fava2
+  (2026-08-27 20:50).
 - A8. Apps reach fava2 only through its public API: no mock, no direct store or transport access,
   no relay socket of their own, no polling; each wait is bounded and ends on a change signal.
   Fixture controls (the simple-groups `enable-self` socket, the publication-progress receipt
@@ -546,33 +541,38 @@ The user decided these; master does not do them.
   status 1, else exit 0. No pty is involved.
 - A13. A missing required argument is prompted for interactively and fails the line in a script;
   a required argument never defaults.
-- A14. Each result prints to standard output as one JSON value (public keys as `npub`, event ids
-  as hex); errors print to standard error naming the fava2 error. Results and errors carry no
-  colour; the only colour is the interactive prompt's `reedline` default. The user's 2026-08-28
-  approval of a coloured, polished REPL is not met yet.
+- A14. In a script each result prints to standard output as one JSON value on one line (public
+  keys as `npub`, event ids as hex); errors print to standard error naming the fava2 error. At a
+  terminal only, results are indented and coloured (keys, text, numbers, null), errors are red,
+  Tab completes command names and flags from the clap command tree, and the prompt shows the
+  current account (`npub1…`, or `fava` with none). The user approved a polished REPL with colours
+  on 2026-08-28.
 - A15. Checks are two commands run inside the script: `/expect <actual> <expected>` (equal text)
   and `/expect-failure <line>`. There is no `dump` of variables for an outside checker, which the
   user sketched on 2026-08-27; a relay's copy is checked by reading it back through fava2 with the
   cache off (`--no-cache`), not at the wire.
 - A16. Every command fails after 30 seconds. `/shutdown` is a built-in that shuts the app's `Fava`
   down while lines keep running, so closure can be read; end of input shuts it down.
-- A17. Only account watches are kept across lines, by number (`/account watch`,
-  `/account changed <number>`).
+- A17. Two things are kept across lines, by one shared number: account watches (`/account watch`,
+  `/account changed <number>`) and followed event subscriptions (`/event follow`,
+  `/event changed <number>`).
 - A18. The account app, `examples/e2e/account` (binary `account`), has `/key generate`,
   `/account add-signer|add|select|clear-current|remove|list|watch|changed|sign` named after the
-  `Accounts` methods they call (no `log-in`), and `/profile set|show` on named relays. The user's
-  `/login new alice`, `/login switch` were illustrations.
+  `Accounts` methods they call (no `log-in`), and the shared `/event publish|read|follow|changed`,
+  each with a required `--kind`, on named relays. The user's `/login new alice`, `/login switch`
+  were illustrations.
 - A19. Each other app moves into its vertical's REPL in its own change, and is deleted there once
   the REPL exercises every public API its README lists. The account app absorbed the earlier
   command-driven accounts app this way.
 - A20. A read with no `--relay` asks no relay; a publishing command requires at least one
   `--relay`, because the REPL's `Fava` installs no routers.
 - A21. The account app follows the user's 2026-08-30 scope (account and what is immediately
-  related: publishing as the selected account), except one part they named: no command or script
-  shows a query that follows the current account across a switch. The `reactive-feed` app proves
-  that behaviour today, outside the REPL. The app also has `/profile set|show`, profile work the
-  plan the user agreed to on 2026-08-30 11:52 removed entirely; the agent kept it as the way to
-  publish as the selected account and read the result back from a relay.
+  related: publishing as the selected account, a query that follows the current account across a
+  switch). `/event follow --kind <n>` subscribes with the authors as a live set of the current
+  account; `scripts/events.txt` publishes as two accounts, follows one, switches, and checks the
+  same subscription now shows the other's event and none of the first's. Profile work is not in
+  the app (the plan the user agreed to on 2026-08-30 11:52 removed it): publishing as the
+  selected account and reading the relay's copy back is `/event publish` and `/event read`.
 - A22. `/account sign` requires `--kind`; no kind is a default (2026-08-28: "no content kind
   should be treated special").
 - A23. Secrets are test data: a generated `secret_key` prints in full as `nsec`, and nothing hides
@@ -592,7 +592,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
-| `account` | The account vertical's REPL: generating keys; adding, selecting, clearing and removing accounts through `Accounts`; two watches across a burst of transitions, and closure after `/shutdown`; signing as the current or a named account; setting a profile on a fixture relay and reading it back from the relay with the cache off. Driven by three checked-in scripts (A18, A21). |
+| `account` | The account vertical's REPL: generating keys; adding, selecting, clearing and removing accounts through `Accounts`; two watches across a burst of transitions, and closure after `/shutdown`; signing as the current or a named account; publishing on a fixture relay and reading it back from the relay with the cache off; a subscription that follows the current account across a switch. Driven by three checked-in scripts (A18, A21). |
 | `publish-as-account` | Publishing as the current or a scoped account, signing without publishing, publishing an already-signed event (including an author absent from Accounts), the refusals with no current account or no signer, and NIP-42 challenges that name the event author. |
 | `reactive-feed` | A feed that stays live as the current account changes: the current account feeds its follow list, whose authors feed their saved groups, and each group's state; relay connections open and close with that demand. |
 | `relay-auth` | NIP-42: one app policy, a pending read decision, author-bound sends, a send waiting for a signer, declines, relay rejections, and stale results after reconnect. |
