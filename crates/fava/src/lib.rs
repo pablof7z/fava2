@@ -1265,7 +1265,7 @@ mod tests {
             assert_eq!(record.event(), &event);
         }
         tokio::time::timeout(BOUND, async {
-            while !accepted_watch.current().contains_key(&event.id) {
+            while !accepted_watch.drain().current.contains_key(&event.id) {
                 assert!(accepted_changes.changed().await.is_ok());
             }
         })

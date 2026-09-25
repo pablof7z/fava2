@@ -11,7 +11,7 @@ use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Change, Events, WatchOptions};
 use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Tag, Timestamp,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp,
 };
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
@@ -130,10 +130,6 @@ fn accept(events: &Events, event: &Event) {
         .unwrap();
 }
 
-fn relay(url: &str) -> Source {
-    Source::Relay(RelayUrl::parse(url).unwrap())
-}
-
 fn change_ids(changes: &[Change]) -> Vec<(bool, EventId)> {
     changes
         .iter()
@@ -159,12 +155,11 @@ fn history_disabled_skips_opening_and_refilter_queries_but_observes_future_event
             vec![Filter::new().kind(Kind::TextNote)],
             WatchOptions {
                 include_history: false,
-                sources: None,
             },
         )
         .unwrap();
     assert!(opening.is_empty());
-    assert!(watch.current().is_empty());
+    assert!(watch.drain().current.is_empty());
     assert!(store.queries.lock().unwrap().is_empty());
 
     watch
@@ -175,72 +170,6 @@ fn history_disabled_skips_opening_and_refilter_queries_but_observes_future_event
     let future = at(&alice, Kind::TextNote, 20, "future", vec![]);
     accept(&events, &future);
     assert_eq!(change_ids(&watch.drain()), vec![(true, future.id)]);
-}
-
-#[test]
-fn source_constrained_watch_matches_history_future_and_new_provenance() {
-    let test = TestStore::new(1_000);
-    let events = Events::new(test.store.clone());
-    let alice = Keys::generate();
-    let allowed = relay("wss://allowed.example");
-    let other = relay("wss://other.example");
-    let local_only = at(&alice, Kind::TextNote, 10, "local", vec![]);
-    let allowed_history = at(&alice, Kind::TextNote, 20, "history", vec![]);
-    events.accept([local_only.clone()], Source::Local)[0]
-        .as_ref()
-        .unwrap();
-    events.accept([allowed_history.clone()], allowed.clone())[0]
-        .as_ref()
-        .unwrap();
-
-    let allowed_sources = BTreeSet::from([allowed.clone()]);
-    let (watch, opening) = events
-        .watch_with_options(
-            vec![Filter::new().kind(Kind::TextNote)],
-            WatchOptions {
-                include_history: true,
-                sources: Some(allowed_sources.clone()),
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        opening
-            .iter()
-            .map(|record| record.event().id)
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from([allowed_history.id])
-    );
-
-    let rejected_future = at(&alice, Kind::TextNote, 30, "other", vec![]);
-    events.accept([rejected_future], other)[0].as_ref().unwrap();
-    assert!(watch.drain().is_empty());
-
-    let allowed_future = at(&alice, Kind::TextNote, 40, "allowed", vec![]);
-    events.accept([allowed_future.clone()], allowed.clone())[0]
-        .as_ref()
-        .unwrap();
-    assert_eq!(change_ids(&watch.drain()), vec![(true, allowed_future.id)]);
-
-    events.accept([local_only.clone()], allowed)[0]
-        .as_ref()
-        .unwrap();
-    assert_eq!(change_ids(&watch.drain()), vec![(true, local_only.id)]);
-    let (_fresh, reopened) = events
-        .watch_with_options(
-            vec![Filter::new().kind(Kind::TextNote)],
-            WatchOptions {
-                include_history: true,
-                sources: Some(allowed_sources),
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        watch.current().keys().copied().collect::<BTreeSet<_>>(),
-        reopened
-            .iter()
-            .map(|record| record.event().id)
-            .collect::<BTreeSet<_>>()
-    );
 }
 
 #[test]
@@ -438,7 +367,7 @@ fn growing_authors_with_limit_keeps_old_and_adds_new_authors_limit() {
         Some(BTreeSet::from([bob.public_key()]))
     );
     assert_eq!(queries[0][0].limit, Some(20));
-    let current = watch.current();
+    let current = watch.drain().current;
     assert_eq!(current.len(), 40);
     assert!(held.iter().all(|id| current.contains_key(id)));
 }
@@ -466,7 +395,7 @@ fn narrowing_and_empty_watch_make_no_query() {
         .refilter(vec![Filter::new().author(alice.public_key())])
         .unwrap();
     assert_eq!(
-        watch.current().keys().copied().collect::<BTreeSet<_>>(),
+        watch.drain().current.keys().copied().collect::<BTreeSet<_>>(),
         BTreeSet::from([alice_note.id])
     );
     assert!(store.fail_next.load(Ordering::Relaxed));
@@ -476,7 +405,7 @@ fn narrowing_and_empty_watch_make_no_query() {
     let empty_events = Events::new(failing.clone());
     let (empty, opening) = empty_events.watch(vec![]).unwrap();
     assert!(opening.is_empty());
-    assert!(empty.current().is_empty());
+    assert!(empty.drain().current.is_empty());
     assert!(failing.fail_next.load(Ordering::Relaxed));
 }
 
@@ -509,7 +438,7 @@ fn two_hundred_refilters_equal_fresh_watches() {
         ];
         watch.refilter(filters.clone()).unwrap();
         let (fresh, _) = events.watch(filters).unwrap();
-        assert_eq!(watch.current(), fresh.current());
+        assert_eq!(watch.drain().current, fresh.drain().current);
     }
 }
 

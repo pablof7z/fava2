@@ -1168,7 +1168,6 @@ fn read_metadata(
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1182,7 +1181,7 @@ mod tests {
     static TRACED_STATEMENTS: AtomicUsize = AtomicUsize::new(0);
     static TRACE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    fn trace_statement(_: &str) {
+    fn trace_statement(_: rusqlite::trace::TraceEvent<'_>) {
         TRACED_STATEMENTS.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -1411,11 +1410,19 @@ mod tests {
                 .writer
                 .lock()
                 .unwrap()
-                .trace(Some(trace_statement));
+                .trace_v2(
+                    rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+                    Some(trace_statement),
+                );
         }
         store.save(&[event], &Source::Local).unwrap();
         {
-            store.inner.writer.lock().unwrap().trace(None);
+            store
+                .inner
+                .writer
+                .lock()
+                .unwrap()
+                .trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);
         }
         let count = TRACED_STATEMENTS.load(Ordering::Relaxed);
         drop(store);
@@ -1450,8 +1457,11 @@ mod tests {
             })
             .collect();
         store.save(&events, &Source::Local).unwrap();
-        let mut reader = open_reader(&path).unwrap();
-        reader.trace(Some(trace_statement));
+        let reader = open_reader(&path).unwrap();
+        reader.trace_v2(
+            rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(trace_statement),
+        );
         store.inner.readers.lock().unwrap().push(reader);
         TRACED_STATEMENTS.store(0, Ordering::Relaxed);
         RANGE_ROWS_READ.set(0);

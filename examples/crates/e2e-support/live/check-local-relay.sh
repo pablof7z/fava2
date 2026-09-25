@@ -40,12 +40,10 @@ for command in cargo jq nak python3 timeout; do
   }
 done
 
-if relay_binary="$(timeout --kill-after=2s 300s "$here/prepare-relay-fixture.sh")"; then
-  :
-else
-  status=$?
-  echo "relay fixture preparation failed or exceeded 300 seconds" >&2
-  exit "$status"
+relay_binary="${FAVA_E2E_ORDINARY_RELAY_BIN:-}"
+if [[ -z "$relay_binary" || ! -x "$relay_binary" ]]; then
+  echo "FAVA_E2E_ORDINARY_RELAY_BIN must name a declared executable fixture input" >&2
+  exit 2
 fi
 coproc OWNED_RELAY {
   exec env FAVA_E2E_RELAY_BIN="$relay_binary" FAVA_E2E_RELAY_PORT=0 \
