@@ -112,8 +112,7 @@ come from `RelayHints` (A11, A26).
 > …
 
 2026-08-11 18:07, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. Answering an agent's edge
-cases. Item 1 is not met on master: `Outbox` sends a publication to every read relay of each
-recipient ([Requested, not met by master](#requested-not-met-by-master)). Item 2 puts a blacklist at the connection, not in routing; no blacklist exists.
+cases. Item 1: `Outbox` picks at most two read relays per recipient (A13). Item 2 puts a blacklist at the connection, not in routing; no blacklist exists.
 
 > … 4. I wish we wouldn't leak terms line nip65 into app-facing code, can't we call it like NMPConfig(routing = outbox(indexerRelays)) or something like that? …
 
@@ -175,8 +174,8 @@ type go away; the user agreed.
 > app relays ALWAYS FUCKING READ AND FUCKING WRITE IN THEM
 > indexers: always publish kind:0, kind:3, kind:1xxxx events in them
 
-2026-08-17 21:28, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. The third line is not
-met by master ([Requested, not met by master](#requested-not-met-by-master)).
+2026-08-17 21:28, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. The third line: `Outbox`
+sends those kinds to the indexers (A13).
 
 > "Demand::outboxes" and "Demand::open" shouldn't exist, ""SourceAuthority::Public" shouldn't exist
 
@@ -351,7 +350,7 @@ had named the publication store "outbox". The `LastChecked` example is an idea; 
 2026-09-07 09:26, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An agent proposed keeping the
 memory of recent relay checks across query closures within a memory budget, for apps and the outbox
 router alike; the user agreed to the budget. Changed on 2026-09-12 (below). The outbox router's map
-is not a crate LRU ([Requested, not met by master](#requested-not-met-by-master)).
+is an `lru` crate cache (A14).
 
 > … 2. yes, we don't say "its done publishing" until we have a finished result from the routers, for example, in the case of outbox router it would be once we have an EOSE for the 10002 of the people we wanted to deliver to …
 
@@ -496,7 +495,7 @@ of what had been settled on router reasons. The runtime view is not built (A10).
 > the algorithm will evolve, for example, not now, but in the future, we'll want to favor relays we are already connected to, or that have some kind of high score for some reason (i.e. maybe they serve us events faster, or they give us events other relays typically don't give us, or it has more generous limits, etc) -- this will be flexible. but other routers that are more deterministic (like app relay router) don't need any of this; this logic/algorithms/design are a router-specific thing. Maybe someone builds a different outbox router and they use their own that has a totally different algorithm than this one.
 
 2026-09-10 11:01, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. On a draft that capped relays
-for reads in the engine. `Outbox` applies the two-relay rule to reads only ([Requested, not met by master](#requested-not-met-by-master)).
+for reads in the engine. `Outbox` applies the two-relay rule to reads and to a publication's recipients (A13).
 
 > routers should receive, as-is, whatever they need to route, the filter as is, the event as is, etc, etc.
 >
@@ -531,8 +530,8 @@ route and asked how the outbox router's LRU stays fresh.
 > whatever, I don't care. whatever is easier or right. …
 
 2026-09-10 11:45, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Answering an agent's
-open questions, among them the LRU's size and a new `Router::attach` for a lookup handle. The map on
-master holds 10,000 entries ([Requested, not met by master](#requested-not-met-by-master)). The warm-start timing was left to the agent.
+open questions, among them the LRU's size and a new `Router::attach` for a lookup handle. The map
+holds 1,000 entries (A14). The warm-start timing was left to the agent.
 
 > … I want to understand the first cost more, because I absolutely dont want that bullshit lookup thing. but why is it needed? I still dont understand, why can't any router just do fava.subscribe() or call whatever fucking bullshit it wants
 
@@ -654,8 +653,8 @@ a one-off instruction.
   crate and type names are agent choices.
 - A2. The app lists its routers once, right after `Fava::builder(..).build()`, with `Fava::routers(|fava| Routers::new().with(..))`.
   The closure receives the otherwise complete `Fava`, so a router is built from ordinary fava
-  handles. A second call panics. `Routing::install` is the engine's door behind it and returns
-  `InstallError::{AlreadyInstalled, Closed}`. The closure departs from the `.routers([ router1,
+  handles. A second call panics. `Routing::install` is the engine's door behind it; it panics too
+  when routers are already installed or the engine is shut down. The closure departs from the `.routers([ router1,
   router2... ])` list the user settled on 2026-09-07; see [Fava](fava.md#requested-not-met-by-master).
 - A3. A `Fava` built without routers routes nothing. A route opened before the routers are
   installed, such as one for a publication recovered from its store while `Fava` is being built,
@@ -668,10 +667,11 @@ a one-off instruction.
 - A5. A pick is `Destination { relay, filters, covers }`: for reads, the filters to send on that
   relay; `covers`, the pubkeys it serves (authors for reads, the author or `p`-tagged recipients for
   publications). Empty `covers` covers no one and is still included.
-- A6. A read request carries every filter unsplit and the read's NIP-19 event references
-  (`nevent`, from `Request::event_references`). A publication request carries the retained event's
-  author, kind, tags and content, so it exists before signing; its recipients are its `p` tags.
-  Carrying only `nevent` references is the agent's choice; see Requested, not met by master.
+- A6. A read request, `RouteRequest::read(filters, event_references)`, carries every filter unsplit
+  and the read's NIP-19 event references (`nevent`, from `Request::event_references`). A
+  publication request carries the retained event's author, kind, tags and content, so it exists
+  before signing; its recipients are its `p` tags. Carrying only `nevent` references is the agent's
+  choice; see Requested, not met by master.
 - A7. The engine runs one pass when a route opens and one each time a router's `changes()` fires.
   Router calls run outside the engine's locks; a pass overtaken by a newer one is discarded. Picks
   are added per relay (relay → filters); nothing is removed while the route is held; a pass that
@@ -681,25 +681,35 @@ a one-off instruction.
   router's work for it, which releases the lookups that work opened. `WeakRoute` refers to a route
   without retaining it. `Routing::shutdown` closes every route, drops the routers and awaits their
   `shutdown`.
-- A9. Consumers see only `RouteState { id, revision, destinations }`, each destination a
+- A9. Consumers see only `RouteState { revision, destinations }`, each destination a
   `SelectedDestination { relay, filters }`: no router identity, count, order, coverage or reason.
 - A10. No reason for a pick is recorded, stored or shown. The user asked, hedged, for a runtime-only
   "this relay because router X said …" view, cheap and not persisted (2026-09-10 10:31); none
   exists ([Requested, not met by master](#requested-not-met-by-master)).
 - A11. `AppRelays` puts its relays in every routed read, with all its filters, and every routed
   publication. It covers no one and never changes.
-- A12. `RelayHints` offers its configured relays, the relay hints in a read's `nevent` references,
-  the relay hints in a publication's `e` and `a` tags, and the relays where the one event level saw
-  the events named by a read's `ids` or a publication's `e` tags. For the last it keeps one
+- A12. `RelayHints` offers the relay hints in a read's `nevent` references, the relay hints in a
+  publication's `e` and `a` tags, and the relays where the one event level saw the events named by
+  a read's `ids`, `#e` or `#q` values or a publication's `e` tags. It takes no relays of its own:
+  always-included relays are `AppRelays`. For the last it keeps one
   relay-free watch whose ids come from one live set shared by all open routes. It asks no relay and
   covers no one.
-- A13. `Outbox` sends a read to its authors' write relays. Across all of a filter's authors it
-  repeatedly takes the relay serving the most authors still short of two relays (ties to the lowest
-  URL), sends each relay the filter narrowed to the authors it serves (a filter with a `limit` stays
-  whole), and keeps earlier picks. The user asked for intersections, ideally two relays per pubkey;
-  the greedy order, the tie-break and keeping a limited filter whole are agent choices.
-- A14. `Outbox`'s map evicts the entry least recently read by `routes`; an evicted pubkey is looked
-  up again by the next route that names it.
+- A13. `Outbox` sends a read to its authors' write relays. A read filter with no `authors` and
+  `#p` values goes instead to those pubkeys' read relays, with no other tag or `#e`/`#q` routing.
+  Across all of a filter's pubkeys it repeatedly takes the relay serving the most pubkeys still
+  short of two relays (ties to the lowest URL), sends each relay the filter narrowed to the
+  pubkeys it serves (`authors`, or the `#p` set; a filter with a `limit` stays whole), and keeps
+  earlier picks. For a publication the recipients' read relays go through the same picker, two
+  per recipient shared across recipients, with earlier picks kept; the author's write relays are
+  all used (open: [Requested, not met by master](#requested-not-met-by-master)); and for kinds
+  0, 3 and 10000-19999 every indexer is added, covering no one. The user asked for intersections,
+  ideally two relays per pubkey; the greedy order, the tie-break, keeping a limited filter whole,
+  `#p` reads only when there are no authors, and a `#p` read's destination covering no one (so
+  `Fallback` still takes it unless an earlier destination carries the filter whole) are agent
+  choices. No design review by the three-library procedure of 2026-09-24 has run for the `#p`
+  route; it is the review's candidate.
+- A14. `Outbox`'s map is an `lru` crate cache of 1,000 pubkeys; it evicts the entry least recently
+  read by `routes`, and an evicted pubkey is looked up again by the next route that names it.
 - A15. `Outbox` fills the map this way. For pubkeys with no entry it first reads what the event level
   already has, then opens one shared `subscribe` for kind 10002 by exactly the still-unknown
   pubkeys, on the indexers only, routing off. Later routes naming those pubkeys join that lookup;
@@ -718,10 +728,9 @@ a one-off instruction.
   without waiting for other routers to finish discovery.
 - A19. Router order is the app's policy and is not checked: a `Fallback` listed before other
   routers covers everyone.
-- A21. Reads that name pubkeys only in tags (`#p`) or events (`#e`) get no outbox relays; they
-  reach app, hint and fallback relays only. The user said the gap is real and must be addressed
-  (2026-09-24 08:17; [Requested, not met by master](#requested-not-met-by-master)). Open: the
-  design of the fix.
+- A21. Reads that name pubkeys only in `#p` get outbox relays (A13); reads that name events in `#e`
+  or `#q` get the relays where those events were seen (A12). The user said the gap is real and
+  must be addressed (2026-09-24 08:17).
 - A23. There is no route preview. Open: whether fava2 wants the "what will this compute to" preview
   the user asked of a NIP-17 crate (2026-07-28, NMP).
 - A24. Ranking relays by live relay state is not built. Routers can already read any public fava
@@ -747,7 +756,7 @@ The app lists its routers, in the order they run, while building `Fava` (A2):
 ```rust
 let fava = Fava::builder(stores).build()?.routers(|fava| {
     Routers::new()
-        .with(RelayHints::new(fava, []))
+        .with(RelayHints::new(fava))
         .with(Outbox::new(fava, [indexer]).expect("outbox opens"))
         .with(Fallback::new([fallback]))
 });
@@ -785,7 +794,7 @@ held; a relay added once stays until the route is dropped. Dropping the last `Ro
 every router's work for it and releases the lookups it opened; a REQ another route or subscription
 still holds stays open.
 
-Consumers read `Route::snapshot()` or `Route::live()`: a `RouteState` with `id`, `revision` and
+Consumers read `Route::snapshot()` or `Route::live()`: a `RouteState` with `revision` and
 `destinations()`, each a `SelectedDestination` with `relay()` and, for reads, `filters()` (A9).
 Router names, order, coverage and reasons are not part of it (A10). A publication exposes its route
 through `Publication::route()` when it is routed.
@@ -795,8 +804,8 @@ through `Publication::route()` when it is routed.
 | Router | Picks | `covers` | Lookups | Wakes |
 | --- | --- | --- | --- | --- |
 | `AppRelays::new(relays)` | its relays, with every read filter (A11) | none | none | never |
-| `RelayHints::new(fava, relays)` | its relays, `nevent` hints, `e`/`a` tag hints, relays where named events were seen (A12) | none | one relay-free watch on referenced ids | when a referenced record changes |
-| `Outbox::new(fava, indexers)` | reads: authors' write relays, two per author across all authors; publications: author's write relays and recipients' read relays (A13) | the pubkeys each relay serves | relay-free held watch; one shared indexer lookup per unknown set (A15) | when its map changes |
+| `RelayHints::new(fava)` | `nevent` hints, `e`/`a` tag hints, relays where events named by `ids`, `#e`, `#q` or `e` tags were seen (A12) | none | one relay-free watch on referenced ids | when a referenced record changes |
+| `Outbox::new(fava, indexers)` | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | relay-free held watch; one shared indexer lookup per unknown set (A15) | when its map changes |
 | `Fallback::new(relays)` | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | never (reruns with the others) |
 
 `Fallback` is the last router, not a role: listed earlier, it covers everyone (A19). `AppRelays` and
@@ -806,10 +815,11 @@ through `Publication::route()` when it is routed.
 (A14). Once a pubkey has an entry, routing reads only the map for it: no indexer request and no
 cache read. Pubkeys without one are read from the event level and then asked of the indexers
 through one shared, fixed-relay, unrouted subscription (A15, A16, A17). Indexers are asked only
-for relay lists; they never receive a publication. The map holds at most 10,000 pubkeys (A14) and
-is written by hand in the crate. For a publication `Outbox` adds every write relay of the author and
-every read relay of each `p`-tagged recipient, without a cap. The router keeps the map current from one relay-free watch of kind 10002, so a
-relay list that arrives for any reason updates it without relay work.
+for relay lists, and they receive a publication only when its kind is 0, 3 or 1xxxx (A13). The map
+holds at most 1,000 pubkeys, in an `lru` crate cache (A14). For a publication `Outbox` adds every
+write relay of the author and, for the `p`-tagged recipients together, the relays the read rule
+picks (two per recipient, shared across recipients). The router keeps the map current from one
+relay-free watch of kind 10002, so a relay list that arrives for any reason updates it without relay work.
 
 Example: Alice replies to Bob, with `Outbox` then `Fallback([F])`, Bob's list cached (read relay
 `B1`) and Alice's not.
@@ -830,24 +840,12 @@ Routers report no "finished" state, so a routed publication is never terminal un
 
 The user decided these; master does not do them.
 
-- Indexers receive kind 0, kind 3 and kind 1xxxx publications: "indexers: always publish kind:0,
-  kind:3, kind:1xxxx events in them" (2026-08-17, NMP). Firm; no later word changes it. Master asks
-  indexers only for relay lists.
-- The outbox map is an LRU of 1000 entries: "LRU 1000 entries" (2026-09-10 11:45), answering an
-  agent's question on its size. Firm. Master holds 10,000, chosen by an agent's design. Hedged, as
-  a question: use an LRU crate rather than writing one (2026-09-07 09:26); master writes its own.
-- A publication is not sent to all of a recipient's relays, and routers apply the same criteria to
-  reads and writes: "we certainly shouldn't just publish to ALL the relays a 10002 event instructs
-  us to" (2026-08-11, NMP) and "no difference between read/write" (2026-09-10 11:01). Firm. Hedged:
-  "select max 2, prioritizing the relays that we are already connected" ("this is pretty complex,
-  so I leave it to you", 2026-08-11). Master sends a publication to every read relay of each
-  recipient and caps only reads at two per author.
+- The author's own write relays are not capped, while "no difference between read/write"
+  (2026-09-10 11:01) read literally caps them at two. Open, a product call: the recommendation is
+  to keep all of them, since the author chose that list (A13).
 - A routed publication is done when the routers have a finished result, for the outbox router an
   EOSE for the recipients' kind 10002 (2026-09-07 10:32). Firm. Master has no router "finished"
   state; a routed publication is never terminal until stopped.
-- Reads that name pubkeys only in tags get outbox routing: "the filter gap on outbox is real and
-  should be addressed" (2026-09-24 08:17). Firm. Master's `Outbox` routes reads by `authors` only
-  (A21).
 - A runtime-only view of why each relay was picked: "ideally … this stuff is very cherry-on-top and
   shouldn't add much complexity or code at all" (2026-09-10 10:31). Hedged. Master records no
   reason (A10).
@@ -857,5 +855,5 @@ The user decided these; master does not do them.
   describes an `naddr1` with no hints being fetched from its author's relays (2026-07-12 19:28,
   NMP). Hedged: both were said while designing NMP content rendering, the first as a question
   ("…, right?"). Master passes only `nevent` references (`Request::event_references`) to routers;
-  `naddr` and `nprofile` hints never reach routing, and `Outbox` routes a read only by its
-  `authors`.
+  `naddr` and `nprofile` hints never reach routing. An `naddr` filter names its author, so
+  `Outbox` already finds it through the author's relay list.

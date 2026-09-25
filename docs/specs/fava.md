@@ -362,7 +362,7 @@ let fava = Fava::builder(Stores {
 .build()?
 .routers(|fava| {
     Routers::new()
-        .with(RelayHints::new(fava, []))
+        .with(RelayHints::new(fava))
         .with(Outbox::new(fava, [indexer]))
         .with(Fallback::new([fallback]))
 });

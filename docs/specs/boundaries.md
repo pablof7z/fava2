@@ -958,7 +958,7 @@ and what is immediately related. Both are recorded; the later one governs scope
   (2026-08-30); the ledger does not say where the one rule lives.
 - A10. Open: whether `Fava`'s account passthroughs other than `log_in` go. The user said "remove
   the seocnd door, fine" of `Fava::log_in` (2026-09-24) only.
-- A11. Fixed caps in crates (for example 10,000 outbox entries, 4,096 recent ids) are not counted
+- A11. Fixed caps in crates (for example 4,096 recent ids) are not counted
   as violations. The user called invented limits "made up" and prefers none, and accepted those
   needed by the language or the design (2026-08-26); each cap is undecided.
 
