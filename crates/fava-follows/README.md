@@ -14,9 +14,8 @@ let following = follows(&fava, me.clone())?;
 
 // Alice's current list, including a local all-zero-signature Event, to edit it.
 let lists = follow_lists(&fava, me)?;
-if let Some(list) = lists.live().snapshot().events.values().next() {
-    fava.publish(follow(list, [dave]))?;
-}
+let list = lists.live().snapshot().events.values().next().cloned();
+fava.publish(follow(list.as_ref(), [dave]))?;
 ```
 
 - `follows` changes when a list changes and when `authors` changes. An
@@ -26,7 +25,8 @@ if let Some(list) = lists.live().snapshot().events.values().next() {
 - Malformed `p` rows are ignored. `followed_keys(event)` reads only kind-3
   events, so an ordinary `p` mention never becomes a follow.
 - `follow` and `unfollow` take the current list as an `EventRecord` and keep its
-  content, unreadable rows and unrelated tags. They return a builder with no
+  content, unreadable rows and unrelated tags. `follow` takes `None` when no list
+  exists and starts from an empty kind-3 event. They return a builder with no
   timestamp; publishing sets it.
 
 This crate keeps no state. It opens subscriptions through `fava` like any app.

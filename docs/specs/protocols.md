@@ -426,7 +426,7 @@ content as it is.
 > Just as a reminder, kind:3 is just ONE example, this is NOT just about kind:3. …
 
 2026-08-14 07:02, Codex session `019ffd16-bba9-78e0-a3b3-3cca78affd60`, answering an agent's open
-question: how the very first contact list or group list is created when none exists yet. Not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+question: how the very first contact list or group list is created when none exists yet. Met by `fava_follows::follow(None, keys)`; `fava-simple-groups` has no list-editing helper yet, so the group list has nothing to meet.
 Adding the follow to a newer list found later is changed on 2026-09-04 below.
 
 > reconciling an existing kind:3 with adding a follow (i.e. a new p-tag) is literaly not more than pushing a fucking new item into an array and perhaps walking the previous array or something; spawning an os thread for what should basically be a existingTags.push(...) IS FUCKING RETARDED!
@@ -804,9 +804,6 @@ The user decided these; master does not do them.
 - Who saved a group is kept and exposed, and malformed values stay visible through diagnostics: an
   agent's choices the user answered "YES" to (2026-08-12, NMP). Firm. Master's `saved_by` returns
   the groups only and drops malformed rows without reporting them.
-- The first list, when none exists, is "just an empty event" with the addition, encoded by the
-  protocol crate (2026-08-14). Firm; the 2026-09-04 change is about rebasing only. Master's
-  `follow` needs an existing list as its base.
 - A group can have several relays: "I want to be able to provide multiple relays as part of a
   single group" (2026-07-29), and a group value holds at least one relay, taking further ones
   ("B is the OBVIOUS answer", 2026-08-24). Firm. Master's `SimpleGroup` holds one host relay, and
@@ -925,18 +922,19 @@ NIP-02 follow lists.
   subscription's authors, so a feed of followed people follows every follow and unfollow.
 - `followed_keys(&event)` decodes the followed keys of one event (A4). Malformed `p` rows and
   unrelated tags are skipped, never refused.
-- `follow(&base, keys)` and `unfollow(&base, keys)` edit the list `base`, keeping everything they
+- `follow(base, keys)` and `unfollow(&base, keys)` edit the list `base`, keeping everything they
   do not change, and return an `EventBuilder` the app publishes (A5). The edit is built on the
   best-known list when the app makes it. A list the app published counts at once, signed or not,
-  so following someone offline shows them straight away (A6). Following from no list is not
-  possible: `follow` needs an existing list as its base.
+  so following someone offline shows them straight away (A6). `follow` takes `Option<&EventRecord>`:
+  with `None` (no list exists) it builds kind 3 with empty content and the added `p` rows.
+  `unfollow` needs a list, since there is nothing to remove from none.
 
 ```rust,ignore
 // Illustrative.
 let following = fava_follows::follows(&fava, me.clone())?;
 let lists = fava_follows::follow_lists(&fava, me)?;
 if let Some(list) = lists.live().snapshot().events.values().next() {
-    fava.publish(fava_follows::follow(list, [dave]))?;
+    fava.publish(fava_follows::follow(Some(list), [dave]))?;
 }
 ```
 

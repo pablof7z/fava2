@@ -45,11 +45,16 @@ fn keys(kind: Kind, tags: &Tags) -> Vec<PublicKey> {
 
 /// Adds each key to a follow list, signed or not.
 ///
-/// Existing readable `p` entries are compared semantically. Every other tag,
-/// including malformed `p` rows, and the original content survive unchanged.
-/// The returned builder has no timestamp; publishing sets it.
-pub fn follow(base: &EventRecord, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder {
-    let mut builder = edit_builder(base);
+/// `base` is the best-known list, or `None` when the author has none: the
+/// result is then a new kind-3 event with empty content and only the added
+/// `p` rows. Existing readable `p` entries are compared semantically. Every
+/// other tag, including malformed `p` rows, and the original content survive
+/// unchanged. The returned builder has no timestamp; publishing sets it.
+pub fn follow(
+    base: Option<&EventRecord>,
+    keys: impl IntoIterator<Item = PublicKey>,
+) -> EventBuilder {
+    let mut builder = base.map_or_else(|| EventBuilder::new(Kind::ContactList, ""), edit_builder);
     for key in keys {
         if builder
             .tags
@@ -166,8 +171,7 @@ mod tests {
             NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
         let fava = Fava::builder(Stores {
-            event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default())
-                .unwrap(),
+            event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap(),
             unpublished_queue: MemoryPublicationStore::new(),
         })
         .build()
@@ -256,13 +260,13 @@ mod tests {
         let (fava, _) = app();
         let alice = Keys::generate();
         let (bob, carol) = (Keys::generate().public_key(), Keys::generate().public_key());
-        accept(&fava,list(&alice, 1, &[bob]));
+        accept(&fava, list(&alice, 1, &[bob]));
         let following = follows(&fava, Live::fixed(BTreeSet::from([alice.public_key()]))).unwrap();
         assert_eq!(*following.snapshot(), BTreeSet::from([bob]));
 
-        accept(&fava,list(&alice, 2, &[bob, carol]));
+        accept(&fava, list(&alice, 2, &[bob, carol]));
         wait_until(&following, &[bob, carol]).await;
-        accept(&fava,list(&alice, 3, &[carol]));
+        accept(&fava, list(&alice, 3, &[carol]));
         wait_until(&following, &[carol]).await;
         fava.shutdown().await;
     }
@@ -273,8 +277,8 @@ mod tests {
         let (alice, bob) = (Keys::generate(), Keys::generate());
         let (alice_follow, bob_follow) =
             (Keys::generate().public_key(), Keys::generate().public_key());
-        accept(&fava,list(&alice, 1, &[alice_follow]));
-        accept(&fava,list(&bob, 1, &[bob_follow]));
+        accept(&fava, list(&alice, 1, &[alice_follow]));
+        accept(&fava, list(&bob, 1, &[bob_follow]));
         let selected = Value::new(BTreeSet::from([alice.public_key()]));
         let following = follows(&fava, selected.live()).unwrap();
         assert_eq!(*following.snapshot(), BTreeSet::from([alice_follow]));
@@ -292,7 +296,7 @@ mod tests {
             .unwrap();
         accounts.select_account(alice.public_key()).unwrap();
         let (bob, dave) = (Keys::generate().public_key(), Keys::generate().public_key());
-        accept(&fava,list(&alice, 1, &[bob]));
+        accept(&fava, list(&alice, 1, &[bob]));
         let filter = Filter::new()
             .kind(Kind::ContactList)
             .author(alice.public_key());
@@ -309,7 +313,7 @@ mod tests {
             .unwrap()
             .clone();
 
-        let replacement = fava.publish(follow(&current, [dave])).unwrap();
+        let replacement = fava.publish(follow(Some(&current), [dave])).unwrap();
         let zero = replacement.current().unwrap().event().clone();
         assert!(
             !zero.verify_signature(),
@@ -437,7 +441,13 @@ mod tests {
             [Source::Local],
         );
 
-        let followed = follow(&base, [kept, added]);
+        let first = follow(None, [kept, kept]);
+        assert_eq!(first.kind, Kind::ContactList);
+        assert_eq!(first.content, "");
+        assert_eq!(first.created_at, None);
+        assert_eq!(rows(&first), vec![vec!["p".to_owned(), kept.to_hex()]]);
+
+        let followed = follow(Some(&base), [kept, added]);
         assert_eq!(followed.content, "keep this content");
         assert_eq!(followed.created_at, None);
         assert_eq!(

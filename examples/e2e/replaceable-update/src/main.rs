@@ -172,7 +172,7 @@ async fn default_timestamp_scenario(relay: RelayUrl) -> Result<(), Box<dyn Error
     publish_signed(&seeder, &relay, base.clone()).await?;
     let selected = wait_for_winner(&lists, base.id).await?;
 
-    let update = follow(&selected, [kept, added]);
+    let update = follow(Some(&selected), [kept, added]);
     if update.created_at.is_some() {
         return Err(io::Error::other(
             "follow copied the base timestamp instead of using the default",
