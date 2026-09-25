@@ -855,9 +855,6 @@ The user decided these; master does not do them.
   answering an agent's NMP design); a relay offline "shouldn't be attempted forver"
   (2026-07-29 13:37, NMP). Firm, with no stated limit. Master reconnects and rewrites sends for as
   long as something holds the relay (A4, A16).
-- A relay's networking and its query execution are distinct modules: "I would expect the same to
-  hold here" (2026-08-19 09:22). Hedged. Master keeps connection handling and REQ sharing in one
-  module, `relay.rs`; only socket I/O is separate (A1).
 
 ## Assumptions
 
@@ -873,8 +870,8 @@ The user decided these; master does not do them.
   2026-09-10 20:09), and later agreed that "each relay (fava-relay) is in charge of managing its
   demands" (2026-09-15 11:27); here the pool is where a demand's relay comes from, and the relay
   holds it.
-  A relay's connection handling and its REQ sharing live in one module, `relay.rs`; only socket
-  I/O is a separate crate.
+  A relay's connection handling, REQ sharing, sends and counts, AUTH and NIP-11 fetch are separate
+  modules of `fava-relay` (A34); only socket I/O is a separate crate.
 - A2. What holds a relay's connection: a `RelayConnection` from `Relay::connect`, a `Req`, a
   `Notices` stream, and a `count` or `send` future that has not settled. Holding, cloning or
   observing a `Relay` (`connected`, `nip11`) holds nothing. When the last holder drops, the
@@ -1012,8 +1009,9 @@ The user decided these; master does not do them.
   as `NOTICE` or `CLOSED`): hold new REQs pending until a relay subscription closes, or send the
   whole filter as one REQ and close older ones. Neither is built. Recommendation: hold them
   pending, since the second replaces sent REQs.
-- A34. Connection handling and REQ sharing share `relay.rs`, against the user's expectation of
-  distinct modules ([Requested, not met by master](#requested-not-met-by-master)).
+- A34. A relay's networking and its query execution are distinct modules inside `fava-relay`
+  (`relay/connection.rs`, `sharing.rs`, `cover.rs`, `sends.rs`, `auth.rs`, `document.rs`), as the
+  user expected: "I would expect the same to hold here" (2026-08-19 09:22).
 - A35. Open: who holds connection demand. The user placed it on the pool (2026-09-09 12:30,
   2026-09-10 20:09; "fava-relay-pools where demands/queries for relay connections can be
   placed", 2026-09-09 21:09); the 2026-09-15 11:27 agreement was to a plan about each relay's REQ
