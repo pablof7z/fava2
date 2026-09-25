@@ -5,6 +5,7 @@
 //! network in step: it routes the current request, holds a REQ for each routed
 //! relay and filter, and reports each relay's EOSE and CLOSED. Relays only
 //! bring events into the accepted Events owner.
+#![doc = include_str!("../README.md")]
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

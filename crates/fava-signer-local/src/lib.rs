@@ -1,4 +1,5 @@
 //! Local-key signer implementation, isolated from Accounts ownership.
+#![doc = include_str!("../README.md")]
 
 use std::sync::Arc;
 

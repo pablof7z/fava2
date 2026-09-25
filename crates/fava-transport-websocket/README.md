@@ -3,7 +3,10 @@
 The production WebSocket and NIP-11 adapter for the `Transport` contract in
 `fava-relay`.
 
-```rust,ignore
+```rust,no_run
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let relay = "wss://relay.example".parse()?;
 use fava_relay::{OutboundFrame, Transport};
 use fava_transport_websocket::WebSocketTransport;
 
@@ -13,6 +16,8 @@ session.writer.write(OutboundFrame::Close {
     subscription_id: "fava-1".into(),
 }).await?;
 let inbound = session.incoming.recv().await;
+# Ok(())
+# }
 ```
 
 - `TransportWriter::write` resolves only after the socket write completes, not

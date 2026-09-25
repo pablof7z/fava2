@@ -1,4 +1,5 @@
 //! Verified event ingestion and filtered change streams over an event store.
+#![doc = include_str!("../README.md")]
 
 mod matcher;
 

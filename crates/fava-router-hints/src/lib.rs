@@ -1,4 +1,5 @@
 //! Relay hints: relays named in the request, and relays where referenced events were seen.
+#![doc = include_str!("../README.md")]
 use fava::{Fava, LiveFilter, Request, Scope, Source, Sources, Subscription, Update};
 use fava_live::{Changes, Value};
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};

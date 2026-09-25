@@ -14,7 +14,7 @@ other crates.
 
 ## Sign an unsigned event through the common signer interface
 
-```rust,ignore
+```rust
 use fava_accounts::{Signer, SignerAvailability};
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, FinalizeUnsignedEvent, Keys, Kind};
@@ -27,6 +27,7 @@ let event = signer.sign(unsigned)?;
 
 assert_eq!(event.pubkey, author);
 assert_eq!(signer.availability(), SignerAvailability::Available);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 In a Fava application, attach the value as `Arc<dyn Signer>` to `Accounts`

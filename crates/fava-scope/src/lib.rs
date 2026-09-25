@@ -1,4 +1,5 @@
 //! Partial and resolved operation context for Fava.
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeSet;
 

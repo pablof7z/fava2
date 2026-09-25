@@ -5,6 +5,7 @@
 //! A [`Relay`] is a stable, non-demanding identity. Explicit connection and
 //! operation handles demand its WebSocket connection. Apps get relays from a
 //! pool (`fava-relay-pools`), which keeps one per `(URL, required account)`.
+#![doc = include_str!("../README.md")]
 
 mod context;
 mod relay;

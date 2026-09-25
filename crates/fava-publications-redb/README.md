@@ -13,7 +13,13 @@ event interpretation.
 
 ## Assemble Publications with a durable store
 
-```rust,ignore
+```rust
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let dir = std::env::temp_dir().join(format!("fava-publications-redb-readme-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# let (transport, _control) = fava_relay::channel_transport::ChannelTransport::new();
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
@@ -34,6 +40,9 @@ let relays = RelayPool::new({
 let publications = Publications::new(store, Accounts::new(), events, relays, Routing::new())?;
 
 assert_eq!(publications.current().revision(), 0);
+# std::fs::remove_dir_all(&dir)?;
+# Ok(())
+# }
 ```
 
 After publishing through this owner, reopen the same path with

@@ -11,4 +11,9 @@ fava-routing.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]
+fava.workspace = true
+fava-event-store-sqlite.workspace = true
+fava-publications.workspace = true
 fava-router-app.workspace = true
+fava-router-outbox.workspace = true
+tokio.workspace = true

@@ -1,4 +1,5 @@
 //! Storage contract for the Fava event cache.
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeSet;
 use std::fmt;

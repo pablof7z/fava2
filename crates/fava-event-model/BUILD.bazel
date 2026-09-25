@@ -1,5 +1,11 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
+
+rust_doc_test(
+    name = "doc",
+    crate = ":lib",
+    deps = all_crate_deps(normal_dev = True),
+)
 
 rust_library(
     name = "lib",
@@ -9,7 +15,7 @@ rust_library(
     aliases = aliases(),
     deps = all_crate_deps(normal = True),
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    compile_data = ["Cargo.toml"],
+    compile_data = ["Cargo.toml", "README.md"],
     visibility = ["//visibility:public"],
 )
 
@@ -21,5 +27,5 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True),
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
-    compile_data = ["Cargo.toml"],
+    compile_data = ["Cargo.toml", "README.md"],
 )

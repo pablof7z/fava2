@@ -4,10 +4,24 @@ One Nostr relay: its connection while something needs it, and the NIP-01 verbs
 on it. Apps get relays from `fava.relays()` (see `fava-relay-pools`), which
 keeps one per `(URL, required read-authentication account)` pair.
 
-```rust,ignore
+```rust,no_run
+# use fava_event_store_sqlite::SqliteEventStore;
+# use fava_events::Events;
+# use fava_relay::channel_transport::ChannelTransport;
+# use fava_relay::Relay;
+# use nostr::prelude::{EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind};
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let store: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
+# let events = Events::new(store);
+# let (transport, _control) = ChannelTransport::new();
+# let relay = Relay::new("wss://relay.example".parse()?, transport, events);
+# let bob = Keys::generate().public_key();
+# let x = EventId::from_byte_array([0; 32]);
+# let signed_note = EventBuilder::new(Kind::TextNote, "gm").finalize(&Keys::generate())?;
 use fava_relay::{ReqPhase, ReqState, Sent};
 
-let relay = fava.relays().relay("wss://relay.example".parse()?);
+// `relay` comes from `fava.relays().relay(url)`.
 let connection = relay.connect();       // explicit connection demand
 
 let req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
@@ -25,6 +39,8 @@ let sent = relay.send(signed_note).await; // Some(Sent::Accepted { message }) or
 let document = relay.nip11();             // Live<Option<Result<RelayDocument, String>>>
 let mut notices = relay.notices();
 let connected = relay.connected();        // Live<bool>
+# Ok(())
+# }
 ```
 
 - Holding or observing a `Relay` creates no connection demand. A

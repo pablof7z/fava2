@@ -4,7 +4,17 @@
 publications to the author's write relays and each `p`-tagged recipient's read
 relays.
 
-```rust,ignore
+```rust,no_run
+# use fava::{Fava, Stores};
+# use fava_event_store_sqlite::SqliteEventStore;
+# use fava_publications::MemoryPublicationStore;
+# use nostr::prelude::RelayUrl;
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
+# let unpublished_queue = MemoryPublicationStore::new();
+# let indexer: RelayUrl = "wss://indexer.example".parse()?;
+# let fallback: RelayUrl = "wss://fallback.example".parse()?;
 let fava = Fava::builder(Stores { event_cache, unpublished_queue })
     .build()?
     .routers(|fava| {
@@ -12,6 +22,8 @@ let fava = Fava::builder(Stores { event_cache, unpublished_queue })
             .with(fava_router_outbox::Outbox::new(fava, [indexer]).expect("outbox opens"))
             .with(fava_router_fallback::Fallback::new([fallback]))
     });
+# Ok(())
+# }
 ```
 
 - `Outbox::new` is an ordinary fava user: it builds two `FavaHandle` views

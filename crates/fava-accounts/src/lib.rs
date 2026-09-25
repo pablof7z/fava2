@@ -1,4 +1,5 @@
 //! Account selection and signer attachment ownership.
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeMap;
 use std::fmt;

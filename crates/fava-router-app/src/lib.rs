@@ -1,4 +1,5 @@
 //! Relays the app always wants included.
+#![doc = include_str!("../README.md")]
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
 use nostr::prelude::RelayUrl;
 use std::collections::BTreeSet;

@@ -17,7 +17,13 @@ identity and policy reasons are not publication state.
 
 ## Publish a signed event to an explicit relay
 
-```rust,ignore
+```rust
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let dir = std::env::temp_dir().join(format!("fava-publications-readme-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# let (transport, _control) = fava_relay::channel_transport::ChannelTransport::new();
 use std::collections::BTreeSet;
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
@@ -58,6 +64,9 @@ let state = publication.current().unwrap();
 assert!(state.event().verify_signature() && state.error().is_none());
 // A destination has no answer until the relay returns
 // Accepted { message } or Refused { message } with its exact message.
+# std::fs::remove_dir_all(&dir)?;
+# Ok(())
+# }
 ```
 
 The event input carries no relay selection; `PublishOptions` contains the
@@ -95,7 +104,12 @@ publication handle.
 
 ## Build a reply from an event record
 
-```rust,ignore
+```rust
+# use std::sync::Arc;
+# use fava_event_model::{EventRecord, Source};
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+# let note = EventBuilder::new(Kind::TextNote, "gm").finalize(&Keys::generate())?;
+# let event_record = EventRecord::new(Arc::new(note), [Source::Local]);
 use fava_publications::{reply, EventTarget};
 
 let target = EventTarget::from_record(&event_record);
@@ -103,6 +117,7 @@ let mut builder = reply(&target).expect("the target has a valid reply form");
 builder.content = "I agree".into();
 
 // `builder` is an ordinary EventBuilder: pass it to Publications to sign and publish.
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 The constructor carries the target's NIP-10 thread facts; it does not choose a

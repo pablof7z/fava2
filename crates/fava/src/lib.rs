@@ -1,4 +1,5 @@
 //! Thin production assembly for autonomous Fava domain owners.
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeSet;
 use std::future::Future;

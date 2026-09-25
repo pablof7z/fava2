@@ -1,4 +1,5 @@
 //! The last router: fixed relays for whatever the routers before it left uncovered.
+#![doc = include_str!("../README.md")]
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
 use nostr::prelude::RelayUrl;
 use std::collections::BTreeSet;

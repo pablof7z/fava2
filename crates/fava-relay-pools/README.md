@@ -5,7 +5,18 @@ one retained `Relay` per pair. Equal pairs share a relay and connection;
 different accounts, including `None` versus an account, do not. Connection
 demand and protocol execution remain inside each relay.
 
-```rust,ignore
+```rust
+# use fava_event_store_sqlite::SqliteEventStore;
+# use fava_events::Events;
+# use fava_relay::channel_transport::ChannelTransport;
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let dir = std::env::temp_dir().join(format!("fava-relay-pools-readme-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# let store: SqliteEventStore = SqliteEventStore::create(dir.join("events.sqlite"), Default::default())?;
+# let events = Events::new(store);
+# let (transport, _control) = ChannelTransport::new();
+# let url: nostr::prelude::RelayUrl = "wss://relay.example".parse()?;
 use fava_relay::Relay;
 use fava_relay_pools::RelayPool;
 
@@ -15,6 +26,9 @@ let second = pool.relay(url); // the same stable relay identity as `first`
 assert!(first.is_same(&second));
 let demand = first.connect();
 drop(demand);                 // only this relay's connection can close
+# std::fs::remove_dir_all(&dir)?;
+# Ok(())
+# }
 ```
 
 The pool keeps a strong handle per `(URL, required account)` pair and knows
