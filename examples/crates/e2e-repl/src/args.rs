@@ -140,10 +140,9 @@ impl ReadArgs {
                 let level = live.level();
                 let results = level.value();
                 let answered = relays.iter().all(|relay| {
-                    results
-                        .relays
-                        .get(relay)
-                        .is_some_and(|reply| reply.eose || reply.closed.is_some())
+                    results.relays.get(relay).is_some_and(|reply| {
+                        reply.status == fava::RelayStatus::Eosed || reply.closed.is_some()
+                    })
                 });
                 if answered {
                     break results

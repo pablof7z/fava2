@@ -845,11 +845,11 @@ The user decided these; master does not do them.
   word in the same place (A17).
 - Under-validate: "Don’t over-validate and artificially limit shit. Rather under validate than
   over validate. Always" (2026-09-02 05:12), and of AUTH sent to the wrong socket, "this should
-  simply not have any protection whatsoever" (2026-09-02 22:21). Firm as a rule (under-validate, no protection around AUTH); hedged as applied to the AUTH-event check, which neither message names. Master checks the AUTH
-  event the signer returns before writing it (A20).
-- The relay's AUTH code also keeps a challenge-replacement guard and a private field named
+  simply not have any protection whatsoever" (2026-09-02 22:21). Firm as a rule (under-validate, no protection around AUTH); hedged as applied to the AUTH-event check, which neither message names. Met: master writes the
+  AUTH event the signer returns as given (A20).
+- The relay's AUTH code had a challenge-replacement guard and a private field named
   `generation`, against the user's ban on that word (2026-08-31 21:26, firm) and the same
-  under-validate rule (firm as a rule; hedged as applied): listed in
+  under-validate rule (firm as a rule; hedged as applied). Both are gone; see
   [Authentication](authentication.md#requested-not-met-by-master), which owns them.
 - A broader open filter covers a narrower new one: "does a filter that is = or a superset of this
   other filter already exist or is scheduled to exist" (2026-08-17 20:27, fava); the same rule for
@@ -966,9 +966,8 @@ The user decided these; master does not do them.
 - A20. A relay has one main connection for REQs, counts, notices and sends, plus one connection
   per additional author a send must authenticate as; neither is capped. A relay with a required
   account answers AUTH on its main connection only as that account; REQs use the scope's account
-  as that required account. The AUTH event the signer returns is checked (kind 22242, author,
-  id, signature, `relay` and `challenge` tags) before it is written, against the user's
-  under-validate rule ([Requested, not met by master](#requested-not-met-by-master)). After AUTH succeeds, every
+  as that required account. The AUTH event the signer returns is written as given, with no check
+  of it (the user's under-validate rule, [Requested, not met by master](#requested-not-met-by-master)). After AUTH succeeds, every
   open relay subscription is written again. The case where one connection authenticated as Alice
   still carries Bob's REQs is not handled beyond this. The rest of AUTH is
   [Authentication](authentication.md)'s.

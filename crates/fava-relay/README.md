@@ -56,7 +56,7 @@ let connected = relay.connected();        // Live<bool>
   is written, and only REQs, COUNTs, or sends actually refused for AUTH end
   with the relay's message. After successful AUTH every open REQ is sent
   again. A send by another author gets its own connection. A new challenge
-  replaces the one being answered.
+  only replaces the stored text; an AUTH in flight completes.
 - The NIP-11 document is fetched when first asked for, and again on every
   later connection to that URL.
 - A `NOTICE`, or a message of a type fava does not handle, leaves the

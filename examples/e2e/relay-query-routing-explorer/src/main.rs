@@ -474,7 +474,10 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
 
     let initial_expected = BTreeSet::from([direct_note.id, old_note.id]);
     let initial = wait_for(&live, "initial query", |results| {
-        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eose)
+        Ok(results
+            .relays
+            .get(&relay)
+            .is_some_and(|reply| reply.status == RelayStatus::Eosed)
             && event_ids(results) == initial_expected)
     })
     .await?;
@@ -493,7 +496,10 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
     }
     let replaced_expected = BTreeSet::from([direct_note.id, new_note.id]);
     let replaced = wait_for(&live, "replaced follow query", |results| {
-        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eose)
+        Ok(results
+            .relays
+            .get(&relay)
+            .is_some_and(|reply| reply.status == RelayStatus::Eosed)
             && event_ids(results) == replaced_expected)
     })
     .await?;
@@ -502,7 +508,10 @@ async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn
     live_author.set(old_follow.public_key())?;
     let live_expected = BTreeSet::from([direct_note.id, old_note.id, new_note.id]);
     let live_changed = wait_for(&live, "live author query", |results| {
-        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eose)
+        Ok(results
+            .relays
+            .get(&relay)
+            .is_some_and(|reply| reply.status == RelayStatus::Eosed)
             && event_ids(results) == live_expected)
     })
     .await?;
@@ -788,7 +797,6 @@ mod tests {
 
         let eose = RelayReply {
             status: RelayStatus::Eosed,
-            eose: true,
             ..RelayReply::default()
         };
         assert_eq!(reply_name(&eose), "eose");

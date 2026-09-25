@@ -594,15 +594,15 @@ an account by its public key ([Accounts](accounts.md)).
   that author again, and that author's sends to the relay are refused. After an AUTH the relay
   accepts or refuses, the connection answers no further challenge. All of this lasts until the
   relay reconnects, which clears the challenge, the authentication and the declines.
-- A9. A new challenge replaces the one being answered: a policy call or signing in progress for
-  the old one is dropped, an `OK` for an AUTH already written for it settles nothing, and the
-  policy is asked about the new one. A private counter in `fava-relay` named `generation` does
-  this. Both the guard and its name go against the user's words ([Requested, not met by master](#requested-not-met-by-master)).
-- A10. Before writing an AUTH, fava checks the event the signer returned: kind 22242, signed by the
-  chosen account, a valid id and signature, and `relay` and `challenge` tags equal to the relay's
-  URL and the challenge. An event that fails, a signer error, or a policy answer naming an
-  account other than the required one counts as a decline, and nothing is written. The checks go
-  against the user's under-validate rule, which is firm as a rule and hedged as applied to them ([Requested, not met by master](#requested-not-met-by-master)).
+- A9. A new `AUTH` frame only replaces the stored challenge text. A policy call or signing in
+  progress, and an AUTH already written, complete; if the relay refuses that AUTH, its `OK` false
+  ends what waited with the relay's message (A14). A reconnect drops the policy call in progress
+  and starts over (A8). There is no counter or guard for replaced challenges.
+- A10. The event the signer returned is written as given; fava does not check its kind, author,
+  id, signature or tags. A signer error, or a policy answer naming an account other than the
+  required one, counts as a decline, and nothing is written. The required-account check stays
+  under the user's under-validate rule, which is firm as a rule and hedged as applied to it
+  ([Requested, not met by master](#requested-not-met-by-master)).
 - A11. A read authenticates as the account its relay requires. The pool keeps one relay per
   `(URL, required account)`. A subscription whose scope names an account reads through the relay
   that requires that account; the policy receives that account and can only accept it or decline.
@@ -679,14 +679,14 @@ authenticate (A6), without waiting for a refusal (A7). A `CLOSED` or `OK` false 
 connection can still authenticate; otherwise it ends with the relay's message (A14).
 
 When the policy agrees, the account's signer signs a kind 22242 event through Accounts (A17), fava
-checks it (A10) and writes it as an `AUTH` frame. The relay's `OK` for that event settles it:
+writes it as an `AUTH` frame (A10). The relay's `OK` for that event settles it:
 
 - `OK` true: the connection is authenticated as that account. Every open REQ on it is written
   again, and the COUNTs and sends that waited are written again (A15).
 - `OK` false: what waited on the connection ends with the relay's message (A14).
 
-A decline, an unsignable account, or a check that fails ends what waited the same way (A14). The
-policy is asked once per challenge; a new challenge replaces the one being answered (A8, A9). A
+A decline or an unsignable account ends what waited the same way (A14). A new challenge only
+replaces the stored text (A9). A
 reconnect starts the connection over (A8).
 
 ### As whom
@@ -723,14 +723,15 @@ The user decided these; master does not do them.
 
 - No word "generation": "You mean not using meaningless words like “generation” yes I want that
   done" (2026-08-31 21:26), after "why use such obscure meaningless words?" (2026-08-31 18:39).
-  Firm. Master's connection state in `fava-relay` has a private counter named `generation` (A9).
+  Firm. Met: the private `generation` counter in `fava-relay` is gone (A9).
 - No protection around AUTH, under-validate: "what if we send auth to a wrong relay? who cares?
   this should simply not have any protection whatsoever … I'm pretty sure" (2026-09-02 22:21);
   "Rather under validate than over validate. Always" (2026-09-02 05:12). Firm as a rule; hedged
   as applied here, since the two messages were about a compare-and-swap guard and a cap on a
-  per-relay list, and neither names these checks. Master drops an answer to a replaced challenge
-  (A9) and checks the event the signer returns before writing it (A10). [Relays](relays.md) lists
-  the same rule with the same marks.
+  per-relay list, and neither names these checks. Met for the replaced-challenge guard (A9) and
+  the check of the event the signer returns (A10); master still refuses a policy answer naming
+  an account other than the required one (A10). [Relays](relays.md) lists the same rule with the
+  same marks.
 - A send as Bob uses only a connection authenticated as Bob or an unauthenticated one; a
   connection authenticated as Alice "simply does not match", and a new connection is made
   (2026-09-01 15:50); the same in the first two examples of 2026-09-03 06:11 and in 06:23. Hedged:

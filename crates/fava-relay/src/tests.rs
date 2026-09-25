@@ -2291,61 +2291,6 @@ async fn declining_an_author_leaves_waiting_reqs_to_authenticate() {
 }
 
 #[tokio::test]
-async fn a_replacement_challenge_is_answered() {
-    let reader = Keys::generate();
-    let (mut control, context) = authenticating(Some(reader.public_key()), vec![reader.clone()]);
-    let relay = demanding(context.clone());
-    let mut connection = connect(&mut control).await;
-    let _req = relay.req([Filter::new().kind(Kind::TextNote)]);
-    req_of(written(&mut connection).await);
-    send(
-        &connection,
-        InboundFrame::Auth {
-            challenge: "old".into(),
-        },
-    )
-    .await;
-    let OutboundFrame::Auth { event: first } = written(&mut connection).await else {
-        panic!("expected AUTH");
-    };
-    assert!(
-        first
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice() == ["challenge", "old"])
-    );
-    send(
-        &connection,
-        InboundFrame::Auth {
-            challenge: "new".into(),
-        },
-    )
-    .await;
-    let OutboundFrame::Auth { event: second } = written(&mut connection).await else {
-        panic!("expected AUTH for the replacement challenge");
-    };
-    assert!(
-        second
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice() == ["challenge", "new"])
-    );
-    send(
-        &connection,
-        InboundFrame::Ok {
-            event_id: second.id,
-            accepted: true,
-            message: None,
-        },
-    )
-    .await;
-    assert!(
-        matches!(written(&mut connection).await, OutboundFrame::Req { .. }),
-        "open REQs are asked again once authenticated"
-    );
-}
-
-#[tokio::test]
 async fn required_read_account_is_passed_to_policy_and_signer() {
     let bob = Keys::generate();
     let (transport, mut control) = ChannelTransport::new();

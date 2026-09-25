@@ -364,8 +364,6 @@ pub struct RelayReply {
     /// The route's narrowed filters, sent to this relay without recomputation.
     pub filters: Vec<Filter>,
     pub status: RelayStatus,
-    /// Compatibility projection of `status == RelayStatus::Eosed`.
-    pub eose: bool,
     /// The last CLOSED message from this relay, including when another REQ is open.
     pub closed: Option<String>,
 }
@@ -2203,7 +2201,7 @@ impl Core {
                 },
                 false,
             );
-            if reply.eose {
+            if reply.status == RelayStatus::Eosed {
                 queue.push(Item::Eose(relay.clone()), false);
             }
             if let Some(message) = reply.closed {
@@ -2631,13 +2629,11 @@ fn fold_relays(
                 ReqState::Closed(message) => Some(message.clone()),
                 _ => None,
             });
-            let eose = status == RelayStatus::Eosed;
             (
                 relay,
                 RelayReply {
                     filters,
                     status,
-                    eose,
                     closed,
                 },
             )

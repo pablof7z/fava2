@@ -96,9 +96,6 @@ struct ConnState {
     /// The policy declined to authenticate without a required account on
     /// this connection; it is not asked that again until a new connection.
     declined: bool,
-    /// Bumped when a new challenge replaces the one being answered, so an
-    /// answer to the old challenge is dropped.
-    generation: u64,
     outbound: VecDeque<OutboundFrame>,
 }
 
@@ -112,7 +109,6 @@ impl ConnState {
             auth: Auth::None,
             required: None,
             declined: false,
-            generation: 0,
             outbound: VecDeque::new(),
         }
     }
@@ -828,17 +824,6 @@ impl Shared {
             .signer
             .sign(account, self.url.clone(), challenge.clone())
             .await?;
-        let tagged =
-            |name: &str, value: &str| event.tags.iter().any(|tag| tag.as_slice() == [name, value]);
-        if event.pubkey != account
-            || event.kind != Kind::from(22242)
-            || !event.verify_id()
-            || !event.verify_signature()
-            || !tagged("relay", self.url.as_str())
-            || !tagged("challenge", challenge.as_str())
-        {
-            return Err("authentication signer returned an invalid NIP-42 event".into());
-        }
         Ok(event)
     }
 
@@ -1263,7 +1248,6 @@ impl Shared {
             current.auth = Auth::None;
             current.required = None;
             current.declined = false;
-            current.generation += 1;
             current.outbound.clear();
             if conn == Conn::Main {
                 declined_authors.clear();
@@ -1524,7 +1508,7 @@ impl Shared {
     /// a pending sender supplies ordinary send-only AUTH. REQs and counts
     /// matter only when neither supplies an identity, and the policy is asked
     /// only once per connection.
-    fn auth_wanted(&self, conn: Conn) -> Option<(u64, String, Option<PublicKey>)> {
+    fn auth_wanted(&self, conn: Conn) -> Option<(String, Option<PublicKey>)> {
         let mut state = self.lock();
         let sender = state
             .sends
@@ -1551,25 +1535,14 @@ impl Shared {
         let challenge = current.challenge.clone()?;
         current.auth = Auth::Running;
         current.required = required;
-        Some((current.generation, challenge, required))
+        Some((challenge, required))
     }
 
-    fn auth_generation(&self, conn: Conn) -> Option<u64> {
-        self.lock()
-            .conns
-            .get(&conn)
-            .map(|current| current.generation)
-    }
-
-    fn auth_result(&self, conn: Conn, generation: u64, result: Result<Event, String>) {
+    fn auth_result(&self, conn: Conn, result: Result<Event, String>) {
         let mut state = self.lock();
         let Some(current) = state.conns.get_mut(&conn) else {
             return;
         };
-        if current.generation != generation {
-            // Answered a challenge the relay has since replaced.
-            return;
-        }
         match result {
             Ok(event) => {
                 current.auth = Auth::Sent(event.id, event.pubkey);
@@ -1701,14 +1674,8 @@ impl Shared {
             } => self.on_ok(conn, event_id, accepted, message.unwrap_or_default()),
             InboundFrame::Auth { challenge } => {
                 if let Some(current) = self.lock().conns.get_mut(&conn) {
-                    // A new challenge replaces the old one: an AUTH being
-                    // prepared or sent for the old one no longer counts, and
-                    // the new one is answered when the policy agrees.
-                    if matches!(current.auth, Auth::Running | Auth::Sent(..)) {
-                        current.auth = Auth::None;
-                        current.required = None;
-                        current.generation += 1;
-                    }
+                    // A new challenge only replaces the stored text; an AUTH
+                    // in flight completes.
                     current.challenge = Some(challenge);
                     current.wake.notify_one();
                 }
@@ -2008,7 +1975,7 @@ async fn run_session(
         writer,
         mut incoming,
     } = session;
-    let mut authenticating: Option<(u64, BoxFuture<Result<Event, String>>)> = None;
+    let mut authenticating: Option<BoxFuture<Result<Event, String>>> = None;
     let end = 'session: loop {
         while let Some(frame) = shared.next_outbound(conn) {
             let written = writer.write(frame.clone());
@@ -2030,21 +1997,13 @@ async fn run_session(
             }
             shared.written(conn, &frame);
         }
-        // An answer being prepared for a challenge the relay replaced is dropped.
-        if authenticating
-            .as_ref()
-            .is_some_and(|(generation, _)| Some(*generation) != shared.auth_generation(conn))
-        {
-            authenticating = None;
-        }
         if authenticating.is_none()
-            && let Some((generation, challenge, required)) = shared.auth_wanted(conn)
+            && let Some((challenge, required)) = shared.auth_wanted(conn)
         {
             let relay = Arc::clone(shared);
-            authenticating = Some((
-                generation,
-                Box::pin(async move { relay.authenticate(attempt, challenge, required).await }),
-            ));
+            authenticating = Some(Box::pin(async move {
+                relay.authenticate(attempt, challenge, required).await
+            }));
         }
         let deadline = shared.next_deadline(conn);
         let flush_at = shared.next_flush(conn);
@@ -2052,9 +2011,9 @@ async fn run_session(
             biased;
             _ = stop.wait_for(|stopped| *stopped) => break SessionEnd::Exit,
             _ = wake.notified() => if !shared.needed(conn) { break SessionEnd::Exit },
-            result = async { authenticating.as_mut().expect("guarded AUTH").1.as_mut().await }, if authenticating.is_some() => {
-                let (generation, _) = authenticating.take().expect("guarded AUTH");
-                shared.auth_result(conn, generation, result);
+            result = async { authenticating.as_mut().expect("guarded AUTH").as_mut().await }, if authenticating.is_some() => {
+                authenticating = None;
+                shared.auth_result(conn, result);
             }
             _ = async { tokio::time::sleep_until(deadline.expect("guarded deadline")).await }, if deadline.is_some() => {
                 shared.expire(conn);
