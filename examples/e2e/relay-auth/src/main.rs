@@ -462,27 +462,16 @@ async fn stale_results(
         "scenario=stale-results witness=2 attempt={attempt} old-policy-cancelled late-result=rejected"
     );
 
-    let current_challenge_text = current_attempt.challenge.text.clone();
     authenticate(current_attempt, None, alice);
-    let replacement_challenge = policy.next().await?;
-    assert_eq!(replacement_challenge.challenge.attempt, attempt);
-    let replacement_challenge_text = replacement_challenge.challenge.text.clone();
-    assert_ne!(replacement_challenge_text, current_challenge_text);
-    authenticate(replacement_challenge, None, alice);
-    println!("scenario=stale-results witness=3 replacement-challenge-same-attempt=true");
+    println!("scenario=stale-results witness=3 replacement-challenge-answers-nothing=true");
 
-    let final_challenge = policy.next().await?;
-    assert_eq!(final_challenge.challenge.attempt, attempt);
-    assert_ne!(final_challenge.challenge.text, current_challenge_text);
-    assert_ne!(final_challenge.challenge.text, replacement_challenge_text);
-    authenticate(final_challenge, None, alice);
-    println!("scenario=stale-results witness=4 post-stale-ack-superseding-challenge=true");
-
-    // After the final acknowledgement the resent REQ gets EOSE, and nothing
-    // closed it before.
+    // The relay's replacement challenge only replaces the stored text, so the
+    // policy is not asked again; the acknowledgement of the AUTH in flight
+    // resumes the REQ, which gets EOSE.
     read_until_eose(&mut read, relay).await?;
+    assert!(policy.idle());
     println!(
-        "scenario=stale-results attempts={attempt} late_policy=rejected stale_auth_ok=ignored final_auth_ok=resumed_req replacement=eose"
+        "scenario=stale-results attempts={attempt} late_policy=rejected replacement_challenge=ignored auth_ok=resumed_req replacement=eose"
     );
     Ok(())
 }

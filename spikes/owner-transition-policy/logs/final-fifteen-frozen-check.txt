@@ -1,0 +1,13 @@
+spikes/owner-transitions/tests/reentry.rs: OK
+spikes/owner-transitions/Cargo.toml: OK
+spikes/owner-transitions/Cargo.lock: OK
+spikes/owner-transition-errors/tests/events_errors.rs: OK
+spikes/owner-transition-errors/Cargo.toml: OK
+spikes/owner-transition-errors/Cargo.lock: OK
+spikes/owner-transition-errors/run.sh: OK
+spikes/owner-transition-policy/tests/blocked_policy.rs: OK
+spikes/owner-transition-policy/candidate/Cargo.toml: OK
+spikes/owner-transition-policy/candidate/Cargo.lock: OK
+spikes/owner-transition-policy/production/Cargo.toml: OK
+spikes/owner-transition-policy/production/Cargo.lock: OK
+spikes/owner-transition-policy/run.sh: OK

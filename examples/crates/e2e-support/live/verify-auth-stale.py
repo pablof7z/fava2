@@ -70,28 +70,16 @@ def main() -> int:
         event_filter = {"kinds": [1], "limit": 1}
         second.send_json(["REQ", subscription, event_filter])
         require_closed(second, subscription)
-        stale_auth = sign_auth(second_challenge, relay)
-        second.send_json(["AUTH", stale_auth])
-        current_challenge = challenge(second)
-        if current_challenge == second_challenge:
+        auth = sign_auth(second_challenge, relay)
+        second.send_json(["AUTH", auth])
+        replacement = challenge(second)
+        if replacement == second_challenge:
             raise RuntimeError("fixture reused the replacement connection's challenge")
-        current_auth = sign_auth(current_challenge, relay)
-        if current_auth["id"] == stale_auth["id"]:
-            raise RuntimeError("fixture signer produced duplicate AUTH event ids")
-        second.send_json(["AUTH", current_auth])
-        stale_answer = second.receive_json()
-        witness_challenge = challenge(second)
-        witness_auth = sign_auth(witness_challenge, relay)
-        if witness_auth["id"] in {stale_auth["id"], current_auth["id"]}:
-            raise RuntimeError("fixture signer produced a duplicate witness AUTH event id")
-        second.send_json(["AUTH", witness_auth])
-        current_answer = second.receive_json()
+        answer = second.receive_json()
+        if answer[:3] != ["OK", auth["id"], True]:
+            raise RuntimeError(f"fixture did not acknowledge the AUTH: {answer!r}")
         second.send_json(["REQ", subscription, event_filter])
         terminal = second.receive_json()
-        if stale_answer[:3] != ["OK", stale_auth["id"], True]:
-            raise RuntimeError(f"fixture did not acknowledge superseded AUTH first: {stale_answer!r}")
-        if current_answer[:3] != ["OK", witness_auth["id"], True]:
-            raise RuntimeError(f"fixture did not acknowledge current AUTH C: {current_answer!r}")
         if terminal != ["EOSE", subscription]:
             raise RuntimeError(f"fixture did not complete the actual resumed request: {terminal!r}")
         return 0

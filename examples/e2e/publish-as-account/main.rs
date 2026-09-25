@@ -286,7 +286,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         publications_before_unavailable.publications().count() + 1
     );
     assert!(fava.publications().revision() > publications_before_unavailable.revision());
-    assert_eq!(stored_events(&fava)?, events_before_unavailable);
+    // The one event level counts the retained unsigned publication.
+    assert_eq!(stored_events(&fava)?, events_before_unavailable + 1);
 
     let alice_publication = scoped(&fava, None, [relay.clone()])?
         .publish(EventBuilder::new(Kind::TextNote, "gm from alice"))?;

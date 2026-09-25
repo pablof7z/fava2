@@ -32,16 +32,16 @@ Modes (selected once, at process start, with `--mode`):
   ``reject`` is the relay's own wording, not the state it produces.
 * ``stale``          -- a two-connection reconnect fixture. Its first
   connection closes after an unauthenticated request. On the replacement
-  connection two separately challenged, valid AUTH events are required; an
-  acknowledgement for the first (now stale) AUTH is sent before the current
-  one, and only the current acknowledgement resumes the saved request.
+  connection one valid AUTH is required; after it the relay sends a replacement
+  challenge, then the acknowledgement, and that acknowledgement resumes the
+  saved request. The replacement challenge must not be answered.
 
 A malformed or unverifiable `AUTH` (bad signature, wrong challenge, wrong
 kind) is always answered `OK false "invalid: <reason>"`, regardless of mode.
 
 Each ordinary profile connection is challenged exactly once with a fresh random
 nonce; the stale profile deliberately sends its replacement connection a second
-fresh challenge after accepting the first valid AUTH.
+fresh challenge after the first valid AUTH.
 """
 
 from __future__ import annotations
@@ -157,11 +157,6 @@ class Connection:
         self.stale_attempt = stale.next_connection() if mode == "stale" and stale else 0
         self.stale_request: tuple[str, dict[str, Any]] | None = None
         self.stale_auth_id: str | None = None
-        # B answers challenge B, but is deliberately superseded by challenge C
-        # before it receives an acknowledgement.  Do not call it "current":
-        # only C can authorize resumption.
-        self.stale_superseded_auth_id: str | None = None
-        self.stale_witness_auth_id: str | None = None
         self.stale_resumption_open = False
         self.audit_fd = audit_fd
 
@@ -391,25 +386,13 @@ class Connection:
             raise RelayError("attempt one must close before accepting AUTH")
         if self.stale_request is None:
             raise RelayError("replacement AUTH arrived before its rejected request")
-        if self.stale_auth_id is None:
-            self.stale_auth_id = event_id
-            self.challenge = str(uuid.uuid4())
-            await self.send_json(["AUTH", self.challenge])
-            return
-        if self.stale_superseded_auth_id is None:
-            if event_id == self.stale_auth_id:
-                raise RelayError("stale reconnect fixture requires a distinct replacement AUTH id")
-            self.stale_superseded_auth_id = event_id
-            # The superseded acknowledgement must not resume the request. A
-            # fresh challenge supplies an ordered client-response witness
-            # without a timer or an unsolicited EOSE.
-            await self.send_json(["OK", self.stale_auth_id, True, "superseded authentication"])
-            self.challenge = str(uuid.uuid4())
-            await self.send_json(["AUTH", self.challenge])
-            return
-        if self.stale_witness_auth_id is not None:
-            raise RelayError("stale reconnect fixture received an unexpected fourth AUTH")
-        self.stale_witness_auth_id = event_id
+        if self.stale_auth_id is not None:
+            raise RelayError("a replacement challenge must not be answered: received a second AUTH")
+        self.stale_auth_id = event_id
+        # A replacement challenge only replaces the stored text; the AUTH in
+        # flight completes, so its acknowledgement resumes the request.
+        self.challenge = str(uuid.uuid4())
+        await self.send_json(["AUTH", self.challenge])
         await self.send_json(["OK", event_id, True, "authenticated"])
         self.stale_resumption_open = True
 

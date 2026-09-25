@@ -1,0 +1,3 @@
+9147139b61f67d059fc9cc31b6e92a158db20bf7
+a2d682676fa83c08d424011eae20da49246752800d8d3f9a14ce5b7ea2be5811  crates/fava-events/src/lib.rs
+ef55120229f828e6e2022939fcf357f4ed76b8bed2b754b0b8a2b3acf5b98c6a  /Users/pablofernandez/.pi/architect/delivery-records/fava2/owner-transitions/candidate-review-20260909T134014Z/crates/fava-events/src/lib.rs
