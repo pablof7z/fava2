@@ -28,7 +28,9 @@ use std::collections::BTreeSet;
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
+use fava_publications::{
+    MemoryPublicationStore, Publications, PublishOptions, default_done_when,
+};
 use fava_relay::Relay;
 use fava_relay_pools::RelayPool;
 use fava_routing::Routing;
@@ -46,6 +48,7 @@ let publications = Publications::new(
     events,
     relays,
     Routing::new(),
+    default_done_when,
 )?;
 let relay = RelayUrl::parse("wss://relay.example")?;
 let event = EventBuilder::new(Kind::TextNote, "durable intent")
@@ -91,9 +94,18 @@ its signing, route, and unanswered relay-send work. It is idempotent. Stopping
 does not remove or hide the retained event, destination URLs, or relay answers,
 and it never invents an answer for a silent relay. The stopped fact closes a
 routed destination set, so a stopped publication is terminal even when some
-destinations have no answer. `all_destinations_accepted()` keeps its stricter
-meaning: only a fixed, non-empty destination set with an accepted answer from
-every relay satisfies it.
+destinations have no answer.
+
+`PublicationState::published()` is the app's "done": the `done_when` given to
+`Publications::new` (`FavaBuilder::done_when` on `Fava`), evaluated at every
+committed state and again for every state read back at startup. `default_done_when`
+is "accepted by 2 relays, or by every relay when fewer were provided, and at
+least one", and only once the routers have finished. To ask whether every
+relay accepted, read `answers()`.
+
+A routed publication's destination set closes when its route reports
+`finished()`. Until then `routing()` is true and the publication is not
+terminal.
 
 `Publication::changed()` is the publication-local wait. Each cloned handle
 reports retained revisions independently, changes to sibling publications do

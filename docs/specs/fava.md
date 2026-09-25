@@ -294,8 +294,10 @@ The user decided these; master does not do them.
   settled `.stores({ event_cache: ...., unpublished_queue: .... })` on 2026-09-07 08:58, and
   hedged the syntax ("just wild ideas", 08:34); `Stores { .. }` is an agent's spelling of that
   shape.
-- A2. One constructor: `Fava::builder(stores)`, then optional `.auth_policy(policy)` and
-  `.transport(transport)`, then `.build()`, which reads the unpublished queue and returns
+- A2. One constructor: `Fava::builder(stores)`, then optional `.auth_policy(policy)`,
+  `.transport(transport)` and `.done_when(f)` (what `PublicationState::published()` means for every
+  publication; default `fava_publications::default_done_when`,
+  [Publications](publications.md) A13a), then `.build()`, which reads the unpublished queue and returns
   `Result<Fava, StoreFailure>`. A builder because the relay pool needs the transport and policy
   before any relay exists. The user sketched a list of policies (`.auth_policies([..])`, executed
   one by one until one decides); master takes one policy, and `auth_policy` replaces the previous

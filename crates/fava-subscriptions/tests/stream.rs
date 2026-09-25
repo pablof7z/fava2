@@ -53,6 +53,7 @@ fn subscriptions(events: Events) -> Subscriptions {
         events.clone(),
         pool,
         Routing::new(),
+        fava_publications::default_done_when,
     )
     .unwrap();
     Subscriptions::new(events, publications)

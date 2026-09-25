@@ -327,7 +327,11 @@ async fn wait_publication(
                 io::Error::other(format!("{description}: publication disappeared"))
             })?;
             let actual = state.destinations().cloned().collect::<BTreeSet<_>>();
-            if &actual == expected_relays && state.all_destinations_accepted() {
+            if &actual == expected_relays
+                && actual
+                    .iter()
+                    .all(|relay| matches!(state.answer(relay), Some(Sent::Accepted { .. })))
+            {
                 return Ok(state.event().id);
             }
             if state.is_terminal()

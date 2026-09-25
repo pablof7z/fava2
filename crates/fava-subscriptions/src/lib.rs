@@ -3111,6 +3111,7 @@ mod tests {
             events.clone(),
             pool,
             Routing::new(),
+            fava_publications::default_done_when,
         )
         .unwrap()
     }

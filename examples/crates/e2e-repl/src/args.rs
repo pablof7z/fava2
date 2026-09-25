@@ -22,7 +22,7 @@ pub struct PublishArgs {
 
 impl PublishArgs {
     /// Publishes the builder to exactly the named relays and returns once every
-    /// destination has answered: `{ event_id, accepted, destinations, answers }`.
+    /// destination has answered: `{ event_id, published, destinations, answers }`.
     pub async fn publish(
         &self,
         session: &Session,
@@ -74,7 +74,7 @@ impl PublishArgs {
             .collect();
         Ok(Output::record([
             ("event_id", state.event().id.into()),
-            ("accepted", state.all_destinations_accepted().into()),
+            ("published", state.published().into()),
             (
                 "destinations",
                 Output::List(state.destinations().map(Into::into).collect()),

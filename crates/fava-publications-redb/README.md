@@ -23,7 +23,7 @@ event interpretation.
 use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_publications::Publications;
+use fava_publications::{Publications, default_done_when};
 use fava_publications_redb::RedbPublicationStore;
 use fava_relay::Relay;
 use fava_relay_pools::RelayPool;
@@ -37,7 +37,7 @@ let relays = RelayPool::new({
     let events = events.clone();
     move |url| Relay::new(url, transport.clone(), events.clone())
 });
-let publications = Publications::new(store, Accounts::new(), events, relays, Routing::new())?;
+let publications = Publications::new(store, Accounts::new(), events, relays, Routing::new(), default_done_when)?;
 
 assert_eq!(publications.current().revision(), 0);
 # std::fs::remove_dir_all(&dir)?;

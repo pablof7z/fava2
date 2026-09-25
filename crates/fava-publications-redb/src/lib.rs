@@ -152,7 +152,14 @@ mod tests {
         let (transport, control) = ChannelTransport::new();
         Box::leak(Box::new(control));
         let relays = pool(transport, events.clone());
-        Publications::new(store, accounts, events, relays, routing)
+        Publications::new(
+            store,
+            accounts,
+            events,
+            relays,
+            routing,
+            fava_publications::default_done_when,
+        )
     }
 
     /// Opens Publications with a Routing that has no routers installed.
@@ -186,14 +193,18 @@ mod tests {
                 })
                 .collect()
         }
+
+        /// Still looking, so the destination set stays open.
+        fn finished(&self) -> bool {
+            false
+        }
     }
 
     fn routing(destinations: impl IntoIterator<Item = RelayUrl>) -> Routing {
         let routing = Routing::new();
-        routing
-            .install(Routers::new().with(TestRouter {
-                destinations: destinations.into_iter().collect::<Vec<_>>().into(),
-            }));
+        routing.install(Routers::new().with(TestRouter {
+            destinations: destinations.into_iter().collect::<Vec<_>>().into(),
+        }));
         routing
     }
 
@@ -485,7 +496,7 @@ mod tests {
         let snapshot = recovered.current();
         let state = snapshot.publication(id).unwrap();
         assert!(state.is_terminal());
-        assert!(!state.all_destinations_accepted());
+        assert!(!state.published());
         assert_eq!(state.event(), &event);
         assert_eq!(state.destinations().collect::<Vec<_>>(), vec![&relay]);
         assert!(state.answers().next().is_none());
@@ -518,6 +529,7 @@ mod tests {
             events,
             relays.clone(),
             Routing::new(),
+            fava_publications::default_done_when,
         )
         .unwrap();
         let publication = owner
