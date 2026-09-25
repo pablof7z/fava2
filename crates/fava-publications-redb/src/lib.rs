@@ -1,4 +1,5 @@
 //! redb implementation of the Publications storage contract.
+#![doc = include_str!("../README.md")]
 
 use std::path::Path;
 use std::sync::Arc;

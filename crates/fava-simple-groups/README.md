@@ -9,7 +9,16 @@ at different relays are different groups.
 
 ## Live group lists and fixed group operations
 
-```rust,ignore
+```rust,no_run
+# use fava::{Fava, Stores};
+# use fava_event_store_sqlite::SqliteEventStore;
+# use fava_publications::MemoryPublicationStore;
+# use nostr::prelude::{Filter, Kind};
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
+# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryPublicationStore::new() })
+#     .build()?;
 use fava_simple_groups::{events_in, saved_by, state_of};
 
 let me = fava.accounts().live().map(|a| a.current().into_iter().collect());
@@ -18,6 +27,8 @@ let groups = saved_by(&fava, follows)?; // Live<BTreeSet<SimpleGroup>>
 let selected = groups.snapshot().as_ref().clone();
 let states = state_of(&fava, selected.clone())?; // Live<Vec<SimpleGroupState>>
 let notes = events_in(&fava, selected, Filter::new().kind(Kind::TextNote))?;
+# Ok(())
+# }
 ```
 
 When the current account switches from Alice to Bob, `groups` updates to the
@@ -34,17 +45,19 @@ cached events from anywhere.
 
 ## Encode a shareable group address
 
-```rust,ignore
+```rust
+# let host_key = nostr::prelude::Keys::generate().public_key();
 use fava_simple_groups::{GroupId, GroupReference, SimpleGroup};
 
-let group = SimpleGroup::new(GroupId::new("photos")?, "wss://groups.example".parse()?);
+let group = SimpleGroup::new(GroupId::new("photos").unwrap(), "wss://groups.example".parse()?);
 let reference = GroupReference {
     group: group.clone(),
     relay_key: host_key,
     invite_code: Some("welcome-2026".into()),
 };
-let encoded = reference.encode()?;
-assert_eq!(GroupReference::decode(&encoded)?.group, group);
+let encoded = reference.encode().unwrap();
+assert_eq!(GroupReference::decode(&encoded).unwrap().group, group);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 The relay key in an address is a hint. The host's NIP-11 document gives the
@@ -52,7 +65,17 @@ current key.
 
 ## Publish to a group
 
-```rust,ignore
+```rust,no_run
+# use fava::{Fava, Stores};
+# use fava_event_store_sqlite::SqliteEventStore;
+# use fava_publications::MemoryPublicationStore;
+# use fava_simple_groups::{GroupId, SimpleGroup};
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
+# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryPublicationStore::new() })
+#     .build()?;
+# let group = SimpleGroup::new(GroupId::new("photos").unwrap(), "wss://groups.example".parse()?);
 use fava_simple_groups::{apply, edit_metadata, scope, MetadataEdit};
 
 let builder = edit_metadata(&group, MetadataEdit {
@@ -62,6 +85,8 @@ let builder = edit_metadata(&group, MetadataEdit {
 });
 let event = apply(&group, builder);
 fava.scoped(scope([&group]))?.publish(event)?;
+# Ok(())
+# }
 ```
 
 `apply` adds the group's `h` tag to the unsigned event. `scope` supplies the

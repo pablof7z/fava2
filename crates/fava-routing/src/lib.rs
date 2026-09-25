@@ -1,4 +1,5 @@
 //! Ordered route composition. The app's routers pick relays; consumers retain selections.
+#![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;

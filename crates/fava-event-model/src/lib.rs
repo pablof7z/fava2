@@ -1,4 +1,5 @@
 //! Shared event-cache values, NIP-09 applicability, and clocks.
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeSet;
 use std::future::Future;

@@ -12,7 +12,10 @@ queued change set after a wake.
 
 ## Accept a verified event and query the current truth
 
-```rust,ignore
+```rust
+# let dir = std::env::temp_dir().join(format!("fava-events-readme-1-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl};
@@ -29,6 +32,8 @@ events.accept([event], Source::Relay(relay))
 let (_watch, notes) = events.watch(vec![Filter::new().kind(Kind::TextNote)])?;
 
 assert_eq!(notes.len(), 1);
+# std::fs::remove_dir_all(&dir)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 `Source::Relay(relay)` records a factual relay source. `Source::Local` records
@@ -37,12 +42,27 @@ supplied through the publishing queue.
 
 ## Watch the cache
 
-```rust,ignore
+```rust
+# use fava_event_store_sqlite::SqliteEventStore;
+# use fava_events::Events;
+# use nostr::prelude::{Filter, Kind};
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let dir = std::env::temp_dir().join(format!("fava-events-readme-2-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# let store: SqliteEventStore = SqliteEventStore::create(dir.join("events.sqlite"), Default::default())?;
+# let events = Events::new(store);
 use fava_events::Change;
 
 let (lists, current) = events.watch(vec![Filter::new().kind(Kind::RelayList)])?;
 for record in current { /* the opening matches now */ }
 let mut wake = lists.live();
+# let keys = nostr::prelude::Keys::generate();
+# let list = nostr::prelude::FinalizeEvent::finalize(
+#     nostr::prelude::EventBuilder::new(Kind::RelayList, ""),
+#     &keys,
+# )?;
+# events.accept([list], fava_events::Source::Local);
 wake.changed().await?;
 for change in lists.drain() {
     match change {
@@ -50,6 +70,9 @@ for change in lists.drain() {
         Change::Removed(id) => {}   // deleted, expired, or replaced
     }
 }
+# std::fs::remove_dir_all(&dir)?;
+# Ok(())
+# }
 ```
 
 A watch reads only the local store and asks no relay. When Alice's newer relay

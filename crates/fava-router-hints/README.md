@@ -15,10 +15,21 @@ accepted Events and retained Publications, but asks no relay and fetches
 nothing missing. When a referenced record enters or changes, the router wakes
 a new pass and adds its relay sources. Its destinations cover no one.
 
-```rust,ignore
+```rust,no_run
+# use fava::{Fava, Stores};
+# use fava_event_store_sqlite::SqliteEventStore;
+# use fava_publications::MemoryPublicationStore;
+# use nostr::prelude::RelayUrl;
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
+# let unpublished_queue = MemoryPublicationStore::new();
+# let hint: RelayUrl = "wss://hint.example".parse()?;
 let fava = Fava::builder(Stores { event_cache, unpublished_queue })
     .build()?
     .routers(|fava| {
         fava_routing::Routers::new().with(fava_router_hints::RelayHints::new(fava))
     });
+# Ok(())
+# }
 ```

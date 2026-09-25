@@ -4,6 +4,7 @@
 //! over selected groups capture an owned group set, while their results and
 //! relay-authored state stay live. Accounts signs the builders and
 //! Publications delivers them.
+#![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

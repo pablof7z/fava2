@@ -14,7 +14,7 @@ application's account storage or login policy.
 
 ## Attach a signer and sign as the selected account
 
-```rust,ignore
+```rust
 use std::sync::Arc;
 
 use fava_accounts::Accounts;
@@ -38,7 +38,15 @@ that does not change the retained current selection.
 
 ## Observe the current account level
 
-```rust,ignore
+```rust
+# use std::sync::Arc;
+# use fava_accounts::Accounts;
+# use fava_signer_local::LocalSigner;
+# use nostr::prelude::Keys;
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let accounts = Accounts::new();
+# let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())))?;
 let direct = accounts.snapshot();
 let mut live = accounts.live();
 
@@ -48,6 +56,8 @@ let observed = live.snapshot();
 
 assert_eq!(observed.current(), Some(account));
 assert_eq!(direct.revision().get() + 1, observed.revision().get());
+# Ok(())
+# }
 ```
 
 Both reads return `Arc<AccountsSnapshot>`. Snapshot reads do not consume wake
@@ -57,7 +67,14 @@ Signer implementations and signing access are never part of the snapshot.
 
 ## Reconstruct an account and reattach a signer
 
-```rust,ignore
+```rust
+# use std::sync::Arc;
+# use fava_accounts::Accounts;
+# use fava_signer_local::LocalSigner;
+# use nostr::prelude::Keys;
+# let keys = Keys::generate();
+# let public_key = keys.public_key();
+# let app_reconstructed_signer = Arc::new(LocalSigner::new(keys));
 let accounts = Accounts::new();
 accounts
     .add_account(public_key)

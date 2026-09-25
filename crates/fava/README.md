@@ -7,7 +7,22 @@ state.
 
 ## Build it
 
-```rust,ignore
+```rust
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let dir = std::env::temp_dir().join(format!("fava-readme-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# let indexer: nostr::prelude::RelayUrl = "wss://indexer.example".parse()?;
+# let fallback: nostr::prelude::RelayUrl = "wss://fallback.example".parse()?;
+use fava::{Fava, Stores};
+use fava_event_store_sqlite::SqliteEventStore;
+use fava_publications::MemoryPublicationStore;
+use fava_router_fallback::Fallback;
+use fava_router_hints::RelayHints;
+use fava_router_outbox::Outbox;
+use fava_routing::Routers;
+
 let event_cache: SqliteEventStore =
     SqliteEventStore::create("events.sqlite", Default::default())?;
 let fava = Fava::builder(Stores {
@@ -21,6 +36,10 @@ let fava = Fava::builder(Stores {
         .with(Outbox::new(fava, [indexer]))
         .with(Fallback::new([fallback]))
 });
+# fava.shutdown().await;
+# std::fs::remove_dir_all(&dir)?;
+# Ok(())
+# }
 ```
 
 The `routers` closure receives the otherwise complete `Fava`, so routers use it
@@ -29,7 +48,20 @@ explicit relays and destinations still work.
 
 ## Use it
 
-```rust,ignore
+```rust,no_run
+# use std::collections::BTreeSet;
+# use fava::{Fava, Scope, Sources, Stores, Update};
+# use fava_event_store_sqlite::SqliteEventStore;
+# use fava_publications::MemoryPublicationStore;
+# use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind};
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
+# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryPublicationStore::new() })
+#     .build()?;
+# let bob = Keys::generate().public_key();
+# let relay: nostr::prelude::RelayUrl = "wss://relay.example".parse()?;
+# let signed_event = EventBuilder::new(Kind::TextNote, "gm").finalize(&Keys::generate())?;
 // Bob's notes: the cached ones at once, then what relays send.
 let mut notes = fava.subscribe(Filter::new().kind(Kind::TextNote).author(bob))?;
 while let Some(item) = notes.next().await {
@@ -37,7 +69,7 @@ while let Some(item) = notes.next().await {
 }
 
 // Publish with the defaults, or with one scoped snapshot.
-let publication = fava.publish(EventBuilder::text_note("gm"))?;
+let publication = fava.publish(EventBuilder::new(Kind::TextNote, "gm"))?;
 fava.scoped(Scope {
     account: Update::set(Some(bob)),
     sources: Sources {
@@ -51,6 +83,8 @@ let relay = fava.relays().relay(relay);
 let req = relay.req([Filter::new().kind(Kind::TextNote)]);
 let count = relay.count([Filter::new().kind(Kind::Reaction)]).await;
 let document = relay.nip11();
+# Ok(())
+# }
 ```
 
 `Fava::apply(scope)?` atomically changes the shared defaults seen by later

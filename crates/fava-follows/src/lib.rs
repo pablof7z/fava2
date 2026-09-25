@@ -1,4 +1,5 @@
 //! NIP-02 follow lists as live values, and lossless edits of a list.
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeSet;
 

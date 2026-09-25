@@ -550,12 +550,14 @@ numbers in it are the user's example. A performance result is reported with how 
 
 ## Assumptions
 
-- A1. The gates are the six commands in `docs/testing.md`: `nextest run --workspace --all-targets`,
-  `test --workspace --doc`, `fmt --all -- --check`, `clippy --workspace --all-targets -- -D
-  warnings`, `tools/check-build-parity.sh`, and `tools/bazelw test //:all`; the Cargo builds run
-  `--locked --offline`, Bazel `--nocache_test_results --repository_disable_download`, all on one
-  tree. Agents choose and run them; the user did not name them (searched fava2 and predecessor messages for
-  `nextest|clippy|doctest|cargo fmt|rustfmt|-D warnings`: no request from the user).
+- A1. Bazel is the only test runner. The gates are three `tools/bazelw` commands in
+  `docs/testing.md`: `test //crates/... //examples/...` (unit, integration, end-to-end and doctests,
+  `--nocache_test_results --repository_disable_download`), `build --config=fmt-check` and `build
+  --config=clippy` over the same patterns. Cargo runs no gate. Agents choose and run them; the user did
+  not name them (searched fava2 and predecessor messages for
+  `nextest|clippy|doctest|cargo fmt|rustfmt|-D warnings`: no request from the user). The user's
+  Bazel goal (2026-08-17 08:58) made Bazel the authoritative test system, and a second runner over the
+  same suite doubled the CPU load he complained about (2026-09-02 07:06).
 - A2. There is no CI. Nothing runs the gates on a push or merge (the repository has no CI
   configuration and no remote). This follows the user's 2026-08-15 demand that no CI run until the user
   says so. Agents run the gates before landing; that is agent practice, not the user's requirement: the user
@@ -568,11 +570,12 @@ numbers in it are the user's example. A performance result is reported with how 
   No test talks to an external relay: the two opt-in tests that did
   (`crates/fava/tests/autonomous_relay.rs`) were deleted in commit `cacb8b0`. The user rejected opt-in
   live tests (2026-08-26 14:46–14:48).
-- A4. The test runner owns deadlines and output (answering 2026-09-09 14:57): each nextest test has
-  a 360-second deadline with a 10-second grace, the whole run 20 minutes; retries are off; a test
-  whose inherited output handles outlive it by 1 second fails; failure output is printed at once and
-  again in the summary. These constants are agent choices. A timing-sensitive test that asserts a
-  10 ms latency reserves the whole nextest worker pool rather than being retried.
+- A4. The test runner owns deadlines and output (answering 2026-09-09 14:57): Bazel gives each test
+  target its own timeout and keeps its own `test.log`; `--test_output=errors` prints a failure at
+  once. Nothing retries a test. A timing-sensitive test that asserts a 10 ms latency shares the
+  `//crates/fava-relay:tests` target, which is tagged `exclusive` so nothing runs beside it. There is
+  no nextest and no leak-timeout check: nextest's stdout-leak failures under load came from a spawn
+  race in the runner on macOS, not from a test.
 - A5. Relay fixtures are real relays built before tests, never downloaded or built by a test: pinned
   `nostr-rs-relay` 0.8.12 (patched to report its bound address), Verse `groups_relay` for NIP-29,
   and a NIP-01 wire helper behind the NIP-42 AUTH profiles. Every fixture binds `127.0.0.1:0`. The
@@ -611,30 +614,35 @@ numbers in it are the user's example. A performance result is reported with how 
   on master, and miss crates such as `fava-relay`, `fava-live` and `fava-scope`. A missing root is
   what stopped review when the user tried it on 2026-09-06 (not rerun for this spec). Not met by
   master ([Requested, not met by master](#requested-not-met-by-master)).
-- A15. Rustdoc examples are compiled and run by the doctest gate. Crate README samples are not
-  compiled by anything (no crate includes its README as documentation), so nothing shows they are the
-  real working code the user asked for ([Requested, not met by master](#requested-not-met-by-master)).
-  Open: how they are checked; recommendation: compile them as doctests.
+- A15. Rustdoc examples and README samples are compiled by one gate. Every crate root carries
+  `#![doc = include_str!("../README.md")]`, and every crate has a Bazel `doc` target
+  (`rust_doc_test`), so each README sample is a doctest. Setup lines are rustdoc-hidden (`# `), which
+  keeps the rendered sample on the functional code, as the user asked. A sample that needs a live relay
+  or never ends is `no_run`: it compiles, and does not run. No sample is `ignore`.
 - A16. No test asserts that an older or malformed stored layout is refused, and no fixture holds
   one: "a test to explicit ensure we are not able to read an old journal row is still a way of
   backwards compatibility" (2026-07-28 22:53) and tests of a schema "that will never be seen" are
   "completely pointless code" (2026-08-30 17:54). `crates/fava-publications-redb` keeps its
   round-trip tests only.
-- A17. `tools/bazelw` gives each checkout its own Bazel output root and disk cache under its own
-  `tmp/`, overriding the shared `~/.cache/bazel-fava2-diskcache` in `.bazelrc`. That contradicts the
-  user's demand that worktrees share one Bazel disk cache (2026-08-17 08:58, 2026-08-25 19:45):
-  [Requested, not met by master](#requested-not-met-by-master).
+- A17. `tools/bazelw` gives each checkout its own Bazel output root under its own `tmp/` and leaves
+  the disk cache to `.bazelrc`, the shared `~/.cache/bazel-fava2-diskcache`, so worktrees share build
+  results (the user's demand, 2026-08-17 08:58, 2026-08-25 19:45). The output root stays per checkout
+  because an output base is per workspace, which is what keeps one worktree's outputs from another's.
+  The repository contents cache stays off in `tools/bazelw`: Bazel refuses one inside the checkout,
+  and the output root is inside it. Not built: the two-worktree proof the user described (two
+  worktrees whose binaries print different values, built concurrently, then one wiped and rebuilt).
 - A18. fava2 has no separate scenario layer (BDD files). Expected behavior is written in the specs
   before implementation, and tests are written from it, which is how the user's 2026-07-28 demand that
   implementers not choose their own scenarios is met. Open: whether the user wants executable scenario files
   in fava2; recommendation: no.
-- A19. Build parity is `tools/check-build-parity.sh`: every listed package has a Cargo manifest, a
-  `BUILD.bazel` that declares its sources and manifest, and no absolute Cargo path. It does not check
-  per-target dependencies.
-- A20. `//:all` is a hand-kept list. `//crates/fava:scoped_api` and `//crates/fava-router-hints:tests`
-  are declared Bazel tests missing from it, so Bazel runs fewer tests than nextest; they should be
-  added. `//crates/fava-events:workload` is also missing, but its tests already run inside
-  `//crates/fava-events:ingest_bench`, which compiles the same file.
+- A19. No script restates the Cargo workspace members. A crate without a `BUILD.bazel` contributes no
+  target to the `//crates/...` pattern, so its tests do not run; nothing else checks parity between
+  Cargo and Bazel.
+- A20. The test gate is a pattern, not a list: `//crates/...` and `//examples/...` cover every declared
+  test target, including `//crates/fava:scoped_api`, `//crates/fava-router-hints:tests` and each
+  crate's `doc`. `//crates/fava-events:workload` also runs, and its tests repeat those in
+  `//crates/fava-events:ingest_bench`, which compiles the same file. `//examples/crates/event-samples:fetch-events`
+  and the `//crates/fava-subscriptions:sync_bench` dependencies were repaired so that the pattern builds.
 - A21. fava2 has no gate against `_compat`, `_legacy` or deprecated code. Open: whether the user's
   2026-07-28 support for such a gate survives the user's 2026-08-15 demands to delete CI checks;
   recommendation: no gate, following the 2026-08-15 demands.
@@ -648,21 +656,19 @@ fava2 is verified locally, by agents, with the repository's own tools. There is 
 
 Cargo and Bazel both build the whole workspace. `Cargo.toml`/`Cargo.lock` carry dependency
 metadata; Bazel (9.2.0 through Bazelisk, `rules_rust` with Crate Universe) builds the same crates and
-the fixture binaries, and its `//:all` test suite lists the crate, example and fixture test targets
-(A20). The Rust toolchain is pinned to 1.90 (`rust-toolchain.toml`); the Verse relay fixture
+the fixture binaries; its tests are the targets under `//crates/...` and `//examples/...` (A20).
+The Rust toolchain is pinned to 1.90 (`rust-toolchain.toml`); the Verse relay fixture
 builds with its own 1.91 toolchain. `tools/cargow` and `tools/bazelw` run Cargo and Bazel with
 temporary files under the checkout's `tmp/`; `tools/bazelw` also gives each checkout its own Bazel
-output root and disk cache there, so worktrees do not share build outputs (A17). `tools/check-build-parity.sh` checks that each
-package on its own list is declared to both Cargo and Bazel (A19). Those three scripts are all of `tools/`.
+output root there and shares the disk cache from `.bazelrc` (A17). Those two scripts are all of `tools/`.
 
 ### Gates
 
-After a one-time preparation (fetch locked dependencies; build and export the three fixture
-binaries), six commands must pass on one tree: workspace nextest over all targets, doctests,
-`fmt --check`, clippy with `-D warnings`, build parity, and Bazel `//:all` without cached results
-(A1). They run offline with only local fixtures (A3). The nextest profile in
-`.config/nextest.toml` gives every test a deadline, runs no retries, fails leaked output handles and
-prints failures at once (A4). Bazel applies its own test timeouts.
+Three Bazel commands must pass on one tree: the tests under `//crates/...` and `//examples/...`
+without cached results, `fmt-check`, and clippy with `-D warnings` (A1). Bazel builds the fixture
+binaries its tests need. They run offline with only local fixtures (A3). Bazel applies a timeout to
+each test target and keeps its log (A4). Master does not pass `fmt-check` or clippy today: the
+formatting and lint drift predates this design and is not fixed by it.
 
 ### Relay fixtures
 
@@ -701,7 +707,7 @@ Cargo and Bazel.
 
 ### Documentation checks
 
-Rustdoc examples are compiled and run by the doctest gate; README samples are not (A15). Symbol Gate
+Rustdoc examples and README samples are compiled and run by each crate's Bazel `doc` target (A15). Symbol Gate
 lists and signs public symbols, outside the gates; its policy names roots that do not exist, so
 review does not cover the current crates (A14). No test asserts that an older stored layout is
 refused (A16).
@@ -714,8 +720,6 @@ The user decided these; master does not do them.
   able to sign acceptance of them", 2026-09-06 13:20). Firm. Master's Symbol Gate policy names
   `crates/fava-relays` and `examples/e2e/events-lifecycle`, which do not exist, and leaves out
   current crates (A14).
-- README code samples are real code that works once setup is added (2026-09-06 13:49). Firm. Master
-  does not compile README samples, so nothing checks this (A15; how to check it is open).
-- Worktrees share one Bazel disk cache ("Critical requirement", 2026-08-17 08:58; "the whole fucking
-  point of this bazel thing", 2026-08-25 19:45). Firm; the first was said in the predecessor
-  repository. Master's `tools/bazelw` gives each checkout its own cache (A17).
+- The two-worktree proof of the shared Bazel disk cache ("Prove this with an automated test",
+  2026-08-17 08:58, said in the predecessor repository). The cache is shared (A17); the proof is not
+  built. It is a hand-run script or a `manual` Bazel test, never a gate (2026-08-15).

@@ -9,3 +9,10 @@ description = "App-configured relay routing policy for Fava"
 fava-live.workspace = true
 fava-routing.workspace = true
 nostr.workspace = true
+
+[dev-dependencies]
+fava.workspace = true
+fava-event-store-sqlite.workspace = true
+fava-publications.workspace = true
+fava-router-fallback.workspace = true
+tokio.workspace = true

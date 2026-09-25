@@ -1,4 +1,5 @@
 //! Shared observation of one current immutable value.
+#![doc = include_str!("../README.md")]
 
 use std::fmt;
 use std::future::Future;

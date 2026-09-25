@@ -778,19 +778,29 @@ dependencies = [
 name = "fava-router-app"
 version = "0.1.0"
 dependencies = [
+ "fava",
+ "fava-event-store-sqlite",
  "fava-live",
+ "fava-publications",
+ "fava-router-fallback",
  "fava-routing",
  "nostr",
+ "tokio",
 ]
 
 [[package]]
 name = "fava-router-fallback"
 version = "0.1.0"
 dependencies = [
+ "fava",
+ "fava-event-store-sqlite",
  "fava-live",
+ "fava-publications",
  "fava-router-app",
+ "fava-router-outbox",
  "fava-routing",
  "nostr",
+ "tokio",
 ]
 
 [[package]]
@@ -837,8 +847,13 @@ dependencies = [
 name = "fava-routing"
 version = "0.1.0"
 dependencies = [
+ "fava",
+ "fava-event-store-sqlite",
  "fava-events",
  "fava-live",
+ "fava-publications",
+ "fava-router-app",
+ "fava-router-fallback",
  "nostr",
  "tokio",
  "tokio-util",
@@ -868,6 +883,7 @@ dependencies = [
  "fava-event-model",
  "fava-event-store",
  "fava-event-store-sqlite",
+ "fava-follows",
  "fava-live",
  "fava-publications",
  "fava-relay",
@@ -880,6 +896,7 @@ dependencies = [
 name = "fava-subscriptions"
 version = "0.1.0"
 dependencies = [
+ "fava",
  "fava-accounts",
  "fava-event-model",
  "fava-event-store",

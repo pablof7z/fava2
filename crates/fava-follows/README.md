@@ -2,7 +2,17 @@
 
 NIP-02 follow lists as live values, and edits that keep the rest of a list.
 
-```rust,ignore
+```rust,no_run
+# use fava::{Fava, Stores};
+# use fava_event_store_sqlite::SqliteEventStore;
+# use fava_publications::MemoryPublicationStore;
+# use nostr::prelude::Keys;
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
+# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryPublicationStore::new() })
+#     .build()?;
+# let dave = Keys::generate().public_key();
 use std::collections::BTreeSet;
 use fava_follows::{follow, follow_lists, follows};
 
@@ -16,6 +26,8 @@ let following = follows(&fava, me.clone())?;
 let lists = follow_lists(&fava, me)?;
 let list = lists.live().snapshot().events.values().next().cloned();
 fava.publish(follow(list.as_ref(), [dave]))?;
+# Ok(())
+# }
 ```
 
 - `follows` changes when a list changes and when `authors` changes. An

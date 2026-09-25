@@ -70,5 +70,5 @@ same route. Neither case needs to tell them apart.
 The directory launcher retains its bounded process ownership, deadline and
 cleanup checks. The retained run logs predate ordered routers and the
 streaming subscriptions and show the earlier fallback-after-discovery cases;
-`tools/cargow nextest run -p fava2-relay-query-routing-explorer` with the
+`tools/bazelw test //examples/e2e/relay-query-routing-explorer/...` with the
 owned fixtures runs the current source.

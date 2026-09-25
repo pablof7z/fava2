@@ -1,4 +1,5 @@
 //! SQLite implementation of the Fava event-cache contract.
+#![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;

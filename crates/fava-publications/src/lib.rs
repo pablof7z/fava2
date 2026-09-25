@@ -2,6 +2,7 @@
 //!
 //! This crate defines the storage contract.  Backends receive complete opaque
 //! owner levels; publication policy never depends on a database API.
+#![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt;

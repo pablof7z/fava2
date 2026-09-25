@@ -1,6 +1,7 @@
 //! Outbox routing: each pubkey's relays from its NIP-65 kind-10002 relay
 //! list, held in one bounded map. Once a pubkey has an entry, routing reads
 //! only the map for it: no indexer request and no cache read.
+#![doc = include_str!("../README.md")]
 use fava::{
     EventRecord, Fava, FavaHandle, Item, LiveFilter, Request, Scope, Sources, SubscribeError,
     Subscription, Update,

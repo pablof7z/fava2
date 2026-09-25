@@ -1,5 +1,6 @@
 //! Stable URL membership for relays. Protocol execution remains owned by
 //! [`fava_relay::Relay`].
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

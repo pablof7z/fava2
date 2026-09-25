@@ -38,7 +38,10 @@ rust_binary(
     crate_name = "fetch_events",
     srcs = ["src/bin/fetch_events.rs"],
     edition = crate_edition(),
-    deps = [":lib"],
+    deps = all_crate_deps(normal = True) + [
+        ":lib",
+        "//crates/fava-transport-websocket:lib",
+    ],
     compile_data = ["Cargo.toml"],
     visibility = ["//visibility:public"],
 )
