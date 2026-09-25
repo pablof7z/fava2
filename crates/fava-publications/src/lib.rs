@@ -2643,7 +2643,7 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex, mpsc};
 
     use fava_accounts::{Signer, SignerAvailability, SignerError};
-    use fava_event_model::{Retention, VerifiedEvent};
+    use fava_event_model::{VerifiedEvent};
     use fava_event_store::{EventStore, EventStoreError};
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_events::Events;
@@ -2756,7 +2756,7 @@ mod tests {
             &self,
             events: &[VerifiedEvent],
             source: &Source,
-        ) -> Result<Vec<Retention>, EventStoreError> {
+        ) -> Result<(), EventStoreError> {
             if self.delay_next.swap(false, Ordering::SeqCst) {
                 self.entered.send(()).unwrap();
                 self.release.lock().unwrap().recv().unwrap();

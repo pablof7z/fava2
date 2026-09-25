@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use fava::{Fava, Scope, Sources, Update};
 use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
-use fava_event_model::{EventRecord, Retention, Source, SystemClock, VerifiedEvent};
+use fava_event_model::{EventRecord, Source, SystemClock, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events as event_streams;
@@ -317,7 +317,7 @@ impl EventStore for CountingStore {
         &self,
         events: &[VerifiedEvent],
         source: &Source,
-    ) -> Result<Vec<Retention>, EventStoreError> {
+    ) -> Result<(), EventStoreError> {
         self.inner.save(events, source)
     }
     fn query(
@@ -352,7 +352,7 @@ impl EventStore for FaultyStore {
         &self,
         events: &[VerifiedEvent],
         source: &Source,
-    ) -> Result<Vec<Retention>, EventStoreError> {
+    ) -> Result<(), EventStoreError> {
         self.inner.save(events, source)
     }
     fn query(
@@ -392,7 +392,7 @@ impl EventStore for BlindStore {
         &self,
         events: &[VerifiedEvent],
         source: &Source,
-    ) -> Result<Vec<Retention>, EventStoreError> {
+    ) -> Result<(), EventStoreError> {
         self.inner.save(events, source)
     }
     fn query(

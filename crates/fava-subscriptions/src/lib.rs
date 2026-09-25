@@ -2924,7 +2924,7 @@ mod tests {
     use std::time::Duration;
 
     use fava_accounts::Accounts;
-    use fava_event_model::{ManualClock, Retention, VerifiedEvent};
+    use fava_event_model::{ManualClock, VerifiedEvent};
     use fava_event_store::{EventStore, EventStoreError};
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
@@ -3043,7 +3043,7 @@ mod tests {
             &self,
             events: &[VerifiedEvent],
             source: &Source,
-        ) -> Result<Vec<Retention>, EventStoreError> {
+        ) -> Result<(), EventStoreError> {
             self.inner.save(events, source)
         }
 

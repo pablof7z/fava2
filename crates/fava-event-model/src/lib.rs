@@ -53,6 +53,12 @@ impl VerifiedEvent {
         Ok(Self(Arc::new(event)))
     }
 
+    /// Hands back an event a store already holds. The store checked it when
+    /// it first ingested it, so nothing is checked again.
+    pub fn from_held(record: &EventRecord) -> Self {
+        Self(record.event_arc())
+    }
+
     /// Returns the verified event.
     pub fn event(&self) -> &Event {
         &self.0
@@ -62,13 +68,6 @@ impl VerifiedEvent {
     pub fn event_arc(&self) -> Arc<Event> {
         Arc::clone(&self.0)
     }
-}
-
-/// Whether an input event remains held after its complete save transaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Retention {
-    Held,
-    Dropped,
 }
 
 /// One current event and every source contributing it to the event level.
