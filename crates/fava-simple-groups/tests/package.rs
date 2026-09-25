@@ -11,7 +11,7 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_live::{Live, Value};
 use fava_publications::{MemoryPublicationStore, PublishError};
 use fava_relay::{
-    BoxFuture, Decline, DocumentResult, InboundFrame, OutboundFrame, Transport, TransportError,
+    BoxFuture, Decline,InboundFrame, OutboundFrame, Transport, TransportError,
     TransportSession, TransportWriter,
 };
 use fava_simple_groups::{
@@ -88,14 +88,9 @@ impl Transport for Hosts {
         })
     }
 
-    fn document(&self, relay: RelayUrl) -> BoxFuture<Result<DocumentResult, TransportError>> {
+    fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
         let key = self.keys.lock().unwrap().get(&relay).copied();
-        Box::pin(async move {
-            Ok(match key {
-                Some(key) => DocumentResult::Present(json!({ "self": key.to_hex() })),
-                None => DocumentResult::Missing,
-            })
-        })
+        Box::pin(async move { Ok(key.map(|key| json!({ "self": key.to_hex() }))) })
     }
 }
 

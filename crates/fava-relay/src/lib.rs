@@ -21,7 +21,7 @@ pub use context::{
 };
 pub use relay::{Count, Notices, Relay, RelayConnection, Req, ReqPhase, ReqState, Sent};
 pub use transport::{
-    BoxFuture, DocumentResult, Transport, TransportError, TransportSession, TransportWriter,
+    BoxFuture, Transport, TransportError, TransportSession, TransportWriter,
     channel_transport,
 };
 pub use wire::{InboundFrame, OutboundFrame, WireError, decode, encode};

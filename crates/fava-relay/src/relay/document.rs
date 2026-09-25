@@ -9,7 +9,6 @@ use nostr::prelude::PublicKey;
 
 use super::Shared;
 use crate::context::{DocumentState, RelayDocument};
-use crate::transport::DocumentResult;
 
 impl Shared {
     pub(super) fn document(self: &Arc<Self>) -> Live<DocumentState> {
@@ -39,14 +38,14 @@ impl Shared {
                 result = fetch => result,
             };
             let state = match result {
-                Ok(DocumentResult::Present(fields)) => {
+                Ok(Some(fields)) => {
                     let self_key = fields
                         .get("self")
                         .and_then(serde_json::Value::as_str)
                         .and_then(|key| PublicKey::parse(key).ok());
                     Ok(RelayDocument { fields, self_key })
                 }
-                Ok(DocumentResult::Missing) => Err("relay serves no NIP-11 document".to_owned()),
+                Ok(None) => Err("relay serves no NIP-11 document".to_owned()),
                 Err(_) if matches!(slot.value.snapshot().as_ref(), Some(Ok(_))) => return,
                 Err(error) => Err(error.to_string()),
             };
