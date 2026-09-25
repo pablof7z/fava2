@@ -396,6 +396,11 @@ impl RouterWork for OutboxWork {
                         }
                     }
                 }
+                if goes_to_indexers(publication.kind()) {
+                    for indexer in &self.shared.indexers {
+                        covers.entry(indexer.clone()).or_default();
+                    }
+                }
                 destinations.extend(covers.into_iter().map(|(relay, covers)| Destination {
                     relay,
                     filters: Vec::new(),
@@ -408,6 +413,12 @@ impl RouterWork for OutboxWork {
     fn changes(&self) -> Option<Changes> {
         Some(self.shared.changes.live().changes())
     }
+}
+
+/// Profiles (0), contact lists (3) and replaceable events (1xxxx) are what
+/// others look up on the indexers, so the indexers get them.
+fn goes_to_indexers(kind: Kind) -> bool {
+    matches!(kind.as_u16(), 0 | 3 | 10_000..=19_999)
 }
 
 fn pubkeys(request: &RouteRequest) -> BTreeSet<PublicKey> {

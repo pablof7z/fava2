@@ -614,6 +614,27 @@ async fn alice_replies_to_bob_before_her_list_is_known() {
 }
 
 #[tokio::test]
+async fn profiles_contact_lists_and_replaceable_events_reach_the_indexers_and_notes_do_not() {
+    let alice = Keys::generate().public_key();
+    let (fava, _transport) = app(event_owner());
+    let routing = engine(&fava, false);
+    let indexers = BTreeSet::from([relay("indexer")]);
+    for (kind, expected) in [
+        (Kind::Metadata, indexers.clone()),
+        (Kind::ContactList, indexers.clone()),
+        (Kind::RelayList, indexers.clone()),
+        (Kind::Custom(19_999), indexers.clone()),
+        (Kind::Custom(20_000), BTreeSet::new()),
+        (Kind::TextNote, BTreeSet::new()),
+    ] {
+        let route = routing.route(RouteRequest::publication(alice, kind, Tags::new(), ""));
+        assert_eq!(relays(&route.snapshot()), expected, "{kind}");
+    }
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
+#[tokio::test]
 async fn offline_the_first_answer_needs_no_network_and_online_adds_the_rest() {
     let bob = Keys::generate();
     let (fava, mut transport) = app(event_owner());
