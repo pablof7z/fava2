@@ -9,9 +9,7 @@ rust_library(
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
         "//crates/fava:lib",
-        "//crates/fava-events:lib",
         "//crates/fava-live:lib",
-        "//crates/fava-publications:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml"],
@@ -30,7 +28,6 @@ rust_test(
         "//crates/fava-event-model:lib",
         "//crates/fava-event-store:lib",
         "//crates/fava-event-store-sqlite:lib",
-        "//crates/fava-events:lib",
         "//crates/fava-live:lib",
         "//crates/fava-publications:lib",
     ],

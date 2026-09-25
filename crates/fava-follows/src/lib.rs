@@ -4,13 +4,12 @@ use std::collections::BTreeSet;
 
 use fava::{EventRecord, Fava, LiveFilter, SubscribeError, Subscription};
 use fava_live::Live;
-use fava_publications::PublicationStore;
 use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, Tag, Tags};
 
 /// The current NIP-02 follow list of each of `authors`, including one the
 /// app published but has not signed yet.
-pub fn follow_lists<P: PublicationStore>(
-    fava: &Fava<P>,
+pub fn follow_lists(
+    fava: &Fava,
     authors: Live<BTreeSet<PublicKey>>,
 ) -> Result<Subscription, SubscribeError> {
     fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::ContactList)).authors(authors))
@@ -18,8 +17,8 @@ pub fn follow_lists<P: PublicationStore>(
 
 /// The keys `authors` follow, following every change of their lists and of
 /// `authors`. Malformed `p` rows and unrelated tags are ignored.
-pub fn follows<P: PublicationStore>(
-    fava: &Fava<P>,
+pub fn follows(
+    fava: &Fava,
     authors: Live<BTreeSet<PublicKey>>,
 ) -> Result<Live<BTreeSet<PublicKey>>, SubscribeError> {
     Ok(follow_lists(fava, authors)?.flat_map(|list| {
@@ -103,18 +102,17 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use fava::Item;
+    use fava::{Item, Source, Stores};
     use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
-    use fava_event_model::{EventRecord, Source, SystemClock};
+    use fava_event_model::{EventRecord, SystemClock};
     use fava_event_store_sqlite::SqliteEventStore;
-    use fava_events::Events;
     use fava_live::Value;
-    use fava_publications::{MemoryPublicationStore, Publication, PublicationState, Publications};
+    use fava_publications::{MemoryPublicationStore, Publication, PublicationState};
     use nostr::prelude::{EventId, FinalizeEvent, Keys, SignEvent, Timestamp, UnsignedEvent};
 
     use super::*;
 
-    type App = Fava<MemoryPublicationStore>;
+    type App = Fava;
     static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
     struct Offline(Keys);
@@ -161,32 +159,25 @@ mod tests {
         }
     }
 
-    fn app() -> (App, Accounts, Events) {
-        let accounts = Accounts::new();
+    fn app() -> (App, Accounts) {
         let path = std::env::temp_dir().join(format!(
             "fava-follows-{}-{}.db",
             std::process::id(),
             NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
-        let events =
-            Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap());
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts.clone(),
-            events.clone(),
-        )
+        let fava = Fava::builder(Stores {
+            event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default())
+                .unwrap(),
+            unpublished_queue: MemoryPublicationStore::new(),
+        })
+        .build()
         .unwrap();
-        let fava = Fava::new(accounts.clone(), events.clone(), publications);
-        (fava, accounts, events)
+        let accounts = fava.accounts();
+        (fava, accounts)
     }
 
-    fn accept(events: &Events, event: Event) {
-        events
-            .accept([event], Source::Local)
-            .into_iter()
-            .next()
-            .unwrap()
-            .unwrap();
+    fn accept(fava: &App, event: Event) {
+        fava.accept(event).unwrap();
     }
 
     fn list(keys: &Keys, time: u64, follows: &[PublicKey]) -> Event {
@@ -210,7 +201,7 @@ mod tests {
     }
 
     async fn wait_publication(
-        publication: &Publication<MemoryPublicationStore>,
+        publication: &Publication,
         condition: impl Fn(&PublicationState) -> bool,
     ) -> PublicationState {
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -262,28 +253,28 @@ mod tests {
 
     #[tokio::test]
     async fn following_and_unfollowing_change_the_set() {
-        let (fava, _, events) = app();
+        let (fava, _) = app();
         let alice = Keys::generate();
         let (bob, carol) = (Keys::generate().public_key(), Keys::generate().public_key());
-        accept(&events, list(&alice, 1, &[bob]));
+        accept(&fava,list(&alice, 1, &[bob]));
         let following = follows(&fava, Live::fixed(BTreeSet::from([alice.public_key()]))).unwrap();
         assert_eq!(*following.snapshot(), BTreeSet::from([bob]));
 
-        accept(&events, list(&alice, 2, &[bob, carol]));
+        accept(&fava,list(&alice, 2, &[bob, carol]));
         wait_until(&following, &[bob, carol]).await;
-        accept(&events, list(&alice, 3, &[carol]));
+        accept(&fava,list(&alice, 3, &[carol]));
         wait_until(&following, &[carol]).await;
         fava.shutdown().await;
     }
 
     #[tokio::test]
     async fn switching_authors_switches_the_set() {
-        let (fava, _, events) = app();
+        let (fava, _) = app();
         let (alice, bob) = (Keys::generate(), Keys::generate());
         let (alice_follow, bob_follow) =
             (Keys::generate().public_key(), Keys::generate().public_key());
-        accept(&events, list(&alice, 1, &[alice_follow]));
-        accept(&events, list(&bob, 1, &[bob_follow]));
+        accept(&fava,list(&alice, 1, &[alice_follow]));
+        accept(&fava,list(&bob, 1, &[bob_follow]));
         let selected = Value::new(BTreeSet::from([alice.public_key()]));
         let following = follows(&fava, selected.live()).unwrap();
         assert_eq!(*following.snapshot(), BTreeSet::from([alice_follow]));
@@ -294,14 +285,14 @@ mod tests {
 
     #[tokio::test]
     async fn offline_replacement_and_deletion_share_one_event_level() {
-        let (fava, accounts, events) = app();
+        let (fava, accounts) = app();
         let alice = Keys::generate();
         accounts
             .add_signer(Arc::new(Offline(alice.clone())))
             .unwrap();
         accounts.select_account(alice.public_key()).unwrap();
         let (bob, dave) = (Keys::generate().public_key(), Keys::generate().public_key());
-        accept(&events, list(&alice, 1, &[bob]));
+        accept(&fava,list(&alice, 1, &[bob]));
         let filter = Filter::new()
             .kind(Kind::ContactList)
             .author(alice.public_key());

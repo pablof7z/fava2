@@ -25,14 +25,22 @@ use fava_events::Events;
 use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
 use fava_relay::Relay;
 use fava_relay_pools::RelayPool;
+use fava_routing::Routing;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 
 let store: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
 let events = Events::new(store);
-let publications =
-    Publications::new(MemoryPublicationStore::new(), Accounts::new(), events.clone())?;
-let relays = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
-publications.install_relays(relays);
+let relays = RelayPool::new({
+    let events = events.clone();
+    move |url| Relay::new(url, transport.clone(), events.clone())
+});
+let publications = Publications::new(
+    MemoryPublicationStore::new(),
+    Accounts::new(),
+    events,
+    relays,
+    Routing::new(),
+)?;
 let relay = RelayUrl::parse("wss://relay.example")?;
 let event = EventBuilder::new(Kind::TextNote, "durable intent")
     .finalize(&Keys::generate())?;

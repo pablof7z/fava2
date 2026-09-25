@@ -8,16 +8,14 @@ state.
 ## Build it
 
 ```rust,ignore
-let accounts = Accounts::new();
-let event_store: SqliteEventStore =
+let event_cache: SqliteEventStore =
     SqliteEventStore::create("events.sqlite", Default::default())?;
-let events = Events::new(event_store);
-let publications = Publications::new(
-    MemoryPublicationStore::new(),
-    accounts.clone(),
-    events.clone(),
-)?;
-let fava = Fava::new(accounts, events, publications).routers(|fava| {
+let fava = Fava::builder(Stores {
+    event_cache,
+    unpublished_queue: MemoryPublicationStore::new(),
+})
+.build()?
+.routers(|fava| {
     Routers::new()
         .with(RelayHints::new(fava, []))
         .with(Outbox::new(fava, [indexer]))
@@ -95,8 +93,8 @@ again. Callers that want a particular reset explicitly supply the desired
 `SubscribeError`), the relay types (`Relay`, `Req`, `ReqPhase`, `ReqState`, `Count`, `Sent`,
 `RelayDocument`) and `RelayPool`.
 
-`Fava::new` declines every AUTH challenge.
-`with_transport_and_authentication` takes another transport and an AUTH
+The builder declines every AUTH challenge and uses the WebSocket transport.
+`.transport(..)` takes another transport and `.auth_policy(..)` an AUTH
 policy; AUTH events are signed through Accounts. A publish needs relay work
 and either an explicit relay or routing; otherwise it returns
 `PublishError::NoDeliveryPath` before admission. A routed publication may start

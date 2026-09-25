@@ -15,8 +15,8 @@ nostr.workspace = true
 [dev-dependencies]
 fava-accounts.workspace = true
 fava-event-model.workspace = true
+fava-event-store.workspace = true
 fava-event-store-sqlite.workspace = true
-fava-events.workspace = true
 fava-relay.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

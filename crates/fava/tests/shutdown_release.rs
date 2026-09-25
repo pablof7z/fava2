@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use fava::{Fava, Item, Subscription};
-use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
+use fava::{Fava, Item, Scope, Stores, Subscription, Update};
+use fava_accounts::{Signer, SignerAvailability, SignerError};
 use fava_event_model::{EventRecord, ManualClock, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::{AcceptError, Events};
-use fava_publications::{MemoryPublicationStore, Publications, PublishError, PublishOptions};
+use fava_events::AcceptError;
+use fava_publications::{MemoryPublicationStore, PublishError};
 use fava_publications_redb::RedbPublicationStore;
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -28,16 +28,19 @@ use tokio::sync::{mpsc, oneshot};
 
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
-fn event_owner() -> Events {
+fn event_store() -> SqliteEventStore<fava_event_model::SystemClock> {
     let path = std::env::temp_dir().join(format!(
         "fava-shutdown-release-{}-{}.db",
         std::process::id(),
         NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    Events::new(
-        SqliteEventStore::<fava_event_model::SystemClock>::create(path, Default::default())
-            .unwrap(),
-    )
+    SqliteEventStore::<fava_event_model::SystemClock>::create(path, Default::default()).unwrap()
+}
+
+fn seed(store: &impl EventStore, event: &Event, source: Source) {
+    store
+        .save(&[VerifiedEvent::new(event.clone()).unwrap()], &source)
+        .unwrap();
 }
 
 fn remove_sqlite(path: &Path) {
@@ -172,29 +175,22 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         let relay: RelayUrl = "wss://accepted.example".parse().unwrap();
         let filter = Filter::new().kind(Kind::TextNote).author(keys.public_key());
 
-        let accounts = Accounts::new();
-        accounts
+        let (transport, _fixture) = ChannelTransport::new();
+        let fava = Fava::builder(Stores {
+            event_cache: SqliteEventStore::create(
+                &event_path,
+                ManualClock::new(Timestamp::from_secs(10)),
+            )
+            .unwrap(),
+            unpublished_queue: RedbPublicationStore::create(&publication_path).unwrap(),
+        })
+        .transport(transport)
+        .build()
+        .unwrap();
+        fava.accounts()
             .add_signer(Arc::new(Unavailable(keys.clone())))
             .unwrap();
-        accounts.select_account(keys.public_key()).unwrap();
-        let events = Events::new(
-            SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(10)))
-                .unwrap(),
-        );
-        let publications = Publications::new(
-            RedbPublicationStore::create(&publication_path).unwrap(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
-        let (transport, _fixture) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts.clone(),
-            events.clone(),
-            publications,
-            transport,
-            Arc::new(fava_relay::Decline),
-        );
+        fava.accounts().select_account(keys.public_key()).unwrap();
         let publication = fava
             .publish(
                 EventBuilder::new(Kind::TextNote, "retained through restart")
@@ -204,7 +200,6 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         let publication_id = publication.id();
         let zero = publication.current().unwrap().event().clone();
         assert_eq!(zero.sig, Signature::from_byte_array([0; 64]));
-        assert!(events.watch(vec![filter.clone()]).unwrap().1.is_empty());
         assert_eq!(fava.count(std::slice::from_ref(&filter)).unwrap(), 1);
         assert_eq!(
             fava.query(std::slice::from_ref(&filter)).unwrap()[0]
@@ -223,42 +218,29 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         drop(publication);
         drop(fava);
         done.await;
-        drop(events);
-        drop(accounts);
 
-        let reopened_accounts = Accounts::new();
-        reopened_accounts
+        let (transport, mut fixture) = ChannelTransport::new();
+        let reopened = Fava::builder(Stores {
+            event_cache: SqliteEventStore::create(
+                &event_path,
+                ManualClock::new(Timestamp::from_secs(10)),
+            )
+            .unwrap(),
+            unpublished_queue: RedbPublicationStore::open(&publication_path).unwrap(),
+        })
+        .transport(transport)
+        .build()
+        .unwrap();
+        reopened
+            .accounts()
             .add_signer(Arc::new(Unavailable(keys.clone())))
             .unwrap();
-        reopened_accounts.select_account(keys.public_key()).unwrap();
-        let reopened_events = Events::new(
-            SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(10)))
-                .unwrap(),
-        );
-        let reopened_publications = Publications::new(
-            RedbPublicationStore::open(&publication_path).unwrap(),
-            reopened_accounts.clone(),
-            reopened_events.clone(),
-        )
-        .unwrap();
-        let (transport, _fixture) = ChannelTransport::new();
-        let reopened = Fava::with_transport_and_authentication(
-            reopened_accounts.clone(),
-            reopened_events.clone(),
-            reopened_publications,
-            transport,
-            Arc::new(fava_relay::Decline),
-        );
+        reopened
+            .accounts()
+            .select_account(keys.public_key())
+            .unwrap();
         let publication = reopened.publication(publication_id).unwrap();
         assert_eq!(publication.current().unwrap().event(), &zero);
-        assert!(
-            reopened_events
-                .watch(vec![filter.clone()])
-                .unwrap()
-                .1
-                .is_empty(),
-            "the restarted zero-signature record is retained only by Publications"
-        );
         assert_eq!(reopened.count(std::slice::from_ref(&filter)).unwrap(), 1);
         assert_eq!(
             reopened.query(std::slice::from_ref(&filter)).unwrap()[0].event(),
@@ -273,7 +255,8 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
             assert_eq!(record.event().sig, Signature::from_byte_array([0; 64]));
         }
 
-        reopened_accounts
+        reopened
+            .accounts()
             .replace_signer(Arc::new(Available(keys.clone())))
             .unwrap();
         let signed = tokio::time::timeout(Duration::from_secs(1), async {
@@ -301,20 +284,25 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
             assert_eq!(record.event().id, zero.id);
         }
 
-        reopened_events
-            .accept([signed.clone()], Source::Relay(relay.clone()))
-            .into_iter()
-            .next()
-            .unwrap()
+        // The relay sends the signed event on a REQ, so Events accepts it from that relay.
+        let read = reopened.relays().relay(relay.clone()).req([filter.clone()]);
+        let mut connection = fixture.connects.recv().await.unwrap().succeed();
+        let req = connection.writes.recv().await.unwrap();
+        let OutboundFrame::Req {
+            subscription_id, ..
+        } = req.frame.clone()
+        else {
+            panic!("expected REQ");
+        };
+        req.complete();
+        connection
+            .incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id,
+                event: signed.clone(),
+            }))
+            .await
             .unwrap();
-        let accepted_now = reopened.query(std::slice::from_ref(&filter)).unwrap();
-        assert_eq!(accepted_now.len(), 1);
-        assert!(accepted_now[0].sources().contains(&Source::Local));
-        assert!(
-            accepted_now[0]
-                .sources()
-                .contains(&Source::Relay(relay.clone()))
-        );
         let accepted = |record: &EventRecord| {
             record.sources().contains(&Source::Local)
                 && record.sources().contains(&Source::Relay(relay.clone()))
@@ -326,6 +314,9 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
             assert!(record.sources().contains(&Source::Local));
             assert!(record.sources().contains(&Source::Relay(relay.clone())));
         }
+        let accepted_now = reopened.query(std::slice::from_ref(&filter)).unwrap();
+        assert_eq!(accepted_now.len(), 1);
+        assert!(accepted(&accepted_now[0]));
 
         publication.stop().unwrap();
         assert!(
@@ -337,12 +328,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
             .custom_created_at(Timestamp::from_secs(11))
             .finalize(&keys)
             .unwrap();
-        reopened_events
-            .accept([barrier.clone()], Source::Local)
-            .into_iter()
-            .next()
-            .unwrap()
-            .unwrap();
+        reopened.accept(barrier.clone()).unwrap();
         for record in [
             next_record(&mut watch, barrier.id, zero.id, |_| true).await,
             next_record(&mut subscription, barrier.id, zero.id, |_| true).await,
@@ -361,9 +347,8 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         drop(watch);
         drop(subscription);
         drop(publication);
+        drop(read);
         drop(reopened);
-        drop(reopened_accounts);
-        drop(reopened_events);
         done.await;
         remove_sqlite(&event_path);
         std::fs::remove_file(publication_path).unwrap();
@@ -411,29 +396,18 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         let retained_ids = BTreeSet::from([failed.id, accepted.id, stopped.id]);
         let filter = Filter::new().kind(Kind::TextNote).author(keys.public_key());
 
-        let accounts = Accounts::new();
-        let events = Events::new(
-            SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(30)))
-                .unwrap(),
-        );
-        let (accepted_watch, _) = events
-            .watch(vec![Filter::new().ids([accepted.id, stopped.id])])
-            .unwrap();
-        let mut accepted_changes = accepted_watch.live().changes();
-        let publications = Publications::new(
-            RedbPublicationStore::create(&publication_path).unwrap(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
         let (transport, _fixture) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts.clone(),
-            events.clone(),
-            publications,
-            transport,
-            Arc::new(fava_relay::Decline),
-        );
+        let fava = Fava::builder(Stores {
+            event_cache: SqliteEventStore::create(
+                &event_path,
+                ManualClock::new(Timestamp::from_secs(30)),
+            )
+            .unwrap(),
+            unpublished_queue: RedbPublicationStore::create(&publication_path).unwrap(),
+        })
+        .transport(transport)
+        .build()
+        .unwrap();
 
         let failed_publication = fava.publish(failed.clone()).unwrap();
         let accepted_publication = fava.publish(accepted.clone()).unwrap();
@@ -449,16 +423,6 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         })
         .await
         .expect("invalid publication did not reach its failed level");
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while ![accepted.id, stopped.id]
-                .iter()
-                .all(|id| accepted_watch.current().contains_key(id))
-            {
-                assert!(accepted_changes.changed().await.is_ok());
-            }
-        })
-        .await
-        .expect("valid publications did not enter accepted storage");
         stopped_publication.stop().unwrap();
         assert!(stopped_publication.current().unwrap().is_terminal());
         assert_eq!(fava.count(std::slice::from_ref(&filter)).unwrap(), 3);
@@ -467,34 +431,39 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         let accepted_id = accepted_publication.id();
         let stopped_id = stopped_publication.id();
         let done = fava.shutdown();
-        drop(accepted_watch);
         drop(failed_publication);
         drop(accepted_publication);
         drop(stopped_publication);
         drop(fava);
         done.await;
-        drop(events);
-        drop(accounts);
 
-        let reopened_accounts = Accounts::new();
-        let reopened_events = Events::new(
+        // Shutdown drained acceptance: the event store holds the two valid
+        // publications and never the failed one.
+        let event_store: SqliteEventStore<ManualClock> =
             SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(30)))
-                .unwrap(),
+                .unwrap();
+        let stored = event_store.query(&[filter.clone()], None).unwrap();
+        assert_eq!(
+            stored
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([accepted.id, stopped.id])
         );
-        let reopened_publications = Publications::new(
-            RedbPublicationStore::open(&publication_path).unwrap(),
-            reopened_accounts.clone(),
-            reopened_events.clone(),
-        )
-        .unwrap();
+        drop(event_store);
+
         let (transport, _fixture) = ChannelTransport::new();
-        let reopened = Fava::with_transport_and_authentication(
-            reopened_accounts.clone(),
-            reopened_events.clone(),
-            reopened_publications,
-            transport,
-            Arc::new(fava_relay::Decline),
-        );
+        let reopened = Fava::builder(Stores {
+            event_cache: SqliteEventStore::create(
+                &event_path,
+                ManualClock::new(Timestamp::from_secs(30)),
+            )
+            .unwrap(),
+            unpublished_queue: RedbPublicationStore::open(&publication_path).unwrap(),
+        })
+        .transport(transport)
+        .build()
+        .unwrap();
 
         let failed_publication = reopened.publication(failed_id).unwrap();
         let accepted_publication = reopened.publication(accepted_id).unwrap();
@@ -506,14 +475,6 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         assert!(!accepted_publication.current().unwrap().is_terminal());
         assert_eq!(stopped_publication.current().unwrap().event(), &stopped);
         assert!(stopped_publication.current().unwrap().is_terminal());
-        let (_accepted_watch, accepted_records) =
-            reopened_events.watch(vec![filter.clone()]).unwrap();
-        assert_eq!(accepted_records.len(), 2);
-        assert!(
-            accepted_records
-                .iter()
-                .all(|record| record.event().id != failed.id)
-        );
         assert_eq!(reopened.count(std::slice::from_ref(&filter)).unwrap(), 3);
         assert_eq!(
             reopened
@@ -550,8 +511,6 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         drop(accepted_publication);
         drop(stopped_publication);
         drop(reopened);
-        drop(reopened_accounts);
-        drop(reopened_events);
         done.await;
         remove_sqlite(&event_path);
         std::fs::remove_file(publication_path).unwrap();
@@ -568,8 +527,13 @@ async fn publications_shutdown_tracks_started_signing() {
         let (entered, mut signing) = mpsc::unbounded_channel();
         let (release, signer_release) = std::sync::mpsc::channel();
         let (signer_lifetime, mut signer_dropped) = oneshot::channel();
-        let accounts = Accounts::new();
-        accounts
+        let fava = Fava::builder(Stores {
+            event_cache: event_store(),
+            unpublished_queue: MemoryPublicationStore::new(),
+        })
+        .build()
+        .unwrap();
+        fava.accounts()
             .add_signer(Arc::new(HeldSigner {
                 keys: keys.clone(),
                 entered,
@@ -577,25 +541,21 @@ async fn publications_shutdown_tracks_started_signing() {
                 _drop_witness: signer_lifetime,
             }))
             .unwrap();
-        let publications =
-            Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
-        let publication = publications
-            .publish(
-                EventBuilder::new(Kind::TextNote, "held publication signer"),
-                PublishOptions {
-                    account: Some(keys.public_key()),
-                    ..PublishOptions::default()
-                },
-            )
+        let publication = fava
+            .scoped(Scope {
+                account: Update::set(Some(keys.public_key())),
+                ..Scope::default()
+            })
+            .unwrap()
+            .publish(EventBuilder::new(Kind::TextNote, "held publication signer"))
             .unwrap();
         signing.recv().await.unwrap();
         let before = publication.current().unwrap();
-        let done = publications.shutdown();
-        let after = publications.publish(
+        let done = fava.shutdown();
+        let after = fava.publish(
             EventBuilder::new(Kind::TextNote, "after shutdown")
                 .finalize(&keys)
                 .unwrap(),
-            PublishOptions::default(),
         );
         assert!(matches!(after, Err(PublishError::Closed)));
         tokio::pin!(done);
@@ -611,7 +571,7 @@ async fn publications_shutdown_tracks_started_signing() {
             "closed owner installed a late signing result"
         );
         drop(publication);
-        drop(publications);
+        drop(fava);
         assert!(matches!(
             signer_dropped.try_recv(),
             Err(oneshot::error::TryRecvError::Closed)
@@ -679,29 +639,21 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
         let event_path = directory.join("events.db");
         let publication_path = directory.join("publications.redb");
         let pause = Arc::new(Mutex::new(None));
-        let events = Events::new(HeldReadStore {
-            inner: SqliteEventStore::<fava_event_model::SystemClock>::create(
-                &event_path,
-                Default::default(),
-            )
-            .unwrap(),
-            next_read: pause.clone(),
-        });
-        let accounts = Accounts::new();
-        let publications = Publications::new(
-            RedbPublicationStore::create(&publication_path).unwrap(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
         let (transport, mut fixture) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events,
-            publications,
-            transport,
-            Arc::new(fava_relay::Decline),
-        );
+        let fava = Fava::builder(Stores {
+            event_cache: HeldReadStore {
+                inner: SqliteEventStore::<fava_event_model::SystemClock>::create(
+                    &event_path,
+                    Default::default(),
+                )
+                .unwrap(),
+                next_read: pause.clone(),
+            },
+            unpublished_queue: RedbPublicationStore::create(&publication_path).unwrap(),
+        })
+        .transport(transport)
+        .build()
+        .unwrap();
         let read = fava
             .relays()
             .relay("wss://accept.example".parse().unwrap())
@@ -817,8 +769,21 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         let (entered, mut signing) = mpsc::unbounded_channel();
         let (release, signer_release) = std::sync::mpsc::channel();
         let (signer_lifetime, mut signer_dropped) = oneshot::channel();
-        let accounts = Accounts::new();
-        accounts
+        let event_store =
+            SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(100)))
+                .unwrap();
+        seed(&event_store, &cached, Source::Relay(relay.clone()));
+        let (transport, mut fixture) = ChannelTransport::new();
+        let fava = Fava::builder(Stores {
+            event_cache: event_store,
+            unpublished_queue: RedbPublicationStore::create(&publication_path).unwrap(),
+        })
+        .transport(transport)
+        .auth_policy(Allow(keys.public_key()))
+        .build()
+        .unwrap()
+        .routers(|_| Routers::new().with(AppRelays::new([])));
+        fava.accounts()
             .add_signer(Arc::new(HeldSigner {
                 keys: keys.clone(),
                 entered,
@@ -826,32 +791,6 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
                 _drop_witness: signer_lifetime,
             }))
             .unwrap();
-        let events = Events::new(
-            SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(100)))
-                .unwrap(),
-        );
-        events
-            .accept([cached.clone()], Source::Relay(relay.clone()))
-            .into_iter()
-            .next()
-            .unwrap()
-            .unwrap();
-        let events_for_closed_check = events.clone();
-        let publications = Publications::new(
-            RedbPublicationStore::create(&publication_path).unwrap(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
-        let (transport, mut fixture) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events,
-            publications,
-            transport,
-            Arc::new(Allow(keys.public_key())),
-        )
-        .routers(|_| Routers::new().with(AppRelays::new([])));
         let subscription = fava
             .subscribe(Filter::new().kind(Kind::Metadata).author(keys.public_key()))
             .unwrap();
@@ -904,18 +843,19 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
             .unwrap()
             .publish(cached.clone())
             .unwrap();
-        fava.publications().advance_event_acceptance();
+        // Acceptance runs on the publication's own progress: wait for its change.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), publication.changed())
+                .await
+                .expect("the publication made no progress")
+        );
         let held_connect = fixture.connects.recv().await.unwrap();
         let publication_state = publication.current().unwrap();
         // A Publication is deliberately an owner handle, not an immutable value.
         let retained_owner = publication.clone();
         let done = fava.shutdown();
         assert!(matches!(
-            events_for_closed_check
-                .accept([cached.clone()], Source::Local)
-                .into_iter()
-                .next()
-                .unwrap(),
+            fava.accept(cached.clone()),
             Err(AcceptError::Closed)
         ));
         assert!(matches!(
@@ -923,7 +863,6 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
             Err(PublishError::Closed { .. })
         ));
         drop(publication);
-        drop(events_for_closed_check);
         drop(fava);
         tokio::pin!(done);
         assert!(
@@ -941,25 +880,19 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
 
         // No scheduling gap: reopen directly after the explicit completion and
         // final independently retained owner release. Closed views remain held.
-        let reopened_events = Events::new(
-            SqliteEventStore::create(&event_path, ManualClock::new(Timestamp::from_secs(100)))
-                .unwrap(),
-        );
-        let reopened_accounts = Accounts::new();
-        let reopened = Publications::new(
-            RedbPublicationStore::open(&publication_path).unwrap(),
-            reopened_accounts.clone(),
-            reopened_events.clone(),
-        )
-        .unwrap();
         let (reopened_transport, _reopened_fixture) = ChannelTransport::new();
-        let reopened_fava = Fava::with_transport_and_authentication(
-            reopened_accounts,
-            reopened_events.clone(),
-            reopened.clone(),
-            reopened_transport,
-            Arc::new(Allow(keys.public_key())),
-        );
+        let reopened_fava = Fava::builder(Stores {
+            event_cache: SqliteEventStore::create(
+                &event_path,
+                ManualClock::new(Timestamp::from_secs(100)),
+            )
+            .unwrap(),
+            unpublished_queue: RedbPublicationStore::open(&publication_path).unwrap(),
+        })
+        .transport(reopened_transport)
+        .auth_policy(Allow(keys.public_key()))
+        .build()
+        .unwrap();
         assert!(matches!(
             signer_dropped.try_recv(),
             Err(oneshot::error::TryRecvError::Closed)
@@ -967,7 +900,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         assert!(connection.closed.try_recv().is_ok());
         drop(held_connect);
         assert!(read.state().is_closed(), "shutdown ended the REQ");
-        let recovered = reopened.current();
+        let recovered = reopened_fava.publications();
         let recovered_publication = recovered.publication(publication_state.id()).unwrap();
         assert_eq!(recovered_publication.answer(&relay), None);
         assert_eq!(recovered_publication.event(), publication_state.event());
@@ -987,10 +920,9 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
                 .contains_key(&recovered_publication.event().id)
         );
         assert!(
-            reopened_events
-                .watch(vec![Filter::new().id(cached.id)])
+            reopened_fava
+                .query(&[Filter::new().id(cached.id)])
                 .unwrap()
-                .1
                 .iter()
                 .any(|record| record.event().id == cached.id)
         );
@@ -1003,8 +935,6 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         let reopened_done = reopened_fava.shutdown();
         drop(recovered_watch);
         drop(reopened_fava);
-        drop(reopened);
-        drop(reopened_events);
         reopened_done.await;
         remove_sqlite(&event_path);
         std::fs::remove_file(publication_path).unwrap();
@@ -1028,28 +958,18 @@ async fn shutdown_releases_a_real_outbox_routers_held_watch_and_live_lookup() {
         let event_path = directory.join("events.db");
         let publication_path = directory.join("publications.redb");
 
-        let accounts = Accounts::new();
-        let events = Events::new(
-            SqliteEventStore::<fava_event_model::SystemClock>::create(
+        let (transport, mut fixture) = ChannelTransport::new();
+        let fava = Fava::builder(Stores {
+            event_cache: SqliteEventStore::<fava_event_model::SystemClock>::create(
                 &event_path,
                 Default::default(),
             )
             .unwrap(),
-        );
-        let publications = Publications::new(
-            RedbPublicationStore::create(&publication_path).unwrap(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
-        let (transport, mut fixture) = ChannelTransport::new();
-        let fava = Fava::with_transport_and_authentication(
-            accounts,
-            events,
-            publications,
-            transport,
-            Arc::new(fava_relay::Decline),
-        )
+            unpublished_queue: RedbPublicationStore::create(&publication_path).unwrap(),
+        })
+        .transport(transport)
+        .build()
+        .unwrap()
         .routers(|fava| {
             Routers::new().with(fava_router_outbox::Outbox::new(fava, [indexer.clone()]).unwrap())
         });

@@ -6,7 +6,6 @@ use fava::{
     Subscription, Update,
 };
 use fava_live::{Changes, Value};
-use fava_publications::PublicationStore;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
 use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
 use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, Timestamp};
@@ -26,16 +25,16 @@ const RELAYS_PER_AUTHOR: usize = 2;
 /// publications to the author's write relays and each recipient's read
 /// relays. Keeps one bounded map of what it knows about each pubkey's relay
 /// list; asks the indexers only about pubkeys it has no entry for.
-pub struct Outbox<P: PublicationStore> {
-    shared: Arc<Shared<P>>,
+pub struct Outbox {
+    shared: Arc<Shared>,
 }
 
-impl<P: PublicationStore> Outbox<P> {
+impl Outbox {
     /// Builds the router's neutral and fixed-indexer views, opens its
     /// retained held observation, and starts its background task. Fails only
     /// if opening that retained observation fails.
     pub fn new(
-        fava: &Fava<P>,
+        fava: &Fava,
         indexers: impl IntoIterator<Item = RelayUrl>,
     ) -> Result<Self, SubscribeError> {
         let indexers: BTreeSet<RelayUrl> = indexers.into_iter().collect();
@@ -100,9 +99,9 @@ impl<P: PublicationStore> Outbox<P> {
     /// lookup already covering it and starting one for the rest. Runs under
     /// one lock so two routes can never start a duplicate lookup for the
     /// same pubkey.
-    fn open_for(&self, requested: &BTreeSet<PublicKey>) -> Vec<Arc<Lookup<P>>> {
+    fn open_for(&self, requested: &BTreeSet<PublicKey>) -> Vec<Arc<Lookup>> {
         let mut lists = self.shared.lists.lock().expect("outbox lists poisoned");
-        let mut retained: Vec<Arc<Lookup<P>>> = Vec::new();
+        let mut retained: Vec<Arc<Lookup>> = Vec::new();
         let mut unresolved: BTreeSet<PublicKey> = BTreeSet::new();
         for pubkey in requested {
             if lists.entries.contains_key(pubkey) {
@@ -180,7 +179,7 @@ impl<P: PublicationStore> Outbox<P> {
     }
 }
 
-impl<P: PublicationStore> Router for Outbox<P> {
+impl Router for Outbox {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         let requested = pubkeys(request);
         let retained = self.open_for(&requested);
@@ -194,7 +193,7 @@ impl<P: PublicationStore> Router for Outbox<P> {
     }
 
     /// Aborts `held` and awaits every tracked task's actual completion, so
-    /// the retained `FavaHandle<P>`s they captured — and the `Publications<P>`
+    /// the retained `FavaHandle`s they captured — and the `Publications`
     /// and store handles reachable through them — are dropped before this
     /// future resolves. `open`'s own routes are always closed first (by the
     /// routing engine), dropping any still-live lookup before this runs.
@@ -210,28 +209,28 @@ impl<P: PublicationStore> Router for Outbox<P> {
     }
 }
 
-struct Shared<P: PublicationStore> {
+struct Shared {
     indexers: BTreeSet<RelayUrl>,
     /// Relay-free, account-free, cache-enabled: observes the neutral public
     /// event level for held lists and in-hand reads.
-    local: FavaHandle<P>,
+    local: FavaHandle,
     /// Account-free, cache-enabled, relay work fixed to the indexers, not
     /// routed: the only handle that ever creates relay demand.
-    on_indexers: FavaHandle<P>,
+    on_indexers: FavaHandle,
     /// Every pubkey in the map or currently being looked up.
     held_authors: Value<BTreeSet<PublicKey>>,
     /// Bumped whenever `lists` changes in a way that can change `routes()`.
     changes: Value<u64>,
-    lists: Mutex<Lists<P>>,
+    lists: Mutex<Lists>,
     /// `held`'s task, and each lookup's, so `Router::shutdown` can await
     /// their actual completion instead of merely signalling it.
     tasks: TaskTracker,
     held_task: OnceLock<AbortHandle>,
 }
-impl<P: PublicationStore> Shared<P> {
+impl Shared {
     /// Recomputes held authors and bumps the change counter if `lists`
     /// changed, then releases the lock before waking any attached view.
-    fn commit(&self, lists: MutexGuard<'_, Lists<P>>) {
+    fn commit(&self, lists: MutexGuard<'_, Lists>) {
         let wanted = lists.wanted_authors();
         let authors_note = if *self.held_authors.snapshot() != wanted {
             self.held_authors.replace(wanted).ok()
@@ -253,7 +252,7 @@ impl<P: PublicationStore> Shared<P> {
 /// The one long-lived subscription: kind 10002, authored by every pubkey in
 /// the map or being looked up. Consumes the same public `EventRecord` level
 /// as apps, so a stored or queued list updates the map with no relay work.
-async fn run_held<P: PublicationStore>(shared: Arc<Shared<P>>, mut held: Subscription) {
+async fn run_held(shared: Arc<Shared>, mut held: Subscription) {
     while let Some(item) = held.next().await {
         match item {
             Item::Event(record) => {
@@ -283,12 +282,12 @@ async fn run_held<P: PublicationStore>(shared: Arc<Shared<P>>, mut held: Subscri
 
 /// One shared lookup: a fixed-author, fixed-relay subscription on the
 /// indexers, released when its last route drops.
-struct Lookup<P: PublicationStore> {
+struct Lookup {
     pubkeys: BTreeSet<PublicKey>,
-    shared: Arc<Shared<P>>,
+    shared: Arc<Shared>,
     task: AbortHandle,
 }
-impl<P: PublicationStore> Drop for Lookup<P> {
+impl Drop for Lookup {
     fn drop(&mut self) {
         self.task.abort();
         let mut lists = self.shared.lists.lock().expect("outbox lists poisoned");
@@ -311,8 +310,8 @@ impl<P: PublicationStore> Drop for Lookup<P> {
 
 /// One lookup's task: records a relay list as soon as it arrives, and
 /// records "none" for whatever an indexer's EOSE leaves unfound.
-async fn run_lookup<P: PublicationStore>(
-    shared: Arc<Shared<P>>,
+async fn run_lookup(
+    shared: Arc<Shared>,
     pubkeys: BTreeSet<PublicKey>,
     mut subscription: Subscription,
 ) {
@@ -352,15 +351,15 @@ async fn run_lookup<P: PublicationStore>(
     }
 }
 
-struct OutboxWork<P: PublicationStore> {
-    shared: Arc<Shared<P>>,
+struct OutboxWork {
+    shared: Arc<Shared>,
     request: RouteRequest,
     /// Held while the route is open; the last route drops each lookup.
-    _retained: Vec<Arc<Lookup<P>>>,
+    _retained: Vec<Arc<Lookup>>,
     /// For each read filter, the relays already picked and the authors each serves.
     picked: Mutex<Vec<BTreeMap<RelayUrl, BTreeSet<PublicKey>>>>,
 }
-impl<P: PublicationStore> RouterWork for OutboxWork<P> {
+impl RouterWork for OutboxWork {
     fn routes(&self, _: &[Destination]) -> Vec<Destination> {
         let mut lists = self.shared.lists.lock().expect("outbox lists poisoned");
         let mut destinations = Vec::new();
@@ -517,7 +516,7 @@ enum Known {
 
 /// The router's bounded memory: pubkey to `Known`, least recently used
 /// evicted, plus the bookkeeping needed to keep it current.
-struct Lists<P: PublicationStore> {
+struct Lists {
     entries: BTreeMap<PublicKey, (Known, u64)>,
     by_use: BTreeMap<u64, PublicKey>,
     tick: u64,
@@ -525,9 +524,9 @@ struct Lists<P: PublicationStore> {
     /// removes the right entry.
     by_event: BTreeMap<EventId, PublicKey>,
     /// Live lookups shared by the routes that need them.
-    lookups: BTreeMap<PublicKey, Weak<Lookup<P>>>,
+    lookups: BTreeMap<PublicKey, Weak<Lookup>>,
 }
-impl<P: PublicationStore> Default for Lists<P> {
+impl Default for Lists {
     fn default() -> Self {
         Self {
             entries: BTreeMap::new(),
@@ -538,7 +537,7 @@ impl<P: PublicationStore> Default for Lists<P> {
         }
     }
 }
-impl<P: PublicationStore> Lists<P> {
+impl Lists {
     fn wanted_authors(&self) -> BTreeSet<PublicKey> {
         self.entries
             .keys()
@@ -643,10 +642,7 @@ impl<P: PublicationStore> Lists<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_publications::MemoryPublicationStore;
     use nostr::prelude::{Keys, SecretKey};
-
-    type TestLists = Lists<MemoryPublicationStore>;
 
     fn relay(name: &str) -> RelayUrl {
         RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
@@ -674,7 +670,7 @@ mod tests {
         }
     }
 
-    fn write_relays(lists: &TestLists, pubkey: &PublicKey) -> Option<Vec<RelayUrl>> {
+    fn write_relays(lists: &Lists, pubkey: &PublicKey) -> Option<Vec<RelayUrl>> {
         match lists.entries.get(pubkey) {
             Some((Known::List(list), _)) => Some(list.write.clone()),
             _ => None,
@@ -683,7 +679,7 @@ mod tests {
 
     #[test]
     fn a_newer_list_replaces_a_held_list_and_an_older_one_changes_nothing() {
-        let mut lists = TestLists::default();
+        let mut lists = Lists::default();
         let alice = pubkey(1);
         lists.set_known(
             alice,
@@ -705,7 +701,7 @@ mod tests {
 
     #[test]
     fn a_newer_list_replaces_nolist() {
-        let mut lists = TestLists::default();
+        let mut lists = Lists::default();
         let alice = pubkey(2);
         lists.set_known(alice, Known::NoList);
 
@@ -715,7 +711,7 @@ mod tests {
 
     #[test]
     fn removing_a_held_lists_id_removes_its_entry_and_an_unknown_id_changes_nothing() {
-        let mut lists = TestLists::default();
+        let mut lists = Lists::default();
         let alice = pubkey(3);
         lists.set_known(alice, Known::List(Arc::new(list(event_id(1), 100, &["r"]))));
 
@@ -732,7 +728,7 @@ mod tests {
 
     #[test]
     fn eviction_removes_the_least_recently_used_entry_and_its_by_event_id() {
-        let mut lists = TestLists::default();
+        let mut lists = Lists::default();
         let pubkeys: Vec<PublicKey> = (0..=CAPACITY as u64).map(pubkey).collect();
         for (i, key) in pubkeys.iter().enumerate() {
             lists.set_known(
@@ -752,7 +748,7 @@ mod tests {
 
     #[test]
     fn a_list_with_no_write_relays_stays_list() {
-        let mut lists = TestLists::default();
+        let mut lists = Lists::default();
         let bob = pubkey(4);
         lists.set_known(
             bob,

@@ -7,13 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{
-    Fava, Item, RelayDocument, RelayStatus, Request, Results, Scope, Sources, Subscription,
+    Fava, Item, RelayDocument, RelayStatus, Request, Results, Scope, Source, Sources, Stores,
+    Subscription,
 };
-use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::{Events, Source};
 use fava_live::Live;
-use fava_publications::{MemoryPublicationStore, Publication, PublicationState, Publications};
+use fava_publications::{MemoryPublicationStore, Publication, PublicationState};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, Sent,
@@ -23,15 +22,14 @@ use fava_simple_groups::{
     GroupId, GroupUser, METADATA, MetadataEdit, SimpleGroup, SimpleGroupState, apply, create_group,
     edit_metadata, events_in, put_users, saved_by, scope as group_scope, state_of,
 };
-use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{
     EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag, Timestamp,
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(15);
 
-type App = Fava<MemoryPublicationStore>;
-type AppPublication = Publication<MemoryPublicationStore>;
+type App = Fava;
+type AppPublication = Publication;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 struct Fixture {
@@ -140,7 +138,6 @@ impl AuthenticationPolicy for OwnedGroupAuthentication {
 }
 
 fn assembly(
-    accounts: Accounts,
     group_relays: BTreeSet<RelayUrl>,
     account: PublicKey,
     observations: Arc<AuthenticationObservations>,
@@ -151,23 +148,16 @@ fn assembly(
         NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
     let store: SqliteEventStore = SqliteEventStore::create(path, Default::default())?;
-    let events = Events::new(store);
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )?;
-    Ok(Fava::with_transport_and_authentication(
-        accounts,
-        events,
-        publications,
-        Arc::new(WebSocketTransport::new()),
-        Arc::new(OwnedGroupAuthentication {
-            relays: group_relays,
-            account,
-            observations,
-        }),
-    ))
+    Ok(Fava::builder(Stores {
+        event_cache: store,
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .auth_policy(OwnedGroupAuthentication {
+        relays: group_relays,
+        account,
+        observations,
+    })
+    .build()?)
 }
 
 fn group(id: String, relay: RelayUrl) -> Result<SimpleGroup, Box<dyn Error>> {
@@ -773,21 +763,20 @@ async fn qualification_scenario(fava: &App, fixture: &Fixture) -> Result<(), Box
 async fn run() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::from_env()?;
     let admin_keys = Keys::generate();
-    let accounts = Accounts::new();
+    let group_relays = BTreeSet::from([fixture.nip29_a.clone(), fixture.nip29_b.clone()]);
+    let authentication = Arc::new(AuthenticationObservations::default());
+    let fava = assembly(
+        group_relays.clone(),
+        admin_keys.public_key(),
+        Arc::clone(&authentication),
+    )?;
+    let accounts = fava.accounts();
     let admin = accounts
         .add_signer(Arc::new(LocalSigner::new(admin_keys)))
         .map_err(|error| io::Error::other(format!("signer registration failed: {error:?}")))?;
     accounts
         .select_account(admin)
         .map_err(|error| io::Error::other(format!("account selection failed: {error:?}")))?;
-    let group_relays = BTreeSet::from([fixture.nip29_a.clone(), fixture.nip29_b.clone()]);
-    let authentication = Arc::new(AuthenticationObservations::default());
-    let fava = assembly(
-        accounts,
-        group_relays.clone(),
-        admin,
-        Arc::clone(&authentication),
-    )?;
     let bob = Keys::generate().public_key();
     let suffix = format!("{}-{}", std::process::id(), Timestamp::now().as_secs());
     let group_a = group(format!("fava-a-{suffix}"), fixture.nip29_a.clone())?;

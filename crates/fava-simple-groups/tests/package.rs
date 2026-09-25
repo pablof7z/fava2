@@ -3,13 +3,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, ResolvedScope};
-use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
-use fava_event_model::{Source, SystemClock};
+use fava::{Fava, ResolvedScope, Stores};
+use fava_accounts::{Signer, SignerAvailability, SignerError};
+use fava_event_model::{Source, SystemClock, VerifiedEvent};
+use fava_event_store::EventStore;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
 use fava_live::{Live, Value};
-use fava_publications::{MemoryPublicationStore, Publications, PublishError};
+use fava_publications::{MemoryPublicationStore, PublishError};
 use fava_relay::{
     BoxFuture, Decline, DocumentResult, InboundFrame, OutboundFrame, Transport, TransportError,
     TransportSession, TransportWriter,
@@ -27,7 +27,7 @@ use nostr::prelude::{
 use serde_json::json;
 use tokio::sync::mpsc;
 
-type App = Fava<MemoryPublicationStore>;
+type App = Fava;
 type Incoming = mpsc::Sender<Result<InboundFrame, TransportError>>;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
@@ -108,45 +108,40 @@ fn group(id: &str, host: RelayUrl) -> SimpleGroup {
 fn signed(keys: &Keys, builder: EventBuilder) -> Event {
     builder.finalize(keys).unwrap()
 }
-fn fixture() -> (App, Events, Hosts, Keys) {
+/// The event cache the app was built on; the fixture seeds it with events from
+/// chosen sources.
+type Cache = SqliteEventStore;
+
+fn fixture() -> (App, Cache, Hosts, Keys) {
     let path = std::env::temp_dir().join(format!(
         "fava-simple-groups-{}-{}.db",
         std::process::id(),
         NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
-    let events =
-        Events::new(SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap());
-    let accounts = Accounts::new();
+    let cache = SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap();
+    let hosts = Hosts::default();
+    let fava = Fava::builder(Stores {
+        event_cache: cache.clone(),
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .transport(Arc::new(hosts.clone()))
+    .auth_policy(Decline)
+    .build()
+    .unwrap();
+    let accounts = fava.accounts();
     let me = Keys::generate();
     accounts.add_account(me.public_key()).unwrap();
     accounts.select_account(me.public_key()).unwrap();
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )
-    .unwrap();
-    let hosts = Hosts::default();
-    let fava = Fava::with_transport_and_authentication(
-        accounts,
-        events.clone(),
-        publications,
-        Arc::new(hosts.clone()),
-        Arc::new(Decline),
-    );
-    (fava, events, hosts, me)
+    (fava, cache, hosts, me)
 }
 
-fn accept(events: &Events, event: Event, source: Source) {
+fn accept(events: &Cache, event: Event, source: Source) {
     events
-        .accept([event], source)
-        .into_iter()
-        .next()
-        .unwrap()
+        .save(&[VerifiedEvent::new(event).unwrap()], &source)
         .unwrap();
 }
 
-fn save(events: &Events, me: &Keys, groups: &[SimpleGroup]) {
+fn save(events: &Cache, me: &Keys, groups: &[SimpleGroup]) {
     let builder = groups.iter().fold(
         EventBuilder::new(Kind::Custom(10009), ""),
         |builder, group| {
@@ -437,7 +432,7 @@ async fn reference_builders_and_publication_application_remain_authorless() {
     assert!(!empty.routing());
 
     let (fava, _events, _hosts, me) = fixture();
-    let before = fava.publications().current().publications().count();
+    let before = fava.publications().publications().count();
     assert!(matches!(
         fava.scoped(group_scope(std::iter::empty::<&SimpleGroup>()))
             .unwrap()
@@ -448,7 +443,7 @@ async fn reference_builders_and_publication_application_remain_authorless() {
             ),
         Err(PublishError::NoDeliveryPath { .. })
     ));
-    assert_eq!(fava.publications().current().publications().count(), before);
+    assert_eq!(fava.publications().publications().count(), before);
 
     let publication = fava
         .scoped(group_scope([&group]))

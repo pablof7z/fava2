@@ -1,7 +1,6 @@
 //! Relay hints: relays named in the request, and relays where referenced events were seen.
 use fava::{Fava, LiveFilter, Request, Scope, Source, Sources, Subscription, Update};
 use fava_live::{Changes, Value};
-use fava_publications::PublicationStore;
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
 use nostr::prelude::{EventId, Filter, RelayUrl};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,10 +23,7 @@ struct References {
     counts: BTreeMap<EventId, usize>,
 }
 impl RelayHints {
-    pub fn new<P: PublicationStore>(
-        fava: &Fava<P>,
-        relays: impl IntoIterator<Item = RelayUrl>,
-    ) -> Self {
+    pub fn new(fava: &Fava, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         let ids = Value::new(BTreeSet::new());
         let local = fava
             .scoped(Scope {
@@ -192,12 +188,11 @@ impl Drop for HintsWork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_accounts::Accounts;
+    use fava::Stores;
     use fava_event_model::VerifiedEvent;
     use fava_event_store::EventStore;
     use fava_event_store_sqlite::SqliteEventStore;
-    use fava_events as event_streams;
-    use fava_publications::{MemoryPublicationStore, Publications};
+    use fava_publications::MemoryPublicationStore;
     use fava_routing::RoutedRead;
     use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -213,16 +208,13 @@ mod tests {
         SqliteEventStore::create(path, Default::default()).unwrap()
     }
 
-    fn app<S: EventStore>(store: S) -> (Fava<MemoryPublicationStore>, event_streams::Events) {
-        let accounts = Accounts::new();
-        let events = event_streams::Events::new(store);
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts.clone(),
-            events.clone(),
-        )
-        .unwrap();
-        (Fava::new(accounts, events.clone(), publications), events)
+    fn app<S: EventStore>(store: S) -> Fava {
+        Fava::builder(Stores {
+            event_cache: store,
+            unpublished_queue: MemoryPublicationStore::new(),
+        })
+        .build()
+        .unwrap()
     }
 
     fn note(content: &str) -> Event {
@@ -261,7 +253,7 @@ mod tests {
                 &Source::Relay(second_relay.clone()),
             )
             .unwrap();
-        let (fava, _events) = app(store);
+        let fava = app(store);
         let router = RelayHints::new(&fava, []);
         assert_eq!(router.shared.ids.revision(), 0);
 
@@ -295,7 +287,7 @@ mod tests {
                 &Source::Relay(relay.clone()),
             )
             .unwrap();
-        let (fava, _events) = app(store);
+        let fava = app(store);
         fava.apply(Scope {
             account: Update::set(Some(Keys::generate().public_key())),
             sources: Sources {

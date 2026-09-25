@@ -18,6 +18,7 @@ use fava_events::Events;
 use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
 use fava_relay::{InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport};
 use fava_relay_pools::RelayPool;
+use fava_routing::Routing;
 use nostr::prelude::{Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl};
 
 const BOUND: Duration = Duration::from_secs(2);
@@ -90,6 +91,27 @@ fn assert_reentry_returns(run: impl FnOnce(mpsc::Sender<&'static str>) + Send + 
     );
 }
 
+/// A relay pool over `transport`; its connections complete only as the
+/// transport's control end allows.
+fn pool(transport: Arc<ChannelTransport>,events: Events) -> RelayPool {
+    RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()))
+}
+
+/// Opens Publications over a pool whose connections never complete and a
+/// Routing with no routers.
+fn open(accounts: Accounts, events: Events) -> Publications {
+    let (transport, control) = ChannelTransport::new();
+    Box::leak(Box::new(control));
+    Publications::new(
+        MemoryPublicationStore::new(),
+        accounts,
+        events.clone(),
+        pool(transport, events),
+        Routing::new(),
+    )
+    .unwrap()
+}
+
 fn signed(content: &str) -> Event {
     EventBuilder::new(Kind::TextNote, content)
         .finalize(&Keys::generate())
@@ -101,8 +123,7 @@ fn publications_observer_can_reenter_publications() {
     assert_reentry_returns(|progress| {
         let accounts = Accounts::new();
         let events = event_owner();
-        let publications =
-            Publications::new(MemoryPublicationStore::new(), accounts, events).unwrap();
+        let publications = open(accounts, events);
         let reentrant = publications.clone();
         let mut changes = publications.subscribe_changes();
         let mut changed = std::pin::pin!(changes.changed());
@@ -174,8 +195,7 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
         }),
     };
     let events = Events::new(store);
-    let publications =
-        Publications::new(MemoryPublicationStore::new(), Accounts::new(), events).unwrap();
+    let publications = open(Accounts::new(), events);
     publications
         .publish(signed("delayed handoff"), PublishOptions::default())
         .unwrap();
@@ -205,7 +225,7 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     );
 }
 
-fn answer(publications: &Publications<MemoryPublicationStore>) -> Option<Sent> {
+fn answer(publications: &Publications) -> Option<Sent> {
     publications
         .current()
         .publications()
@@ -220,16 +240,17 @@ fn answer(publications: &Publications<MemoryPublicationStore>) -> Option<Sent> {
 
 #[tokio::test]
 async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_answers() {
+    let (transport, mut control) = ChannelTransport::new();
+    let events = event_owner();
+    let relays = pool(transport, events.clone());
     let publications = Publications::new(
         MemoryPublicationStore::new(),
         Accounts::new(),
-        event_owner(),
+        events,
+        relays.clone(),
+        Routing::new(),
     )
     .unwrap();
-    let (transport, mut control) = ChannelTransport::new();
-    let events = event_owner();
-    let relays = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
-    publications.install_relays(relays.clone());
     let event = signed("delivered after a drop");
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     publications

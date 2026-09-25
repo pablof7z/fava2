@@ -53,7 +53,7 @@ router-internal state are not consumer observations.
 
 ## Ownership proved
 
-- `Fava::new(..).routers(..)` hands the Fava being built to the router list
+- `Fava::builder(..).build()?.routers(..)` hands the Fava being built to the router list
   and installs Outbox then Fallback into one shared `Routing` engine.
 - Outbox owns its indexer lookup and reads relay lists from the local cache.
 - Routing owns ordered passes, grow-only selection and Route lifetime.

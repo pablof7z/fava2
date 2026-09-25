@@ -814,7 +814,7 @@ impl std::error::Error for StoreFailure {}
 /// Publications serializes calls to this synchronous boundary with its native
 /// transition lock. Implementations must not synchronously reenter the same
 /// Publications owner or invoke its observers from `read` or `commit`.
-pub trait PublicationStore: Clone + Send + Sync + 'static {
+pub trait PublicationStore: Send + Sync + 'static {
     /// Reads the complete persisted publication owner state.
     fn read(&self) -> Result<PublicationStoreState, StoreFailure>;
     /// Persists the complete next owner state. A failure loses that write:
@@ -883,8 +883,8 @@ impl PublicationStore for MemoryPublicationStore {
     }
 }
 
-struct Inner<P: PublicationStore> {
-    store: P,
+struct Inner {
+    store: Box<dyn PublicationStore>,
     accounts: Accounts,
     events: Events,
     state: Mutex<PublicationStoreState>,
@@ -893,10 +893,10 @@ struct Inner<P: PublicationStore> {
     publication_signals: Mutex<BTreeMap<PublicationId, watch::Sender<u64>>>,
     transition: Mutex<()>,
     signing: Mutex<BTreeMap<PublicationId, SigningWork>>,
-    relays: Mutex<Option<RelayPool>>,
+    relays: RelayPool,
     /// One task per waiting delivery, awaiting the relay's answer.
     sends: Mutex<BTreeMap<(PublicationId, RelayUrl), tokio::task::AbortHandle>>,
-    routing: Mutex<Option<Routing>>,
+    routing: Routing,
     routes: Mutex<BTreeMap<PublicationId, Route>>,
     route_tasks: Mutex<BTreeMap<PublicationId, tokio::task::AbortHandle>>,
     observer_shutdown: watch::Sender<bool>,
@@ -920,7 +920,7 @@ struct TransitionPause {
     release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
-impl<P: PublicationStore> Drop for Inner<P> {
+impl Drop for Inner {
     fn drop(&mut self) {
         self.observer_shutdown.send_replace(true);
         self.tasks.close();
@@ -929,19 +929,30 @@ impl<P: PublicationStore> Drop for Inner<P> {
 
 /// The sole owner of accepted publication intent and delivery progress.
 #[derive(Clone)]
-pub struct Publications<P: PublicationStore> {
-    inner: Arc<Inner<P>>,
+pub struct Publications {
+    inner: Arc<Inner>,
 }
 
-impl<P: PublicationStore> Publications<P> {
-    /// Creates Publications over an explicit Events owner.
+impl Publications {
+    /// Creates Publications over an explicit Events owner. Recovered
+    /// publications resume here: waiting deliveries start sending through the
+    /// relay pool and routed publications get their routes, without an
+    /// application worker.
     ///
     /// # Arguments
     ///
     /// * `store` - The complete-state persistence owner.
     /// * `accounts` - The account and signer owner.
     /// * `events` - The sole event-acceptance owner.
-    pub fn new(store: P, accounts: Accounts, events: Events) -> Result<Self, StoreFailure> {
+    /// * `relays` - The relay pool deliveries are sent through.
+    /// * `routing` - The sole implicit-destination policy.
+    pub fn new(
+        store: impl PublicationStore,
+        accounts: Accounts,
+        events: Events,
+        relays: RelayPool,
+        routing: Routing,
+    ) -> Result<Self, StoreFailure> {
         let state = store.read()?;
         let (signal, _) = watch::channel(state.revision);
         let publication_signals = state
@@ -953,7 +964,7 @@ impl<P: PublicationStore> Publications<P> {
         let (observer_shutdown, _) = watch::channel(false);
         let publications = Self {
             inner: Arc::new(Inner {
-                store,
+                store: Box::new(store),
                 accounts,
                 events,
                 state: Mutex::new(state),
@@ -962,9 +973,9 @@ impl<P: PublicationStore> Publications<P> {
                 publication_signals: Mutex::new(publication_signals),
                 transition: Mutex::new(()),
                 signing: Mutex::new(BTreeMap::new()),
-                relays: Mutex::new(None),
+                relays,
                 sends: Mutex::new(BTreeMap::new()),
-                routing: Mutex::new(None),
+                routing,
                 routes: Mutex::new(BTreeMap::new()),
                 route_tasks: Mutex::new(BTreeMap::new()),
                 observer_shutdown,
@@ -978,6 +989,13 @@ impl<P: PublicationStore> Publications<P> {
             }),
         };
         publications.start_progress_observer();
+        let recovered = publications.current();
+        for publication in recovered.publications() {
+            publications.ensure_sends(publication.id());
+            if let Some(description) = publication.routed_description() {
+                publications.install_route(publication.id(), &description);
+            }
+        }
         Ok(publications)
     }
 
@@ -997,8 +1015,8 @@ impl<P: PublicationStore> Publications<P> {
 
     /// Stops admission immediately, preserving durable intent. Await the returned future for observer and started signing-job
     /// teardown. Owner/Publication/store clones still retain storage afterward.
-    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<P> {
-        let (routing, routes, route_tasks, relays, sends, signing) = {
+    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let (routes, route_tasks, sends, signing) = {
             let _transition = self
                 .inner
                 .transition
@@ -1011,12 +1029,6 @@ impl<P: PublicationStore> Publications<P> {
                 .expect("Publications lock poisoned");
             *condition = Condition::Closed;
             self.close_publication_signals_locked();
-            let routing = self
-                .inner
-                .routing
-                .lock()
-                .expect("Publications lock poisoned")
-                .take();
             let routes = std::mem::take(
                 &mut *self
                     .inner
@@ -1031,12 +1043,6 @@ impl<P: PublicationStore> Publications<P> {
                     .lock()
                     .expect("Publications route-task lock poisoned"),
             );
-            let relays = self
-                .inner
-                .relays
-                .lock()
-                .expect("Publications lock poisoned")
-                .take();
             let sends = std::mem::take(
                 &mut *self
                     .inner
@@ -1051,10 +1057,9 @@ impl<P: PublicationStore> Publications<P> {
                     .lock()
                     .expect("Publications signing lock poisoned"),
             );
-            (routing, routes, route_tasks, relays, sends, signing)
+            (routes, route_tasks, sends, signing)
         };
         self.inner.observer_shutdown.send_replace(true);
-        drop(routing);
         drop(routes);
         for task in route_tasks.into_values() {
             task.abort();
@@ -1066,74 +1071,10 @@ impl<P: PublicationStore> Publications<P> {
             work.task.abort();
             drop(work.request);
         }
-        drop(relays);
         self.inner.tasks.close();
         self.notify_changed();
         let tasks = self.inner.tasks.clone();
         async move { tasks.wait().await }
-    }
-
-    /// Installs the relay pool deliveries are sent through. Existing durable
-    /// waiting deliveries start without an application worker.
-    pub fn install_relays(&self, relays: RelayPool) {
-        let previous = {
-            let _transition = self
-                .inner
-                .transition
-                .lock()
-                .expect("Publications lock poisoned");
-            if self.ensure_running().is_err() {
-                return;
-            }
-            self.inner
-                .relays
-                .lock()
-                .expect("Publications lock poisoned")
-                .replace(relays)
-        };
-        drop(previous);
-        let ids = self
-            .current()
-            .publications()
-            .map(PublicationState::id)
-            .collect::<Vec<_>>();
-        for id in ids {
-            self.ensure_sends(id);
-        }
-    }
-
-    /// Install the sole implicit-destination policy. Existing and later
-    /// routed publications retain one route identity through this owner.
-    pub fn install_routing(&self, routing: Routing) {
-        let retired = {
-            let _transition = self
-                .inner
-                .transition
-                .lock()
-                .expect("Publications lock poisoned");
-            if self.ensure_running().is_err() {
-                return;
-            }
-            let mut installed = self
-                .inner
-                .routing
-                .lock()
-                .expect("Publications lock poisoned");
-            installed.replace(routing)
-        };
-        drop(retired);
-        let publications: Vec<_> = self
-            .current()
-            .publications()
-            .filter_map(|publication| {
-                publication
-                    .routed_description()
-                    .map(|description| (publication.id(), description))
-            })
-            .collect();
-        for (id, description) in publications {
-            self.install_route(id, &description);
-        }
     }
 
     /// Returns a retained handle for one publication identity.
@@ -1141,7 +1082,7 @@ impl<P: PublicationStore> Publications<P> {
     /// # Arguments
     ///
     /// * `id` - The durable publication identity to observe.
-    pub fn publication(&self, id: PublicationId) -> Publication<P> {
+    pub fn publication(&self, id: PublicationId) -> Publication {
         let _transition = self
             .inner
             .transition
@@ -1275,7 +1216,7 @@ impl<P: PublicationStore> Publications<P> {
         &self,
         event: impl Into<EventInput>,
         options: PublishOptions,
-    ) -> Result<Publication<P>, PublishError> {
+    ) -> Result<Publication, PublishError> {
         if !options.relay_work || (options.on_relays.is_empty() && !options.routing) {
             return Err(PublishError::NoDeliveryPath);
         }
@@ -1515,15 +1456,7 @@ impl<P: PublicationStore> Publications<P> {
     }
 
     fn ensure_sends(&self, id: PublicationId) {
-        let Some(relays) = self
-            .inner
-            .relays
-            .lock()
-            .expect("Publications lock poisoned")
-            .clone()
-        else {
-            return;
-        };
+        let relays = self.inner.relays.clone();
         let Some((event, destinations)) = self.current().publication(id).and_then(|publication| {
             if publication.stopped {
                 return None;
@@ -1636,16 +1569,7 @@ impl<P: PublicationStore> Publications<P> {
             if self.ensure_running().is_err() {
                 return;
             }
-            let Some(routing) = self
-                .inner
-                .routing
-                .lock()
-                .expect("Publications lock poisoned")
-                .clone()
-            else {
-                return;
-            };
-            (routing, self.inner.tasks.token())
+            (self.inner.routing.clone(), self.inner.tasks.token())
         };
         let route = routing.route(RouteRequest::publication(
             description.author(),
@@ -2150,14 +2074,14 @@ impl<P: PublicationStore> Publications<P> {
 }
 
 /// A retained identity; dropping it never changes durable publication state.
-pub struct Publication<P: PublicationStore> {
-    publications: Publications<P>,
+pub struct Publication {
+    publications: Publications,
     id: PublicationId,
     last_reported_revision: AtomicU64,
     receiver: watch::Receiver<u64>,
 }
 
-impl<P: PublicationStore> Clone for Publication<P> {
+impl Clone for Publication {
     fn clone(&self) -> Self {
         Self {
             publications: self.publications.clone(),
@@ -2170,7 +2094,7 @@ impl<P: PublicationStore> Clone for Publication<P> {
     }
 }
 
-impl<P: PublicationStore> Publication<P> {
+impl Publication {
     /// Returns this retained publication's durable identity.
     pub fn id(&self) -> PublicationId {
         self.id
@@ -2180,8 +2104,8 @@ impl<P: PublicationStore> Publication<P> {
         self.publications.current().publication(self.id).cloned()
     }
 
-    /// The exact retained implicit route, when routing has been installed.
-    /// Explicit publications always return `None`.
+    /// The exact retained implicit route. Explicit publications, and
+    /// publications that have been stopped, return `None`.
     pub fn route(&self) -> Option<Route> {
         self.current()
             .filter(|state| state.routing())
@@ -2508,9 +2432,39 @@ mod tests {
             .finalize(keys)
             .unwrap()
     }
-    fn owner(store: MemoryPublicationStore) -> Publications<MemoryPublicationStore> {
-        let events = event_owner();
-        Publications::new(store, Accounts::new(), events).unwrap()
+    /// A relay pool whose connections never complete, so deliveries stay pending.
+    fn pool(events: Events) -> RelayPool {
+        let (transport, control) = fava_relay::channel_transport::ChannelTransport::new();
+        // Keep the control end alive so connects wait instead of failing.
+        Box::leak(Box::new(control));
+        RelayPool::new(move |url| fava_relay::Relay::new(url, transport.clone(), events.clone()))
+    }
+
+    fn open_routed(
+        store: impl PublicationStore,
+        accounts: Accounts,
+        events: Events,
+        routing: Routing,
+    ) -> Result<Publications, StoreFailure> {
+        let relays = pool(events.clone());
+        Publications::new(store, accounts, events, relays, routing)
+    }
+
+    /// Opens Publications with a Routing that has no routers installed.
+    fn open(
+        store: impl PublicationStore,
+        accounts: Accounts,
+        events: Events,
+    ) -> Result<Publications, StoreFailure> {
+        open_routed(store, accounts, events, Routing::new())
+    }
+
+    fn owner(store: MemoryPublicationStore) -> Publications {
+        open(store, Accounts::new(), event_owner()).unwrap()
+    }
+
+    fn owner_routed(store: MemoryPublicationStore, routing: Routing) -> Publications {
+        open_routed(store, Accounts::new(), event_owner(), routing).unwrap()
     }
 
     fn assert_admitted(snapshot: &PublicationsSnapshot, id: PublicationId, event: &Event) {
@@ -2844,7 +2798,7 @@ mod tests {
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
         let publications =
-            Publications::new(store.clone(), accounts.clone(), event_owner()).unwrap();
+            open(store.clone(), accounts.clone(), event_owner()).unwrap();
         let builder = EventBuilder::new(Kind::TextNote, "durable tagged builder")
             .tag_value(Tag::parse(["unknown", "raw"]).unwrap())
             .unwrap()
@@ -2856,7 +2810,7 @@ mod tests {
         drop(publication);
         drop(publications);
 
-        let reopened = Publications::new(store, accounts, event_owner()).unwrap();
+        let reopened = open(store, accounts, event_owner()).unwrap();
         let snapshot = reopened.current();
         let persisted = snapshot.publications().next().unwrap();
         assert_eq!(persisted.event().kind, builder.kind);
@@ -3024,7 +2978,7 @@ mod tests {
         accounts.select_account(author.public_key()).unwrap();
         let events = event_owner();
         let publications =
-            Publications::new(MemoryPublicationStore::new(), accounts, events).unwrap();
+            open(MemoryPublicationStore::new(), accounts, events).unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "offline routed").tag(
@@ -3074,7 +3028,7 @@ mod tests {
     }
 
     async fn assert_no_delivery_path_has_no_effect(
-        publications: &Publications<RecordingStore>,
+        publications: &Publications,
         store: &RecordingStore,
         events: &Events,
         signer_calls: &AtomicUsize,
@@ -3150,8 +3104,13 @@ mod tests {
         let signer_calls = Arc::new(AtomicUsize::new(0));
         let (accounts, keys) = available_accounts(&signer_calls);
         let events = event_owner();
-        let publications = Publications::new(store.clone(), accounts, events.clone()).unwrap();
-        publications.install_routing(TestRoute::new([relay("wss://routed.example")]).routing());
+        let publications = open_routed(
+            store.clone(),
+            accounts,
+            events.clone(),
+            TestRoute::new([relay("wss://routed.example")]).routing(),
+        )
+        .unwrap();
         let disabled = PublishOptions {
             relay_work: false,
             on_relays: BTreeSet::from([relay("wss://explicit.example")]),
@@ -3197,7 +3156,7 @@ mod tests {
         let events = event_owner();
         let no_account_calls = Arc::new(AtomicUsize::new(0));
         let publications =
-            Publications::new(store.clone(), Accounts::new(), events.clone()).unwrap();
+            open(store.clone(), Accounts::new(), events.clone()).unwrap();
         assert_no_delivery_path_has_no_effect(
             &publications,
             &store,
@@ -3219,7 +3178,7 @@ mod tests {
             .select_account(account_without_signer.public_key())
             .unwrap();
         let no_signer_calls = Arc::new(AtomicUsize::new(0));
-        let publications = Publications::new(store.clone(), accounts, events.clone()).unwrap();
+        let publications = open(store.clone(), accounts, events.clone()).unwrap();
         assert_no_delivery_path_has_no_effect(
             &publications,
             &store,
@@ -3234,7 +3193,7 @@ mod tests {
         let events = event_owner();
         let closed_calls = Arc::new(AtomicUsize::new(0));
         let (accounts, _) = available_accounts(&closed_calls);
-        let publications = Publications::new(store.clone(), accounts, events.clone()).unwrap();
+        let publications = open(store.clone(), accounts, events.clone()).unwrap();
         publications.shutdown().await;
         assert_no_delivery_path_has_no_effect(
             &publications,
@@ -3313,7 +3272,7 @@ mod tests {
     }
 
     async fn wait_for_state(
-        publication: &Publication<MemoryPublicationStore>,
+        publication: &Publication,
         matches: impl Fn(&PublicationState) -> bool,
     ) {
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
@@ -3341,7 +3300,7 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(account.public_key()).unwrap();
-        let publications = Publications::new(store, accounts, event_owner()).unwrap();
+        let publications = open(store, accounts, event_owner()).unwrap();
         let keys = Keys::generate();
         let event = signed(&keys, "externally signed");
         let publication = publications
@@ -3376,7 +3335,7 @@ mod tests {
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
         let publications =
-            Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+            open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
         let relay = relay("wss://one.example");
 
         let builder = publications
@@ -3467,7 +3426,7 @@ mod tests {
             canonical.content,
             Signature::from_byte_array([0; 64]),
         );
-        let publications = Publications::new(
+        let publications = open(
             MemoryPublicationStore::new(),
             accounts.clone(),
             event_owner(),
@@ -3646,7 +3605,7 @@ mod tests {
     fn a_failed_admission_write_returns_the_failure_and_retains_nothing() {
         let store = FailingStore::default();
         let publications =
-            Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
+            open(store.clone(), Accounts::new(), event_owner()).unwrap();
         store.failing.store(true, Ordering::SeqCst);
 
         let error = match publications
@@ -3669,7 +3628,7 @@ mod tests {
     fn a_failed_write_after_admission_loses_only_that_write() {
         let store = FailingStore::default();
         let publications =
-            Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
+            open(store.clone(), Accounts::new(), event_owner()).unwrap();
         let event = signed(&Keys::generate(), "overlap");
         let publication = publications
             .publish(event.clone(), fixed([relay("wss://one.example")]))
@@ -3808,7 +3767,7 @@ mod tests {
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
         let publications =
-            Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+            open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
         let id = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "shutdown"),
@@ -3983,7 +3942,7 @@ mod tests {
         let store = MemoryPublicationStore::new();
         let events = event_owner();
         let publications =
-            Publications::new(store.clone(), Accounts::new(), events.clone()).unwrap();
+            open(store.clone(), Accounts::new(), events.clone()).unwrap();
         let event = signed(&Keys::generate(), "stopped publication");
         let one = relay("wss://one.example");
         let two = relay("wss://two.example");
@@ -4047,7 +4006,7 @@ mod tests {
         drop(observer);
         drop(publication);
         drop(publications);
-        let reopened = Publications::new(store, Accounts::new(), events).unwrap();
+        let reopened = open(store, Accounts::new(), events).unwrap();
         let recovered = reopened.publication(id);
         let recovered_state = recovered.current().unwrap();
         assert!(recovered_state.stopped);
@@ -4070,7 +4029,7 @@ mod tests {
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
         let events = event_owner();
-        let publications = Publications::new(store.clone(), accounts, events.clone()).unwrap();
+        let publications = open(store.clone(), accounts, events.clone()).unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "stop before signing"),
@@ -4104,7 +4063,7 @@ mod tests {
             .add_signer(Arc::new(LocalSigner::new(keys.clone())))
             .unwrap();
         online.select_account(keys.public_key()).unwrap();
-        let reopened = Publications::new(store, online, events).unwrap();
+        let reopened = open(store, online, events).unwrap();
         reopened.advance_signing();
         tokio::task::yield_now().await;
         let recovered = reopened.current().publication(id).unwrap().clone();
@@ -4123,7 +4082,7 @@ mod tests {
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
         let events = event_owner();
-        let publications = Publications::new(store, accounts, events).unwrap();
+        let publications = open(store, accounts, events).unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "draft"),
@@ -4144,7 +4103,7 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner { keys: keys.clone() }))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications = Publications::new(
+        let publications = open(
             MemoryPublicationStore::new(),
             accounts.clone(),
             event_owner(),
@@ -4191,7 +4150,7 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner { keys: keys.clone() }))
             .unwrap();
         offline.select_account(keys.public_key()).unwrap();
-        let before = Publications::new(store.clone(), offline, event_owner()).unwrap();
+        let before = open(store.clone(), offline, event_owner()).unwrap();
         let id = before
             .publish(
                 EventBuilder::new(Kind::TextNote, "survives a restart")
@@ -4209,7 +4168,7 @@ mod tests {
         accounts
             .add_signer(Arc::new(LocalSigner::new(keys.clone())))
             .unwrap();
-        let after = Publications::new(store.clone(), accounts, event_owner()).unwrap();
+        let after = open(store.clone(), accounts, event_owner()).unwrap();
         assert_eq!(after.current().publication(id).unwrap().event(), &retained);
         let publication = after.publication(id);
         after.advance_signing();
@@ -4225,7 +4184,7 @@ mod tests {
         drop(publication);
         drop(after);
 
-        let reopened = Publications::new(store, Accounts::new(), event_owner()).unwrap();
+        let reopened = open(store, Accounts::new(), event_owner()).unwrap();
         assert_eq!(reopened.current().publication(id).unwrap().event(), &signed);
     }
 
@@ -4250,7 +4209,7 @@ mod tests {
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
         let publications =
-            Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+            open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "refused"),
@@ -4275,7 +4234,7 @@ mod tests {
         let account = keys.public_key();
         accounts.add_account(account).unwrap();
         accounts.select_account(account).unwrap();
-        let publications = Publications::new(store.clone(), accounts, event_owner()).unwrap();
+        let publications = open(store.clone(), accounts, event_owner()).unwrap();
         let before = publications.current();
 
         let error = match publications.publish(
@@ -4309,7 +4268,7 @@ mod tests {
         );
         assert_eq!(publications.current(), before);
 
-        let reopened = Publications::new(store, Accounts::new(), event_owner()).unwrap();
+        let reopened = open(store, Accounts::new(), event_owner()).unwrap();
         assert_eq!(reopened.current(), before);
     }
 
@@ -4322,7 +4281,7 @@ mod tests {
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
         let publications =
-            Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+            open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
 
         let publication = publications
             .publish(
@@ -4346,7 +4305,7 @@ mod tests {
         recovered_accounts
             .select_account(keys.public_key())
             .unwrap();
-        let initial = Publications::new(store.clone(), recovered_accounts, event_owner()).unwrap();
+        let initial = open(store.clone(), recovered_accounts, event_owner()).unwrap();
         let id = initial
             .publish(
                 EventBuilder::new(Kind::TextNote, "recovered draft"),
@@ -4362,7 +4321,7 @@ mod tests {
 
         let accounts = Accounts::new();
         accounts.add_account(keys.public_key()).unwrap();
-        let publications = Publications::new(store, accounts.clone(), event_owner()).unwrap();
+        let publications = open(store, accounts.clone(), event_owner()).unwrap();
         let publication = publications.publication(id);
         accounts
             .add_signer(Arc::new(LocalSigner::new(keys.clone())))
@@ -4392,7 +4351,7 @@ mod tests {
             .add_signer(Arc::new(LocalSigner::new(bob.clone())))
             .unwrap();
         let publications =
-            Publications::new(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+            open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
 
         let alice_publication = publications
             .publish(
@@ -4482,11 +4441,10 @@ mod tests {
 
     #[tokio::test]
     async fn settled_routed_work_acquires_a_later_destination_without_becoming_terminal() {
-        let publications = owner(MemoryPublicationStore::new());
         let event = signed(&Keys::generate(), "routed acquisition");
         let relay = relay("wss://later.example");
         let route = TestRoute::new([relay.clone()]);
-        publications.install_routing(route.routing());
+        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
         let publication = publications
             .publish(event.clone(), PublishOptions::default())
             .unwrap();
@@ -4523,16 +4481,16 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
-        let publications = Publications::new(
-            MemoryPublicationStore::new(),
-            accounts.clone(),
-            event_owner(),
-        )
-        .unwrap();
         let r1 = relay("wss://r1.example");
         let r2 = relay("wss://r2.example");
         let route = TestRoute::new([r1.clone()]);
-        publications.install_routing(route.routing());
+        let publications = open_routed(
+            MemoryPublicationStore::new(),
+            accounts.clone(),
+            event_owner(),
+            route.routing(),
+        )
+        .unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "route before signing"),
@@ -4578,7 +4536,6 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_one_routed_publication_closes_only_its_route() {
-        let publications = owner(MemoryPublicationStore::new());
         let first_relay = relay("wss://first.example");
         let later_relay = relay("wss://later.example");
         let value = Value::new(vec![first_relay.clone()]);
@@ -4590,7 +4547,7 @@ mod tests {
                 active: Arc::clone(&active),
             }))
             .unwrap();
-        publications.install_routing(routing);
+        let publications = owner_routed(MemoryPublicationStore::new(), routing);
         let first = publications
             .publish(
                 signed(&Keys::generate(), "first routed"),
@@ -4655,13 +4612,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stop_between_route_construction_and_insertion_releases_route_work() {
-        let publications = owner(MemoryPublicationStore::new());
-        let publication = publications
-            .publish(
-                signed(&Keys::generate(), "stop during route installation"),
-                PublishOptions::default(),
-            )
-            .unwrap();
         let active = Arc::new(AtomicUsize::new(0));
         let routing = Routing::new();
         routing
@@ -4670,12 +4620,7 @@ mod tests {
                 active: Arc::clone(&active),
             }))
             .unwrap();
-        *publications
-            .inner
-            .routing
-            .lock()
-            .expect("Publications lock poisoned") = Some(routing);
-        let description = publication.current().unwrap().routed_description().unwrap();
+        let publications = owner_routed(MemoryPublicationStore::new(), routing);
         let (entered, observed_entry) = mpsc::channel();
         let (release, released) = mpsc::channel();
         publications.pause_after_next_route_build_with(TransitionPause {
@@ -4683,10 +4628,16 @@ mod tests {
             release: Mutex::new(released),
         });
 
-        let installing = publications.clone();
-        let id = publication.id();
+        // Publishing admits the publication, then builds its route; the pause
+        // holds it between route construction and insertion.
+        let publishing = publications.clone();
         let install = tokio::task::spawn_blocking(move || {
-            installing.install_route(id, &description);
+            publishing
+                .publish(
+                    signed(&Keys::generate(), "stop during route installation"),
+                    PublishOptions::default(),
+                )
+                .unwrap();
         });
         let serialization_held = observed_entry
             .recv_timeout(std::time::Duration::from_secs(1))
@@ -4697,6 +4648,13 @@ mod tests {
         );
         assert_eq!(active.load(Ordering::SeqCst), 1);
 
+        let id = publications
+            .current()
+            .publications()
+            .next()
+            .expect("the publication was admitted before its route")
+            .id();
+        let publication = publications.publication(id);
         publication.stop().unwrap();
         assert_eq!(active.load(Ordering::SeqCst), 1);
         release.send(()).unwrap();
@@ -4719,11 +4677,10 @@ mod tests {
     #[tokio::test]
     async fn recovery_rebuilds_routes_without_losing_acquired_or_completed_delivery() {
         let store = MemoryPublicationStore::new();
-        let first = owner(store.clone());
         let fallback = relay("wss://fallback.example");
         let ordinary = relay("wss://ordinary.example");
         let fallback_route = TestRoute::new([fallback.clone()]);
-        first.install_routing(fallback_route.routing());
+        let first = owner_routed(store.clone(), fallback_route.routing());
         let event = signed(&Keys::generate(), "rebuild discovery");
         let id = first
             .publish(event.clone(), PublishOptions::default())
@@ -4741,9 +4698,8 @@ mod tests {
             )
             .unwrap();
 
-        let reopened = owner(store);
         let ordinary_route = TestRoute::new([ordinary.clone()]);
-        reopened.install_routing(ordinary_route.routing());
+        let reopened = owner_routed(store, ordinary_route.routing());
         let state = reopened.publication(id).current().unwrap();
         assert_eq!(state.destinations().count(), 2);
         assert_eq!(
@@ -4822,7 +4778,7 @@ mod tests {
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
         let events = event_owner();
-        let publications = Publications::new(store, accounts, events.clone()).unwrap();
+        let publications = open(store, accounts, events.clone()).unwrap();
         let relay = relay("wss://one.example");
         let publication = publications
             .publish(
@@ -4887,7 +4843,7 @@ mod tests {
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
         let events = event_owner();
-        let publications = Publications::new(store, accounts, events.clone()).unwrap();
+        let publications = open(store, accounts, events.clone()).unwrap();
         let relay = relay("wss://one.example");
         let first = publications
             .publish(
@@ -4950,9 +4906,9 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
-        let publications = Publications::new(store.clone(), accounts, event_owner()).unwrap();
         let route = TestRoute::new([relay("wss://destination.example")]);
-        publications.install_routing(route.routing());
+        let publications =
+            open_routed(store.clone(), accounts, event_owner(), route.routing()).unwrap();
         publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "encoding"),

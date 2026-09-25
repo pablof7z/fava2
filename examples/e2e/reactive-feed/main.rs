@@ -5,13 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fava::{Fava, Item, Request, Scope, Sent, Sources};
-use fava_accounts::Accounts;
+use fava::{Fava, Item, Request, Scope, Sent, Source, Sources, Stores};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::{Events, Source};
 use fava_follows::{followed_keys, follows};
 use fava_live::Live;
-use fava_publications::{MemoryPublicationStore, Publications};
+use fava_publications::MemoryPublicationStore;
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
 use fava_simple_groups::{METADATA, SimpleGroup, SimpleGroupState, saved_by, state_of};
@@ -21,7 +19,7 @@ use nostr::prelude::{
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 const SAVED_GROUPS: Kind = Kind::Custom(10009);
-type App = Fava<MemoryPublicationStore>;
+type App = Fava;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 type GroupSet = BTreeSet<(String, String)>;
 
@@ -92,21 +90,18 @@ fn fixture() -> Result<Fixture, Box<dyn Error>> {
 }
 
 fn assembly(discovery: RelayUrl) -> Result<App, Box<dyn Error>> {
-    let accounts = Accounts::new();
     let path = std::env::temp_dir().join(format!(
         "fava2-reactive-feed-{}-{}.db",
         std::process::id(),
         NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
     ));
     let store: SqliteEventStore = SqliteEventStore::create(path, Default::default())?;
-    let events = Events::new(store);
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )?;
-    Ok(Fava::new(accounts, events, publications)
-        .routers(move |_| Routers::new().with(Fallback::new([discovery]))))
+    Ok(Fava::builder(Stores {
+        event_cache: store,
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .build()?
+    .routers(move |_| Routers::new().with(Fallback::new([discovery]))))
 }
 
 async fn publish(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<dyn Error>> {

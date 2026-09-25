@@ -11,7 +11,6 @@ clap.workspace = true
 fava.workspace = true
 fava-accounts.workspace = true
 fava-event-store-sqlite.workspace = true
-fava-events.workspace = true
 fava-live.workspace = true
 fava-publications.workspace = true
 fava-signer-local.workspace = true

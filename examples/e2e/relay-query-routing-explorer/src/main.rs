@@ -7,15 +7,13 @@ use std::time::Duration;
 
 use fava::{
     Fava, FavaHandle, Item, LiveFilter, RelayReply, RelayStatus, Request, Results, Scope,
-    ScopeError, Sources,
+    ScopeError, Sources, Stores,
 };
-use fava_accounts::Accounts;
 use fava_event_model::Source;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::Events;
 use fava_follows::follows;
 use fava_live::{Live, Value};
-use fava_publications::{MemoryPublicationStore, Publications};
+use fava_publications::MemoryPublicationStore;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_routing::Routers;
@@ -29,13 +27,13 @@ const MAX_RELAYS: usize = 3;
 const RELAY_LIMIT: usize = 20;
 const RELAY_WINDOW_SECONDS: u64 = 3_600;
 
-type App = Fava<MemoryPublicationStore>;
+type App = Fava;
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
 fn on(
     fava: &App,
     relays: impl IntoIterator<Item = RelayUrl>,
-) -> Result<FavaHandle<MemoryPublicationStore>, ScopeError> {
+) -> Result<FavaHandle, ScopeError> {
     fava.scoped(Scope {
         sources: Sources {
             on_relays: Some(relays.into_iter().collect()),
@@ -45,7 +43,7 @@ fn on(
     })
 }
 
-fn local(fava: &App) -> Result<FavaHandle<MemoryPublicationStore>, ScopeError> {
+fn local(fava: &App) -> Result<FavaHandle, ScopeError> {
     fava.scoped(Scope {
         sources: Sources {
             relays: Some(false),
@@ -128,25 +126,15 @@ fn options() -> Result<Options, Box<dyn Error>> {
 }
 
 fn assembly() -> Result<App, Box<dyn Error>> {
-    let accounts = Accounts::new();
-    let events = Events::new(event_store()?);
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )?;
-    Ok(Fava::new(accounts, events, publications))
+    Ok(Fava::builder(Stores {
+        event_cache: event_store()?,
+        unpublished_queue: MemoryPublicationStore::new(),
+    })
+    .build()?)
 }
 
 fn routed_assembly(indexer: RelayUrl, fallback: RelayUrl) -> Result<App, Box<dyn Error>> {
-    let accounts = Accounts::new();
-    let events = Events::new(event_store()?);
-    let publications = Publications::new(
-        MemoryPublicationStore::new(),
-        accounts.clone(),
-        events.clone(),
-    )?;
-    let fava = Fava::new(accounts, events, publications);
+    let fava = assembly()?;
     let outbox = Outbox::new(&fava, [indexer])?;
     Ok(fava.routers(move |_| Routers::new().with(outbox).with(Fallback::new([fallback]))))
 }

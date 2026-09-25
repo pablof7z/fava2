@@ -17,7 +17,9 @@ nothing missing. When a referenced record enters or changes, the router wakes
 a new pass and adds its relay sources. Its destinations cover no one.
 
 ```rust,ignore
-let fava = Fava::new(accounts, events, publications).routers(|fava| {
-    fava_routing::Routers::new().with(fava_router_hints::RelayHints::new(fava, [hint]))
-});
+let fava = Fava::builder(Stores { event_cache, unpublished_queue })
+    .build()?
+    .routers(|fava| {
+        fava_routing::Routers::new().with(fava_router_hints::RelayHints::new(fava, [hint]))
+    });
 ```
