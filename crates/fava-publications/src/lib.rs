@@ -341,6 +341,19 @@ pub enum ConstructionError {
     Codec(String),
 }
 
+impl fmt::Display for ConstructionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingRelayHint => formatter.write_str("target has no relay hint"),
+            Self::MissingCommentRoot => formatter.write_str("comment target has no root"),
+            Self::InvalidTag => formatter.write_str("invalid tag"),
+            Self::Codec(reason) => write!(formatter, "encoding failed: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ConstructionError {}
+
 fn tag(values: impl IntoIterator<Item = String>) -> Tag {
     Tag::parse(values).expect("Fava constructs valid string tag rows")
 }
