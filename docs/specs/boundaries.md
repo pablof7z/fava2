@@ -967,7 +967,7 @@ and what is immediately related. Both are recorded; the later one governs scope
 ### The owner map
 
 Each crate owns one thing and knows no more than its dependencies say. This is what `master`
-builds; behavior is in the linked specs. The column lists non-test uses; item 6 lists manifest
+builds; behavior is in the linked specs. The column lists non-test uses; item 5 lists manifest
 entries used only in tests.
 
 | Crate | Owns | Depends on (fava crates the non-test code uses) | Must not know |
@@ -1009,9 +1009,9 @@ kinds.
 
 ### Master vs rulings
 
-Each item was found by reading `master`; A7 says how to read the list. Items 1 and 4 break a rule
+Each item was found by reading `master`; A7 says how to read the list. Item 1 breaks a rule
 the user stated in Requested. Items 2 and 3 are confirmed duplication whose owner is still open
-(A9, A8); items 5 to 7 are candidates whose ruling is open.
+(A9, A8); items 4 to 6 are candidates whose ruling is open.
 
 1. **`fava` builds a NIP-42 event.** `crates/fava/src/lib.rs:49-79` (`AccountAuthenticationSigner`)
    builds the kind 22242 AUTH event with its `relay` and `challenge` tags (line 60) and waits for the
@@ -1037,25 +1037,15 @@ the user stated in Requested. Items 2 and 3 are confirmed duplication whose owne
    Rules: construction, signing and publishing are "three separate things" (2026-06-28); a crate
    decides NIP-10 versus NIP-22 for reads and writes (2026-06-30); "publish is not concerned with
    how to route" (2026-08-18). Owner open: A8.
-4. **`Fava<P: PublicationStore>` makes every user of `Fava` name a storage type.**
-   `crates/fava/src/lib.rs:39` (`FavaHandle<P>` at `:316`) carries `P` from the publication store.
-   Every function that takes a `Fava` repeats it: `follow_lists`, `follows`
-   (`crates/fava-follows/src/lib.rs:12,21`), `saved_by`, `events_in`, `state_of`
-   (`crates/fava-simple-groups/src/lib.rs:227,265,287`), `RelayHints::new`
-   (`crates/fava-router-hints/src/lib.rs:27`) and `Outbox`
-   (`crates/fava-router-outbox/src/lib.rs:29`), and each of those crates depends on
-   `fava-publications` for it. The cause is `Fava`'s type, so the fix is one change there, not one
-   per protocol crate. Rule: "internal names and procedures leaking into the app are signs of
-   weakness" (2026-09-03).
-5. **`Fava` holds passthroughs beside its owners.** `crates/fava/src/lib.rs:191-231` is
+4. **`Fava` holds passthroughs beside its owners.** `crates/fava/src/lib.rs:191-231` is
    `accounts()` and twelve methods that call `Accounts`, among them `log_in` (`:194`), which the
    user asked to remove on 2026-09-24. Each account operation has two doors. A10 records that
    only `log_in` was named.
-6. **Manifests name dependencies the crates use only in tests.** Eight normal dependencies: `fava-events`
+5. **Manifests name dependencies the crates use only in tests.** Eight normal dependencies: `fava-events`
    in `fava-relay-pools` and `fava-transport-websocket` (`Cargo.toml:10` each) and in
    `fava-follows` and `fava-routing`; `fava-live` in `fava`, `fava-publications`, `fava-router-app`
    and `fava-router-fallback`.
-7. **AUTH and the NIP-11 fetch sit in `fava-relay`.** `crates/fava-relay/src/relay.rs` is one
+6. **AUTH and the NIP-11 fetch sit in `fava-relay`.** `crates/fava-relay/src/relay.rs` is one
    2,221-line file: the connection loop, the filter-coverage rules (`:560-757`), AUTH (`:799-845`,
    `:1527-1625`), the NIP-11 fetch (`:859`) and COUNT and send state. The split the user asked for
    on 2026-08-19, networking apart from subscription aggregation and execution, exists: the socket

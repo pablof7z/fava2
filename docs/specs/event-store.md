@@ -692,8 +692,8 @@ The user decided these; master does not do them.
 ### The contract
 
 `fava-event-store` holds the `EventStore` trait and `EventStoreError`, and nothing that runs.
-An app constructs a store and hands it to `Events::new`; Events always has one, and only
-`fava-events` calls it ([Events](events.md)). Relays, subscriptions, publications and the `fava`
+An app constructs a store and hands it to `Fava` as `event_cache`, which builds `Events` over it;
+Events always has one, and only `fava-events` calls it ([Events](events.md)). Relays, subscriptions, publications and the `fava`
 facade never see the store's type.
 
 ```rust

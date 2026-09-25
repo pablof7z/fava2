@@ -1025,9 +1025,9 @@ The user decided these; master does not do them.
 ### Crates
 
 `fava-relay` is one relay; `fava-relay-pools` keeps the app's relays; `fava-transport-websocket`
-talks to the network (A1). `fava` builds the pool in `Fava::new` (WebSocket transport, AUTH
-declined) or `Fava::with_transport_and_authentication` (any `Transport`, the app's
-`AuthenticationPolicy`, AUTH signed through Accounts), and gives it out as `fava.relays()`. It
+talks to the network (A1). `fava` builds the pool in `Fava::builder(..).build()` (WebSocket transport and declined AUTH
+unless `transport` and `auth_policy` give another `Transport` and the app's
+`AuthenticationPolicy`; AUTH is signed through Accounts), and gives it out as `fava.relays()`. It
 re-exports `Relay`, `Req`, `ReqPhase`, `ReqState`, `Count`, `Sent`, `RelayDocument` and `RelayPool`.
 
 ```rust,ignore
