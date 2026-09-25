@@ -2,7 +2,12 @@
 
 These rules govern all design, implementation, review, and refactoring in this repository. The
 product's own rules (owners, one way to do a thing, no boilerplate on consumers, and the rest) are in
-[`docs/specs/product.md`](docs/specs/product.md).
+[`docs/specs/product.md`](docs/specs/product.md). Single responsibility, one owner per fact and
+clear boundaries are fundamental to the user; who owns what, his rulings, and the violations agents
+keep committing are in [`docs/specs/boundaries.md`](docs/specs/boundaries.md). Read it before
+designing or reviewing anything. What he wants built, in what order, is in
+[`docs/notes/roadmap.md`](docs/notes/roadmap.md) and
+[`docs/notes/wanted-capabilities.md`](docs/notes/wanted-capabilities.md).
 
 ## Product authority
 

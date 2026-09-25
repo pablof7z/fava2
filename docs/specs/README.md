@@ -21,6 +21,7 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 - [Protocols](protocols.md): crates that give a NIP its builders, decoders, and live values.
 - [End-to-end apps](e2e-apps.md): the example apps that prove the library, and the REPL engine.
 - [Verification](verification.md): the gates, fixtures, benchmarks, and how the build is checked.
+- [Boundaries](boundaries.md): who owns what, the single-responsibility rules, and how agents kept breaking them.
 - [Miscellaneous](misc.md): demands that fit no area, such as how agents work with the user and
   one-off requests.
 
