@@ -61,14 +61,12 @@ app run against the declared prepared executable, never by fixture startup.
 
 The `stale` profile is a physical reconnect contract, not an injected policy
 result: its first connection rejects the request and closes before AUTH; its
-replacement receives challenge A, then challenge B after AUTH A. AUTH B is
-superseded: the relay sends stale `OK(A)`, then challenge C. AUTH C receives
-the only resumption acknowledgement, `OK(C)`, before the client is allowed to
-send the request again. The C response is therefore the ordered witness that
-stale `OK(A)` did not resume the request. The client must
-then send the exact rejected `REQ` again before the relay emits `EOSE`. The
-wire regression checks all three distinct challenges and AUTH ids. Consumers
-of this profile must therefore answer three stale-flow prompts.
+replacement receives challenge A, then challenge B and `OK(A)` after AUTH A.
+The client ignores B (a new challenge only replaces the stored text), and
+`OK(A)` settles AUTH A. The client must then send the exact rejected `REQ`
+again before the relay emits `EOSE`. A second AUTH fails the fixture. Consumers
+of this profile answer two stale-flow prompts: one on the first connection,
+one on the replacement.
 
 `ordinary-auth-decline` is different from `auth-decline`: it is an audited
 no-AUTH profile for the publishing example. It requires exactly three
