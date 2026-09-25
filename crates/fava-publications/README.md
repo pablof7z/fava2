@@ -62,7 +62,10 @@ unavailable is instead admitted and remains waiting.
 
 A publish needs relay work and either an explicit relay or routing. Otherwise
 it returns `PublishError::NoDeliveryPath` before admission. A routed publication
-may start with no destination and wait for router-selected relays.
+may start with no destination and wait for router-selected relays. A store
+that fails the admission write returns `PublishError::Store` and retains
+nothing; a store failure after admission loses that write on restart and
+nothing else.
 
 ## Stop and observe one publication
 
@@ -77,8 +80,8 @@ every relay satisfies it.
 
 `Publication::changed()` is the publication-local wait. Each cloned handle
 reports retained revisions independently, changes to sibling publications do
-not wake it, and it returns `false` after the owner fails or shuts down once
-the handle has reported any final committed revision. Callers reread
+not wake it, and it returns `false` after the owner shuts down once
+the handle has reported any final revision. Callers reread
 `current()` after every `true`; no raw change channel is exposed by a
 publication handle.
 

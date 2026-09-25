@@ -58,7 +58,7 @@ test -f "$workspace/verse-groups-relay.BUILD.bazel"
 test -f "$workspace/verse-groups-relay.Cargo.Bazel.lock"
 grep -q 'name = "verse-groups-relay"' "$workspace/BUILD.bazel"
 grep -q 'verse_groups_relay_191' "$workspace/MODULE.bazel"
-grep -q '"//examples/e2e/publication-progress:test"' "$workspace/BUILD.bazel"
+grep -q '"//examples/e2e/publication-progress:e2e"' "$workspace/BUILD.bazel"
 
 if grep -R -n -E 'path = "/|/Users/' \
   "$workspace/Cargo.toml" \

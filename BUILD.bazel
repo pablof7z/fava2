@@ -76,7 +76,6 @@ test_suite(
         "//examples/e2e/account:e2e",
         "//examples/crates/e2e-support:auth-profiles",
         "//examples/crates/e2e-support:ordinary-checks",
-        "//examples/e2e/publication-progress:test",
         "//examples/e2e/publication-progress:e2e",
         "//examples/e2e/publish-as-account:e2e",
         "//examples/e2e/reactive-feed:e2e",

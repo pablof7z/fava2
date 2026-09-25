@@ -18,7 +18,6 @@ fava-event-store-sqlite.workspace = true
 fava-events.workspace = true
 fava-live.workspace = true
 fava-publications.workspace = true
-fava-publications-redb.workspace = true
 fava-routing.workspace = true
 nostr.workspace = true
 tokio.workspace = true

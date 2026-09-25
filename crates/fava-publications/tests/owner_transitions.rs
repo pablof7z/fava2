@@ -3,7 +3,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         mpsc,
     },
     task::{Context, Wake, Waker},
@@ -15,10 +15,7 @@ use fava_event_model::{EventRecord, Retention, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_publications::{
-    MemoryPublicationStore, PublicationStore, PublicationStoreState, Publications, PublishError,
-    PublishOptions, StoreCommit, StoreFailure,
-};
+use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
 use fava_relay::{InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport};
 use fava_relay_pools::RelayPool;
 use nostr::prelude::{Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl};
@@ -208,90 +205,6 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     );
 }
 
-#[tokio::test]
-async fn failed_relay_outcome_progress_wakes_a_reentrant_publications_observer() {
-    let store = MemoryPublicationStore::new();
-    let publications = Publications::new(store.clone(), Accounts::new(), event_owner()).unwrap();
-    let (transport, mut transport_control) = ChannelTransport::new();
-    let events = event_owner();
-    let relays = RelayPool::new(move |url| Relay::new(url, transport.clone(), events.clone()));
-    publications.install_relays(relays.clone());
-
-    let event = signed("failure notification reentry");
-    let relay = RelayUrl::parse("wss://relay.example").unwrap();
-    let publication = publications
-        .publish(event.clone(), fixed([relay.clone()]))
-        .unwrap();
-    publications.advance_event_acceptance();
-
-    let connect = tokio::time::timeout(BOUND, transport_control.connects.recv())
-        .await
-        .expect("relay connection did not start")
-        .expect("relay transport closed");
-    assert_eq!(connect.relay, relay);
-    let mut connection = connect.succeed();
-    let write = tokio::time::timeout(BOUND, connection.writes.recv())
-        .await
-        .expect("event write did not start")
-        .expect("relay writer closed");
-    assert_eq!(
-        write.frame,
-        OutboundFrame::Event {
-            event: event.clone()
-        }
-    );
-    write.complete();
-
-    let (progress_tx, progress_rx) = mpsc::channel();
-    let reentrant = publications.clone();
-    let mut changes = publications.subscribe_changes();
-    let mut changed = std::pin::pin!(changes.changed());
-    arm(changed.as_mut(), progress_tx, move || {
-        assert!(matches!(
-            reentrant.publish(
-                signed("reentry after failed progress"),
-                PublishOptions::default()
-            ),
-            Err(PublishError::Failed { .. })
-        ));
-    });
-
-    store.push_outcome(StoreCommit::Indeterminate(StoreFailure::new(
-        "delivery commit acknowledgement lost",
-    )));
-    connection
-        .incoming
-        .send(Ok(InboundFrame::Ok {
-            event_id: event.id,
-            accepted: true,
-            message: None,
-        }))
-        .await
-        .unwrap();
-
-    let progress = tokio::task::spawn_blocking(move || {
-        (
-            progress_rx.recv_timeout(BOUND),
-            progress_rx.recv_timeout(BOUND),
-        )
-    })
-    .await
-    .unwrap();
-    assert_eq!(progress.0, Ok("callback entered"));
-    assert_eq!(progress.1, Ok("callback returned"));
-    assert!(
-        matches!(
-            publications.publish(signed("after failed progress"), PublishOptions::default()),
-            Err(PublishError::Failed { .. })
-        ),
-        "every call that needs a write after the store failure returns the error"
-    );
-    drop(publication);
-
-    publications.shutdown().await;
-    relays.shutdown().await;
-}
-
 fn answer(publications: &Publications<MemoryPublicationStore>) -> Option<Sent> {
     publications
         .current()
@@ -384,113 +297,4 @@ async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_a
 
     publications.shutdown().await;
     relays.shutdown().await;
-}
-
-#[derive(Clone)]
-struct GatedIndeterminateStore {
-    durable: MemoryPublicationStore,
-    first: Arc<AtomicBool>,
-    gate: Arc<AdmissionFailureGate>,
-    failure_message: Arc<String>,
-}
-
-struct AdmissionFailureGate {
-    entered: mpsc::Sender<()>,
-    release: Mutex<mpsc::Receiver<()>>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum AdmissionOutcome {
-    Admitted,
-    Failed,
-    OtherError,
-}
-
-fn admission_outcome<P>(
-    result: Result<fava_publications::Publication<P>, PublishError>,
-) -> AdmissionOutcome
-where
-    P: PublicationStore,
-{
-    match result {
-        Ok(_) => AdmissionOutcome::Admitted,
-        Err(PublishError::Failed { .. }) => AdmissionOutcome::Failed,
-        Err(_) => AdmissionOutcome::OtherError,
-    }
-}
-
-impl PublicationStore for GatedIndeterminateStore {
-    fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
-        self.durable.read()
-    }
-
-    fn commit(&self, next: PublicationStoreState) -> StoreCommit {
-        if self.first.swap(false, Ordering::SeqCst) {
-            self.gate.entered.send(()).unwrap();
-            self.gate.release.lock().unwrap().recv().unwrap();
-            StoreCommit::Indeterminate(StoreFailure::new(self.failure_message.as_str()))
-        } else {
-            self.durable.commit(next)
-        }
-    }
-}
-
-#[test]
-fn indeterminate_admission_rejects_a_concurrent_admission_before_it_can_be_installed() {
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let store = GatedIndeterminateStore {
-        durable: MemoryPublicationStore::new(),
-        first: Arc::new(AtomicBool::new(true)),
-        gate: Arc::new(AdmissionFailureGate {
-            entered: entered_tx,
-            release: Mutex::new(release_rx),
-        }),
-        failure_message: Arc::new("indeterminate admission ".repeat(1_000_000)),
-    };
-    let publications = Publications::new(store, Accounts::new(), event_owner()).unwrap();
-
-    let first = publications.clone();
-    let (first_tx, first_rx) = mpsc::channel();
-    let failing = std::thread::spawn(move || {
-        let result = first.publish(signed("indeterminate admission"), PublishOptions::default());
-        first_tx
-            .send(matches!(result, Err(PublishError::Indeterminate { .. })))
-            .unwrap();
-    });
-    entered_rx
-        .recv_timeout(BOUND)
-        .expect("first admission did not reach the gated store commit");
-
-    let second = publications.clone();
-    let (attempting_tx, attempting_rx) = mpsc::sync_channel(0);
-    let (second_tx, second_rx) = mpsc::channel();
-    let concurrent = std::thread::spawn(move || {
-        attempting_tx.send(()).unwrap();
-        let result = second.publish(
-            signed("must be rejected after failure"),
-            PublishOptions::default(),
-        );
-        second_tx.send(admission_outcome(result)).unwrap();
-    });
-    attempting_rx
-        .recv_timeout(BOUND)
-        .expect("concurrent admission thread did not start");
-    release_tx.send(()).unwrap();
-
-    assert_eq!(first_rx.recv_timeout(BOUND), Ok(true));
-    assert_eq!(
-        second_rx.recv_timeout(BOUND),
-        Ok(AdmissionOutcome::Failed),
-        "a concurrent publication was admitted between indeterminate commit and owner failure"
-    );
-    failing.join().unwrap();
-    concurrent.join().unwrap();
-
-    let current = publications.current();
-    assert_eq!(
-        current.publications().count(),
-        0,
-        "failed owner exposed a publication admitted through the transition gap"
-    );
 }
