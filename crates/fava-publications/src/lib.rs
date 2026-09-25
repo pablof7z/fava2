@@ -1529,7 +1529,7 @@ impl Publications {
         let event_id = event.id;
         // The relay writes the event again after a dropped connection or a
         // silent relay; only its answer ends this.
-        let relay_handle = relays.relay(relay);
+        let relay_handle = relays.relay(relay, None);
         let sent = relay_handle.send(event);
         let inner = Arc::downgrade(&self.inner);
         let task = self.inner.tasks.track_future({

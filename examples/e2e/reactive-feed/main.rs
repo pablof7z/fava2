@@ -219,7 +219,7 @@ fn expected(entries: &[(&str, &RelayUrl)]) -> GroupSet {
 /// connected only while something made from it is held, so this is the
 /// chain's demand on that relay. The probe handle is dropped at once.
 fn connected(fava: &App, relay: &RelayUrl) -> bool {
-    *fava.relays().relay(relay.clone()).connected().snapshot()
+    *fava.relays().relay(relay.clone(), None).connected().snapshot()
 }
 
 fn connections(fava: &App, fixture: &Fixture) -> [bool; 3] {

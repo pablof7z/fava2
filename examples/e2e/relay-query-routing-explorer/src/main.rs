@@ -140,7 +140,7 @@ fn routed_assembly(indexer: RelayUrl, fallback: RelayUrl) -> Result<App, Box<dyn
 }
 
 async fn observe_document(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn Error>> {
-    let document = fava.relays().relay(relay.clone()).nip11();
+    let document = fava.relays().relay(relay.clone(), None).nip11();
     let mut changes = document.changes();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
         loop {

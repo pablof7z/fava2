@@ -297,7 +297,7 @@ pub fn state_of(
         .map(move |host| {
             let host = host.clone();
             relays
-                .relay(host.clone())
+                .relay(host.clone(), None)
                 .nip11()
                 .map(move |document| (host.clone(), key_of(document)))
         })

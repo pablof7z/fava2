@@ -79,7 +79,7 @@ fava.scoped(Scope {
 })?.publish(signed_event)?;
 
 // One relay, for what only that relay says.
-let relay = fava.relays().relay(relay);
+let relay = fava.relays().relay(relay, None);
 let req = relay.req([Filter::new().kind(Kind::TextNote)]);
 let count = relay.count([Filter::new().kind(Kind::Reaction)]).await;
 let document = relay.nip11();

@@ -265,15 +265,15 @@ async fn alice_bob_cached_then_routed_fallback_and_late_outbox_keep_independent_
         let keeper_filter = Filter::new().kind(Kind::from(12345));
         let keep_indexer = fava
             .relays()
-            .relay(r1.url.clone())
+            .relay(r1.url.clone(), None)
             .req([keeper_filter.clone()]);
         let keep_fallback = fava
             .relays()
-            .relay(fallback.url.clone())
+            .relay(fallback.url.clone(), None)
             .req([keeper_filter.clone()]);
         let keep_ordinary = fava
             .relays()
-            .relay(bob_relay.url.clone())
+            .relay(bob_relay.url.clone(), None)
             .req([keeper_filter.clone()]);
         assert_eq!(indexer.req().await.1, vec![keeper_filter.clone()]);
         assert_eq!(fallback_wire.req().await.1, vec![keeper_filter.clone()]);
@@ -346,7 +346,7 @@ async fn changing_one_subscriptions_authors_preserves_another_subscriptions_req(
         // Keep the connection's lifetime separate from each metadata REQ's.
         let keeper = fava
             .relays()
-            .relay(relay.url.clone())
+            .relay(relay.url.clone(), None)
             .req([Filter::new().kind(Kind::TextNote)]);
         let mut wire = relay.accept().await;
         let keeper_req = wire.req().await;

@@ -285,7 +285,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         }
 
         // The relay sends the signed event on a REQ, so Events accepts it from that relay.
-        let read = reopened.relays().relay(relay.clone()).req([filter.clone()]);
+        let read = reopened.relays().relay(relay.clone(), None).req([filter.clone()]);
         let mut connection = fixture.connects.recv().await.unwrap().succeed();
         let req = connection.writes.recv().await.unwrap();
         let OutboundFrame::Req {
@@ -652,7 +652,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
         .unwrap();
         let read = fava
             .relays()
-            .relay("wss://accept.example".parse().unwrap())
+            .relay("wss://accept.example".parse().unwrap(), None)
             .req([Filter::new()]);
         let mut connection = fixture.connects.recv().await.unwrap().succeed();
         let req = connection.writes.recv().await.unwrap();
@@ -796,7 +796,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         drop(subscription);
         let read = fava
             .relays()
-            .relay(relay.clone())
+            .relay(relay.clone(), None)
             .req([Filter::new().kind(Kind::TextNote)]);
         let mut connection = fixture.connects.recv().await.unwrap().succeed();
         let req = connection.writes.recv().await.unwrap();
