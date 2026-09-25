@@ -19,7 +19,7 @@ use fava_relay::{
 };
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
-use fava_routing::{Route, RouteRequest, RouteState, RoutedRead, Routers, Routing};
+use fava_routing::{Route, RouteRequest, RouteState, Routers, Routing};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
     SecretKey, Signature, Tag, Tags, Timestamp, UnsignedEvent,
@@ -78,13 +78,13 @@ fn engine(fava: &App, fallback: bool) -> Routing {
         routers = routers.with(Fallback::new([relay("fallback")]));
     }
     let routing = Routing::new();
-    routing.install(routers).unwrap();
+    routing.install(routers);
     routing
 }
 fn engine_with_indexers(fava: &App, indexers: &[RelayUrl]) -> Routing {
     let routers = Routers::new().with(Outbox::new(fava, indexers.to_vec()).unwrap());
     let routing = Routing::new();
-    routing.install(routers).unwrap();
+    routing.install(routers);
     routing
 }
 fn store_path(label: &str) -> std::path::PathBuf {
@@ -143,7 +143,7 @@ fn pubkeys(keys: &[&Keys]) -> BTreeSet<PublicKey> {
 fn read(authors: &[&Keys]) -> RouteRequest {
     RouteRequest::read(
         [Filter::new().kind(Kind::TextNote).authors(pubkeys(authors))],
-        &RoutedRead::default(),
+        [],
     )
 }
 /// Each selected relay, with the authors of each filter sent there.
@@ -598,6 +598,105 @@ async fn alice_replies_to_bob_before_her_list_is_known() {
     fava.shutdown().await;
 }
 
+fn mention(pubkeys: &[&Keys]) -> Tags {
+    Tags::from_list(
+        pubkeys
+            .iter()
+            .map(|keys| Tag::parse(["p", keys.public_key().to_hex().as_str()]).unwrap())
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn a_read_naming_only_p_tags_goes_to_those_pubkeys_read_relays_two_each() {
+    let bob = Keys::generate();
+    let (fava, _transport) = app(event_owner());
+    accept(&fava, relay_list(&bob, 100, &["bob-out"], &["r1", "r2", "r3"]));
+    let routing = engine(&fava, false);
+    let route = routing.route(RouteRequest::read(
+        [Filter::new().kind(Kind::Reaction).pubkey(bob.public_key())],
+        [],
+    ));
+    let state = route.snapshot();
+    assert_eq!(relays(&state), BTreeSet::from([relay("r1"), relay("r2")]));
+    for destination in state.destinations() {
+        assert_eq!(
+            destination.filters(),
+            [Filter::new().kind(Kind::Reaction).pubkey(bob.public_key())]
+        );
+    }
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_recipient_with_five_read_relays_gets_two_of_them() {
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let (fava, _transport) = app(event_owner());
+    accept(
+        &fava,
+        relay_list(&bob, 100, &[], &["r1", "r2", "r3", "r4", "r5"]),
+    );
+    let routing = engine(&fava, false);
+    let route = routing.route(RouteRequest::publication(
+        alice.public_key(),
+        Kind::TextNote,
+        mention(&[&bob]),
+        "hi",
+    ));
+    assert_eq!(
+        relays(&route.snapshot()),
+        BTreeSet::from([relay("r1"), relay("r2")])
+    );
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn recipients_sharing_a_read_relay_get_it_once_and_each_is_on_two() {
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let carol = Keys::generate();
+    let (fava, _transport) = app(event_owner());
+    accept(&fava, relay_list(&bob, 100, &[], &["a", "b", "c"]));
+    accept(&fava, relay_list(&carol, 100, &[], &["a", "d", "e"]));
+    let routing = engine(&fava, false);
+    let route = routing.route(RouteRequest::publication(
+        alice.public_key(),
+        Kind::TextNote,
+        mention(&[&bob, &carol]),
+        "hi",
+    ));
+    assert_eq!(
+        relays(&route.snapshot()),
+        BTreeSet::from([relay("a"), relay("b"), relay("d")])
+    );
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn profiles_contact_lists_and_replaceable_events_reach_the_indexers_and_notes_do_not() {
+    let alice = Keys::generate().public_key();
+    let (fava, _transport) = app(event_owner());
+    let routing = engine(&fava, false);
+    let indexers = BTreeSet::from([relay("indexer")]);
+    for (kind, expected) in [
+        (Kind::Metadata, indexers.clone()),
+        (Kind::ContactList, indexers.clone()),
+        (Kind::RelayList, indexers.clone()),
+        (Kind::Custom(19_999), indexers.clone()),
+        (Kind::Custom(20_000), BTreeSet::new()),
+        (Kind::TextNote, BTreeSet::new()),
+    ] {
+        let route = routing.route(RouteRequest::publication(alice, kind, Tags::new(), ""));
+        assert_eq!(relays(&route.snapshot()), expected, "{kind}");
+    }
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
 #[tokio::test]
 async fn offline_the_first_answer_needs_no_network_and_online_adds_the_rest() {
     let bob = Keys::generate();
@@ -959,7 +1058,7 @@ async fn store_failure_after_construction_leaves_pubkeys_unknown_for_retry() {
     let (fava, mut transport) = app(events);
     let outbox = Outbox::new(&fava, [relay("indexer")]).unwrap();
     let routing = Routing::new();
-    routing.install(Routers::new().with(outbox)).unwrap();
+    routing.install(Routers::new().with(outbox));
 
     failing.store(true, Ordering::SeqCst);
     let route = routing.route(read(&[&bob]));

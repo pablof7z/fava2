@@ -499,9 +499,7 @@ fn network(relays: BTreeMap<PublicKey, RelayUrl>) -> Net {
         opened: Arc::new(AtomicUsize::new(0)),
     };
     let routing = Routing::new();
-    routing
-        .install(Routers::new().with(router.clone()))
-        .unwrap();
+    routing.install(Routers::new().with(router.clone()));
     let subscriptions = subscriptions(events.clone()).with_relays(Some(routing.clone()), pool);
     Net {
         events,
@@ -521,9 +519,7 @@ fn controlled_network(destinations: Vec<Destination>) -> (ControlledNet, Control
         destinations: Value::new(destinations),
     };
     let routing = Routing::new();
-    routing
-        .install(Routers::new().with(controlled.clone()))
-        .unwrap();
+    routing.install(Routers::new().with(controlled.clone()));
     let subscriptions = subscriptions(events.clone()).with_relays(Some(routing.clone()), pool);
     (
         ControlledNet {

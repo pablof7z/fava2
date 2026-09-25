@@ -11,27 +11,6 @@ use nostr::prelude::RelayUrl;
 use nostr::prelude::{Filter, Kind, PublicKey, Tags};
 use tokio_util::task::TaskTracker;
 
-/// What a read offers routers besides its filters: NIP-19 event references
-/// whose relay hints a router may use.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoutedRead {
-    event_references: BTreeSet<Nip19Event>,
-}
-
-impl RoutedRead {
-    /// Captures event references whose relay hints are available to routers.
-    pub fn with_event_references(event_references: impl IntoIterator<Item = Nip19Event>) -> Self {
-        Self {
-            event_references: event_references.into_iter().collect(),
-        }
-    }
-
-    /// Returns the captured NIP-19 event references.
-    pub fn event_references(&self) -> &BTreeSet<Nip19Event> {
-        &self.event_references
-    }
-}
-
 /// Immutable input for one retained route, passed to every router untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteRequest {
@@ -40,10 +19,19 @@ pub enum RouteRequest {
 }
 
 impl RouteRequest {
-    pub fn read(filters: impl IntoIterator<Item = Filter>, routed: &RoutedRead) -> Self {
+    /// A read: its filters and the NIP-19 event references whose relay hints a
+    /// router may use.
+    pub fn read(
+        filters: impl IntoIterator<Item = Filter>,
+        event_references: impl IntoIterator<Item = Nip19Event>,
+    ) -> Self {
         Self::Read(ReadRouteRequest {
             filters: filters.into_iter().collect(),
-            event_references: routed.event_references().iter().cloned().collect(),
+            event_references: event_references
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
         })
     }
 
@@ -176,13 +164,6 @@ impl Routers {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RouteId(u64);
-impl RouteId {
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RouteRevision(u64);
 impl RouteRevision {
@@ -208,14 +189,10 @@ impl SelectedDestination {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteState {
-    id: RouteId,
     revision: RouteRevision,
     destinations: Arc<[SelectedDestination]>,
 }
 impl RouteState {
-    pub fn id(&self) -> RouteId {
-        self.id
-    }
     pub fn revision(&self) -> RouteRevision {
         self.revision
     }
@@ -411,7 +388,6 @@ impl Registration {
                 let previous = self.value.snapshot();
                 self.value
                     .replace(RouteState {
-                        id: previous.id,
                         revision: RouteRevision(previous.revision.0 + 1),
                         destinations,
                     })
@@ -448,7 +424,6 @@ struct OwnerState {
     closed: bool,
     routers: Option<Routers>,
     routes: Vec<Weak<Registration>>,
-    next: u64,
 }
 struct Owner {
     state: Mutex<OwnerState>,
@@ -480,12 +455,6 @@ impl Drop for Owner {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallError {
-    AlreadyInstalled,
-    Closed,
-}
-
 /// One shared routing owner. Routes opened before installation stay empty
 /// until the app's routers arrive.
 #[derive(Clone)]
@@ -505,47 +474,46 @@ impl Routing {
                     closed: false,
                     routers: None,
                     routes: Vec::new(),
-                    next: 0,
                 }),
                 tasks: TaskTracker::new(),
             }),
         }
     }
-    pub fn install(&self, routers: Routers) -> Result<(), InstallError> {
-        let (routes, reservation) = {
+    /// Installs the app's routers, once. Panics if routers are already
+    /// installed or the engine is shut down.
+    pub fn install(&self, routers: Routers) {
+        let installed = {
             let mut state = self.owner.state.lock().expect("routing owner poisoned");
             if state.closed {
-                return Err(InstallError::Closed);
+                Err("routers installed on a shut-down engine")
+            } else if state.routers.is_some() {
+                Err("routers installed twice")
+            } else {
+                state.routers = Some(routers.clone());
+                Ok((
+                    state
+                        .routes
+                        .iter()
+                        .filter_map(Weak::upgrade)
+                        .collect::<Vec<_>>(),
+                    self.owner.tasks.token(),
+                ))
             }
-            if state.routers.is_some() {
-                return Err(InstallError::AlreadyInstalled);
-            }
-            state.routers = Some(routers.clone());
-            (
-                state
-                    .routes
-                    .iter()
-                    .filter_map(Weak::upgrade)
-                    .collect::<Vec<_>>(),
-                self.owner.tasks.token(),
-            )
         };
+        // Panics outside the lock, so misuse does not poison the owner.
+        let (routes, reservation) = installed.unwrap_or_else(|misuse| panic!("{misuse}"));
         for route in routes {
             route.start(&routers);
         }
         drop(reservation);
-        Ok(())
     }
     pub fn route(&self, request: RouteRequest) -> Route {
         let (registration, routers, reservation, closed) = {
             let mut state = self.owner.state.lock().expect("routing owner poisoned");
-            let id = RouteId(state.next);
-            state.next += 1;
             let registration = Arc::new(Registration {
                 owner: Arc::downgrade(&self.owner),
                 request,
                 value: Value::new(RouteState {
-                    id,
                     revision: RouteRevision::default(),
                     destinations: Arc::from([]),
                 }),

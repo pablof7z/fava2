@@ -436,7 +436,6 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
         "initial routed selection",
     )
     .await?;
-    let route_id = initial_route.id();
     let initial_revision = initial_route.revision();
 
     let routed_exact = wait_for_memory_state(
@@ -453,9 +452,8 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     assert!(!routed_exact.is_terminal());
     assert!(!routed_exact.all_destinations_accepted());
     println!(
-        "routed exact event={} route={} accept=Accepted refuse=Refused terminal=false",
-        event_id,
-        route_id.get()
+        "routed exact event={} accept=Accepted refuse=Refused terminal=false",
+        event_id
     );
 
     let control =
@@ -477,8 +475,7 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     let expanded = tokio::time::timeout(OPERATION_DEADLINE, async {
         loop {
             let state = route.snapshot();
-            if state.id() == route_id
-                && state.revision() > initial_revision
+            if state.revision() > initial_revision
                 && state
                     .destinations()
                     .iter()
@@ -517,8 +514,7 @@ async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
     assert!(!acquired.is_terminal());
     assert!(!acquired.all_destinations_accepted());
     println!(
-        "routed acquired route={} revision={} later={} event={} answer=Accepted terminal=false",
-        expanded.id().get(),
+        "routed acquired revision={} later={} event={} answer=Accepted terminal=false",
         expanded.revision().get(),
         options.later,
         event_id

@@ -9,6 +9,7 @@ description = "Outbox-model relay routing policy for Fava"
 fava.workspace = true
 fava-live.workspace = true
 fava-routing.workspace = true
+lru.workspace = true
 nostr.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

@@ -7,17 +7,19 @@ use fava::{
 };
 use fava_live::{Changes, Value};
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
+use lru::LruCache;
 use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, Timestamp};
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tokio::task::AbortHandle;
 use tokio_util::task::TaskTracker;
 
 /// Router memory bound: at most this many pubkeys' relay-list knowledge held.
-const CAPACITY: usize = 10_000;
+const CAPACITY: usize = 1_000;
 /// How many relays Outbox aims to read each author from.
 const RELAYS_PER_AUTHOR: usize = 2;
 
@@ -91,10 +93,6 @@ impl Outbox {
         Ok(Self { shared })
     }
 
-    pub fn indexers(&self) -> &BTreeSet<RelayUrl> {
-        &self.shared.indexers
-    }
-
     /// Resolves every requested pubkey against the map, joining any live
     /// lookup already covering it and starting one for the rest. Runs under
     /// one lock so two routes can never start a duplicate lookup for the
@@ -104,7 +102,7 @@ impl Outbox {
         let mut retained: Vec<Arc<Lookup>> = Vec::new();
         let mut unresolved: BTreeSet<PublicKey> = BTreeSet::new();
         for pubkey in requested {
-            if lists.entries.contains_key(pubkey) {
+            if lists.entries.contains(pubkey) {
                 continue;
             }
             if let Some(lookup) = lists.lookups.get(pubkey).and_then(Weak::upgrade) {
@@ -183,12 +181,12 @@ impl Router for Outbox {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         let requested = pubkeys(request);
         let retained = self.open_for(&requested);
-        let filters = request.as_read().map_or(0, |read| read.filters().len());
+        let slots = request.as_read().map_or(1, |read| read.filters().len());
         Box::new(OutboxWork {
             shared: Arc::clone(&self.shared),
             request: request.clone(),
             _retained: retained,
-            picked: Mutex::new(vec![BTreeMap::new(); filters]),
+            picked: Mutex::new(vec![BTreeMap::new(); slots]),
         })
     }
 
@@ -356,7 +354,8 @@ struct OutboxWork {
     request: RouteRequest,
     /// Held while the route is open; the last route drops each lookup.
     _retained: Vec<Arc<Lookup>>,
-    /// For each read filter, the relays already picked and the authors each serves.
+    /// For each read filter, or the one publication, the relays already picked
+    /// and the pubkeys each serves.
     picked: Mutex<Vec<BTreeMap<RelayUrl, BTreeSet<PublicKey>>>>,
 }
 impl RouterWork for OutboxWork {
@@ -367,18 +366,28 @@ impl RouterWork for OutboxWork {
             RouteRequest::Read(read) => {
                 let mut picked = self.picked.lock().expect("outbox picks poisoned");
                 for (filter, picked) in read.filters().iter().zip(picked.iter_mut()) {
+                    let (basis, keys) = basis(filter);
                     let mut candidates: BTreeMap<PublicKey, Vec<RelayUrl>> = BTreeMap::new();
-                    for author in filter.authors.iter().flatten() {
-                        if let Some(list) = lists.routes(author) {
-                            candidates.insert(*author, list.write.clone());
+                    for key in &keys {
+                        if let Some(list) = lists.routes(key) {
+                            candidates.insert(
+                                *key,
+                                match basis {
+                                    Basis::Authors => list.write.clone(),
+                                    Basis::Tagged => list.read.clone(),
+                                },
+                            );
                         }
                     }
                     pick_relays(picked, &candidates);
-                    for (relay, authors) in picked.iter() {
+                    for (relay, served) in picked.iter() {
                         destinations.push(Destination {
                             relay: relay.clone(),
-                            filters: vec![narrow(filter, authors)],
-                            covers: authors.clone(),
+                            filters: vec![narrow(filter, basis, served)],
+                            covers: match basis {
+                                Basis::Authors => served.clone(),
+                                Basis::Tagged => BTreeSet::new(),
+                            },
                         });
                     }
                 }
@@ -391,11 +400,23 @@ impl RouterWork for OutboxWork {
                         covers.entry(relay.clone()).or_default().insert(author);
                     }
                 }
+                let mut candidates: BTreeMap<PublicKey, Vec<RelayUrl>> = BTreeMap::new();
                 for recipient in publication.recipients() {
                     if let Some(list) = lists.routes(&recipient) {
-                        for relay in &list.read {
-                            covers.entry(relay.clone()).or_default().insert(recipient);
-                        }
+                        candidates.insert(recipient, list.read.clone());
+                    }
+                }
+                let mut picked = self.picked.lock().expect("outbox picks poisoned");
+                pick_relays(&mut picked[0], &candidates);
+                for (relay, recipients) in picked[0].iter() {
+                    covers
+                        .entry(relay.clone())
+                        .or_default()
+                        .extend(recipients.iter().copied());
+                }
+                if goes_to_indexers(publication.kind()) {
+                    for indexer in &self.shared.indexers {
+                        covers.entry(indexer.clone()).or_default();
                     }
                 }
                 destinations.extend(covers.into_iter().map(|(relay, covers)| Destination {
@@ -412,12 +433,18 @@ impl RouterWork for OutboxWork {
     }
 }
 
+/// Profiles (0), contact lists (3) and replaceable events (1xxxx) are what
+/// others look up on the indexers, so the indexers get them.
+fn goes_to_indexers(kind: Kind) -> bool {
+    matches!(kind.as_u16(), 0 | 3 | 10_000..=19_999)
+}
+
 fn pubkeys(request: &RouteRequest) -> BTreeSet<PublicKey> {
     match request {
         RouteRequest::Read(read) => read
             .filters()
             .iter()
-            .flat_map(|filter| filter.authors.iter().flatten().copied())
+            .flat_map(|filter| basis(filter).1)
             .collect(),
         RouteRequest::Publication(publication) => {
             let mut pubkeys = publication.recipients();
@@ -427,11 +454,45 @@ fn pubkeys(request: &RouteRequest) -> BTreeSet<PublicKey> {
     }
 }
 
+/// Which of a read filter's pubkeys pick its relays.
+#[derive(Clone, Copy)]
+enum Basis {
+    /// The filter's `authors`, read from their write relays.
+    Authors,
+    /// The filter's `#p` pubkeys, read from their read relays. Used only when
+    /// the filter names no authors.
+    Tagged,
+}
+
+/// The pubkeys that route a read filter: its authors, or without authors its
+/// `#p` values.
+fn basis(filter: &Filter) -> (Basis, BTreeSet<PublicKey>) {
+    if let Some(authors) = &filter.authors {
+        return (Basis::Authors, authors.clone());
+    }
+    let tagged = filter
+        .generic_tags
+        .get(&SingleLetterTag::LOWERCASE_P)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| PublicKey::parse(value).ok())
+        .collect();
+    (Basis::Tagged, tagged)
+}
+
 /// A limited filter stays whole: splitting it changes what it returns.
-fn narrow(filter: &Filter, authors: &BTreeSet<PublicKey>) -> Filter {
+fn narrow(filter: &Filter, basis: Basis, served: &BTreeSet<PublicKey>) -> Filter {
     let mut narrow = filter.clone();
     if filter.limit.is_none() {
-        narrow.authors = Some(authors.clone());
+        match basis {
+            Basis::Authors => narrow.authors = Some(served.clone()),
+            Basis::Tagged => {
+                narrow.generic_tags.insert(
+                    SingleLetterTag::LOWERCASE_P,
+                    served.iter().map(PublicKey::to_hex).collect(),
+                );
+            }
+        }
     }
     narrow
 }
@@ -517,9 +578,7 @@ enum Known {
 /// The router's bounded memory: pubkey to `Known`, least recently used
 /// evicted, plus the bookkeeping needed to keep it current.
 struct Lists {
-    entries: BTreeMap<PublicKey, (Known, u64)>,
-    by_use: BTreeMap<u64, PublicKey>,
-    tick: u64,
+    entries: LruCache<PublicKey, Known>,
     /// Maps a held list's event id back to its pubkey, so removing that id
     /// removes the right entry.
     by_event: BTreeMap<EventId, PublicKey>,
@@ -529,9 +588,9 @@ struct Lists {
 impl Default for Lists {
     fn default() -> Self {
         Self {
-            entries: BTreeMap::new(),
-            by_use: BTreeMap::new(),
-            tick: 0,
+            entries: LruCache::new(
+                NonZeroUsize::new(CAPACITY).expect("outbox capacity is not zero"),
+            ),
             by_event: BTreeMap::new(),
             lookups: BTreeMap::new(),
         }
@@ -540,32 +599,33 @@ impl Default for Lists {
 impl Lists {
     fn wanted_authors(&self) -> BTreeSet<PublicKey> {
         self.entries
-            .keys()
-            .copied()
+            .iter()
+            .map(|(pubkey, _)| *pubkey)
             .chain(self.lookups.keys().copied())
             .collect()
     }
 
     fn tracked(&self, pubkey: &PublicKey) -> bool {
-        self.entries.contains_key(pubkey) || self.lookups.contains_key(pubkey)
+        self.entries.contains(pubkey) || self.lookups.contains_key(pubkey)
     }
 
     /// Sets a pubkey's entry unconditionally. Used only when the pubkey is
-    /// newly entering the map, so there is nothing to compare against.
+    /// newly entering the map, so there is nothing to compare against. Over
+    /// capacity, the least recently used entry goes, and its event id with it.
     fn set_known(&mut self, pubkey: PublicKey, known: Known) {
-        if let Some((Known::List(old), _)) = self.entries.get(&pubkey) {
+        if let Some(Known::List(old)) = self.entries.peek(&pubkey) {
             self.by_event.remove(&old.id);
         }
-        if let Known::List(list) = &known {
-            self.by_event.insert(list.id, pubkey);
+        let new_id = match &known {
+            Known::List(list) => Some(list.id),
+            Known::NoList => None,
+        };
+        if let Some((_, Known::List(gone))) = self.entries.push(pubkey, known) {
+            self.by_event.remove(&gone.id);
         }
-        self.tick += 1;
-        let tick = self.tick;
-        if let Some((_, old_tick)) = self.entries.insert(pubkey, (known, tick)) {
-            self.by_use.remove(&old_tick);
+        if let Some(id) = new_id {
+            self.by_event.insert(id, pubkey);
         }
-        self.by_use.insert(tick, pubkey);
-        self.evict_over_capacity();
     }
 
     /// Records a relay list for an already-tracked pubkey, if it is newer
@@ -574,9 +634,9 @@ impl Lists {
         if !self.tracked(&pubkey) {
             return false;
         }
-        let newer = match self.entries.get(&pubkey) {
-            Some((Known::List(existing), _)) => list.created_at > existing.created_at,
-            Some((Known::NoList, _)) | None => true,
+        let newer = match self.entries.peek(&pubkey) {
+            Some(Known::List(existing)) => list.created_at > existing.created_at,
+            Some(Known::NoList) | None => true,
         };
         if !newer {
             return false;
@@ -588,7 +648,7 @@ impl Lists {
     /// Records that a pubkey's lookup found nothing, only if it still has no
     /// entry. Returns whether the entry changed.
     fn record_no_list(&mut self, pubkey: PublicKey) -> bool {
-        if self.entries.contains_key(&pubkey) {
+        if self.entries.contains(&pubkey) {
             return false;
         }
         self.set_known(pubkey, Known::NoList);
@@ -601,41 +661,16 @@ impl Lists {
         let Some(pubkey) = self.by_event.remove(&id) else {
             return false;
         };
-        match self.entries.remove(&pubkey) {
-            Some((_, tick)) => {
-                self.by_use.remove(&tick);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn evict_over_capacity(&mut self) {
-        while self.entries.len() > CAPACITY {
-            let Some((_, oldest)) = self.by_use.pop_first() else {
-                break;
-            };
-            if let Some((Known::List(list), _)) = self.entries.remove(&oldest) {
-                self.by_event.remove(&list.id);
-            }
-        }
+        self.entries.pop(&pubkey).is_some()
     }
 
     /// The relay list for routing, touching the entry for LRU purposes.
     /// `NoList` and no entry both give `None`.
     fn routes(&mut self, pubkey: &PublicKey) -> Option<Arc<RelayList>> {
-        let (known, tick) = self.entries.get(pubkey)?;
-        let list = match known {
+        match self.entries.get(pubkey)? {
             Known::List(list) => Some(Arc::clone(list)),
             Known::NoList => None,
-        };
-        let old_tick = *tick;
-        self.tick += 1;
-        let new_tick = self.tick;
-        self.by_use.remove(&old_tick);
-        self.by_use.insert(new_tick, *pubkey);
-        self.entries.get_mut(pubkey).expect("entry present").1 = new_tick;
-        list
+        }
     }
 }
 
@@ -671,8 +706,8 @@ mod tests {
     }
 
     fn write_relays(lists: &Lists, pubkey: &PublicKey) -> Option<Vec<RelayUrl>> {
-        match lists.entries.get(pubkey) {
-            Some((Known::List(list), _)) => Some(list.write.clone()),
+        match lists.entries.peek(pubkey) {
+            Some(Known::List(list)) => Some(list.write.clone()),
             _ => None,
         }
     }
@@ -719,10 +754,10 @@ mod tests {
             !lists.remove_by_event(event_id(2)),
             "removing an unknown id changes nothing"
         );
-        assert!(lists.entries.contains_key(&alice));
+        assert!(lists.entries.contains(&alice));
 
         assert!(lists.remove_by_event(event_id(1)));
-        assert!(!lists.entries.contains_key(&alice));
+        assert!(!lists.entries.contains(&alice));
         assert!(!lists.by_event.contains_key(&event_id(1)));
     }
 
@@ -739,11 +774,11 @@ mod tests {
 
         assert_eq!(lists.entries.len(), CAPACITY);
         assert!(
-            !lists.entries.contains_key(&pubkeys[0]),
+            !lists.entries.contains(&pubkeys[0]),
             "the least recently used entry was evicted"
         );
         assert!(!lists.by_event.contains_key(&event_id(0)));
-        assert!(lists.entries.contains_key(&pubkeys[CAPACITY]));
+        assert!(lists.entries.contains(&pubkeys[CAPACITY]));
     }
 
     #[test]
@@ -760,6 +795,6 @@ mod tests {
             })),
         );
 
-        assert!(matches!(lists.entries.get(&bob), Some((Known::List(_), _))));
+        assert!(matches!(lists.entries.peek(&bob), Some(Known::List(_))));
     }
 }

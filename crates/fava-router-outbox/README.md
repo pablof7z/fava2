@@ -1,8 +1,9 @@
 # fava-router-outbox
 
-`Outbox` routes from NIP-65 relay lists: reads to authors' write relays,
-publications to the author's write relays and each `p`-tagged recipient's read
-relays.
+`Outbox` routes from NIP-65 relay lists: reads to authors' write relays (or,
+for a read with no authors, its `#p` pubkeys' read relays), publications to the
+author's write relays, each `p`-tagged recipient's read relays (two per
+recipient) and, for kinds 0, 3 and 1xxxx, the indexers.
 
 ```rust,ignore
 let fava = Fava::builder(Stores { event_cache, unpublished_queue })
@@ -19,7 +20,7 @@ let fava = Fava::builder(Stores { event_cache, unpublished_queue })
   `Result<Outbox, SubscribeError>`, since opening its retained observation
   can fail.
 - It keeps one bounded map, pubkey to its relay list or to "looked up, none
-  found", 10,000 entries, least recently used evicted. Once a pubkey has an
+  found", 1,000 entries in an `lru` cache, least recently used evicted. Once a pubkey has an
   entry, routing reads only the map for it: no indexer request, no cache read.
 - A neutral, relay-free handle drives `held`, one long-lived kind-10002
   subscription authored by every pubkey the map knows about or is looking up.
@@ -34,9 +35,11 @@ let fava = Fava::builder(Stores { event_cache, unpublished_queue })
   the last route to drop it releases its REQs. An indexer's EOSE records
   "none" for whichever of its pubkeys are still unfound; a list that arrives
   from any source always replaces it.
-- For a read it considers all authors together. It keeps taking the relay that
-  serves the most authors still short of two relays, and sends each relay the
-  filter narrowed to the authors it serves. A filter with a `limit` stays
-  whole. Earlier picks for a request stay.
+- For a read it considers all authors (or `#p` pubkeys) together. It keeps
+  taking the relay that serves the most of them still short of two relays, and
+  sends each relay the filter narrowed to the pubkeys it serves. A filter with
+  a `limit` stays whole. A publication's recipients go through the same picker.
+  Earlier picks for a request stay.
 
-Indexers are asked about relay lists; they are not destinations.
+Indexers are asked about relay lists, and receive publications of kinds 0, 3
+and 10000-19999.

@@ -2,7 +2,6 @@
 
 `RelayHints` offers:
 
-- its configured relays;
 - the relay hints in a read's NIP-19 event references
   (`Request::event_references`);
 - the relay hints in a publication's `e` and `a` tags;
@@ -20,6 +19,6 @@ a new pass and adds its relay sources. Its destinations cover no one.
 let fava = Fava::builder(Stores { event_cache, unpublished_queue })
     .build()?
     .routers(|fava| {
-        fava_routing::Routers::new().with(fava_router_hints::RelayHints::new(fava, [hint]))
+        fava_routing::Routers::new().with(fava_router_hints::RelayHints::new(fava))
     });
 ```
