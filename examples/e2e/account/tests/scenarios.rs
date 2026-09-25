@@ -120,10 +120,10 @@ pub fn failures_end_the_script(binary: &Path) {
         3,
         &["SignerUnavailable"],
     );
-    fails_at(binary, "/profile show\n", 1, &["NoCurrentAccount"]);
+    fails_at(binary, "/event read\n", 1, &["kind"]);
     fails_at(
         binary,
-        "$bob = /key generate\n/account add-signer $bob.secret_key\n/account select $bob.public_key\n/profile set --name Bob\n",
+        "$bob = /key generate\n/account add-signer $bob.secret_key\n/account select $bob.public_key\n/event publish Bob --kind 0\n",
         4,
         &["relay"],
     );
@@ -194,7 +194,7 @@ pub fn against_the_ordinary_relay(
     assert_eq!(
         run.status,
         Some(0),
-        "the profile script failed\nstdout: {}\nstderr: {}",
+        "the events script failed\nstdout: {}\nstderr: {}",
         run.stdout,
         run.stderr
     );

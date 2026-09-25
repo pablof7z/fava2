@@ -286,26 +286,27 @@ async fn sent_by(
         .collect())
 }
 
-/// Whether this `Fava` holds an open connection to `relay`. A relay stays
-/// connected only while something made from it is held; this probe handle
-/// is dropped at once.
-fn connected(fava: &App, relay: &RelayUrl) -> bool {
-    *fava.relays().relay(relay.clone(), None).connected().snapshot()
-}
-
+/// Waits until this `Fava`'s connection to `relay` is open (`wanted`) or
+/// closed. Holding the relay's `connected` value does not keep it connected.
 async fn wait_connected(
     fava: &App,
     relay: &RelayUrl,
     wanted: bool,
     description: &str,
 ) -> Result<(), Box<dyn Error>> {
+    let mut connected = fava.relays().relay(relay.clone(), None).connected();
     tokio::time::timeout(OPERATION_TIMEOUT, async {
-        while connected(fava, relay) != wanted {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+        while *connected.snapshot() != wanted {
+            connected
+                .changed()
+                .await
+                .map_err(|_| io::Error::other(format!("{description}: the relay shut down")))?;
         }
+        Ok::<_, io::Error>(())
     })
     .await
-    .map_err(|_| io::Error::other(format!("{description} exceeded fifteen seconds")).into())
+    .map_err(|_| io::Error::other(format!("{description} exceeded fifteen seconds")))??;
+    Ok(())
 }
 
 fn delivery_summary(state: &PublicationState) -> String {

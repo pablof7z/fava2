@@ -922,6 +922,8 @@ struct Inner {
     route_tasks: Mutex<BTreeMap<PublicationId, tokio::task::AbortHandle>>,
     observer_shutdown: watch::Sender<bool>,
     tasks: TaskTracker,
+    /// The runtime every task of these Publications runs on.
+    runtime: tokio::runtime::Handle,
     #[cfg(test)]
     admission_commit_pause: Mutex<Option<TransitionPause>>,
     #[cfg(test)]
@@ -969,6 +971,11 @@ impl Publications {
     /// * `routing` - The sole implicit-destination policy.
     /// * `done_when` - What "published" means for every publication,
     ///   recovered ones included; see [`default_done_when`].
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a Tokio runtime, as `fava-relay` does: the publications'
+    /// tasks run on the runtime current here.
     pub fn new(
         store: impl PublicationStore,
         accounts: Accounts,
@@ -977,6 +984,7 @@ impl Publications {
         routing: Routing,
         done_when: impl Fn(&PublicationState) -> bool + Send + Sync + 'static,
     ) -> Result<Self, StoreFailure> {
+        let runtime = tokio::runtime::Handle::current();
         let mut state = store.read()?;
         for publication in state.publications.values_mut() {
             publication.published = done_when(publication);
@@ -1008,6 +1016,7 @@ impl Publications {
                 route_tasks: Mutex::new(BTreeMap::new()),
                 observer_shutdown,
                 tasks: TaskTracker::new(),
+                runtime,
                 #[cfg(test)]
                 admission_commit_pause: Mutex::new(None),
                 #[cfg(test)]
@@ -1536,9 +1545,6 @@ impl Publications {
         if !still_waiting {
             return;
         }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
         let event_id = event.id;
         // The relay writes the event again after a dropped connection or a
         // silent relay; only its answer ends this.
@@ -1581,7 +1587,7 @@ impl Publications {
                     .remove(&key);
             }
         });
-        sends.insert(key, runtime.spawn(task).abort_handle());
+        sends.insert(key, self.inner.runtime.spawn(task).abort_handle());
     }
 
     fn install_route(&self, id: PublicationId, description: &RoutedPublicationDescription) {
@@ -1681,9 +1687,6 @@ impl Publications {
     }
 
     fn observe_route(&self, id: PublicationId, route: Route) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
         let mut live = route.live();
         let mut shutdown = self.inner.observer_shutdown.subscribe();
         let inner = Arc::downgrade(&self.inner);
@@ -1732,7 +1735,7 @@ impl Publications {
                 }
             }
         });
-        route_tasks.insert(id, runtime.spawn(task).abort_handle());
+        route_tasks.insert(id, self.inner.runtime.spawn(task).abort_handle());
     }
 
     fn consume_route(&self, id: PublicationId, route: &Route) -> Result<(), ProgressError> {
@@ -1810,9 +1813,6 @@ impl Publications {
     }
 
     fn start_progress_observer(&self) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
         let mut publications_changed = self.subscribe_changes();
         let mut shutdown = self.inner.observer_shutdown.subscribe();
         let inner = Arc::downgrade(&self.inner);
@@ -1843,13 +1843,10 @@ impl Publications {
             }
             })
             };
-        runtime.spawn(task);
+        self.inner.runtime.spawn(task);
     }
 
     fn sign_one(&self, id: PublicationId) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
         let _transition = self
             .inner
             .transition
@@ -1897,7 +1894,7 @@ impl Publications {
                 }
             }
         });
-        let task = runtime.spawn(task).abort_handle();
+        let task = self.inner.runtime.spawn(task).abort_handle();
         self.inner
             .signing
             .lock()
@@ -2841,8 +2838,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tagged_builder_remains_the_exact_durable_publication_input() {
+    #[tokio::test]
+    async fn tagged_builder_remains_the_exact_durable_publication_input() {
         let store = MemoryPublicationStore::new();
         let accounts = Accounts::new();
         let author = Keys::generate();
@@ -3037,8 +3034,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn routed_description_is_fixed_from_unsigned_accepted_input_before_signing() {
+    #[tokio::test]
+    async fn routed_description_is_fixed_from_unsigned_accepted_input_before_signing() {
         let accounts = Accounts::new();
         let author = Keys::generate();
         let recipient = Keys::generate();
@@ -3276,8 +3273,8 @@ mod tests {
         .await;
     }
 
-    #[test]
-    fn routed_empty_publication_is_admitted() {
+    #[tokio::test]
+    async fn routed_empty_publication_is_admitted() {
         let publications = owner(MemoryPublicationStore::new());
         let publication = publications
             .publish(
@@ -3357,8 +3354,8 @@ mod tests {
         .expect("publication did not make expected progress");
     }
 
-    #[test]
-    fn signed_event_never_needs_an_account_and_keeps_exact_identity() {
+    #[tokio::test]
+    async fn signed_event_never_needs_an_account_and_keeps_exact_identity() {
         let store = MemoryPublicationStore::new();
         let calls = Arc::new(AtomicUsize::new(0));
         let accounts = Accounts::new();
@@ -3394,8 +3391,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_admitted_input_exposes_one_mandatory_event() {
+    #[tokio::test]
+    async fn every_admitted_input_exposes_one_mandatory_event() {
         let accounts = Accounts::new();
         let author = Keys::generate();
         accounts
@@ -3535,8 +3532,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn admission_commit_pause_serializes_two_admissions_before_installing_current_state() {
+    #[tokio::test]
+    async fn admission_commit_pause_serializes_two_admissions_before_installing_current_state() {
         let store = MemoryPublicationStore::new();
         let publications = owner(store.clone());
         let first_event = signed(&Keys::generate(), "first paused admission");
@@ -3598,8 +3595,8 @@ mod tests {
         assert_admitted(&durable, second_id, &second_event);
     }
 
-    #[test]
-    fn admission_commit_pause_serializes_admission_with_delivery_progress() {
+    #[tokio::test]
+    async fn admission_commit_pause_serializes_admission_with_delivery_progress() {
         let store = MemoryPublicationStore::new();
         let publications = owner(store.clone());
         let delivered_event = signed(&Keys::generate(), "delivery alongside admission");
@@ -3670,8 +3667,8 @@ mod tests {
         assert_accepted_delivery(&durable, delivered.id(), &relay, &delivered_event);
     }
 
-    #[test]
-    fn a_failed_admission_write_returns_the_failure_and_retains_nothing() {
+    #[tokio::test]
+    async fn a_failed_admission_write_returns_the_failure_and_retains_nothing() {
         let store = FailingStore::default();
         let publications = open(store.clone(), Accounts::new(), event_owner()).unwrap();
         store.failing.store(true, Ordering::SeqCst);
@@ -3692,8 +3689,8 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn a_failed_write_after_admission_loses_only_that_write() {
+    #[tokio::test]
+    async fn a_failed_write_after_admission_loses_only_that_write() {
         let store = FailingStore::default();
         let publications = open(store.clone(), Accounts::new(), event_owner()).unwrap();
         let event = signed(&Keys::generate(), "overlap");
@@ -3856,8 +3853,8 @@ mod tests {
         assert!(!publications.publication(id).changed().await);
     }
 
-    #[test]
-    fn explicit_terminality_uses_only_the_fixed_exact_delivery_set() {
+    #[tokio::test]
+    async fn explicit_terminality_uses_only_the_fixed_exact_delivery_set() {
         let store = MemoryPublicationStore::new();
         let publications = owner(store);
         let event = signed(&Keys::generate(), "deliver");
@@ -3911,8 +3908,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_settled_delivery_keeps_the_relays_first_answer() {
+    #[tokio::test]
+    async fn a_settled_delivery_keeps_the_relays_first_answer() {
         let publications = owner(MemoryPublicationStore::new());
         let event = signed(&Keys::generate(), "answered twice");
         let relay = relay("wss://one.example");
@@ -3984,8 +3981,8 @@ mod tests {
         pool.shutdown().await;
     }
 
-    #[test]
-    fn explicit_relay_silence_stays_waiting_and_nonterminal() {
+    #[tokio::test]
+    async fn explicit_relay_silence_stays_waiting_and_nonterminal() {
         let publications = owner(MemoryPublicationStore::new());
         let event = signed(&Keys::generate(), "silent");
         let publication = publications
@@ -4290,8 +4287,8 @@ mod tests {
         assert_eq!(publication.current().unwrap().event(), &retained);
     }
 
-    #[test]
-    fn unsigned_selected_account_without_a_signer_is_not_admitted() {
+    #[tokio::test]
+    async fn unsigned_selected_account_without_a_signer_is_not_admitted() {
         let store = MemoryPublicationStore::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
@@ -4336,8 +4333,8 @@ mod tests {
         assert_eq!(reopened.current(), before);
     }
 
-    #[test]
-    fn unsigned_selected_account_with_an_unavailable_signer_stays_waiting() {
+    #[tokio::test]
+    async fn unsigned_selected_account_with_an_unavailable_signer_stays_waiting() {
         let accounts = Accounts::new();
         let keys = Keys::generate();
         accounts
@@ -4519,8 +4516,8 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn the_default_is_two_relays_or_every_relay_when_fewer() {
+    #[tokio::test]
+    async fn the_default_is_two_relays_or_every_relay_when_fewer() {
         let publications = owner(MemoryPublicationStore::new());
         let relays = [
             relay("wss://one.example"),
@@ -4591,8 +4588,8 @@ mod tests {
         assert!(!state.published());
     }
 
-    #[test]
-    fn the_app_function_decides_and_is_applied_again_to_recovered_publications() {
+    #[tokio::test]
+    async fn the_app_function_decides_and_is_applied_again_to_recovered_publications() {
         let store = MemoryPublicationStore::new();
         let relay = relay("wss://one.example");
         let event = signed(&Keys::generate(), "custom");
@@ -4629,8 +4626,8 @@ mod tests {
         assert!(!recovered.current().publication(id).unwrap().published());
     }
 
-    #[test]
-    fn a_wrong_event_cannot_settle_a_delivery() {
+    #[tokio::test]
+    async fn a_wrong_event_cannot_settle_a_delivery() {
         let publications = owner(MemoryPublicationStore::new());
         let event = signed(&Keys::generate(), "routed");
         let relay = relay("wss://one.example");
@@ -4912,8 +4909,8 @@ mod tests {
         assert!(!state.is_terminal());
     }
 
-    #[test]
-    fn dropping_a_handle_does_not_cancel_its_durable_publication() {
+    #[tokio::test]
+    async fn dropping_a_handle_does_not_cancel_its_durable_publication() {
         let publications = owner(MemoryPublicationStore::new());
         let event = signed(&Keys::generate(), "retained");
         let relay = relay("wss://one.example");
@@ -4939,8 +4936,8 @@ mod tests {
         assert!(reopened.current().unwrap().is_terminal());
     }
 
-    #[test]
-    fn repeated_signed_bytes_create_independent_publications_and_demands() {
+    #[tokio::test]
+    async fn repeated_signed_bytes_create_independent_publications_and_demands() {
         let publications = owner(MemoryPublicationStore::new());
         let event = signed(&Keys::generate(), "same bytes");
         let relay = relay("wss://one.example");

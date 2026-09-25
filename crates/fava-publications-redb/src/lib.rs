@@ -224,8 +224,8 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    #[test]
-    fn committed_acceptance_reopens_with_the_same_publication_and_signed_bytes() {
+    #[tokio::test]
+    async fn committed_acceptance_reopens_with_the_same_publication_and_signed_bytes() {
         let path = std::env::temp_dir().join(format!(
             "fava-publications-{}.redb",
             SystemTime::now()
@@ -274,7 +274,9 @@ mod tests {
         let keys = Keys::generate();
         let initial_path = path.clone();
         let initial_keys = keys.clone();
+        let runtime = tokio::runtime::Handle::current();
         let (id, retained_before_restart) = std::thread::spawn(move || {
+            let _entered = runtime.enter();
             let accounts = Accounts::new();
             accounts
                 .add_signer(std::sync::Arc::new(LocalSigner::new(initial_keys.clone())))
@@ -357,8 +359,8 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    #[test]
-    fn signed_input_restarts_after_events_acceptance_without_an_account() {
+    #[tokio::test]
+    async fn signed_input_restarts_after_events_acceptance_without_an_account() {
         let path = std::env::temp_dir().join(format!(
             "fava-publications-signed-overlap-{}.redb",
             SystemTime::now()
@@ -409,8 +411,8 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    #[test]
-    fn routed_destination_acquisition_reopens_without_router_metadata() {
+    #[tokio::test]
+    async fn routed_destination_acquisition_reopens_without_router_metadata() {
         let path = std::env::temp_dir().join(format!(
             "fava-publications-routed-{}.redb",
             SystemTime::now()

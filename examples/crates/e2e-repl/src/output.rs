@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Write as _};
 
-use nostr::prelude::{EventId, PublicKey, RelayUrl, ToBech32};
+use nostr::prelude::{Event, EventId, PublicKey, RelayUrl, ToBech32};
 
 /// A command's whole result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +37,61 @@ impl Output {
         let mut text = String::new();
         self.write_json(&mut text);
         text
+    }
+
+    /// Renders indented, coloured JSON for a terminal.
+    pub(crate) fn render_styled(&self) -> String {
+        let mut text = String::new();
+        self.write_styled(&mut text, 0);
+        text
+    }
+
+    fn write_styled(&self, out: &mut String, depth: usize) {
+        const RESET: &str = "\x1b[0m";
+        let paint = |out: &mut String, code: &str, text: &str| {
+            let _ = write!(out, "\x1b[{code}m{text}{RESET}");
+        };
+        let indent = |out: &mut String, depth: usize| out.push_str(&"  ".repeat(depth));
+        match self {
+            Self::Null => paint(out, "2", "null"),
+            Self::Bool(value) => paint(out, "35", if *value { "true" } else { "false" }),
+            Self::Number(value) => paint(out, "33", &value.to_string()),
+            Self::Text(text) => {
+                let mut quoted = String::new();
+                write_string(&mut quoted, text);
+                paint(out, "32", &quoted);
+            }
+            Self::List(items) if items.is_empty() => out.push_str("[]"),
+            Self::List(items) => {
+                out.push_str("[\n");
+                for (index, item) in items.iter().enumerate() {
+                    indent(out, depth + 1);
+                    item.write_styled(out, depth + 1);
+                    out.push_str(if index + 1 < items.len() { ",\n" } else { "\n" });
+                }
+                indent(out, depth);
+                out.push(']');
+            }
+            Self::Record(fields) if fields.is_empty() => out.push_str("{}"),
+            Self::Record(fields) => {
+                out.push_str("{\n");
+                for (index, (name, value)) in fields.iter().enumerate() {
+                    indent(out, depth + 1);
+                    let mut quoted = String::new();
+                    write_string(&mut quoted, name);
+                    paint(out, "36", &quoted);
+                    out.push_str(": ");
+                    value.write_styled(out, depth + 1);
+                    out.push_str(if index + 1 < fields.len() {
+                        ",\n"
+                    } else {
+                        "\n"
+                    });
+                }
+                indent(out, depth);
+                out.push('}');
+            }
+        }
     }
 
     fn write_json(&self, out: &mut String) {
@@ -137,6 +192,17 @@ impl<T: Into<Output>> From<Vec<T>> for Output {
     }
 }
 
+/// An event as a command returns it: `{ id, author, kind, created_at, content }`.
+pub(crate) fn event_output(event: &Event) -> Output {
+    Output::record([
+        ("id", event.id.into()),
+        ("author", event.pubkey.into()),
+        ("kind", event.kind.as_u16().into()),
+        ("created_at", event.created_at.as_secs().into()),
+        ("content", event.content.as_str().into()),
+    ])
+}
+
 /// A command failure: the message names the fava2 error it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandError(String);
@@ -176,6 +242,40 @@ mod tests {
     fn records_keep_declared_order_and_escape_text() {
         let output = Output::record([("b", 1u64.into()), ("a", "x\"y".into())]);
         assert_eq!(output.render(), r#"{"b":1,"a":"x\"y"}"#);
+    }
+
+    #[test]
+    fn styled_output_is_indented_and_coloured() {
+        let output = Output::record([
+            ("a", 1u64.into()),
+            ("b", Output::List(vec!["x".into()])),
+            ("c", Output::Null),
+        ]);
+        let styled = output.render_styled();
+        assert!(styled.contains("\x1b[36m\"a\"\x1b[0m: \x1b[33m1\x1b[0m,\n"));
+        assert!(styled.contains("\x1b[36m\"b\"\x1b[0m: [\n"));
+        assert!(styled.contains("\x1b[32m\"x\"\x1b[0m"));
+        assert!(styled.starts_with("{\n  "));
+        assert!(styled.ends_with("\n}"));
+        // Without the colour codes it is the same JSON, laid out.
+        let plain: String = {
+            let mut skip = false;
+            styled
+                .chars()
+                .filter(|c| {
+                    if *c == '\x1b' {
+                        skip = true;
+                    }
+                    let keep = !skip;
+                    if skip && *c == 'm' {
+                        skip = false;
+                    }
+                    keep
+                })
+                .collect()
+        };
+        let compact: String = plain.chars().filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(compact, output.render());
     }
 
     #[test]

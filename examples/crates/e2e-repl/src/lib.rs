@@ -6,6 +6,7 @@
 
 mod account;
 mod args;
+mod event;
 mod input;
 mod line;
 mod output;
@@ -13,5 +14,6 @@ mod run;
 
 pub use account::{AccountCommand, KeyCommand};
 pub use args::{PublishArgs, ReadArgs};
+pub use event::EventCommand;
 pub use output::{CommandError, Output};
 pub use run::{Commands, Session, run};

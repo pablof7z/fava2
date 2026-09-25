@@ -20,14 +20,18 @@ $me = /account add-signer $bob.secret_key
   missing required argument is asked for). Any
   other input is a script: each command line is echoed as `> line`, the run stops
   at the first failure with `line N: message` on stderr and exit status 1.
-- **Results** are one JSON value on stdout: public keys as `npub`, event ids as
-  hex. Keys are test data and print in full. Errors name the fava2 error's `Debug` form.
+- **Results** in a script are one JSON value on one line on stdout: public keys as
+  `npub`, event ids as hex. Keys are test data and print in full. Errors name the
+  fava2 error's `Debug` form. At a terminal only, results are indented and
+  coloured, errors are red, Tab completes command names and flags, and the prompt
+  shows the current account.
 - **Built-ins.** `/expect <actual> <expected>`, `/expect-failure <line>`,
   `/shutdown` (shuts the app's `Fava` down; lines keep running so closure can be
   read), `/help`.
 - **Deadline.** Every command ends within 30 s or fails naming the deadline.
-- **Account watches.** `/account watch` keeps a live view past its line and
-  returns its number; `/account changed <n>` waits for its next change.
+- **Watches.** `/account watch` and `/event follow` keep a live view past their
+  line and return its number; `/account changed <n>` and `/event changed <n>` wait
+  for its next change. Both share one numbering.
 
 ## Modules
 
@@ -38,12 +42,13 @@ $me = /account add-signer $bob.secret_key
 | `input` | the input thread: `Terminal` (reedline, crossterm), `Script`, one request at a time |
 | `run` | modes, prompting, the deadline, `Session`, the built-ins |
 | `account` | `KeyCommand`, `AccountCommand` |
+| `event` | `EventCommand`: `/event publish`, `read`, `follow`, `changed`; the kind is always given |
 | `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share |
 
 ## Public surface
 
 `run`, `Commands`, `Session` (`fava()`), `Output`, `CommandError`,
-`KeyCommand`, `AccountCommand`, `PublishArgs`, `ReadArgs`. An app defines one clap `Subcommand` enum that mounts
-`KeyCommand` and `AccountCommand` beside its own commands, implements
+`KeyCommand`, `AccountCommand`, `EventCommand`, `PublishArgs`, `ReadArgs`. An app defines one clap `Subcommand` enum that mounts
+`KeyCommand`, `AccountCommand` and `EventCommand` beside its own commands, implements
 `Commands::run` and calls `e2e_repl::run::<App>()`. See
 `examples/e2e/account/src/main.rs`.

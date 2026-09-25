@@ -40,7 +40,7 @@ rust_test(
     edition = crate_edition(),
     data = [
         ":account",
-        "scripts/profile.txt",
+        "scripts/events.txt",
         "//:nostr-rs-relay",
         "//examples/crates/e2e-support:nip01-wire",
         "//examples/crates/e2e-support/live:fixture_files",

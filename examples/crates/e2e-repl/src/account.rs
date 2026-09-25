@@ -9,7 +9,7 @@ use fava_live::Level;
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, Keys, Kind, PublicKey, ToBech32};
 
-use crate::output::{CommandError, Output};
+use crate::output::{CommandError, Output, event_output};
 use crate::run::Session;
 
 /// `/key`
@@ -153,13 +153,7 @@ impl AccountCommand {
                 let event = handle
                     .sign(builder)
                     .map_err(|error| CommandError::from_error(&error))?;
-                Ok(Output::record([
-                    ("id", event.id.into()),
-                    ("author", event.pubkey.into()),
-                    ("kind", event.kind.as_u16().into()),
-                    ("created_at", event.created_at.as_secs().into()),
-                    ("content", event.content.into()),
-                ]))
+                Ok(event_output(&event))
             }
         }
     }

@@ -26,9 +26,9 @@ fn external_runfile(name: &str) -> PathBuf {
 }
 
 #[test]
-fn profile_script_runs_against_the_ordinary_fixture() {
-    let script = std::fs::read_to_string(runfile("examples/e2e/account/scripts/profile.txt"))
-        .expect("read scripts/profile.txt");
+fn events_script_runs_against_the_ordinary_fixture() {
+    let script = std::fs::read_to_string(runfile("examples/e2e/account/scripts/events.txt"))
+        .expect("read scripts/events.txt");
     let temporary = PathBuf::from(std::env::var("TEST_TMPDIR").expect("Bazel writable directory"));
     scenarios::against_the_ordinary_relay(
         &runfile("examples/crates/e2e-support/live/run-supervised.py"),
