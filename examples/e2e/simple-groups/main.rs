@@ -19,8 +19,8 @@ use fava_relay::{
 };
 use fava_signer_local::LocalSigner;
 use fava_simple_groups::{
-    METADATA, MetadataEdit, SimpleGroup, SimpleGroupId, SimpleGroupState, SimpleGroupUser, create_group,
-    edit_metadata, events_in, put_users, saved_by, scope as group_scope, state_of,
+    METADATA, MetadataEdit, SimpleGroup, SimpleGroupId, SimpleGroupState, SimpleGroupUser,
+    create_group, edit_metadata, events_in, put_users, saved_by, scope as group_scope, state_of,
 };
 use nostr::prelude::{
     EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag, Timestamp,

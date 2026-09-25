@@ -9,6 +9,7 @@ description = "SQLite event-cache store for Fava"
 [dependencies]
 fava-event-model.workspace = true
 fava-event-store.workspace = true
+lru.workspace = true
 nostr.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true

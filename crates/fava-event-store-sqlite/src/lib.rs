@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -10,6 +11,7 @@ use std::time::Duration;
 
 use fava_event_model::{Clock, EventRecord, Source, SystemClock, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
+use lru::LruCache;
 use nostr::prelude::{Event, EventId, Filter, Kind, RelayUrl, Timestamp};
 use rusqlite::types::Value;
 use rusqlite::vtab::array::Array;
@@ -28,7 +30,6 @@ std::thread_local! {
     static RANGE_ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-// Prescribed by event-cache-stores design decision 7.
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS events (id BLOB NOT NULL UNIQUE, rank INTEGER NOT NULL, author BLOB NOT NULL,
   kind INTEGER NOT NULL, expiration INTEGER, json TEXT NOT NULL);
@@ -112,53 +113,12 @@ struct Inner<C> {
     path: PathBuf,
     clock: C,
     writer: Mutex<Connection>,
-    recent_ids: Mutex<RecentIds>,
+    recent_ids: Mutex<LruCache<EventId, Option<Timestamp>>>,
     readers: Mutex<Vec<Connection>>,
 }
 
-#[derive(Default)]
-struct RecentIds {
-    entries: BTreeMap<EventId, Option<Timestamp>>,
-    order: VecDeque<EventId>,
-}
-
-impl RecentIds {
-    fn get(&mut self, id: &EventId) -> Option<Option<Timestamp>> {
-        let expiration = self.entries.get(id).copied()?;
-        self.touch(*id);
-        Some(expiration)
-    }
-
-    fn insert(&mut self, id: EventId, expiration: Option<Timestamp>) {
-        self.entries.insert(id, expiration);
-        self.touch(id);
-        while self.entries.len() > RECENT_IDS_CAPACITY {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            }
-        }
-    }
-
-    fn remove(&mut self, id: &EventId) {
-        self.entries.remove(id);
-        self.order.retain(|candidate| candidate != id);
-    }
-
-    fn remove_bytes(&mut self, id: &[u8]) {
-        if let Some(id) = self
-            .entries
-            .keys()
-            .find(|candidate| candidate.as_bytes().as_slice() == id)
-            .copied()
-        {
-            self.remove(&id);
-        }
-    }
-
-    fn touch(&mut self, id: EventId) {
-        self.order.retain(|candidate| *candidate != id);
-        self.order.push_back(id);
-    }
+fn recent_ids() -> LruCache<EventId, Option<Timestamp>> {
+    LruCache::new(NonZeroUsize::new(RECENT_IDS_CAPACITY).expect("capacity is not zero"))
 }
 
 enum RecentIdUpdate {
@@ -183,7 +143,7 @@ impl<C: Clock> SqliteEventStore<C> {
                 path,
                 clock,
                 writer: Mutex::new(connection),
-                recent_ids: Mutex::new(RecentIds::default()),
+                recent_ids: Mutex::new(recent_ids()),
                 readers: Mutex::new(Vec::new()),
             }),
         }
@@ -520,24 +480,27 @@ impl<C: Clock> EventStore for SqliteEventStore<C> {
     fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError> {
         (|| -> Result<bool, SqliteEventStoreError> {
             let now = self.inner.clock.now();
+            {
+                // The memory is checked without the writer lock, so a duplicate
+                // check never waits behind a running save.
+                let mut recent = self
+                    .inner
+                    .recent_ids
+                    .lock()
+                    .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
+                if let Some(expiration) = recent.get(id).copied() {
+                    if expiration.is_none_or(|expiration| expiration >= now) {
+                        return Ok(true);
+                    }
+                    recent.pop(id);
+                    return Ok(false);
+                }
+            }
             let connection = self
                 .inner
                 .writer
                 .lock()
                 .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
-            let mut recent = self
-                .inner
-                .recent_ids
-                .lock()
-                .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
-            if let Some(expiration) = recent.get(id) {
-                if expiration.is_none_or(|expiration| expiration >= now) {
-                    return Ok(true);
-                }
-                recent.remove(id);
-                return Ok(false);
-            }
-
             let expiration = connection
                 .query_row(
                     "SELECT expiration FROM events WHERE id = ?1",
@@ -550,7 +513,11 @@ impl<C: Clock> EventStore for SqliteEventStore<C> {
             });
             match expiration {
                 Some(expiration) if expiration.is_none_or(|expiration| expiration >= now) => {
-                    recent.insert(*id, expiration);
+                    self.inner
+                        .recent_ids
+                        .lock()
+                        .map_err(|_| SqliteEventStoreError::LockPoisoned)?
+                        .put(*id, expiration);
                     Ok(true)
                 }
                 Some(_) | None => Ok(false),
@@ -567,11 +534,6 @@ impl<C: Clock> EventStore for SqliteEventStore<C> {
                 .writer
                 .lock()
                 .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
-            let mut recent = self
-                .inner
-                .recent_ids
-                .lock()
-                .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut updates = Vec::new();
@@ -580,10 +542,21 @@ impl<C: Clock> EventStore for SqliteEventStore<C> {
                 save_event(&transaction, event, source, now, &mut updates)?;
             }
             transaction.commit()?;
+            let mut recent = self
+                .inner
+                .recent_ids
+                .lock()
+                .map_err(|_| SqliteEventStoreError::LockPoisoned)?;
             for update in updates {
                 match update {
-                    RecentIdUpdate::Held(id, expiration) => recent.insert(id, expiration),
-                    RecentIdUpdate::Removed(id) => recent.remove_bytes(&id),
+                    RecentIdUpdate::Held(id, expiration) => {
+                        recent.put(id, expiration);
+                    }
+                    RecentIdUpdate::Removed(id) => {
+                        if let Ok(id) = EventId::from_slice(&id) {
+                            recent.pop(&id);
+                        }
+                    }
                 }
             }
             Ok(())
@@ -1100,25 +1073,29 @@ fn query_records_impl(
 
             let json: Option<String> = if let Some(kinds) = &kind_values {
                 transaction
-                    .query_row(
+                    .prepare_cached(
                         "SELECT json FROM events WHERE rowid = ?1 AND kind IN rarray(?2)",
-                        params![candidate.rowid, kinds],
-                        |row| row.get(0),
-                    )
+                    )?
+                    .query_row(params![candidate.rowid, kinds], |row| row.get(0))
                     .optional()?
             } else {
-                Some(transaction.query_row(
-                    "SELECT json FROM events WHERE rowid = ?1",
-                    [candidate.rowid],
-                    |row| row.get(0),
-                )?)
+                Some(
+                    transaction
+                        .prepare_cached("SELECT json FROM events WHERE rowid = ?1")?
+                        .query_row([candidate.rowid], |row| row.get(0))?,
+                )
             };
             let Some(json) = json else { continue };
             let event: Event = serde_json::from_str(&json)?;
             if !filter.match_event(&event, Default::default()) {
                 continue;
             }
-            let event_sources = read_metadata(transaction, candidate.rowid)?;
+            // A count that is not restricted to sources never reads them.
+            let event_sources = if ignore_limits && sources.is_none() {
+                BTreeSet::new()
+            } else {
+                read_metadata(transaction, candidate.rowid)?
+            };
             if let Some(requested) = sources
                 && !event_sources
                     .iter()
@@ -1142,7 +1119,7 @@ fn read_metadata(
     transaction: &Transaction<'_>,
     event: i64,
 ) -> Result<BTreeSet<Source>, SqliteEventStoreError> {
-    let mut statement = transaction.prepare(
+    let mut statement = transaction.prepare_cached(
         "SELECT s.source, r.url \
          FROM sources AS s LEFT JOIN relays AS r ON r.source = s.source WHERE s.event = ?1 \
          ORDER BY 1, 2",
@@ -1405,15 +1382,10 @@ mod tests {
         .unwrap();
         TRACED_STATEMENTS.store(0, Ordering::Relaxed);
         {
-            store
-                .inner
-                .writer
-                .lock()
-                .unwrap()
-                .trace_v2(
-                    rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
-                    Some(trace_statement),
-                );
+            store.inner.writer.lock().unwrap().trace_v2(
+                rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(trace_statement),
+            );
         }
         store.save(&[event], &Source::Local).unwrap();
         {

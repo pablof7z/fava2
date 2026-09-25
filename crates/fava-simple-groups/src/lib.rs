@@ -587,7 +587,10 @@ fn management(group: &SimpleGroup, kind: u16, content: impl Into<String>) -> Eve
 ///
 /// * `group` - group that receives the user assignments
 /// * `users` - public keys and role names to place in `p` tags
-pub fn put_users(group: &SimpleGroup, users: impl IntoIterator<Item = SimpleGroupUser>) -> EventBuilder {
+pub fn put_users(
+    group: &SimpleGroup,
+    users: impl IntoIterator<Item = SimpleGroupUser>,
+) -> EventBuilder {
     management(group, 9000, "").tags(users.into_iter().map(|user| {
         let mut tag = vec!["p".to_owned(), user.public_key.to_hex()];
         tag.extend(user.roles);
