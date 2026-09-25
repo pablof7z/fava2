@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, FavaHandle, Item, Request, Scope, ScopeError, Sources, Update};
-use fava_accounts::{AccountError, Accounts, Signer, SignerAvailability, SignerError};
+use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_publications::{
@@ -85,10 +85,6 @@ fn loopback_env(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
         return Err(io::Error::other(format!("{name} must be a loopback ws:// URL")).into());
     }
     Ok(relay)
-}
-
-fn account_result<T>(result: Result<T, AccountError>) -> Result<T, io::Error> {
-    result.map_err(|error| io::Error::other(format!("account operation failed: {error:?}")))
 }
 
 fn assembly(policy: RecordingDecline) -> Result<(App, Events), Box<dyn Error>> {
@@ -236,12 +232,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let alice_keys = Keys::generate();
     let bob_keys = Keys::generate();
     let foreign_keys = Keys::generate();
-    let alice = account_result(fava.log_in(Arc::new(LocalSigner::new(alice_keys))))?;
-    let bob = account_result(fava.log_in(Arc::new(LocalSigner::new(bob_keys))))?;
-    account_result(fava.switch_account(alice))?;
+    let accounts = fava.accounts();
+    let alice = accounts.add_signer(Arc::new(LocalSigner::new(alice_keys)))?;
+    let bob = accounts.add_signer(Arc::new(LocalSigner::new(bob_keys)))?;
+    accounts.select_account(alice)?;
 
     let before_refusal = fava.publications().current();
-    fava.clear_current_account();
+    accounts.clear_current_account()?;
     assert!(matches!(
         scoped(&fava, None, [relay.clone()])?
             .publish(EventBuilder::new(Kind::TextNote, "no signer")),
@@ -253,10 +250,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         after_refusal.publications().count(),
         before_refusal.publications().count()
     );
-    account_result(fava.switch_account(alice))?;
+    accounts.select_account(alice)?;
 
     let no_signer = Keys::generate().public_key();
-    account_result(fava.add_account(no_signer))?;
+    accounts.add_account(no_signer)?;
     let publications_before_no_signer = fava.publications().current();
     let events_before_no_signer = stored_events(&events)?;
     let no_signer_result = scoped(&fava, Some(no_signer), [relay.clone()])?.publish(
@@ -272,11 +269,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
     assert_eq!(events_after_no_signer, events_before_no_signer);
 
     let unavailable = Keys::generate().public_key();
-    account_result(fava.add_signer(Arc::new(TemporarilyUnavailableSigner {
+    accounts.add_signer(Arc::new(TemporarilyUnavailableSigner {
         public_key: unavailable,
-    })))?;
+    }))?;
     assert_eq!(
-        fava.account_state()
+        accounts
+            .snapshot()
             .account(unavailable)
             .unwrap()
             .signer_availability(),
@@ -305,14 +303,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let alice_publication = scoped(&fava, None, [relay.clone()])?
         .publish(EventBuilder::new(Kind::TextNote, "gm from alice"))?;
     assert_eq!(alice_publication.current().unwrap().author(), alice);
-    account_result(fava.switch_account(bob))?;
+    accounts.select_account(bob)?;
     let alice_id = wait_for_acceptance(&alice_publication, &relay, alice).await?;
     assert_eq!(alice_publication.current().unwrap().author(), alice);
-    account_result(fava.switch_account(alice))?;
+    accounts.select_account(alice)?;
 
     let bob_publication = scoped(&fava, Some(bob), [relay.clone()])?
         .publish(EventBuilder::new(Kind::TextNote, "gm from bob"))?;
-    assert_eq!(fava.current_account(), Some(alice));
+    assert_eq!(accounts.current_account(), Some(alice));
     let bob_id = wait_for_acceptance(&bob_publication, &relay, bob).await?;
 
     let publications_before_sign = fava.publications().current();
@@ -321,7 +319,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         .sign(EventBuilder::new(Kind::TextNote, "bob signed first"))?;
     assert_eq!(bob_signed.pubkey, bob);
     bob_signed.verify()?;
-    assert_eq!(fava.current_account(), Some(alice));
+    assert_eq!(accounts.current_account(), Some(alice));
     assert_eq!(
         fava.publications().current().revision(),
         publications_before_sign.revision()
@@ -353,8 +351,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let foreign_author = foreign.pubkey;
     foreign.verify()?;
     assert!(
-        !fava
-            .account_state()
+        !accounts
+            .snapshot()
             .accounts()
             .iter()
             .any(|account| account.public_key() == foreign_author)

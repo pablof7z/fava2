@@ -8,7 +8,7 @@ use std::{
     task::{Context, Wake, Waker},
 };
 
-use fava_accounts::{Accounts, SignError, Signer, SignerAvailability, SignerError};
+use fava_accounts::{AccountError, Accounts, SignError, Signer, SignerAvailability, SignerError};
 use fava_event_model::ManualClock;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
@@ -610,7 +610,7 @@ fn accounts_observer_can_reenter_accounts() {
         let mut live = accounts.live();
         let mut changed = std::pin::pin!(live.changed());
         arm_reentry(changed.as_mut(), progress.clone(), move || {
-            reentrant.clear_current_account();
+            reentrant.clear_current_account().unwrap();
         });
 
         accounts.add_account(Keys::generate().public_key()).unwrap();
@@ -669,7 +669,7 @@ fn assert_signer_destructor_reentry_returns(
         let accounts = Accounts::new();
         let reentrant = accounts.clone();
         let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            reentrant.clear_current_account();
+            reentrant.clear_current_account().unwrap();
         });
         let public_key = Keys::generate().public_key();
         accounts
@@ -742,7 +742,7 @@ fn signer_availability_callback_can_reenter_accounts_during_refresh() {
         let accounts = Accounts::new();
         let reentrant = accounts.clone();
         let callback: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            reentrant.clear_current_account();
+            reentrant.clear_current_account().unwrap();
         });
         let signer = Arc::new(AvailabilityReenterSigner {
             public_key: Keys::generate().public_key(),
@@ -758,4 +758,40 @@ fn signer_availability_callback_can_reenter_accounts_during_refresh() {
             .unwrap();
         progress.send("outer transition returned").unwrap();
     });
+}
+
+#[tokio::test]
+async fn account_changes_after_shutdown_return_closed() {
+    let accounts = Accounts::new();
+    let keys = Keys::generate();
+    let public_key = keys.public_key();
+    accounts
+        .add_signer(Arc::new(LocalSigner::new(keys.clone())))
+        .unwrap();
+    accounts.shutdown().await;
+
+    assert_eq!(
+        accounts.add_account(Keys::generate().public_key()),
+        Err(AccountError::Closed)
+    );
+    assert_eq!(
+        accounts
+            .add_signer(Arc::new(LocalSigner::new(keys.clone())))
+            .err(),
+        Some(AccountError::Closed)
+    );
+    assert_eq!(
+        accounts.select_account(public_key),
+        Err(AccountError::Closed)
+    );
+    assert_eq!(
+        accounts.remove_account(public_key),
+        Err(AccountError::Closed)
+    );
+    assert_eq!(accounts.clear_current_account(), Err(AccountError::Closed));
+    assert_eq!(
+        accounts.refresh_signer_availability(public_key),
+        Err(AccountError::Closed)
+    );
+    assert_eq!(AccountError::Closed.to_string(), "accounts are shut down");
 }

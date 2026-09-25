@@ -110,7 +110,8 @@ impl AccountCommand {
                 Ok(Output::record([("current", public_key.into())]))
             }
             Self::ClearCurrent => {
-                accounts.clear_current_account();
+                let cleared = accounts.clear_current_account();
+                cleared.map_err(|error| CommandError::from_error(&error))?;
                 Ok(Output::record([("current", Output::Null)]))
             }
             Self::Remove { public_key } => {

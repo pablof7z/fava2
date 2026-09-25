@@ -42,7 +42,8 @@ async fn scoped_surface_has_one_snapshot_handle_and_six_operations() {
     let clone = fava.clone();
     let bob = Keys::generate();
     let relay: RelayUrl = "wss://relay.example".parse().unwrap();
-    fava.add_signer(Arc::new(LocalSigner::new(bob.clone())))
+    fava.accounts()
+        .add_signer(Arc::new(LocalSigner::new(bob.clone())))
         .unwrap();
 
     fava.apply(Scope {

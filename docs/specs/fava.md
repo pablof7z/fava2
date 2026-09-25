@@ -275,8 +275,7 @@ asking for it.
 2026-09-24 19:55, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. An agent had dropped
 the e2e REPL's `/account log-in` command, because it "would call the `Fava::log_in` passthrough, a
 second door, or need a two-step command", and recommended keeping it dropped until the library
-gets `Accounts::log_in`. Whether "remove the second door" also asks for `Fava`'s account
-passthroughs to go is open (A7). *Adjacent* (e2e-apps, accounts).
+gets `Accounts::log_in`. The other passthroughs went by the one-way rule (A7). *Adjacent* (e2e-apps, accounts).
 
 ### Requested, not met by master
 
@@ -321,19 +320,14 @@ The user decided these; master does not do them.
   no drop behaviour of its own (an owner may release its own work when its last clone drops, as
   Accounts does), and a `Fava` never shut down keeps its store and connections alive. The user
   does not care about shutdown and agreed to keep this shape.
-- A6. `Fava` exposes `accounts()` and passes twelve account methods through to Accounts:
-  `log_in` (add a signer, then select its account), `switch_account` (select), `log_out`
-  (remove), `current_account`, `account_state`, `add_account`, `add_signer`, `replace_signer`,
-  `remove_account`, `select_account`, `clear_current_account` and `can_sign_as`. Three of them
-  name, in a second vocabulary, transitions the others already offer.
-- A7. On master, `Fava` exposes `accounts()` and still forwards all twelve account methods of A6
-  (`crates/fava/src/lib.rs:191-231`). The user's "remove the seocnd door, fine" (2026-09-24 19:55)
-  answered an agent that used "a second door" for one thing only: an e2e REPL `/account log-in`
-  command would call the `Fava::log_in` passthrough beside Accounts, so the agent dropped the
-  command. That agent said nothing about the other passthroughs (`switch_account`, `log_out`,
-  `add_signer`, `remove_account`, `select_account`, …). The user's words ask for `Fava::log_in` to go
-  ([Accounts](accounts.md#requested-not-met-by-master)). Open: whether the other passthroughs go,
-  leaving `accounts()` as the one door; the user has not said ([Accounts](accounts.md) A18).
+- A6. `Fava` exposes `accounts()` as the one door to account operations. It has no account
+  passthroughs; its own `sign` is the scoped signing door (A8).
+- A7. The user's "remove the seocnd door, fine" (2026-09-24 19:55) named `Fava::log_in`. The other
+  eleven passthroughs (`switch_account`, `log_out`, `current_account`, `account_state`,
+  `add_account`, `add_signer`, `replace_signer`, `remove_account`, `select_account`,
+  `clear_current_account`, `can_sign_as`) were second doors by the same rule (one way of doing a
+  thing), so all twelve were deleted. Callers use `fava.accounts()`; what `log_in` did is
+  `add_signer` then `select_account` ([Accounts](accounts.md) A18).
 - A8. `sign`, `publish`, `query`, `count`, `watch` and `subscribe` on `Fava` each snapshot the
   shared defaults into a `FavaHandle` and call the same method on it; the handle calls the
   owners. There is no public `default_handle`.
@@ -399,8 +393,7 @@ same `watch` and `subscribe` an app uses ([Routing](routing.md)). It is called o
   the same code (A8).
 - Relays: `relays()` returns the pool; a relay's own operations (REQ, COUNT, NIP-11) are on the
   `Relay` it hands out ([Relays](relays.md)).
-- Accounts: `accounts()`, and twelve passthroughs to Accounts (A6, A7;
-  [Accounts](accounts.md)).
+- Accounts: `accounts()` only (A6, A7; [Accounts](accounts.md)).
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`, `ScopeError`),
 the subscription types (`Subscription`, `Request`, `LiveFilter`, `Item`, `Results`,

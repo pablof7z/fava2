@@ -220,10 +220,6 @@ fn expected(entries: &[(&str, &RelayUrl)]) -> GroupSet {
         .collect()
 }
 
-fn account_result<T>(result: Result<T, fava_accounts::AccountError>) -> io::Result<T> {
-    result.map_err(|error| io::Error::other(format!("account operation failed: {error:?}")))
-}
-
 /// Whether this `Fava` holds an open connection to `relay`. A relay is kept
 /// connected only while something made from it is held, so this is the
 /// chain's demand on that relay. The probe handle is dropped at once.
@@ -426,7 +422,7 @@ async fn wait_for_level(
     })?;
     let snapshot = states.snapshot();
     let followed = feed.followed.snapshot();
-    let selected = fava.current_account();
+    let selected = fava.accounts().current_account();
     check_provenance(fava, fixture, selected, &followed, &snapshot).await?;
     println!(
         "case={label} revision={} groups={:?} connected={:?} provenance={}",
@@ -452,9 +448,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let bob = Keys::generate();
     let base = Timestamp::now().as_secs().saturating_sub(30);
 
-    account_result(fava.add_account(viewer_a.public_key()))?;
-    account_result(fava.add_account(viewer_b.public_key()))?;
-    account_result(fava.select_account(viewer_a.public_key()))?;
+    let accounts = fava.accounts();
+    accounts.add_account(viewer_a.public_key())?;
+    accounts.add_account(viewer_b.public_key())?;
+    accounts.select_account(viewer_a.public_key())?;
 
     for (relay, event) in [
         (
@@ -625,7 +622,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     )
     .await?;
 
-    account_result(fava.select_account(viewer_b.public_key()))?;
+    accounts.select_account(viewer_b.public_key())?;
     wait_for_level(
         "selected-b",
         &fava,
@@ -639,7 +636,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     )
     .await?;
 
-    fava.clear_current_account();
+    accounts.clear_current_account()?;
     wait_for_level(
         "selected-none",
         &fava,
