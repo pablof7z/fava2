@@ -829,8 +829,8 @@ mod tests {
         assert!(results.events.contains_key(&accepted.id));
     }
 
-    #[test]
-    fn defaults_are_shared_while_handles_keep_independent_snapshots() {
+    #[tokio::test]
+    async fn defaults_are_shared_while_handles_keep_independent_snapshots() {
         let (fava, _control) = app();
         let clone = fava.clone();
         let before = fava.scoped(Scope::default()).unwrap();
@@ -873,8 +873,8 @@ mod tests {
         assert!(after.scope.routing());
     }
 
-    #[test]
-    fn scoped_rejects_direct_and_inherited_exclusive_routing_conflicts() {
+    #[tokio::test]
+    async fn scoped_rejects_direct_and_inherited_exclusive_routing_conflicts() {
         let (fava, _control) = app();
         let exclusive = BTreeSet::from([relay()]);
 
@@ -910,8 +910,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn rejected_apply_preserves_complete_shared_defaults_across_clones() {
+    #[tokio::test]
+    async fn rejected_apply_preserves_complete_shared_defaults_across_clones() {
         let (fava, _control) = app();
         let clone = fava.clone();
         let alice = Keys::generate().public_key();
@@ -949,8 +949,8 @@ mod tests {
         assert_eq!(clone.scoped(Scope::default()).unwrap().scope, before);
     }
 
-    #[test]
-    fn applied_exclusive_clear_retains_normalized_default_values() {
+    #[tokio::test]
+    async fn applied_exclusive_clear_retains_normalized_default_values() {
         let (fava, _control) = app();
         let relays = BTreeSet::from([relay()]);
 
@@ -977,8 +977,8 @@ mod tests {
         assert!(!snapshot.scope.routing());
     }
 
-    #[test]
-    fn scoped_clear_is_local_and_explicit_values_reset_the_snapshot() {
+    #[tokio::test]
+    async fn scoped_clear_is_local_and_explicit_values_reset_the_snapshot() {
         let (fava, _control) = app();
         let relays = BTreeSet::from([relay()]);
         fava.apply(Scope {
@@ -1027,8 +1027,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn scoped_account_signing_does_not_change_the_current_account() {
+    #[tokio::test]
+    async fn scoped_account_signing_does_not_change_the_current_account() {
         let (fava, _control) = app();
         let alice = Keys::generate();
         let bob = Keys::generate();
@@ -2098,8 +2098,8 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
-    #[test]
-    fn ordinary_publish_uses_applied_delivery_path_defaults() {
+    #[tokio::test]
+    async fn ordinary_publish_uses_applied_delivery_path_defaults() {
         let calls = Arc::new(AtomicUsize::new(0));
         let (fava, _control) = app();
         let fava = fava.routers(|_| {

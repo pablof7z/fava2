@@ -3578,8 +3578,8 @@ mod tests {
         assert_level(bob.public_key(), bob_note.id);
     }
 
-    #[test]
-    fn cache_on_support_affects_a_publication_but_only_caller_matches_enter_output() {
+    #[tokio::test]
+    async fn cache_on_support_affects_a_publication_but_only_caller_matches_enter_output() {
         let owner = test_events();
         let keys = Keys::generate();
         let old = event(&keys, Kind::Metadata, 1, "queued old");
@@ -3699,7 +3699,13 @@ mod tests {
         let owner = test_events();
         let note = event(&Keys::generate(), Kind::TextNote, 1, "synchronous");
         accept(&owner.events, note.clone());
-        let subscriptions = subscriptions(owner.events.clone());
+        // Building the owners needs a runtime; reading does not, so the reads
+        // below run after the runtime is left.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let subscriptions = {
+            let _entered = runtime.enter();
+            subscriptions(owner.events.clone())
+        };
         let filters = [Filter::new().kind(Kind::TextNote)];
 
         assert_eq!(
@@ -4237,8 +4243,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cache_free_query_still_reads_a_retained_publication() {
+    #[tokio::test]
+    async fn cache_free_query_still_reads_a_retained_publication() {
         let owner = test_events();
         let publications = test_publications(&owner.events);
         let local = event(&Keys::generate(), Kind::TextNote, 1, "retained local");

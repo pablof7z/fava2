@@ -621,10 +621,9 @@ A missing required argument is asked for at the terminal and fails a script (A13
 JSON (A14). Checks are `/expect` and `/expect-failure` (A15). Every command has a 30-second
 deadline, and `/shutdown` stops fava2 while the session keeps reading (A16). An app defines one
 clap command enum that mounts the shared `/key` and `/account` commands beside its own and calls
-`e2e_repl::run`. The engine builds its `Fava` inside the Tokio runtime: `fava-publications`
-returns without doing any work when it is called outside a runtime, so a `Fava` built off-runtime
-accepts publishes that never progress. That is a fava2 defect, logged by the build as a
-follow-up, not a rule for apps.
+`e2e_repl::run`. The engine builds its `Fava` inside the Tokio runtime, as every fava2 owner
+requires: `Publications::new` takes the current runtime once and panics off a runtime, as
+`fava-relay` does, so the mistake fails where it is made.
 
 ### Running an app
 

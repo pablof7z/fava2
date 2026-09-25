@@ -100,6 +100,15 @@ fn pool(transport: Arc<ChannelTransport>, events: Events) -> RelayPool {
 /// Opens Publications over a pool whose connections never complete and a
 /// Routing with no routers.
 fn open(accounts: Accounts, events: Events) -> Publications {
+    // These tests run on plain threads; Publications takes the runtime current
+    // at construction.
+    static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    });
+    let _entered = RUNTIME.enter();
     let (transport, control) = ChannelTransport::new();
     Box::leak(Box::new(control));
     Publications::new(
@@ -159,7 +168,8 @@ impl EventStore for DelayedEventStore {
 
     fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError> {
         self.gate.entered.send(()).unwrap();
-        self.gate.release.lock().unwrap().recv().unwrap();
+        // The progress observer saves too; a closed gate lets every waiter go.
+        let _ = self.gate.release.lock().unwrap().recv();
         self.inner.save(events, source)
     }
 
@@ -211,7 +221,7 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     });
     let returned_while_events_was_delayed = admitted_rx.recv_timeout(BOUND);
 
-    release_tx.send(()).unwrap();
+    drop(release_tx);
     advance.join().unwrap();
     admission.join().unwrap();
 
