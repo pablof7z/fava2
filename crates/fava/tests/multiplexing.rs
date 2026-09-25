@@ -1,19 +1,12 @@
-//! The multiplexing benchmark (design decision 9 of `event-ingest-matching`):
-//! `fan_in`, `fan_out` and `observer_latency`. Events arrive on many relay
-//! REQs, often the same event from several relays, and are verified once,
-//! matched, and delivered to many subscriptions and their observers; that
-//! fan-in/fan-out behaviour, not store speed or single-filter matching, is
-//! the headline number (`fava2-pad/directives.md`).
+//! The multiplexing benchmark: `fan_in`, `fan_out` and `observer_latency`.
+//! Events arrive on many relay REQs, often the same event from several
+//! relays, and are verified once, matched, and delivered to many
+//! subscriptions and their observers; that fan-in/fan-out behaviour, not
+//! store speed or single-filter matching, is the headline number. Results
+//! go in `docs/specs/verification.md`; the p99 thresholds are asserted below.
 //!
-//! Task 1.2 runs these three measures on TODAY'S code, before any of this
-//! change's production rewrite, and records the numbers under "Before" in
-//! `openspec/changes/event-ingest-matching/benchmarks.md`. No threshold is
-//! asserted here; task 6.1 adds the "After" run with thresholds
-//! once the rewrite lands.
-//!
-//! **Scope note (task 1.2, recorded here and in `benchmarks.md`).** Design
-//! decision 9's table gives `fan_in` 100,000 distinct events and `fan_out`
-//! 1,000 events per `k`. Run at those exact sizes, this benchmark's *shape*
+//! **Scope note.** The design's table gives `fan_in` 100,000 distinct events
+//! and `fan_out` 1,000 events per `k`. Run at those exact sizes, this benchmark's *shape*
 //! (`k`, `R` and `W` values, which determine the cost curves the design
 //! cares about) is unchanged, but the total wall-clock time to execute all
 //! of `fan_in` x `fan_out` x `observer_latency` at full size, on today's
@@ -939,8 +932,7 @@ fn abort_all(observed: impl IntoIterator<Item = Observed>) {
 /// fixture for the same 4 Tokio worker threads. On a large run this
 /// starves the next variant outright: it was the cause of the all-zero
 /// "with copies" and second-burst results this benchmark produced before
-/// this fix (see the module doc's Scope note and the "Before" section of
-/// benchmarks.md for the full account). Aborting every reader task first,
+/// this fix (see the module doc's Scope note). Aborting every reader task first,
 /// then explicitly awaiting `Fava::shutdown()` to completion, is this
 /// harness's own measurement isolation between variants, not a fava-2
 /// defect being worked around.
@@ -966,7 +958,7 @@ async fn finish(bench: Bench, observed: impl IntoIterator<Item = Observed>) {
     // events keeps spawning delivery-send tasks and consuming worker
     // threads for a long time after this variant is done with it --
     // starving the next variant's setup (this was the R=10-after-R=1
-    // "connected_relays=0/10" bug; see benchmarks.md's "Before" section).
+    // "connected_relays=0/10" bug).
     bench.fixture.abort_tasks();
 }
 
