@@ -286,9 +286,9 @@ His words:
 Verdict: RULE-DECIDED (fix fava, not the app). The shape is an implementation call with an Opus
 review, not a question for him.
 
-Work: code in `fava-live`: one composite "wait until this live value satisfies a predicate"
-over the existing `changed()` primitive; apps and the REPL delete their loops. Size M. Risk low.
-Owned by live-values. Before the A2 conversions. Plain change.
+Work (superseded: the user declined combinators on `Live`, see `open-questions.md` item 3): one
+`e2e_repl::wait_until` over `Live::changed()` in the e2e engine crate; the REPL uses it now and each app
+uses it when converted to a REPL. Nothing goes into `fava-live`.
 
 ### e2e-apps: `account_result` shim because `AccountError` is not an error
 
@@ -422,6 +422,6 @@ Order (smallest first, dependencies respected):
 5. Account REPL: shared `/event publish|read|count|watch|accept`, `/account replace-signer`,
    drop `/profile`, add the current-account-following watch and its script, README showcase (M).
 6. Polished REPL: colour, completion, contextual prompt, terminal only (M).
-7. Library: relay connection state without demand; live wait helper (M each).
+7. Library: relay connection state without demand (M).
 8. Convert the six remaining app groups to vertical REPLs, one change each, README showcase each,
    `/scope apply` and the rest of the owed APIs in the events REPL (L).

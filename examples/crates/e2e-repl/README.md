@@ -44,6 +44,7 @@ $me = /account add-signer $bob.secret_key
 | `account` | `KeyCommand`, `AccountCommand` |
 | `event` | `EventCommand`: `/event publish`, `read`, `follow`, `changed`; the kind is always given |
 | `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share |
+| `wait` | `wait_until`: waits on a `Live` until a predicate holds; the one wait every app uses |
 
 ## Public surface
 
