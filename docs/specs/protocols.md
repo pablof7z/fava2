@@ -824,7 +824,9 @@ The user decided these; master does not do them.
 - A4. `followed_keys` decodes kind 3 only. Any other kind gives no keys, so a `p` mention in a note
   never becomes a follow. A `p` row whose second value is not a hex key is skipped.
 - A5. `follow` and `unfollow` take the list the app passes, as an `EventRecord`, and return a
-  builder with no timestamp; publishing sets it. `follow` compares keys already present
+  builder. An edit of a list is stamped `created_at = max(now, base.created_at + 1)`, so it wins
+  over the list it edits even in the same second (the user: "the best known version + 1?"); `follow`
+  with no list leaves `created_at` unset and publishing sets it (Publications A3). `follow` compares keys already present
   semantically and adds only new ones; `unfollow` removes only readable matching rows. Content,
   unreadable rows, unrelated tags and their order are kept. Nothing rebases the edit onto a newer
   list later.
