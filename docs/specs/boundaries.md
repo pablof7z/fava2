@@ -956,9 +956,7 @@ and what is immediately related. Both are recorded; the later one governs scope
   reduction belongs beside the event store's. The user agreed to one event level (2026-09-19, see
   [Subscriptions](subscriptions.md)) and said "not carrying two sources of truth for one fact"
   (2026-08-30); the ledger does not say where the one rule lives.
-- A10. Open: whether `Fava`'s account passthroughs other than `log_in` go. The user said "remove
-  the seocnd door, fine" of `Fava::log_in` (2026-09-24) only.
-- A11. Fixed caps in crates (for example 4,096 recent ids) are not counted
+- A10. Fixed caps in crates (for example 4,096 recent ids) are not counted
   as violations. The user called invented limits "made up" and prefers none, and accepted those
   needed by the language or the design (2026-08-26); each cap is undecided.
 
@@ -967,7 +965,7 @@ and what is immediately related. Both are recorded; the later one governs scope
 ### The owner map
 
 Each crate owns one thing and knows no more than its dependencies say. This is what `master`
-builds; behavior is in the linked specs. The column lists non-test uses; item 5 lists manifest
+builds; behavior is in the linked specs. The column lists non-test uses; item 3 lists manifest
 entries used only in tests.
 
 | Crate | Owns | Depends on (fava crates the non-test code uses) | Must not know |
@@ -984,13 +982,13 @@ entries used only in tests.
 | `fava-relay-pools` | one `Relay` per `(URL, required account)` | relay | a relay's transport or protocol |
 | `fava-routing` | the routing engine and `Route` ([Routing](routing.md)) | live | any router, Subscriptions, Publications |
 | `fava-router-app`, `-fallback` | fixed relay sets | routing | discovery |
-| `fava-router-hints`, `-outbox` | relay hints; NIP-65 relay lists | `fava`, publications, live, routing | relay connections |
+| `fava-router-hints`, `-outbox` | relay hints; NIP-65 relay lists | `fava`, live, routing | relay connections |
 | `fava-scope` | `Scope`, `ResolvedScope` ([Scope](scope.md)) | none | any owner |
 | `fava-publications` | durable publication intent, signing wait, destinations ([Publications](publications.md)) | accounts, events, event-model, relay, relay-pools, routing | how a protocol builds its events (see below) |
 | `fava-publications-redb` | one redb table holding the publication state | publications | signing, routing, delivery |
 | `fava-subscriptions` | query, count, watch, subscribe over one event level ([Subscriptions](subscriptions.md)) | events, event-store, event-model, live, publications, relay, relay-pools, routing | signing, accounts |
 | `fava` | assembly and delegation, `FavaHandle` ([Fava](fava.md)) | accounts, events, event-store, publications, relay, relay-pools, routing, scope, subscriptions, transport-websocket | any protocol, any domain state |
-| `fava-follows`, `fava-simple-groups` | one protocol each: kinds, decoders, builders, live values ([Protocols](protocols.md)) | `fava`, publications, live | verification, storage, relays, routing, signing, publishing |
+| `fava-follows`, `fava-simple-groups` | one protocol each: kinds, decoders, builders, live values ([Protocols](protocols.md)) | `fava`, live; `fava-simple-groups` also publications | verification, storage, relays, routing, signing, publishing |
 
 `fava-follows` owns kind 3. `fava-simple-groups` owns kinds 39000 to 39005, the 9000-range group
 management events and kind 10009. `fava-router-outbox` owns kind 10002. No other crate names those
@@ -1009,58 +1007,55 @@ kinds.
 
 ### Master vs rulings
 
-Each item was found by reading `master`; A7 says how to read the list. Item 1 breaks a rule
-the user stated in Requested. Items 2 and 3 are confirmed duplication whose owner is still open
-(A9, A8); items 4 to 6 are candidates whose ruling is open.
+Each item was found by reading `master`; A7 says how to read the list. Items 1 and 2 are
+confirmed duplication whose owner is still open (A9, A8); items 3 and 4 are candidates whose
+ruling is open.
 
-1. **`fava-relay` re-checks its own signer's event.** `fava-relay` builds the NIP-42 AUTH event
-   (`crates/fava-relay/src/context.rs`, `auth_builder`); `AccountAuthenticationSigner` in
-   `crates/fava/src/lib.rs` only signs the given builder as an account. `fava-relay` re-checks the id and
-   signature of the event its own signer just produced
-   (`crates/fava-relay/src/relay.rs:835-836`, `verify_id` and `verify_signature`), against
-   "sig verification MUST ONLY HAPPNE ONCE! ONLY AT EVENT INGEST" (2026-08-17).
-2. **Two implementations of the replaceable-winner rule and the deletion rule (open owner).**
-   `crates/fava-event-store-sqlite/src/lib.rs:47` (the `winners` table) and `:415-427` rank a
-   replaceable event by `created_at` and id; `crates/fava-subscriptions/src/lib.rs:519-533`
-   (`EventRank`), `:598-1013` (`LevelIndex`, `coordinate_members`) and `:863-911` (the deletion
-   index) do the same over accepted events and publications. `fava-event-model` owns `deletes`
-   (`crates/fava-event-model/src/lib.rs:107`), which subscriptions uses. Rule: one owner per fact
-   (2026-08-30). Owner open: A9.
-3. **`fava-publications` builds other protocols' events (open owner).** `crates/fava-publications/src/lib.rs:125-345`
+1. **Two implementations of the replaceable-winner rule and the deletion rule (open owner).**
+   `crates/fava-event-store-sqlite/src/lib.rs:49` (the `winners` table), `:316-346` (replacement)
+   and `:355-395` (deletion) rank a replaceable event by `created_at` and id;
+   `crates/fava-subscriptions/src/lib.rs:518-531` (`EventRank`), `:597-1000` (`LevelIndex`,
+   `coordinate_members`, `coordinate_winners`) and `:862-998` (the deletion index and
+   `is_deleted`) do the same over accepted events and publications. `fava-event-model` owns
+   `deletes` (`crates/fava-event-model/src/lib.rs:107`), which subscriptions uses. Rule: one owner
+   per fact (2026-08-30). Owner open: A9.
+2. **`fava-publications` builds other protocols' events (open owner).** `crates/fava-publications/src/lib.rs:122-355`
    (`EventTarget`, `RepostTarget`, `ThreadMarker`, `TagValue`, `EventReference`, `EventBuilderExt`,
-   `ConstructionError`), `:394-485` (`reply`: NIP-10 for kind 1, NIP-22 kind 1111 otherwise) and
-   `:487-527` (`repost`: kind 6 or 16) sit in the crate that owns publication intent and signing
-   waits, and `fava-simple-groups` imports them (`crates/fava-simple-groups/src/lib.rs:15`).
+   `ConstructionError`), `:406-497` (`reply`: NIP-10 for kind 1, NIP-22 kind 1111 otherwise) and
+   `:499-538` (`repost`: kind 6 or 16) sit in the crate that owns publication intent and signing
+   waits, and `fava-simple-groups` imports them (`crates/fava-simple-groups/src/lib.rs:16`).
    Rules: construction, signing and publishing are "three separate things" (2026-06-28); a crate
    decides NIP-10 versus NIP-22 for reads and writes (2026-06-30); "publish is not concerned with
    how to route" (2026-08-18). Owner open: A8.
-4. **`Fava` holds passthroughs beside its owners.** `crates/fava/src/lib.rs:191-231` is
-   `accounts()` and twelve methods that call `Accounts`, among them `log_in` (`:194`), which the
-   user asked to remove on 2026-09-24. Each account operation has two doors. A10 records that
-   only `log_in` was named.
-5. **Manifests name dependencies the crates use only in tests.** Eight normal dependencies: `fava-events`
-   in `fava-relay-pools` and `fava-transport-websocket` (`Cargo.toml:10` each) and in
-   `fava-follows` and `fava-routing`; `fava-live` in `fava`, `fava-publications`, `fava-router-app`
-   and `fava-router-fallback`.
-6. **AUTH and the NIP-11 fetch sit in `fava-relay`.** `crates/fava-relay/src/relay.rs` is one
-   2,221-line file: the connection loop, the filter-coverage rules (`:560-757`), AUTH (`:799-845`,
-   `:1527-1625`), the NIP-11 fetch (`:859`) and COUNT and send state. The split the user asked for
-   on 2026-08-19, networking apart from subscription aggregation and execution, exists: the socket
-   is in `fava-transport-websocket`. What remains open is AUTH. On 2026-09-01 the user described
-   an authentication owner that listens for connection-state changes and asks the app's policy;
-   [Authentication](authentication.md) records that AUTH sits inside the relay (A19) and what in
-   the user's words master does not meet. This is an Authentication question, not a finding.
+3. **Manifests name dependencies the crates use only in tests, or not at all.** Used only under
+   `#[cfg(test)]` in `src`: `fava-events` in `fava-relay-pools` (`Cargo.toml:10`; use at
+   `src/lib.rs:86`) and `fava-live` in `fava-publications` (`Cargo.toml:13`; use at
+   `src/lib.rs:2429-2430`). Named in no file of the crate: `fava-events` in `fava-routing`
+   (`Cargo.toml:13`), `fava-live` in `fava-router-app` and `fava-router-fallback` (`Cargo.toml:9`
+   each); `fava-live` in `fava` (`Cargo.toml:13`) is used only by `crates/fava/tests/`.
+4. **AUTH and the NIP-11 fetch sit in `fava-relay`.** `crates/fava-relay/src/relay.rs` (582 lines)
+   holds the shared state and delegates to `relay/connection.rs` (the connection loop),
+   `relay/cover.rs` (filter coverage), `relay/auth.rs` (AUTH), `relay/document.rs` (the NIP-11
+   fetch, `fetch_document` at `:28`), `relay/sends.rs` and `relay/sharing.rs`. The split the user
+   asked for on 2026-08-19, networking apart from subscription aggregation and execution, exists:
+   the socket is in `fava-transport-websocket`. What remains open is AUTH. On 2026-09-01 the user
+   described an authentication owner that listens for connection-state changes and asks the app's
+   policy; [Authentication](authentication.md) records that AUTH sits inside the relay (A19) and
+   what in the user's words master does not meet. This is an Authentication question, not a
+   finding.
 
 Checked and found clean, each search paired with one that hits: no relay URL or pubkey is
 hardcoded in `crates/*/src` outside tests (`wss?://` matches only the scheme rewrite in
 `fava-transport-websocket/src/lib.rs:202-203`); nothing polls (`sleep` and `interval` match only
-the reconnect backoff at `fava-relay/src/relay.rs:1977`, the reply and flush deadlines at `:2059`
-and `:2062`, and the clock's expiry wake at `fava-event-model/src/lib.rs:157`); the only bech32
+the reconnect backoff at `fava-relay/src/relay/connection.rs:341`, the reply and flush deadlines
+at `:415` and `:418`, and the clock's expiry wake at `fava-event-model/src/lib.rs:157`; the other
+`sleep` hits are inside test modules); the only bech32
 use is the encode and decode of the shareable group address
 (`fava-simple-groups/src/lib.rs:140,168`); no crate names another protocol's kind except items 1
-to 3 and NIP-09 deletions, which the event model (`fava-event-model/src/lib.rs:108`), accept in
-`fava-events` (`fava-events/src/lib.rs:600`), the SQLite store (`fava-event-store-sqlite/src/lib.rs:450`)
-and subscriptions (item 2) each name.
+and 2, the AUTH kind 22242 in `fava-relay` (`context.rs:47`, its own protocol) and NIP-09 deletions,
+which the event model (`fava-event-model/src/lib.rs:108`), accept in
+`fava-events` (`fava-events/src/lib.rs:550`), the SQLite store (`fava-event-store-sqlite/src/lib.rs:355`)
+and subscriptions (item 1) each name.
 
-Not counted: `Fava` keeps the shared defaults (`crates/fava/src/lib.rs:46`) although its README
+Not counted: `Fava` keeps the shared defaults (`crates/fava/src/lib.rs:41`, `:97-119`) although its README
 says it "holds no domain state". Whether defaults are domain state is [Scope](scope.md)'s question.
