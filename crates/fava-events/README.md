@@ -7,7 +7,9 @@ provenance, replaceable winners, expiration, and filtered watches. An
 ## Responsibilities and owned state
 
 An `Events` owner saves accepted events and their sources before delivering
-changes to watches. Watch signals are wake-only: consumers drain the complete
+changes to watches, except an event that matches watches and only ones opened
+with `include_history: false` (the cache off): it is delivered and not saved.
+Watch signals are wake-only: consumers drain the complete
 queued change set after a wake.
 
 ## Accept a verified event and query the current truth

@@ -242,7 +242,7 @@ a watch takes whether it reads stored history from this scope.
 2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent's
 numbered questions on the store and scope design. "10 no" answers the agent's item 10, "`cache:
 false` affects reads only, and every event is still written to the cache": a scope with the cache
-off does not write to the cache ([Requested, not met by master](#requested-not-met-by-master)).
+off does not write to the cache (A26).
 The first line is about `Request::from`: it is not kept
 because a test uses it. Storing after delivering, fire and forget, is changed by the 2026-09-14 11:05 entry
 below.
@@ -293,7 +293,7 @@ couples verification to storage; the user agreed and proposed the presence check
 > Even verify the ID is retardedly wrong; only verify the event and signature if it’s going to be ingested because it’s a new fucking event!!! …
 
 2026-09-14 13:16, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Verifying only a new
-event is not met by master (A3; [Requested, not met by master](#requested-not-met-by-master)).
+event is done by master (A3).
 
 > It obviously belongs to the store implementation to reject an older event on same coordinate during the store.put(event) …
 
@@ -615,8 +615,9 @@ for it to be simplified.
   from every open subscription at its expiration ([Subscriptions](subscriptions.md) A18), so a
   second expiry path in `fava-events` would repeat it (one door per thing). On 2026-09-14 14:05 an
   agent proposed an expiry timer in `fava-events`; the user did not choose it (14:07 entry).
-- A12. A watch opens with `WatchOptions { include_history }`. `include_history: false` skips
-  the stored history at opening and at refiltering. A watch has no source restriction: the scope's
+- A12. A watch opens with `WatchOptions { include_history }`, the scope's cache flag.
+  `include_history: false` skips the stored history at opening and at refiltering, and takes part
+  in the save decision (A26). A watch has no source restriction: the scope's
   exclusive relays restrict what an app observes one level up, once: `fava` sets
   `SubscribeOptions.sources` from `Scope::exclusive_relays` and Subscriptions applies it
   ([Subscriptions](subscriptions.md)). Deleted `WatchOptions.sources` by the user's 2026-09-15 07:36
@@ -666,6 +667,16 @@ for it to be simplified.
 - A25. `Watch::refilter(filters)` changes a watch's filters in place: records the new filters no
   longer match are removed, and the store is read only for what the new filters add (nothing when
   `include_history` is false). If that read fails, the watch keeps its old filters.
+- A26. A scope with the cache off writes nothing, decided here and nowhere else. `accept` matches
+  each verified event once, before `save`, against the watches. The event is saved unless it matches
+  at least one watch and every match has `include_history: false`; an event no watch matches is
+  saved. Replacements and deletions follow the same rule. Delivery is unchanged: every match
+  receives the event, saved or not, and a deletion removes from a watch any held record it deletes,
+  including one the store never saw. Delivery happens after the save, so if a watch registered
+  or refiltered between the match and the save (`Matcher` epoch changed) the match is redone
+  before delivering; otherwise it is reused, keeping one match check per event. `fava-relay` and
+  the store carry no cache flag: the scope review's need for REQ provenance in `fava-relay`
+  does not exist ([Event store](event-store.md) A24).
 
 ## Design
 
@@ -739,10 +750,4 @@ observe through `fava.subscribe`.
 
 The user decided these; master does not do them.
 
-- A scope with the cache off does not write what it brings in to the cache: an agent listed "`cache:
-  false` affects reads only, and every event is still written to the cache" and the user answered
-  "10 no" (2026-09-11 15:42). Firm. Master saves every accepted non-ephemeral event whatever a
-  scope's cache setting: `Events::accept(events, source)` takes no scope, and its one `store.save`
-  call runs for every batch; the cache setting reaches `fava-events` only as a watch's
-  `include_history`, which controls reads (A12). See [Scope](scope.md) and
-  [Event store](event-store.md).
+None.

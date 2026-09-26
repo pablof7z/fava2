@@ -317,8 +317,8 @@ an agent's numbered list for the scope. Item 9 was "Events read over AUTH as Bob
 Verse private group) are visible to Alice's scopes: **yes, visible**, since every account in one
 Fava belongs to one local user"; the user agreed (A12). Item 10 was "`cache: false` affects reads
 only, and every event is still written to the cache: **yes**. One relay REQ serves several scopes,
-so \"don't store\" can't be per scope"; the user answered no. The user's words do not say which part the user
-rejected; master still writes every event ([Requested, not met by master](#requested-not-met-by-master)).
+so \"don't store\" can't be per scope"; the user answered no. Read as: a cache-off scope writes
+nothing (A7).
 The same message opens by rejecting keeping `Request::from` for a test (item 12). Items 11 and
 13 to 16 got no answer in it; the agent asked them again at 16:56, and the user answered at 18:11
 (below).
@@ -344,8 +344,7 @@ the agent's 16:56 list, each item recommended "Yes":
   `on_relays` names where to ask and publish, `exclusive_relays` separately limits what reads
   accept.
 - "6. Replacements and deletions always reach the cache, even with cache off?": no. With the user's
-  15:42 "10 no", a cache-off scope does not write to the cache
-  ([Requested, not met by master](#requested-not-met-by-master)).
+  15:42 "10 no", a cache-off scope does not write to the cache (A7).
 - "7. The two odd scope combinations get meanings, not errors?": yes. The agent's two
   combinations were exclusive relays with no relay set, and relays off with a relay set. Changed
   on 2026-09-17 15:25 (below): an invalid combination fails at `scoped()`.
@@ -667,14 +666,6 @@ The user decided these; master does not do them.
   live inputs come from observations opened elsewhere, and the protocol helpers that open them
   (`fava_follows::follows`, `follow_lists`, the `fava-simple-groups` reads) take `&Fava` and run
   under the shared defaults, not under the scope of the operation that uses them (A13).
-- `cache: false` does not only affect reads: an agent listed "`cache: false` affects reads only,
-  and every event is still written to the cache" and the user answered "10 no" (2026-09-11 15:42);
-  asked at 16:56 whether "Replacements and deletions always reach the cache, even with cache off",
-  the user answered "6 no" (18:11). Together: a scope with the cache off does not write what it brings
-  in to the cache, replacements and deletions included (agents' notes: "neither reads nor writes
-  the cache"). His later definition "sources.cache = query the cache?" (2026-09-17 10:09) speaks
-  only of reading and does not withdraw it. Firm. Master writes every accepted non-ephemeral event whatever the scope says;
-  `cache` controls only stored history on reads (A7).
 
 ### Unsourced
 
@@ -717,8 +708,9 @@ None. The two scope rules agents' working notes recorded as the user's both come
   `watch` and `subscribe`; matches accepted after the call opens still arrive. Stored records a
   retained publication needs to be reduced correctly (its accepted copy, the current version of
   its coordinate, a deletion that names it) are still read but not emitted for that reason. It
-  does not stop events from being saved, although the user rejected that (Requested, not met
-  by master).
+  also stops writes: an event is saved unless every watch it matches has the cache off, decided in
+  `fava-events` from each watch's cache flag, with no REQ provenance in `fava-relay`
+  ([Events](events.md) A26; "10 no", "6 no", 2026-09-11).
 - A8. Retained publications appear in reads whatever `cache` says. Open: on 2026-09-07 the user
   floated, "if it's easy to implement", that a no-cache query not match queued events because
   the queue "is a store after all", and that a queued event show only when its destinations

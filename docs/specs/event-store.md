@@ -588,11 +588,6 @@ not withdraw the 2026-09-11 "10 no" and "6 no" about writing to the cache (A24).
 
 The user decided these; master does not do them.
 
-- A scope with the cache off does not write to the cache: "10 no" (2026-09-11 15:42) to "every
-  event is still written to the cache", and "6 no" (18:11) to replacements and deletions always
-  reaching it. Firm; the user's 2026-09-17 "sources.cache = query the cache?" speaks only of reading and
-  does not withdraw it. Master saves every accepted event whatever the scope (A24;
-  [Scope](scope.md#requested-not-met-by-master)).
 - Stores and routers are passed as calls when Fava is built, and crate folders are grouped by
   purpose (2026-09-07 08:34, settled 08:58). Firm on the shape; the syntax is illustrative.
   Master takes a prebuilt `Events` built from a store, and keeps crates flat under `crates/`
@@ -672,9 +667,14 @@ The user decided these; master does not do them.
 - A22. The store keeps no account: events read over AUTH as any account are in the one cache.
 - A23. The cache has no size limit, eviction or compaction; it grows until the app removes the
   file.
-- A24. Every accepted non-ephemeral event is saved, whatever the scope of the operation that
-  brought it in; `cache` controls only reading stored history ([Scope](scope.md)). This is not
-  what the user asked ([Requested, not met by master](#requested-not-met-by-master)).
+- A24. A scope with the cache off writes nothing ("10 no", "6 no", 2026-09-11). `fava-events`
+  decides, per event, before it calls `save`: the event is saved unless it matches at least one
+  watch and every watch it matches has the cache off (`include_history: false`). An event no watch
+  matches is saved. Replacements and deletions follow the same rule, so a deletion or newer
+  version only cache-off watches wanted is delivered and not saved. The store has no cache flag
+  and `fava-relay` has no REQ provenance for it ([Events](events.md) A26). Cost, accepted with
+  the decision: a later cache-on feed does not see an event only a cache-off feed wanted until a
+  relay sends it again, and a copy of it from another relay is verified again.
 - A25. The store is given the `Clock` it reads at construction: `SystemClock` in apps,
   `ManualClock` in tests.
 - A26. A store's correctness is fixed by one shared suite: `fava-event-store/tests/conformance.rs`

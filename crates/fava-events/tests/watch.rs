@@ -172,6 +172,97 @@ fn history_disabled_skips_opening_and_refilter_queries_but_observes_future_event
     assert_eq!(change_ids(&watch.drain()), vec![(true, future.id)]);
 }
 
+fn stored(events: &Events, event: &Event) -> bool {
+    !events
+        .watch(vec![Filter::new().id(event.id)])
+        .unwrap()
+        .1
+        .is_empty()
+}
+
+fn cache_off() -> WatchOptions {
+    WatchOptions {
+        include_history: false,
+    }
+}
+
+#[test]
+fn event_only_cache_off_watches_match_is_not_saved_but_is_delivered() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
+    let alice = Keys::generate();
+    let (watch, _) = events
+        .watch_with_options(vec![Filter::new().kind(Kind::TextNote)], cache_off())
+        .unwrap();
+    let note = at(&alice, Kind::TextNote, 20, "note", vec![]);
+    accept(&events, &note);
+    assert_eq!(change_ids(&watch.drain()), vec![(true, note.id)]);
+    assert!(!stored(&events, &note));
+}
+
+#[test]
+fn event_a_cache_on_watch_also_matches_is_saved() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
+    let alice = Keys::generate();
+    let (_off, _) = events
+        .watch_with_options(vec![Filter::new().kind(Kind::TextNote)], cache_off())
+        .unwrap();
+    let (_on, _) = events
+        .watch(vec![Filter::new().author(alice.public_key())])
+        .unwrap();
+    let note = at(&alice, Kind::TextNote, 20, "note", vec![]);
+    accept(&events, &note);
+    assert!(stored(&events, &note));
+}
+
+#[test]
+fn event_no_watch_matches_is_saved() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
+    let alice = Keys::generate();
+    let (_off, _) = events
+        .watch_with_options(vec![Filter::new().kind(Kind::Metadata)], cache_off())
+        .unwrap();
+    let note = at(&alice, Kind::TextNote, 20, "note", vec![]);
+    accept(&events, &note);
+    assert!(stored(&events, &note));
+}
+
+#[test]
+fn cache_off_replacement_and_deletion_are_delivered_but_not_saved() {
+    let test = TestStore::new(1_000);
+    let events = Events::new(test.store.clone());
+    let alice = Keys::generate();
+    let (watch, _) = events
+        .watch_with_options(vec![Filter::new().author(alice.public_key())], cache_off())
+        .unwrap();
+    let monday = at(&alice, Kind::RelayList, 100, "monday", vec![]);
+    let tuesday = at(&alice, Kind::RelayList, 200, "tuesday", vec![]);
+    accept(&events, &monday);
+    accept(&events, &tuesday);
+    assert_eq!(change_ids(&watch.drain()), vec![(true, tuesday.id)]);
+    assert!(!stored(&events, &monday));
+    assert!(!stored(&events, &tuesday));
+
+    let note = at(&alice, Kind::TextNote, 300, "note", vec![]);
+    accept(&events, &note);
+    watch.drain();
+    let deletion = at(
+        &alice,
+        Kind::EventDeletion,
+        400,
+        "",
+        vec![Tag::event(note.id)],
+    );
+    accept(&events, &deletion);
+    assert_eq!(
+        change_ids(&watch.drain()),
+        vec![(true, deletion.id), (false, note.id)]
+    );
+    assert!(!stored(&events, &deletion));
+}
+
 #[test]
 fn newer_relay_list_replaces_the_opening_match() {
     let test = TestStore::new(1_000);
@@ -395,7 +486,12 @@ fn narrowing_and_empty_watch_make_no_query() {
         .refilter(vec![Filter::new().author(alice.public_key())])
         .unwrap();
     assert_eq!(
-        watch.drain().current.keys().copied().collect::<BTreeSet<_>>(),
+        watch
+            .drain()
+            .current
+            .keys()
+            .copied()
+            .collect::<BTreeSet<_>>(),
         BTreeSet::from([alice_note.id])
     );
     assert!(store.fail_next.load(Ordering::Relaxed));
