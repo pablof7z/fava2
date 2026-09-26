@@ -11,9 +11,14 @@ autotests = false
 name = "e2e"
 path = "tests/e2e.rs"
 
+[[bin]]
+name = "publication-progress"
+path = "src/main.rs"
+
 [dependencies]
+clap.workspace = true
+e2e-repl.workspace = true
 fava.workspace = true
-fava-event-store-sqlite.workspace = true
 fava-live.workspace = true
 fava-publications.workspace = true
 fava-routing.workspace = true

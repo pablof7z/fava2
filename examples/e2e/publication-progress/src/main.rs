@@ -1,322 +1,503 @@
+//! The publications REPL: publish to fixed relays or let routers choose, then read what
+//! each relay answered, whether the publication ended, and the route that chose the relays.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::ExitCode;
 use std::time::Duration;
 
-use fava::{Fava, FavaHandle, Request, Scope, ScopeError, Sent, Sources, Stores};
-use fava_event_store_sqlite::SqliteEventStore;
-use fava_live::{Changes, Live};
-use fava_publications::{MemoryPublicationStore, Publication, PublicationState, PublishError};
+use clap::Subcommand;
+use e2e_repl::{AccountCommand, CommandError, Commands, KeyCommand, Output, Session, wait_until};
+use fava::{Fava, LiveFilter, Request, Scope, Sent, Sources, Update};
+use fava_live::Live;
+use fava_publications::{Publication, PublicationState};
 use fava_routing::{Destination, Route, RouteRequest, Router, RouterWork, Routers};
-use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
-};
+use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-const OPERATION_DEADLINE: Duration = Duration::from_secs(10);
-const SILENCE_OBSERVATION_DEADLINE: Duration = Duration::from_millis(750);
-/// The failure endpoint ends a connection right after it reads an EVENT, and
-/// otherwise only after two seconds without one. Two connections ended
-/// within this deadline therefore each carried the event.
-const REWRITE_WITNESS_DEADLINE: Duration = Duration::from_millis(1_500);
-
+/// The kind of the events that name a relay for the routers to add.
 const ROUTE_CONTROL_KIND: Kind = Kind::Custom(30_078);
 
-type MemoryApp = Fava;
-type MemoryPublication = Publication;
-static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
-
-fn on(
-    app: &MemoryApp,
-    relays: impl IntoIterator<Item = RelayUrl>,
-) -> Result<FavaHandle, ScopeError> {
-    app.scoped(Scope {
-        sources: Sources {
-            on_relays: Some(relays.into_iter().collect()),
-            ..Sources::default()
-        },
-        ..Scope::default()
-    })
+#[derive(Subcommand)]
+enum ProgressApp {
+    /// Keys.
+    #[command(subcommand)]
+    Key(KeyCommand),
+    /// Accounts.
+    #[command(subcommand)]
+    Account(AccountCommand),
+    /// Publications: publish, wait, read.
+    #[command(subcommand)]
+    Publication(PublicationCommand),
+    /// The route a publication kept.
+    Route {
+        /// The number `/publication publish` returned.
+        publication: u64,
+        /// Wait until the route's destinations are exactly these relays.
+        #[arg(long = "destination")]
+        destinations: Vec<RelayUrl>,
+        /// Wait until the route's revision is above this one.
+        #[arg(long)]
+        after: Option<u64>,
+    },
+    /// A relay's connection.
+    #[command(subcommand)]
+    Relay(RelayCommand),
+    /// The silent relay fixture's receipt side channel.
+    #[command(subcommand)]
+    Silence(SilenceCommand),
 }
 
-fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
-    let path = std::env::temp_dir().join(format!(
-        "fava2-publication-progress-{}-{}.db",
-        std::process::id(),
-        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
-    ));
-    Ok(SqliteEventStore::create(path, Default::default())?)
-}
-
-#[derive(Clone)]
-struct Options {
-    accept: RelayUrl,
-    refuse: RelayUrl,
-    silence: RelayUrl,
-    failure: RelayUrl,
-    indexer: RelayUrl,
-    later: RelayUrl,
-    silence_receipt_socket: PathBuf,
-}
-
-fn loopback_env(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
-    let relay: RelayUrl = std::env::var(name)
-        .map_err(|_| io::Error::other(format!("{name} must name an owned fixture")))?
-        .parse()?;
-    if !relay.as_str().starts_with("ws://127.0.0.1:")
-        && !relay.as_str().starts_with("ws://localhost:")
-    {
-        return Err(io::Error::other(format!("{name} must be a loopback ws:// URL")).into());
+impl Commands for ProgressApp {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::Key(command) => command.run(session).await,
+            Self::Account(command) => command.run(session).await,
+            Self::Publication(command) => command.run(session).await,
+            Self::Route {
+                publication,
+                destinations,
+                after,
+            } => route(session, publication, destinations, after).await,
+            Self::Relay(command) => command.run(session).await,
+            Self::Silence(command) => command.run().await,
+        }
     }
-    Ok(relay)
+
+    /// Installs the router every publication without named relays goes through.
+    fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
+        let router = ExpandingRouter::new(
+            &fava,
+            fixture_url("FAVA_E2E_INDEXER_URL")?,
+            [
+                fixture_url("FAVA_E2E_ACCEPT_URL")?,
+                fixture_url("FAVA_E2E_REFUSE_URL")?,
+            ],
+        )?;
+        Ok(fava.routers(move |_| Routers::new().with(router)))
+    }
 }
 
-fn options() -> Result<Options, Box<dyn Error>> {
-    Ok(Options {
-        accept: loopback_env("FAVA_E2E_ACCEPT_URL")?,
-        refuse: loopback_env("FAVA_E2E_REFUSE_URL")?,
-        silence: loopback_env("FAVA_E2E_SILENCE_URL")?,
-        failure: loopback_env("FAVA_E2E_FAILURE_URL")?,
-        indexer: loopback_env("FAVA_E2E_INDEXER_URL")?,
-        later: loopback_env("FAVA_E2E_LATER_URL")?,
-        silence_receipt_socket: std::env::var_os("FAVA_E2E_SILENCE_RECEIPT_SOCKET")
+fn fixture_url(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
+    Ok(std::env::var(name)
+        .map_err(|_| io::Error::other(format!("{name} must name a fixture relay")))?
+        .parse()?)
+}
+
+#[derive(Subcommand)]
+enum PublicationCommand {
+    /// Publishes an event of a kind as the current account (or `--as`) without
+    /// waiting, and keeps the publication: `{ publication, event_id, routed }`.
+    /// `--fixed` sends only to the `--relay`s named, and none is refused; without
+    /// it the routers choose the relays.
+    Publish {
+        /// The event content.
+        content: String,
+        /// The event kind.
+        #[arg(long)]
+        kind: u16,
+        /// Publish as this account instead of the current one.
+        #[arg(long = "as")]
+        account: Option<PublicKey>,
+        /// Send only to the named relays.
+        #[arg(long)]
+        fixed: bool,
+        /// A relay to send to.
+        #[arg(long = "relay", requires = "fixed")]
+        relays: Vec<RelayUrl>,
+    },
+    /// Waits until every condition given holds, then shows the publication.
+    Wait {
+        /// The number `/publication publish` returned.
+        publication: u64,
+        /// The event carries a valid signature.
+        #[arg(long)]
+        signed: bool,
+        /// The publication has ended.
+        #[arg(long)]
+        terminal: bool,
+        /// The publication is published: its done-when rule holds.
+        #[arg(long)]
+        published: bool,
+        /// The relay is one of its destinations.
+        #[arg(long = "destination")]
+        destinations: Vec<RelayUrl>,
+        /// The relay accepted it.
+        #[arg(long = "accepted")]
+        accepted: Vec<RelayUrl>,
+        /// The relay refused it.
+        #[arg(long = "refused")]
+        refused: Vec<RelayUrl>,
+    },
+    /// Shows the publication as it is now; `--relay` adds that relay's answer.
+    Show {
+        /// The number `/publication publish` returned.
+        publication: u64,
+        /// The relay whose answer is added: `answer` is Accepted, Refused,
+        /// Unanswered, or null when it is no destination.
+        #[arg(long)]
+        relay: Option<RelayUrl>,
+    },
+    /// Fails if the publication changes within the time, else shows it. A
+    /// deadline of this command, not the publication's completion.
+    Idle {
+        /// The number `/publication publish` returned.
+        publication: u64,
+        /// How long it must stay unchanged, in milliseconds.
+        #[arg(long)]
+        ms: u64,
+    },
+    /// How many publications the app retains: `{ count }`.
+    Count,
+}
+
+/// A publication kept across lines, and the route it had when it was made.
+struct KeptPublication {
+    publication: Publication,
+    route: Option<Route>,
+}
+
+/// The publications kept, by number.
+#[derive(Default)]
+struct Kept {
+    by_number: BTreeMap<u64, KeptPublication>,
+    last: u64,
+}
+
+impl Kept {
+    fn get(&self, number: u64) -> Result<&KeptPublication, CommandError> {
+        self.by_number
+            .get(&number)
+            .ok_or_else(|| CommandError::new(format!("no publication {number}")))
+    }
+}
+
+fn answer_name(answer: Option<&Sent>) -> &'static str {
+    match answer {
+        None => "Unanswered",
+        Some(Sent::Accepted { .. }) => "Accepted",
+        Some(Sent::Refused { .. }) => "Refused",
+    }
+}
+
+/// The publication as it is: `route` is whether it still retains a route, which
+/// it releases once its routers finished.
+fn state_output(number: u64, state: &PublicationState, publication: &Publication) -> Output {
+    Output::record([
+        ("publication", number.into()),
+        ("event_id", state.event().id.into()),
+        ("signed", state.event().verify_signature().into()),
+        ("terminal", state.is_terminal().into()),
+        ("published", state.published().into()),
+        ("routing", state.routing().into()),
+        ("route", publication.route().is_some().into()),
+        (
+            "destination_count",
+            (state.destinations().count() as u64).into(),
+        ),
+        (
+            "destinations",
+            Output::List(state.destinations().map(Into::into).collect()),
+        ),
+    ])
+}
+
+/// Waits on the publication's own change signal until `done` holds; a publication
+/// that failed stops the wait.
+async fn wait_publication(
+    publication: &Publication,
+    done: impl Fn(&PublicationState) -> bool,
+) -> Result<PublicationState, CommandError> {
+    loop {
+        let state = publication
+            .current()
+            .ok_or_else(|| CommandError::new("the publication disappeared"))?;
+        if let Some(error) = state.error() {
+            return Err(CommandError::from_error(error));
+        }
+        if done(&state) {
+            return Ok(state);
+        }
+        if !publication.changed().await {
+            return Err(CommandError::new("the publication observation closed"));
+        }
+    }
+}
+
+impl PublicationCommand {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::Publish {
+                content,
+                kind,
+                account,
+                fixed,
+                relays,
+            } => {
+                let scope = Scope {
+                    account: account.map_or(Update::Inherit, |account| Update::set(Some(account))),
+                    sources: Sources {
+                        on_relays: fixed.then(|| relays.into_iter().collect()),
+                        ..Sources::default()
+                    },
+                };
+                let publication = session
+                    .fava()
+                    .scoped(scope)
+                    .map_err(|error| CommandError::from_error(&error))?
+                    .publish(EventBuilder::new(Kind::from(kind), content))
+                    .map_err(|error| CommandError::from_error(&error))?;
+                let event_id = publication
+                    .current()
+                    .ok_or_else(|| CommandError::new("the publication disappeared"))?
+                    .event()
+                    .id;
+                let route = publication.route();
+                let routed = route.is_some();
+                let kept = session.state::<Kept>();
+                kept.last += 1;
+                kept.by_number
+                    .insert(kept.last, KeptPublication { publication, route });
+                Ok(Output::record([
+                    ("publication", kept.last.into()),
+                    ("event_id", event_id.into()),
+                    ("routed", routed.into()),
+                ]))
+            }
+            Self::Wait {
+                publication,
+                signed,
+                terminal,
+                published,
+                destinations,
+                accepted,
+                refused,
+            } => {
+                let kept = session.state::<Kept>().get(publication)?;
+                let state = wait_publication(&kept.publication, |state| {
+                    (!signed || state.event().verify_signature())
+                        && (!terminal || state.is_terminal())
+                        && (!published || state.published())
+                        && destinations
+                            .iter()
+                            .all(|relay| state.destinations().any(|known| known == relay))
+                        && accepted
+                            .iter()
+                            .all(|relay| matches!(state.answer(relay), Some(Sent::Accepted { .. })))
+                        && refused
+                            .iter()
+                            .all(|relay| matches!(state.answer(relay), Some(Sent::Refused { .. })))
+                })
+                .await?;
+                Ok(state_output(publication, &state, &kept.publication))
+            }
+            Self::Show { publication, relay } => {
+                let kept = session.state::<Kept>().get(publication)?;
+                let state = kept
+                    .publication
+                    .current()
+                    .ok_or_else(|| CommandError::new("the publication disappeared"))?;
+                let mut output = state_output(publication, &state, &kept.publication);
+                if let (Some(relay), Output::Record(fields)) = (relay, &mut output) {
+                    let is_destination = state.destinations().any(|known| known == &relay);
+                    let answer = state.answer(&relay);
+                    fields.push((
+                        "answer".to_owned(),
+                        is_destination.then(|| answer_name(answer)).into(),
+                    ));
+                    fields.push((
+                        "message".to_owned(),
+                        answer
+                            .map(|sent| match sent {
+                                Sent::Accepted { message } | Sent::Refused { message } => {
+                                    message.as_str()
+                                }
+                            })
+                            .into(),
+                    ));
+                }
+                Ok(output)
+            }
+            Self::Idle { publication, ms } => {
+                let id = session.state::<Kept>().get(publication)?.publication.id();
+                // A new handle reports only changes from now on.
+                let observer = session
+                    .fava()
+                    .publication(id)
+                    .ok_or_else(|| CommandError::new("the publication is unknown"))?;
+                if tokio::time::timeout(Duration::from_millis(ms), observer.changed())
+                    .await
+                    .is_ok()
+                {
+                    return Err(CommandError::new(format!(
+                        "the publication changed within {ms} ms"
+                    )));
+                }
+                let kept = session.state::<Kept>().get(publication)?;
+                let state = observer
+                    .current()
+                    .ok_or_else(|| CommandError::new("the publication disappeared"))?;
+                Ok(state_output(publication, &state, &kept.publication))
+            }
+            Self::Count => Ok(Output::record([(
+                "count",
+                (session.fava().publications().publications().count() as u64).into(),
+            )])),
+        }
+    }
+}
+
+/// Waits until the route matches, then returns it: `{ revision, finished, destinations }`.
+async fn route(
+    session: &mut Session,
+    publication: u64,
+    destinations: Vec<RelayUrl>,
+    after: Option<u64>,
+) -> Result<Output, CommandError> {
+    let kept = session.state::<Kept>().get(publication)?;
+    let route = kept
+        .route
+        .as_ref()
+        .ok_or_else(|| CommandError::new("the publication made no route"))?;
+    let wanted: BTreeSet<RelayUrl> = destinations.into_iter().collect();
+    let mut live = route.live();
+    let level = wait_until(&mut live, |state| {
+        let named: BTreeSet<RelayUrl> = state
+            .destinations()
+            .iter()
+            .map(|destination| destination.relay().clone())
+            .collect();
+        Ok((wanted.is_empty() || named == wanted)
+            && after.is_none_or(|revision| state.revision().get() > revision))
+    })
+    .await?;
+    let state = level.value();
+    Ok(Output::record([
+        ("revision", state.revision().get().into()),
+        ("finished", state.finished().into()),
+        (
+            "destinations",
+            Output::List(
+                state
+                    .destinations()
+                    .iter()
+                    .map(|destination| destination.relay().into())
+                    .collect(),
+            ),
+        ),
+    ]))
+}
+
+#[derive(Subcommand)]
+enum RelayCommand {
+    /// Waits, within the time, until the relay's connection has ended this many
+    /// times: `{ connections_ended }`. The failure fixture ends a connection
+    /// right after it reads an EVENT and otherwise only after two seconds, so
+    /// two ended within 1500 ms each carried the event.
+    Drops {
+        /// The relay.
+        relay: RelayUrl,
+        /// How many connections must have ended.
+        #[arg(long)]
+        count: u64,
+        /// The time to wait, in milliseconds.
+        #[arg(long)]
+        within_ms: u64,
+    },
+}
+
+impl RelayCommand {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::Drops {
+                relay,
+                count,
+                within_ms,
+            } => {
+                // The pool shares one relay per `(URL, required account)` pair; this
+                // unscoped lookup retrieves the relay a send without an account uses.
+                let relay = session.fava().relays().relay(relay, None);
+                let mut connected = relay.connected();
+                let probe = connected.clone();
+                // Each connection sets `connected` true, then false when it ends.
+                let ended = |probe: &Live<bool>| probe.revision() / 2;
+                tokio::time::timeout(
+                    Duration::from_millis(within_ms),
+                    wait_until(&mut connected, |_| Ok(ended(&probe) >= count)),
+                )
+                .await
+                .map_err(|_| {
+                    CommandError::new(format!(
+                        "{} connections ended, fewer than {count} within {within_ms} ms",
+                        ended(&probe)
+                    ))
+                })??;
+                Ok(Output::record([(
+                    "connections_ended",
+                    ended(&probe).into(),
+                )]))
+            }
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum SilenceCommand {
+    /// Waits until the silent relay fixture reports it read this event, on the
+    /// receipt socket `FAVA_E2E_SILENCE_RECEIPT_SOCKET`. The report is the
+    /// fixture's observation, never a relay answer.
+    Witness {
+        /// The event the silent relay must have read.
+        event: EventId,
+    },
+}
+
+impl SilenceCommand {
+    async fn run(self) -> Result<Output, CommandError> {
+        let Self::Witness { event } = self;
+        let socket = std::env::var_os("FAVA_E2E_SILENCE_RECEIPT_SOCKET")
             .map(PathBuf::from)
             .ok_or_else(|| {
-                io::Error::other(
-                    "FAVA_E2E_SILENCE_RECEIPT_SOCKET must name the owned receipt socket",
-                )
-            })?,
-    })
-}
-
-fn memory_app() -> Result<MemoryApp, Box<dyn Error>> {
-    Ok(Fava::builder(Stores {
-        event_cache: event_store()?,
-        unpublished_queue: MemoryPublicationStore::new(),
-    })
-    .build()?)
-}
-
-fn signed(keys: &Keys, content: &str) -> Result<Event, Box<dyn Error>> {
-    Ok(EventBuilder::new(Kind::TextNote, content).finalize(keys)?)
-}
-
-/// Each destination's outcome by relay, including unanswered destinations.
-fn answer_states(state: &PublicationState) -> BTreeMap<RelayUrl, &'static str> {
-    state
-        .destinations()
-        .map(|relay| {
-            let outcome = match state.answer(relay) {
-                None => UNANSWERED,
-                Some(Sent::Accepted { .. }) => ACCEPTED,
-                Some(Sent::Refused { .. }) => REFUSED,
-            };
-            (relay.clone(), outcome)
-        })
-        .collect()
-}
-
-const UNANSWERED: &str = "Unanswered";
-const ACCEPTED: &str = "Accepted";
-const REFUSED: &str = "Refused";
-
-/// What the refuse fixture answers every EVENT with.
-const REFUSAL: &str = "refused by owned fixture";
-
-async fn wait_for_memory_state(
-    publication: &MemoryPublication,
-    mut matches: impl FnMut(&PublicationState) -> bool,
-    description: &str,
-) -> Result<PublicationState, Box<dyn Error>> {
-    tokio::time::timeout(OPERATION_DEADLINE, async {
-        loop {
-            let state = publication
-                .current()
-                .ok_or_else(|| io::Error::other("publication disappeared"))?;
-            if matches(&state) {
-                return Ok::<_, Box<dyn Error>>(state);
-            }
-            if !publication.changed().await {
-                return Err(io::Error::other("Publications observation closed").into());
-            }
+                CommandError::new("FAVA_E2E_SILENCE_RECEIPT_SOCKET must name the receipt socket")
+            })?;
+        let stream = tokio::net::UnixStream::connect(&socket)
+            .await
+            .map_err(|error| CommandError::new(format!("receipt socket: {error}")))?;
+        let mut line = String::new();
+        BufReader::new(stream)
+            .read_line(&mut line)
+            .await
+            .map_err(|error| CommandError::new(format!("receipt socket: {error}")))?;
+        if line.trim_end() != event.to_hex() {
+            return Err(CommandError::new(format!(
+                "the silent relay reported {:?}, expected {event}",
+                line.trim_end()
+            )));
         }
-    })
-    .await
-    .map_err(|_| io::Error::other(format!("{description} exceeded ten seconds")))?
-}
-
-async fn observe_silence_receipt(
-    socket: &PathBuf,
-    event_id: EventId,
-) -> Result<(), Box<dyn Error>> {
-    let stream = tokio::time::timeout(OPERATION_DEADLINE, tokio::net::UnixStream::connect(socket))
-        .await
-        .map_err(|_| io::Error::other("silence receipt connection exceeded ten seconds"))??;
-    let mut line = String::new();
-    tokio::time::timeout(
-        OPERATION_DEADLINE,
-        BufReader::new(stream).read_line(&mut line),
-    )
-    .await
-    .map_err(|_| io::Error::other("silence EVENT receipt exceeded ten seconds"))??;
-    if line.trim_end() != event_id.to_hex() {
-        return Err(io::Error::other(format!(
-            "silence receipt named {:?}, expected {event_id}",
-            line.trim_end()
-        ))
-        .into());
+        Ok(Output::record([("event_id", event.into())]))
     }
-    Ok(())
-}
-
-async fn fixed_scenarios(options: &Options) -> Result<(), Box<dyn Error>> {
-    let app = memory_app()?;
-    let keys = Keys::generate();
-
-    let exact = signed(&keys, "fixed accept and refusal")?;
-    let exact_id = exact.id;
-    let fixed = on(&app, [options.accept.clone(), options.refuse.clone()])?.publish(exact)?;
-    assert!(fixed.route().is_none());
-    let fixed_state =
-        wait_for_memory_state(&fixed, |state| state.is_terminal(), "fixed exact outcomes").await?;
-    assert_eq!(
-        answer_states(&fixed_state),
-        BTreeMap::from([
-            (options.accept.clone(), ACCEPTED),
-            (options.refuse.clone(), REFUSED),
-        ])
-    );
-    assert_eq!(fixed_state.event().id, exact_id);
-    assert!(
-        fixed_state.answers().any(|(_, answer)| answer
-            == &Sent::Refused {
-                message: REFUSAL.into()
-            }),
-        "the refusal keeps the relay's message"
-    );
-    assert!(fixed_state.is_terminal());
-    assert!(!fixed_state.published());
-    println!(
-        "fixed exact event={} accept=Accepted refuse=Refused terminal=true published=false",
-        exact_id
-    );
-
-    let dropped_event = signed(&keys, "fixed transport ending")?;
-    let dropped_event_id = dropped_event.id;
-    let dropped = on(&app, [options.failure.clone()])?.publish(dropped_event)?;
-    // The pool shares one relay per `(URL, required account)` pair; this
-    // unscoped lookup retrieves the relay the send uses.
-    let failure_relay = app.relays().relay(options.failure.clone(), None);
-    let connected = failure_relay.connected();
-    // Each connection sets `connected` true, then false when it ends:
-    // revision 4 means two connections ended.
-    let mut connection_changes = connected.changes();
-    tokio::time::timeout(REWRITE_WITNESS_DEADLINE, async {
-        while connected.revision() < 4 {
-            connection_changes
-                .changed()
-                .await
-                .map_err(|_| io::Error::other("failure relay observation closed"))?;
-        }
-        Ok::<_, io::Error>(())
-    })
-    .await
-    .map_err(|_| {
-        io::Error::other("the failure endpoint did not receive the event on a second connection")
-    })??;
-    let rewritten = dropped
-        .current()
-        .ok_or_else(|| io::Error::other("publication disappeared"))?;
-    assert_eq!(
-        answer_states(&rewritten),
-        BTreeMap::from([(options.failure.clone(), UNANSWERED)])
-    );
-    assert_eq!(rewritten.event().id, dropped_event_id);
-    assert!(!rewritten.is_terminal());
-    assert!(!rewritten.published());
-    println!(
-        "fixed failure event={} connections_ended={} rewritten=true answer=Unanswered terminal=false published=false",
-        dropped_event_id,
-        connected.revision() / 2
-    );
-    drop(failure_relay);
-
-    let silent_event = signed(&keys, "fixed relay silence")?;
-    let silent_event_id = silent_event.id;
-    let silent = on(&app, [options.silence.clone()])?.publish(silent_event)?;
-    let waiting = wait_for_memory_state(
-        &silent,
-        |state| {
-            state.event().verify_signature()
-                && answer_states(state).get(&options.silence) == Some(&UNANSWERED)
-        },
-        "silent unanswered destination",
-    )
-    .await?;
-    assert!(!waiting.is_terminal());
-    assert!(!waiting.published());
-    observe_silence_receipt(&options.silence_receipt_socket, silent_event_id).await?;
-    let witnessed = silent
-        .current()
-        .ok_or_else(|| io::Error::other("publication disappeared after silence receipt"))?;
-    assert_eq!(
-        answer_states(&witnessed).get(&options.silence),
-        Some(&UNANSWERED)
-    );
-    assert_eq!(witnessed.event().id, silent_event_id);
-    let before = answer_states(&witnessed);
-    let silence_observer = app
-        .publication(silent.id())
-        .ok_or_else(|| io::Error::other("silent publication is unknown"))?;
-    let deadline =
-        tokio::time::timeout(SILENCE_OBSERVATION_DEADLINE, silence_observer.changed()).await;
-    assert!(
-        deadline.is_err(),
-        "silent fixture produced a publication wake"
-    );
-    let after = silence_observer
-        .current()
-        .ok_or_else(|| io::Error::other("publication disappeared"))?;
-    assert_eq!(answer_states(&after), before);
-    assert_eq!(
-        answer_states(&after).get(&options.silence),
-        Some(&UNANSWERED)
-    );
-    assert!(!after.is_terminal());
-    println!(
-        "fixed silence event={} receipt=witnessed answer=Unanswered observation_deadline_ms=750 terminal=false",
-        silent_event_id
-    );
-
-    let before = app.publications().publications().count();
-    let refusal = on(&app, Vec::<RelayUrl>::new())?
-        .publish(signed(&keys, "refused fixed publish without relays")?);
-    if !matches!(refusal, Err(PublishError::NoDeliveryPath { .. })) {
-        return Err(io::Error::other("empty fixed publication was not refused").into());
-    }
-    assert_eq!(app.publications().publications().count(), before);
-    println!("fixed empty destinations=refused-before-admission");
-    Ok(())
 }
 
 /// Routes publications to two fixed relays plus every relay named by the
-/// controller's control events on the indexer. Reads get no relays.
+/// control events of the app's accounts on the indexer. Reads get no relays.
 struct ExpandingRouter {
-    /// The relays the controller's control events name, from one
-    /// subscription that asks only the indexer.
-    named: Option<Live<BTreeSet<RelayUrl>>>,
+    /// The relays the control events name, from one subscription that asks only
+    /// the indexer.
+    named: Live<BTreeSet<RelayUrl>>,
     initial: [RelayUrl; 2],
 }
 
 impl ExpandingRouter {
-    fn new(
-        app: &MemoryApp,
-        indexer: RelayUrl,
-        controller: PublicKey,
-        initial: [RelayUrl; 2],
-    ) -> Result<Self, Box<dyn Error>> {
+    fn new(app: &Fava, indexer: RelayUrl, initial: [RelayUrl; 2]) -> Result<Self, Box<dyn Error>> {
+        let accounts = app.accounts().live().map(|snapshot| {
+            snapshot
+                .accounts()
+                .iter()
+                .map(|account| account.public_key())
+                .collect::<BTreeSet<_>>()
+        });
         let named = app
             .scoped(Scope {
                 sources: Sources {
@@ -325,14 +506,12 @@ impl ExpandingRouter {
                 },
                 ..Scope::default()
             })?
-            .subscribe(Request::new([Filter::new()
-                .kind(ROUTE_CONTROL_KIND)
-                .author(controller)]))?
+            .subscribe(Request::new([LiveFilter::from(
+                Filter::new().kind(ROUTE_CONTROL_KIND),
+            )
+            .authors(accounts)]))?
             .flat_map(|control| control.event().content.parse::<RelayUrl>().ok());
-        Ok(Self {
-            named: Some(named),
-            initial,
-        })
+        Ok(Self { named, initial })
     }
 }
 
@@ -350,7 +529,7 @@ impl Router for ExpandingRouter {
         Box::new(ExpandingWork {
             author: Some(publication.author()),
             initial: self.initial.to_vec(),
-            named: self.named.clone(),
+            named: Some(self.named.clone()),
         })
     }
 }
@@ -380,11 +559,11 @@ impl RouterWork for ExpandingWork {
             .collect()
     }
 
-    fn changes(&self) -> Option<Changes> {
+    fn changes(&self) -> Option<fava_live::Changes> {
         self.named.as_ref().map(Live::changes)
     }
 
-    /// Looking until the controller has named a relay.
+    /// Looking until a control event has named a relay.
     fn finished(&self) -> bool {
         self.named
             .as_ref()
@@ -392,163 +571,6 @@ impl RouterWork for ExpandingWork {
     }
 }
 
-async fn wait_for_route(
-    route: &Route,
-    mut matches: impl FnMut(&fava_routing::RouteState) -> bool,
-    description: &str,
-) -> Result<std::sync::Arc<fava_routing::RouteState>, Box<dyn Error>> {
-    let mut live = route.live();
-    tokio::time::timeout(OPERATION_DEADLINE, async {
-        loop {
-            let snapshot = route.snapshot();
-            if matches(&snapshot) {
-                return Ok::<_, Box<dyn Error>>(snapshot);
-            }
-            live.changed()
-                .await
-                .map_err(|_| io::Error::other("Route observation closed"))?;
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other(format!("{description} exceeded ten seconds")))?
-}
-
-async fn routed_scenario(options: &Options) -> Result<(), Box<dyn Error>> {
-    let controller = Keys::generate();
-    let indexer = options.indexer.clone();
-    let controller_key = controller.public_key();
-    let initial = [options.accept.clone(), options.refuse.clone()];
-    let app = memory_app()?;
-    let router = ExpandingRouter::new(&app, indexer, controller_key, initial)?;
-    let app = app.routers(move |_| Routers::new().with(router));
-
-    let event = signed(&Keys::generate(), "routed exact event")?;
-    let event_id = event.id;
-    let publication = app.publish(event)?;
-    let route = publication
-        .route()
-        .ok_or_else(|| io::Error::other("implicit publication did not retain its Route"))?;
-    let mut retained_route_live = route.live();
-    let initial_relays = BTreeSet::from([options.accept.clone(), options.refuse.clone()]);
-    let initial_route = wait_for_route(
-        &route,
-        |state| {
-            state
-                .destinations()
-                .iter()
-                .map(|destination| destination.relay().clone())
-                .collect::<BTreeSet<_>>()
-                == initial_relays
-        },
-        "initial routed selection",
-    )
-    .await?;
-    let initial_revision = initial_route.revision();
-
-    let routed_exact = wait_for_memory_state(
-        &publication,
-        |state| {
-            let outcomes = answer_states(state);
-            outcomes.get(&options.accept) == Some(&ACCEPTED)
-                && outcomes.get(&options.refuse) == Some(&REFUSED)
-        },
-        "routed exact outcomes",
-    )
-    .await?;
-    assert_eq!(routed_exact.event().id, event_id);
-    assert!(!routed_exact.is_terminal());
-    assert!(
-        !routed_exact.published(),
-        "one accepted relay does not finish a publication whose routers are still looking"
-    );
-    println!(
-        "routed exact event={} accept=Accepted refuse=Refused terminal=false published=false",
-        event_id
-    );
-
-    let control =
-        EventBuilder::new(ROUTE_CONTROL_KIND, options.later.to_string()).finalize(&controller)?;
-    let control_publication = on(&app, [options.indexer.clone()])?.publish(control)?;
-    let control_state = wait_for_memory_state(
-        &control_publication,
-        |state| state.published(),
-        "route expansion control publication",
-    )
-    .await?;
-    assert!(control_state.is_terminal());
-
-    let expanded_relays = BTreeSet::from([
-        options.accept.clone(),
-        options.refuse.clone(),
-        options.later.clone(),
-    ]);
-    let expanded = tokio::time::timeout(OPERATION_DEADLINE, async {
-        loop {
-            let state = route.snapshot();
-            if state.revision() > initial_revision
-                && state
-                    .destinations()
-                    .iter()
-                    .map(|destination| destination.relay().clone())
-                    .collect::<BTreeSet<_>>()
-                    == expanded_relays
-            {
-                return Ok::<_, Box<dyn Error>>(state);
-            }
-            retained_route_live
-                .changed()
-                .await
-                .map_err(|_| io::Error::other("retained Route observation closed"))?;
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other("live Route expansion exceeded ten seconds"))??;
-    let acquired = wait_for_memory_state(
-        &publication,
-        |state| {
-            state.event().id == event_id
-                && matches!(state.answer(&options.later), Some(Sent::Accepted { .. }))
-                && state.is_terminal()
-        },
-        "later routed delivery",
-    )
-    .await?;
-    assert_eq!(
-        answer_states(&acquired),
-        BTreeMap::from([
-            (options.accept.clone(), ACCEPTED),
-            (options.refuse.clone(), REFUSED),
-            (options.later.clone(), ACCEPTED),
-        ])
-    );
-    assert_eq!(acquired.event().id, event_id);
-    assert!(
-        acquired.is_terminal(),
-        "the routers finished and every relay answered"
-    );
-    assert!(!acquired.routing());
-    assert!(
-        acquired.published(),
-        "two relays accepted after the routers finished"
-    );
-    assert!(
-        publication.route().is_none(),
-        "a finished route is released"
-    );
-    println!(
-        "routed acquired revision={} later={} event={} answer=Accepted terminal=true published=true",
-        expanded.revision().get(),
-        options.later,
-        event_id
-    );
-    Ok(())
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
-    let options = options()?;
-    fixed_scenarios(&options).await?;
-    routed_scenario(&options).await?;
-    println!("publication-progress scenarios=passed");
-    Ok(())
+fn main() -> ExitCode {
+    e2e_repl::run::<ProgressApp>()
 }

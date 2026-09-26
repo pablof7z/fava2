@@ -1,5 +1,6 @@
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn runfile(path: &str) -> PathBuf {
     PathBuf::from(std::env::var("TEST_SRCDIR").expect("Bazel runfiles directory"))
@@ -8,24 +9,50 @@ fn runfile(path: &str) -> PathBuf {
 }
 
 #[test]
-fn full_publication_progress_scenarios_use_shared_fixtures() {
+fn progress_script_runs_against_the_publication_progress_fixture() {
     let runner = runfile("examples/crates/e2e-support/live/run-supervised.py");
     let app = runfile("examples/e2e/publication-progress/publication-progress");
-    let ordinary_relay_runfile = match option_env!("FAVA_E2E_ORDINARY_RELAY_RUNFILE") {
-        Some(path) => path,
-        None => panic!("Bazel must declare the ordinary relay runfile path"),
-    };
-    let ordinary_relay = runfile(ordinary_relay_runfile);
+    let script = std::fs::read_to_string(runfile(
+        "examples/e2e/publication-progress/scripts/progress.txt",
+    ))
+    .expect("read scripts/progress.txt");
+    let ordinary_relay = runfile(env!("FAVA_E2E_ORDINARY_RELAY_RUNFILE"));
     let temporary = std::env::var("TEST_TMPDIR").expect("Bazel writable test directory");
-    let status = Command::new("python3")
+    let mut child = Command::new("python3")
         .arg(runner)
         .arg("--")
         .arg(app)
-        .env("FAVA_E2E_PROFILE", "publication-progress")
-        .env("FAVA_E2E_ORDINARY_RELAY_BIN", ordinary_relay)
         .env("TMPDIR", &temporary)
         .env("FAVA_E2E_FIXTURE_CACHE", &temporary)
-        .status()
+        .env("FAVA_E2E_PROFILE", "publication-progress")
+        .env("FAVA_E2E_ORDINARY_RELAY_BIN", ordinary_relay)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("start the shared E2E launcher");
-    assert!(status.success(), "shared E2E launcher failed: {status}");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(script.as_bytes())
+        .expect("write the script");
+    let output = child.wait_with_output().expect("wait for the launcher");
+    assert!(
+        output.status.success(),
+        "the progress script failed: {}\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout is text");
+    for line in script
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+    {
+        assert!(
+            stdout.contains(&format!("> {line}\n")),
+            "`{line}` did not run"
+        );
+    }
 }
