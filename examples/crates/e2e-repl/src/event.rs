@@ -43,6 +43,13 @@ pub enum EventCommand {
         #[arg(long = "relay", required = true)]
         relays: Vec<RelayUrl>,
     },
+    /// Hands an event signed earlier to the event level as local (`Fava::accept`) without
+    /// publishing it: `{ id, author, kind, created_at, content }`.
+    #[command(name = "accept-signed")]
+    AcceptSigned {
+        /// The event id `/account sign` or `/signed create` returned.
+        event_id: EventId,
+    },
     /// Counts the events the event level holds, published or not, that match the
     /// filters given (`Fava::count`). Every filter is optional; none counts all.
     Count {
@@ -107,6 +114,14 @@ impl EventCommand {
                     ..Scope::default()
                 };
                 publish_in(session, scope, event).await
+            }
+            Self::AcceptSigned { event_id } => {
+                let event = signed_event(session, event_id)?;
+                session
+                    .fava()
+                    .accept(event.clone())
+                    .map_err(|error| CommandError::from_error(&error))?;
+                Ok(event_output(&event))
             }
             Self::Count { kind, author } => {
                 let mut filter = Filter::new();

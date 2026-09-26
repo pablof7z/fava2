@@ -102,6 +102,7 @@ results.changed().await?; // wakes when the account switches or an event arrives
 /signed create <secret_key> <content> --kind <n>
 /event publish <content> --kind <n> --relay <url>... [--as <public_key>]
 /event publish-signed <event_id> --relay <url>...
+/event accept-signed <event_id>
 /event count [--kind <n>] [--author <public_key>]
 /event read --kind <n> [--author <public_key>] [--relay <url>...] [--no-cache]
 /event follow --kind <n> [--relay <url>...] [--no-cache]

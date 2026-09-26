@@ -45,7 +45,7 @@ $me = /account add-signer $bob.secret_key
 | `input` | the input thread: `Terminal` (reedline, crossterm), `Script`, one request at a time |
 | `run` | modes, prompting, the deadline, `Session`, the built-ins |
 | `account` | `KeyCommand`, `AccountCommand` |
-| `event` | `EventCommand`: `/event publish`, `publish-signed`, `count`, `read`, `follow`, `changed`; the kind is always given, except to count |
+| `event` | `EventCommand`: `/event publish`, `publish-signed`, `accept-signed`, `count`, `read`, `follow`, `changed`; the kind is always given, except to count |
 | `signed` | `SignedCommand`: `/signed create`, signing with a key that is not in Accounts; keeps the events `/account sign` and `/signed create` return by id, and `signed_event` reads one back |
 | `scope` | `ScopeCommand`: `/scope apply --relay`, the relays every operation asks by default |
 | `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share; `--as`, `--tags <name> <value>... ; ...` and `--created-at` shape the published event; `publish_in`, the one publishing door, for a command whose destinations are its protocol's |
