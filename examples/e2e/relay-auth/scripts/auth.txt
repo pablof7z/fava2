@@ -61,6 +61,13 @@ $foreign_prompt = /auth next
 $foreign_answer = /publication wait $foreign_publication.publication --answered
 /expect $foreign_answer.answer Refused
 /expect $foreign_answer.message "auth-required: this relay requires authentication for writes"
+
+# Declining the author leaves the connection open to AUTH, so the challenge reaches the policy
+# once more with no account (A6). The settled send held the relay's last handle, so that
+# decision is cancelled.
+$foreign_open = /auth next
+/expect $foreign_open.required_account null
+/auth cancelled $foreign_open.prompt
 $foreign_idle = /auth idle
 /expect $foreign_idle.idle true
 
