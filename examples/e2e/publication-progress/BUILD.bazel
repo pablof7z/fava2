@@ -8,11 +8,11 @@ rust_binary(
     edition = crate_edition(),
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
-        "//crates/fava-event-store-sqlite:lib",
         "//crates/fava-live:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-routing:lib",
         "//crates/fava:lib",
+        "//examples/crates/e2e-repl:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml"],
@@ -27,6 +27,7 @@ rust_test(
     aliases = aliases(),
     data = [
         ":publication-progress",
+        "scripts/progress.txt",
         "//:nostr-rs-relay",
         "//examples/crates/e2e-support/live:fixture_files",
     ],
@@ -35,4 +36,5 @@ rust_test(
         "FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)",
     },
     proc_macro_deps = all_crate_deps(proc_macro = True),
+    timeout = "long",
 )

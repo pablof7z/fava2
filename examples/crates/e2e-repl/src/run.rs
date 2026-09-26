@@ -38,6 +38,13 @@ pub trait Commands: Subcommand + Send + 'static {
         self,
         session: &mut Session,
     ) -> impl Future<Output = Result<Output, CommandError>> + Send;
+
+    /// Completes the session's `Fava` while it is built, on the runtime: an app
+    /// that routes installs its routers here (`Fava::routers`). Every other app
+    /// keeps the default, which returns `fava` as it is.
+    fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
+        Ok(fava)
+    }
 }
 
 /// One REPL session: the app's `Fava`, the account watches kept across lines
@@ -56,7 +63,7 @@ pub struct Session {
 
 impl Session {
     /// Assembles the session's `Fava` over a per-process temporary event store.
-    pub(crate) fn new() -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new<C: Commands>() -> Result<Self, Box<dyn Error>> {
         let store = std::env::temp_dir().join(format!(
             "fava2-e2e-repl-{}-{}.db",
             std::process::id(),
@@ -68,6 +75,7 @@ impl Session {
             unpublished_queue: MemoryPublicationStore::new(),
         })
         .build()?;
+        let fava = C::configure(fava)?;
         Ok(Self {
             fava,
             watches: BTreeMap::new(),
@@ -474,7 +482,7 @@ pub fn run<C: Commands>() -> ExitCode {
     };
     let passed = runtime.block_on(async {
         // fava2 starts its tasks when it is built, so it is built on the runtime.
-        match Session::new() {
+        match Session::new::<C>() {
             Ok(session) => drive::<C>(session, reader, &mut io::stdout(), &mut io::stderr()).await,
             Err(error) => {
                 eprintln!("error: {error}");
@@ -615,7 +623,8 @@ mod tests {
             asked: Arc::clone(&asked),
         });
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let passed = drive::<Test>(Session::new().unwrap(), reader, &mut out, &mut err).await;
+        let passed =
+            drive::<Test>(Session::new::<Test>().unwrap(), reader, &mut out, &mut err).await;
         Outcome {
             passed,
             out: String::from_utf8(out).unwrap(),
@@ -655,7 +664,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_command_leaves_the_old_value() {
-        let mut repl = Repl::<Test>::new(Session::new().unwrap());
+        let mut repl = Repl::<Test>::new(Session::new::<Test>().unwrap());
         let mut reader = Reader::spawn(TestInput {
             lines: VecDeque::new(),
             answers: VecDeque::new(),
@@ -739,7 +748,7 @@ mod tests {
 
     #[tokio::test]
     async fn app_state_is_kept_per_type_across_calls() {
-        let mut session = Session::new().unwrap();
+        let mut session = Session::new::<Test>().unwrap();
         *session.state::<Vec<u8>>() = vec![7];
         assert_eq!(*session.state::<String>(), "");
         assert_eq!(*session.state::<Vec<u8>>(), vec![7]);
@@ -748,7 +757,7 @@ mod tests {
 
     #[tokio::test]
     async fn account_watches_are_reached_by_number() {
-        let mut session = Session::new().unwrap();
+        let mut session = Session::new::<Test>().unwrap();
         let accounts = session.fava().accounts();
         let first = session.add_watch(accounts.live());
         assert_eq!(first, 1);

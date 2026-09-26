@@ -943,8 +943,9 @@ dependencies = [
 name = "fava2-publication-progress"
 version = "0.1.0"
 dependencies = [
+ "clap",
+ "e2e-repl",
  "fava",
- "fava-event-store-sqlite",
  "fava-live",
  "fava-publications",
  "fava-routing",

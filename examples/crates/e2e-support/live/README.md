@@ -84,6 +84,19 @@ sends no Nostr acknowledgement. The app must verify that receipt before making
 its bounded silence observation; a local `Waiting` snapshot alone is not
 receipt proof.
 
+The publication-progress profile gives the app `FAVA_E2E_ACCEPT_URL`,
+`FAVA_E2E_REFUSE_URL`, `FAVA_E2E_SILENCE_URL`, `FAVA_E2E_FAILURE_URL`,
+`FAVA_E2E_INDEXER_URL`, `FAVA_E2E_LATER_URL` and the receipt socket, all disposable
+loopback endpoints. The accept relay returns matching `OK true` and the refuse relay
+matching `OK false` ("refused by owned fixture") for every event. The silence relay
+completes the handshake, consumes its `EVENT`, emits no response and stays connected
+beyond 750 ms; after that exact `EVENT` it writes the event's 64-character lowercase hex
+id and a newline to the receipt socket, which is fixture observation only, never a relay
+`OK`. The failure relay accepts every connection, completes the handshake, consumes one
+`EVENT`, then closes without `OK`, and closes a connection that sends no `EVENT` only
+after two seconds; an HTTP 503 connect refusal is not equivalent. The indexer and the
+later relay accept every event.
+
 Every launch records its own temporary directory, process-group leader PID,
 and executable identity beside that directory. `check-fixture-remnants.py`
 accepts an explicit parent directory and reports only recorded identities; it

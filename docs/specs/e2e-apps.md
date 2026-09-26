@@ -481,10 +481,10 @@ The user decided these; master does not do them.
 
 - Every e2e app is a REPL a person uses and a script drives ("the idea is that e2e apps is a repl
   that allows the user to do real things with it", 2026-08-27 20:24). Firm. Master: only `account`,
-  `reactive-feed` and `replaceable-update` are REPLs (A2).
+  `reactive-feed`, `replaceable-update` and `publication-progress` are REPLs (A2).
 - The README shows an external developer how the app uses fava2 (2026-08-27 20:50). Firm. Master:
-  the `account`, `reactive-feed` and `replaceable-update` READMEs do; the other five describe
-  fixture contracts and scenarios (A7).
+  the `account`, `reactive-feed`, `replaceable-update` and `publication-progress` READMEs do; the
+  other four describe fixture contracts and scenarios (A7).
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. Master: no app calls several `Fava` and `FavaHandle` methods ([Public API owed an
   app](#public-api-owed-an-app)).
@@ -495,9 +495,9 @@ The user decided these; master does not do them.
   workspace member with its Bazel tests under `//examples/...`. Example-only shared crates live in
   `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
-- A2. Only `account`, `reactive-feed` and `replaceable-update` are REPLs. The other five apps are
-  fixed scenario runs: each runs its asserted scenarios once and exits, and none reads commands
-  from its user. That falls short of
+- A2. Only `account`, `reactive-feed`, `replaceable-update` and `publication-progress` are REPLs.
+  The other four apps are fixed scenario runs: each runs its asserted scenarios once and exits,
+  and none reads commands from its user. That falls short of
   the user's 2026-08-27 20:24 demand that an e2e app be a REPL a person can use and a script can
   drive; each moves into its vertical's REPL in its own change (A19).
 - A3. Every app has an automated run in Cargo (`tests/e2e.rs`) and Bazel (`:e2e`) that runs its
@@ -517,8 +517,8 @@ The user decided these; master does not do them.
 - A6. An automated run never reaches the network. A person may give the explorer up to three
   `--relay wss://…` relays for read-only reads; these are never publication destinations.
 - A7. Each app's README says what a person can do with it (a short session), then the Rust that
-  does it, taken from the app, and how to run it. The `account`, `reactive-feed` and `replaceable-update`
-  READMEs do; the other five still describe their fixture contracts and scenarios in detail and change as each becomes a REPL
+  does it, taken from the app, and how to run it. The `account`, `reactive-feed`,
+  `replaceable-update` and `publication-progress` READMEs do; the other four still describe their fixture contracts and scenarios in detail and change as each becomes a REPL
   (A19). The user asked for a README that shows an app developer how the app uses fava2
   (2026-08-27 20:50).
 - A8. Apps reach fava2 only through its public API: no mock, no direct store or transport access,
@@ -569,7 +569,7 @@ The user decided these; master does not do them.
   the REPL exercises every public API its README lists. The account app absorbed the earlier
   command-driven accounts app this way.
 - A20. A read with no `--relay` asks no relay; a publishing command requires at least one
-  `--relay`, because the REPL's `Fava` installs no routers.
+  `--relay`, because the REPL's `Fava` installs no routers unless the app does (A29).
 - A21. The account app follows the user's 2026-08-30 scope (account and what is immediately
   related: publishing as the selected account, a query that follows the current account across a
   switch). `/event follow --kind <n>` subscribes with the authors as a live set of the current
@@ -612,6 +612,31 @@ The user decided these; master does not do them.
   what an edit kept. A script fixes `--created-at` where the update must lose or win by time (a
   base at 1700000000, an edit at 1700000001, a competitor at 1700000002); an edit published
   without one is stamped now and differs from the base's time.
+- A29. The `publication-progress` app is the REPL of publication outcomes, and the first that
+  installs routers. `/publication publish <content> --kind <n> [--as <key>] [--fixed --relay
+  <url>...]` publishes without waiting and keeps the publication under a number; `--fixed` sends
+  only to the relays named and none is refused (`NoDeliveryPath`), and without it the routers
+  choose. `/publication wait <n>` waits until every condition given holds (`--signed`,
+  `--terminal`, `--published`, `--destination|--accepted|--refused <url>`) and shows the
+  publication; `show <n> [--relay <url>]` shows it as it is with that relay's answer (Accepted,
+  Refused, Unanswered); `idle <n> --ms <ms>` fails if the publication changes within the time, so
+  the unanswered-relay check is a deadline of the observer; `count` reads how many publications
+  `Fava` retains. `/route <n> [--destination <url>...] [--after <revision>]` waits on the route
+  the publication kept when made. `/relay drops <url> --count <n> --within-ms <ms>` waits for
+  that many ended connections, and `/silence witness <event>` reads the silent relay's fixture
+  receipt. A script that drives routing names its fixture relays by `$env.FAVA_E2E_*_URL`. The
+  engine gains one hook for this: `Commands::configure(fava)` completes the `Fava` the session
+  builds, on the runtime; this app installs one router there that sends every routed publication
+  to the accept and refuse relays plus every relay named by a control event (kind 30078, content
+  a relay URL) on the indexer. The scenario's controller key is fixed at start, so the router
+  reads control events by any account the session holds, where the fixed scenario read the
+  controller's only. The old app built one `Fava` for the fixed scenarios and another with the
+  router for the routed one; the script uses one session `Fava` with the router installed, and
+  fixed publications do not route. The script keeps each answer, the
+  refusal's message, both terminal states, the absent OK, the fixture-witnessed EVENT, the
+  refused-before-admission publication, and the route that expands. The loopback check of each
+  fixture URL and the old `answer_states` map are gone: the scripts read one relay's answer at
+  a time.
 
 ## Design
 
@@ -632,7 +657,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 | `reactive-feed` | A REPL (A27) over a feed that stays live as the current account changes: the current account feeds its follow list, whose authors feed their saved groups, and each group's state; relay connections open and close with that demand. |
 | `relay-auth` | NIP-42: one app policy, a pending read decision, author-bound sends, a send waiting for a signer, declines, relay rejections, and stale results after reconnect. |
 | `simple-groups` | NIP-29 on two real group relays: group state, metadata and membership changes, one event posted to two groups, saved-group lists, and host keys checked against NIP-11. |
-| `publication-progress` | Publication outcomes: exact per-relay answers, terminal fixed publications, routed ones that stay open, and an unanswered relay. |
+| `publication-progress` | A REPL (A29) over publication outcomes: exact per-relay answers, terminal fixed publications, routed ones that stay open and expand their route, a relay that drops the connection and one that stays silent. |
 | `replaceable-update` | A REPL (A28) for editing a follow list from a chosen current record, and an optimistic race where a later replacement wins without the edit absorbing it. |
 | `relay-query-routing-explorer` | NIP-11, a signed round trip, live-filter subscriptions, and routed reads through Outbox then Fallback. |
 
