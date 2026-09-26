@@ -1,87 +1,86 @@
-use std::collections::BTreeSet;
-use std::error::Error;
-use std::io;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+//! The authentication REPL: a script is the app's NIP-42 policy. Every challenge a relay
+//! sends waits as a numbered prompt until a line answers it, so reads, publications and raw
+//! sends can be held at the moment they wait for authentication and watched from outside.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::process::ExitCode;
 use std::time::Duration;
 
-use fava::{Fava, Item, Request, Scope, Sent, Source, Sources, Stores, Subscription, Update};
-use fava_event_store_sqlite::SqliteEventStore;
-use fava_publications::{MemoryPublicationStore, Publication};
+use clap::Subcommand;
+use e2e_repl::{
+    AccountCommand, CommandError, Commands, CurrentAccount, KeyCommand, Output, Session, States,
+    event_output, wait_until,
+};
+use fava::{EventInput, Request, Results, Scope, Sent, Source, Sources, Subscription, Update};
+use fava_live::Live;
+use fava_publications::Publication;
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy,
 };
-use fava_signer_local::LocalSigner;
 use nostr::prelude::{
-    EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
 };
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
-const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a send whose AUTH waits for a missing signer is watched staying
-/// unsettled. Without that wait, the relay's `auth-required:` refusal would
-/// settle it within milliseconds.
-const SIGNER_WAIT_OBSERVATION: Duration = Duration::from_millis(500);
-
-type App = Fava;
-type AppPublication = Publication;
-static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
-
-fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
-    let path = std::env::temp_dir().join(format!(
-        "fava2-relay-auth-{}-{}.db",
-        std::process::id(),
-        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
-    ));
-    Ok(SqliteEventStore::create(path, Default::default())?)
+#[derive(Subcommand)]
+enum AuthApp {
+    /// Keys.
+    #[command(subcommand)]
+    Key(KeyCommand),
+    /// Accounts.
+    #[command(subcommand)]
+    Account(AccountCommand),
+    /// The policy's pending decisions: wait for one, answer it, watch it cancelled.
+    #[command(subcommand)]
+    Auth(AuthCommand),
+    /// Events signed outside Accounts, by any key.
+    #[command(subcommand)]
+    Signed(SignedCommand),
+    /// Publications kept across lines.
+    #[command(subcommand)]
+    Publication(PublicationCommand),
+    /// Sends straight to a relay.
+    #[command(subcommand)]
+    Send(SendCommand),
+    /// Explicit-relay reads kept across lines.
+    #[command(subcommand)]
+    Read(ReadCommand),
 }
 
-struct Options {
-    accept: RelayUrl,
-    decline: RelayUrl,
-    reject: RelayUrl,
-    restricted: RelayUrl,
-    stale: RelayUrl,
-}
+impl Commands for AuthApp {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::Key(command) => command.run(session).await,
+            Self::Account(command) => command.run(session).await,
+            Self::Auth(command) => command.run(session).await,
+            Self::Signed(command) => command.run(session),
+            Self::Publication(command) => command.run(session).await,
+            Self::Send(command) => command.run(session).await,
+            Self::Read(command) => command.run(session).await,
+        }
+    }
 
-impl Options {
-    fn from_env() -> Result<Self, Box<dyn Error>> {
-        Ok(Self {
-            accept: loopback_env("FAVA_E2E_AUTH_ACCEPT_URL")?,
-            decline: loopback_env("FAVA_E2E_AUTH_DECLINE_URL")?,
-            reject: loopback_env("FAVA_E2E_AUTH_REJECT_URL")?,
-            restricted: loopback_env("FAVA_E2E_AUTH_RESTRICTED_URL")?,
-            stale: loopback_env("FAVA_E2E_AUTH_STALE_URL")?,
-        })
+    /// Every challenge waits on the `Desk` for a line to decide it.
+    fn auth_policy(_: CurrentAccount, states: &mut States) -> impl AuthenticationPolicy {
+        AskTheScript(states.get::<Desk>().prompts.clone())
     }
 }
 
-fn loopback_env(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
-    let relay: RelayUrl = std::env::var(name)
-        .map_err(|_| io::Error::other(format!("{name} must name an owned fixture")))?
-        .parse()?;
-    if !relay.as_str().starts_with("ws://127.0.0.1:")
-        && !relay.as_str().starts_with("ws://localhost:")
-    {
-        return Err(io::Error::other(format!("{name} must be a loopback ws:// URL")).into());
-    }
-    Ok(relay)
-}
-
-struct PolicyPrompt {
+/// A challenge waiting for a decision.
+struct Prompt {
     challenge: AuthenticationChallenge,
     answer: oneshot::Sender<AuthenticationDecision>,
 }
 
-struct AppPolicy {
-    prompts: mpsc::UnboundedSender<PolicyPrompt>,
-}
+/// The app's policy: it asks whoever runs the script, and declines if nobody can answer.
+struct AskTheScript(mpsc::UnboundedSender<Prompt>);
 
-impl AuthenticationPolicy for AppPolicy {
+impl AuthenticationPolicy for AskTheScript {
     fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
         let (answer, decision) = oneshot::channel();
-        let sent = self.prompts.send(PolicyPrompt { challenge, answer });
+        let sent = self.0.send(Prompt { challenge, answer });
         Box::pin(async move {
             if sent.is_err() {
                 return AuthenticationDecision::Decline;
@@ -91,426 +90,559 @@ impl AuthenticationPolicy for AppPolicy {
     }
 }
 
-struct PolicyController {
-    prompts: mpsc::UnboundedReceiver<PolicyPrompt>,
+/// The prompts the policy raised, and the ones a line took to answer later, by number.
+struct Desk {
+    prompts: mpsc::UnboundedSender<Prompt>,
+    arrivals: mpsc::UnboundedReceiver<Prompt>,
+    taken: BTreeMap<u64, Prompt>,
+    last: u64,
 }
 
-impl PolicyController {
-    async fn next(&mut self) -> Result<PolicyPrompt, Box<dyn Error>> {
-        tokio::time::timeout(OPERATION_TIMEOUT, self.prompts.recv())
-            .await
-            .map_err(|_| io::Error::other("authentication policy was not invoked"))?
-            .ok_or_else(|| io::Error::other("authentication policy closed").into())
+impl Default for Desk {
+    fn default() -> Self {
+        let (prompts, arrivals) = mpsc::unbounded_channel();
+        Self {
+            prompts,
+            arrivals,
+            taken: BTreeMap::new(),
+            last: 0,
+        }
+    }
+}
+
+impl Desk {
+    fn take(&mut self, prompt: Prompt) -> Output {
+        self.last += 1;
+        let output = Output::record([
+            ("prompt", self.last.into()),
+            ("relay", (&prompt.challenge.relay).into()),
+            ("attempt", prompt.challenge.attempt.into()),
+            ("required_account", prompt.challenge.required_account.into()),
+        ]);
+        self.taken.insert(self.last, prompt);
+        output
     }
 
-    /// No decision is being asked for.
-    fn idle(&mut self) -> bool {
-        matches!(
-            self.prompts.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
-        )
+    fn prompt(&mut self, number: u64) -> Result<Prompt, CommandError> {
+        self.taken
+            .remove(&number)
+            .ok_or_else(|| CommandError::new(format!("no pending prompt {number}")))
     }
 }
 
-fn assembly() -> Result<(App, PolicyController), Box<dyn Error>> {
-    let (prompts, receiver) = mpsc::unbounded_channel();
-    Ok((
-        Fava::builder(Stores {
-            event_cache: event_store()?,
-            unpublished_queue: MemoryPublicationStore::new(),
-        })
-        .auth_policy(AppPolicy { prompts })
-        .build()?,
-        PolicyController { prompts: receiver },
-    ))
+#[derive(Subcommand)]
+enum AuthCommand {
+    /// Waits for the next challenge nobody has taken and takes it:
+    /// `{ prompt, relay, attempt, required_account }`. The relay waits for its answer.
+    Next,
+    /// Answers a prompt: authenticate as this account.
+    Allow {
+        /// The number `/auth next` returned.
+        prompt: u64,
+        /// The account that signs the AUTH.
+        account: PublicKey,
+    },
+    /// Answers a prompt: decline.
+    Decline {
+        /// The number `/auth next` returned.
+        prompt: u64,
+    },
+    /// Waits until the decision for this prompt is no longer awaited, then shows that a late
+    /// answer is rejected: `{ prompt, late_answer_rejected }`.
+    Cancelled {
+        /// The number `/auth next` returned.
+        prompt: u64,
+    },
+    /// Whether no challenge is waiting to be taken: `{ idle }`.
+    Idle,
 }
 
-fn authenticate(prompt: PolicyPrompt, expected: Option<PublicKey>, account: PublicKey) {
-    assert_eq!(prompt.challenge.required_account, expected);
-    prompt
-        .answer
-        .send(AuthenticationDecision::Authenticate { account })
-        .expect("current policy decision is still awaited");
-}
-
-fn decline(prompt: PolicyPrompt, expected: PublicKey) {
-    assert_eq!(prompt.challenge.required_account, Some(expected));
-    prompt
-        .answer
-        .send(AuthenticationDecision::Decline)
-        .expect("current policy decision is still awaited");
-}
-
-async fn accepted_event_id(publication: &AppPublication) -> Result<EventId, Box<dyn Error>> {
-    let event_id = tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            let state = publication
-                .current()
-                .ok_or_else(|| io::Error::other("publication disappeared"))?;
-            if let Some(error) = state.error() {
-                return Err(io::Error::other(format!("publication failed: {error}")));
+impl AuthCommand {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        let desk = session.state::<Desk>();
+        match self {
+            Self::Next => {
+                let prompt = desk
+                    .arrivals
+                    .recv()
+                    .await
+                    .ok_or_else(|| CommandError::new("the authentication policy closed"))?;
+                Ok(desk.take(prompt))
             }
-            if state.event().verify_signature() {
-                return Ok(state.event().id);
+            Self::Allow { prompt, account } => {
+                let answer = desk.prompt(prompt)?.answer;
+                answer
+                    .send(AuthenticationDecision::Authenticate { account })
+                    .map_err(|_| CommandError::new(format!("prompt {prompt} is no longer awaited")))?;
+                Ok(Output::record([
+                    ("prompt", prompt.into()),
+                    ("decision", "authenticate".into()),
+                ]))
             }
-            if !publication.changed().await {
-                return Err(io::Error::other("publication observation closed"));
+            Self::Decline { prompt } => {
+                let answer = desk.prompt(prompt)?.answer;
+                answer
+                    .send(AuthenticationDecision::Decline)
+                    .map_err(|_| CommandError::new(format!("prompt {prompt} is no longer awaited")))?;
+                Ok(Output::record([
+                    ("prompt", prompt.into()),
+                    ("decision", "decline".into()),
+                ]))
             }
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other("publication signing timed out"))??;
-    Ok(event_id)
-}
-
-async fn wait_publication_delivery(
-    publication: &AppPublication,
-    expected: fn(&Sent) -> bool,
-) -> Result<(), Box<dyn Error>> {
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            let state = publication
-                .current()
-                .ok_or_else(|| io::Error::other("publication disappeared"))?;
-            if state.answers().any(|(_, answer)| expected(answer)) {
-                return Ok::<_, io::Error>(());
+            Self::Cancelled { prompt } => {
+                let mut answer = desk.prompt(prompt)?.answer;
+                answer.closed().await;
+                let rejected = answer.send(AuthenticationDecision::Decline).is_err();
+                Ok(Output::record([
+                    ("prompt", prompt.into()),
+                    ("late_answer_rejected", rejected.into()),
+                ]))
             }
-            if !publication.changed().await {
-                return Err(io::Error::other("publication observation closed"));
-            }
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other("publication delivery timed out"))??;
-    Ok(())
-}
-
-fn subscribe_from(
-    app: &App,
-    relay: &RelayUrl,
-    filter: Filter,
-) -> Result<Subscription, Box<dyn Error>> {
-    Ok(app
-        .scoped(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::from([relay.clone()])),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        })?
-        .subscribe(Request::new([filter]))?)
-}
-
-/// Reads the subscription until this relay's EOSE.
-async fn read_until_eose(read: &mut Subscription, relay: &RelayUrl) -> Result<(), Box<dyn Error>> {
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            match read.next().await {
-                Some(Item::Eose(answered)) if answered == *relay => return Ok(()),
-                Some(Item::Closed {
-                    relay: closed,
-                    message,
-                }) if closed == *relay => {
-                    return Err(io::Error::other(format!(
-                        "the relay closed the REQ: {message}"
-                    )));
+            Self::Idle => match desk.arrivals.try_recv() {
+                Err(mpsc::error::TryRecvError::Empty) => {
+                    Ok(Output::record([("idle", true.into())]))
                 }
-                Some(_) => {}
-                None => return Err(io::Error::other("the subscription ended before EOSE")),
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    Err(CommandError::new("the authentication policy closed"))
+                }
+                Ok(prompt) => {
+                    let Output::Record(mut fields) = desk.take(prompt) else {
+                        unreachable!("a taken prompt is a record")
+                    };
+                    fields.insert(0, ("idle".to_owned(), false.into()));
+                    Ok(Output::Record(fields))
+                }
+            },
+        }
+    }
+}
+
+/// The events signed outside Accounts, by id.
+#[derive(Default)]
+struct Signed(BTreeMap<EventId, Event>);
+
+#[derive(Subcommand)]
+enum SignedCommand {
+    /// Signs an event with this secret key, which is not added to Accounts, and keeps it:
+    /// `{ event_id, author }`. Whether Accounts holds the author is the script's setup.
+    Create {
+        /// The secret key, as nsec or hex.
+        secret_key: String,
+        /// The event content.
+        content: String,
+        /// The event kind.
+        #[arg(long)]
+        kind: u16,
+    },
+}
+
+impl SignedCommand {
+    fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        let Self::Create {
+            secret_key,
+            content,
+            kind,
+        } = self;
+        let keys = Keys::parse(&secret_key).map_err(|error| CommandError::from_error(&error))?;
+        let event = EventBuilder::new(Kind::from(kind), content)
+            .finalize(&keys)
+            .map_err(|error| CommandError::from_error(&error))?;
+        let output = Output::record([
+            ("event_id", event.id.into()),
+            ("author", event.pubkey.into()),
+        ]);
+        session.state::<Signed>().0.insert(event.id, event);
+        Ok(output)
+    }
+}
+
+fn signed(session: &mut Session, id: EventId) -> Result<Event, CommandError> {
+    session
+        .state::<Signed>()
+        .0
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| CommandError::new(format!("no signed event {id}")))
+}
+
+fn only(relay: RelayUrl) -> Scope {
+    Scope {
+        sources: Sources {
+            on_relays: Some(BTreeSet::from([relay])),
+            ..Sources::default()
+        },
+        ..Scope::default()
+    }
+}
+
+/// The publications kept, by number.
+#[derive(Default)]
+struct Kept {
+    by_number: BTreeMap<u64, Publication>,
+    last: u64,
+}
+
+#[derive(Subcommand)]
+enum PublicationCommand {
+    /// Publishes an event to one relay as the current account (or `--as`) without waiting
+    /// and keeps the publication: `{ publication, event_id }`.
+    Publish {
+        /// The event content.
+        content: String,
+        /// The event kind.
+        #[arg(long)]
+        kind: u16,
+        /// The only relay to send to.
+        #[arg(long)]
+        relay: RelayUrl,
+        /// Publish as this account instead of the current one.
+        #[arg(long = "as")]
+        account: Option<PublicKey>,
+    },
+    /// Publishes an already signed event (`/signed create`) to one relay without waiting
+    /// and keeps the publication: `{ publication, event_id }`.
+    #[command(name = "publish-signed")]
+    PublishSigned {
+        /// The event `/signed create` returned.
+        event_id: EventId,
+        /// The only relay to send to.
+        #[arg(long)]
+        relay: RelayUrl,
+    },
+    /// Waits until the event is signed, and, if asked, until a relay answered it:
+    /// `{ publication, event_id, signed, answer, message }`, the answer being Accepted,
+    /// Refused or Unanswered.
+    Wait {
+        /// The number `/publication publish` returned.
+        publication: u64,
+        /// Wait until some relay answered.
+        #[arg(long)]
+        answered: bool,
+    },
+}
+
+impl PublicationCommand {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::Publish {
+                content,
+                kind,
+                relay,
+                account,
+            } => {
+                let scope = Scope {
+                    account: account.map_or(Update::Inherit, |account| Update::set(Some(account))),
+                    ..only(relay)
+                };
+                keep(
+                    session,
+                    scope,
+                    EventBuilder::new(Kind::from(kind), content),
+                )
+            }
+            Self::PublishSigned { event_id, relay } => {
+                let event = signed(session, event_id)?;
+                keep(session, only(relay), event)
+            }
+            Self::Wait {
+                publication,
+                answered,
+            } => {
+                let kept = session
+                    .state::<Kept>()
+                    .by_number
+                    .get(&publication)
+                    .ok_or_else(|| CommandError::new(format!("no publication {publication}")))?;
+                let state = loop {
+                    let state = kept
+                        .current()
+                        .ok_or_else(|| CommandError::new("the publication disappeared"))?;
+                    if let Some(error) = state.error() {
+                        return Err(CommandError::from_error(error));
+                    }
+                    if state.event().verify_signature()
+                        && (!answered || state.answers().next().is_some())
+                    {
+                        break state;
+                    }
+                    if !kept.changed().await {
+                        return Err(CommandError::new("the publication observation closed"));
+                    }
+                };
+                let answer = state.answers().next().map(|(_, sent)| sent);
+                Ok(Output::record([
+                    ("publication", publication.into()),
+                    ("event_id", state.event().id.into()),
+                    ("signed", state.event().verify_signature().into()),
+                    ("answer", answer_name(answer).into()),
+                    ("message", answer.map(message).into()),
+                ]))
             }
         }
-    })
-    .await
-    .map_err(|_| io::Error::other("the REQ's EOSE timed out"))?
-    .map_err(Into::into)
-}
-
-fn cached_ids_from(
-    app: &App,
-    relay: &RelayUrl,
-    filter: Filter,
-) -> Result<Vec<EventId>, Box<dyn Error>> {
-    let source = Source::Relay(relay.clone());
-    let cached = app
-        .scoped(Scope {
-            sources: Sources {
-                relays: Some(false),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        })?
-        .subscribe(Request::new([filter]))?;
-    Ok(cached
-        .live()
-        .snapshot()
-        .events
-        .values()
-        .filter(|event| event.sources().contains(&source))
-        .map(|record| record.event().id)
-        .collect())
-}
-
-async fn settled(send: impl Future<Output = Option<Sent>>) -> Result<Sent, Box<dyn Error>> {
-    tokio::time::timeout(OPERATION_TIMEOUT, send)
-        .await
-        .map_err(|_| io::Error::other("the relay's answer to the send timed out"))?
-        .ok_or_else(|| io::Error::other("fava shut down before the relay answered").into())
-}
-
-async fn isolated_read_and_send(
-    app: &App,
-    policy: &mut PolicyController,
-    relay: &RelayUrl,
-    alice: PublicKey,
-    bob: PublicKey,
-) -> Result<EventId, Box<dyn Error>> {
-    let filter = Filter::new().author(bob).kind(Kind::TextNote).limit(1);
-    let mut read = subscribe_from(app, relay, filter.clone())?;
-    let read_prompt = policy.next().await?;
-    assert_eq!(read_prompt.challenge.required_account, None);
-    println!("scenario=isolation witness=1 read-policy-pending required_account=none");
-
-    let publication = app
-        .scoped(Scope {
-            account: Update::set(Some(bob)),
-            sources: Sources {
-                on_relays: Some(BTreeSet::from([relay.clone()])),
-                ..Sources::default()
-            },
-        })?
-        .publish(EventBuilder::new(
-            Kind::TextNote,
-            "relay-auth disposable proof",
-        ))?;
-    let event_id = accepted_event_id(&publication).await?;
-    let send_prompt = policy.next().await?;
-    authenticate(send_prompt, Some(bob), bob);
-    println!("scenario=isolation witness=2 bob-send-policy-decided while_read_pending=true");
-    wait_publication_delivery(&publication, |state| matches!(state, Sent::Accepted { .. })).await?;
-    println!("scenario=isolation witness=3 bob-delivery-accepted while_read_pending=true");
-
-    authenticate(read_prompt, None, alice);
-    read_until_eose(&mut read, relay).await?;
-    let sent = cached_ids_from(app, relay, filter)?;
-    assert_eq!(sent, vec![event_id]);
-    println!(
-        "scenario=isolation witness=4 alice-read-succeeded exact_event=true sent_by_relay=true"
-    );
-    println!(
-        "scenario=isolation read_account=alice send_account=bob event_id={} delivery=accepted read=event-then-eose sent_by_relay=true",
-        event_id
-    );
-    drop(read);
-    let connected = app.relays().relay(relay.clone(), None).connected();
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        while *connected.snapshot() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other("read subscription did not release its relay"))?;
-    Ok(event_id)
-}
-
-async fn signer_availability(
-    app: &App,
-    policy: &mut PolicyController,
-    relay: &RelayUrl,
-) -> Result<(), Box<dyn Error>> {
-    let keys = Keys::generate();
-    let account = keys.public_key();
-    let accounts = app.accounts();
-    accounts.add_account(account)?;
-    let event = EventBuilder::new(Kind::TextNote, "late signer").finalize(&keys)?;
-    let send = app.relays().relay(relay.clone(), None).send(event);
-    tokio::pin!(send);
-    let prompt = policy.next().await?;
-    authenticate(prompt, Some(account), account);
-    println!("scenario=signer-availability witness=1 policy-decided");
-    assert!(
-        !accounts
-            .snapshot()
-            .account(account)
-            .is_some_and(|a| a.can_sign())
-    );
-    println!("scenario=signer-availability witness=2 signer-capability=unavailable");
-    let early = tokio::time::timeout(SIGNER_WAIT_OBSERVATION, &mut send).await;
-    assert!(
-        early.is_err(),
-        "the send settled without its signer: {early:?}"
-    );
-    assert!(
-        !accounts
-            .snapshot()
-            .account(account)
-            .is_some_and(|a| a.can_sign())
-    );
-    println!(
-        "scenario=signer-availability witness=3 send=unsettled signer-capability=unavailable observation_ms={}",
-        SIGNER_WAIT_OBSERVATION.as_millis()
-    );
-    accounts.add_signer(Arc::new(LocalSigner::new(keys)))?;
-    println!("scenario=signer-availability witness=4 signer-attached");
-    let answer = settled(send).await?;
-    assert!(
-        matches!(answer, Sent::Accepted { .. }),
-        "the relay did not accept the late signer's send: {answer:?}"
-    );
-    println!("scenario=signer-availability waited=true send=accepted");
-    Ok(())
-}
-
-async fn foreign_author_decline(
-    app: &App,
-    policy: &mut PolicyController,
-    relay: &RelayUrl,
-) -> Result<(), Box<dyn Error>> {
-    let foreign_keys = Keys::generate();
-    let foreign = foreign_keys.public_key();
-    assert!(app.accounts().snapshot().account(foreign).is_none());
-    let event = EventBuilder::new(Kind::TextNote, "foreign author").finalize(&foreign_keys)?;
-    let publication = app
-        .scoped(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::from([relay.clone()])),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        })?
-        .publish(event)?;
-    let prompt = policy.next().await?;
-    decline(prompt, foreign);
-    println!(
-        "scenario=foreign-author witness=1 required_account=event-author account_present=false decision=decline"
-    );
-    // A declined AUTH refuses the send with the relay's `auth-required:` answer.
-    wait_publication_delivery(&publication, |state| matches!(state, Sent::Refused { .. })).await?;
-    assert!(policy.idle());
-    println!("scenario=foreign-author account_present=false decision=decline delivery=refused");
-    Ok(())
-}
-
-async fn rejected_authentication(
-    app: &App,
-    policy: &mut PolicyController,
-    relay: &RelayUrl,
-    bob: &Keys,
-    restricted: bool,
-) -> Result<(), Box<dyn Error>> {
-    let scenario = if restricted {
-        "restricted"
-    } else {
-        "relay-rejection"
-    };
-    let event = EventBuilder::new(Kind::TextNote, "relay rejects auth").finalize(bob)?;
-    let send = app.relays().relay(relay.clone(), None).send(event);
-    let prompt = policy.next().await?;
-    authenticate(prompt, Some(bob.public_key()), bob.public_key());
-    println!("scenario={scenario} witness=1 authentication-sent");
-    // The relay refused the AUTH: the send is refused with that answer.
-    let Sent::Refused { message } = settled(send).await? else {
-        return Err(io::Error::other("a send whose AUTH was refused was accepted").into());
-    };
-    let prefix = if restricted { "restricted:" } else { "error:" };
-    assert!(
-        message.starts_with(prefix),
-        "the send was refused with {message:?}, not the relay's AUTH answer"
-    );
-    if restricted {
-        println!("scenario=restricted witness=2 terminal-observation=settled");
     }
-    assert!(policy.idle());
-    println!("scenario={scenario} result=refused-with-auth-answer policy_retry=none");
-    Ok(())
 }
 
-async fn cancelled_policy(
-    app: &App,
-    policy: &mut PolicyController,
-    relay: &RelayUrl,
-) -> Result<(), Box<dyn Error>> {
-    let read = subscribe_from(app, relay, Filter::new().kind(Kind::TextNote))?;
-    let mut prompt = policy.next().await?;
-    assert_eq!(prompt.challenge.required_account, None);
-    println!("scenario=cancellation witness=1 policy-pending");
-    // The REQ held the relay's last handle: releasing it closes the
-    // connection that asked.
-    drop(read);
-    tokio::time::timeout(OPERATION_TIMEOUT, prompt.answer.closed())
-        .await
-        .map_err(|_| io::Error::other("released operation did not cancel its policy future"))?;
-    assert!(prompt.answer.send(AuthenticationDecision::Decline).is_err());
-    println!("scenario=cancellation witness=2 policy-future-cancelled late-result=rejected");
-    println!("scenario=cancellation late_policy_result=rejected");
-    Ok(())
+fn keep(
+    session: &mut Session,
+    scope: Scope,
+    event: impl Into<EventInput>,
+) -> Result<Output, CommandError> {
+    let publication = session
+        .fava()
+        .scoped(scope)
+        .map_err(|error| CommandError::from_error(&error))?
+        .publish(event)
+        .map_err(|error| CommandError::from_error(&error))?;
+    let event_id = publication
+        .current()
+        .ok_or_else(|| CommandError::new("the publication disappeared"))?
+        .event()
+        .id;
+    let kept = session.state::<Kept>();
+    kept.last += 1;
+    kept.by_number.insert(kept.last, publication);
+    Ok(Output::record([
+        ("publication", kept.last.into()),
+        ("event_id", event_id.into()),
+    ]))
 }
 
-async fn stale_results(
-    app: &App,
-    policy: &mut PolicyController,
-    relay: &RelayUrl,
-    alice: PublicKey,
-) -> Result<(), Box<dyn Error>> {
-    let mut read = subscribe_from(app, relay, Filter::new().kind(Kind::TextNote).limit(1))?;
-
-    let mut obsolete_attempt = policy.next().await?;
-    assert_eq!(obsolete_attempt.challenge.attempt, 1);
-    println!("scenario=stale-results witness=1 attempt=1 policy-pending");
-    let current_attempt = policy.next().await?;
-    let attempt = current_attempt.challenge.attempt;
-    assert!(attempt > obsolete_attempt.challenge.attempt);
-    tokio::time::timeout(OPERATION_TIMEOUT, obsolete_attempt.answer.closed())
-        .await
-        .map_err(|_| io::Error::other("superseded attempt still awaited its policy result"))?;
-    assert!(
-        obsolete_attempt
-            .answer
-            .send(AuthenticationDecision::Authenticate { account: alice })
-            .is_err()
-    );
-    println!(
-        "scenario=stale-results witness=2 attempt={attempt} old-policy-cancelled late-result=rejected"
-    );
-
-    authenticate(current_attempt, None, alice);
-    println!("scenario=stale-results witness=3 replacement-challenge-answers-nothing=true");
-
-    // The relay's replacement challenge only replaces the stored text, so the
-    // policy is not asked again; the acknowledgement of the AUTH in flight
-    // resumes the REQ, which gets EOSE.
-    read_until_eose(&mut read, relay).await?;
-    assert!(policy.idle());
-    println!(
-        "scenario=stale-results attempts={attempt} late_policy=rejected replacement_challenge=ignored auth_ok=resumed_req replacement=eose"
-    );
-    Ok(())
+fn answer_name(answer: Option<&Sent>) -> &'static str {
+    match answer {
+        None => "Unanswered",
+        Some(Sent::Accepted { .. }) => "Accepted",
+        Some(Sent::Refused { .. }) => "Refused",
+    }
 }
 
-async fn run() -> Result<(), Box<dyn Error>> {
-    let options = Options::from_env()?;
-    let alice_keys = Keys::generate();
-    let bob_keys = Keys::generate();
-    let alice = alice_keys.public_key();
-    let bob = bob_keys.public_key();
-    let (app, mut policy) = assembly()?;
-    let accounts = app.accounts();
-    accounts.add_signer(Arc::new(LocalSigner::new(alice_keys)))?;
-    accounts.add_signer(Arc::new(LocalSigner::new(bob_keys.clone())))?;
-    accounts.select_account(alice)?;
-
-    isolated_read_and_send(&app, &mut policy, &options.accept, alice, bob).await?;
-    signer_availability(&app, &mut policy, &options.accept).await?;
-    foreign_author_decline(&app, &mut policy, &options.decline).await?;
-    rejected_authentication(&app, &mut policy, &options.reject, &bob_keys, false).await?;
-    rejected_authentication(&app, &mut policy, &options.restricted, &bob_keys, true).await?;
-    cancelled_policy(&app, &mut policy, &options.accept).await?;
-    stale_results(&app, &mut policy, &options.stale, alice).await?;
-    app.shutdown().await;
-    println!("scenarios=7 result=passed");
-    Ok(())
+fn message(sent: &Sent) -> &str {
+    match sent {
+        Sent::Accepted { message } | Sent::Refused { message } => message,
+    }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn Error>> {
-    run().await
+/// A send in flight; its task ends with the session.
+struct Flight(JoinHandle<Option<Sent>>);
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The sends started, by number.
+#[derive(Default)]
+struct Flights {
+    by_number: BTreeMap<u64, Flight>,
+    last: u64,
+}
+
+#[derive(Subcommand)]
+enum SendCommand {
+    /// Hands a signed event (`/signed create`) to a relay with `Relay::send` and returns at
+    /// once: `{ send }`.
+    Start {
+        /// The relay.
+        relay: RelayUrl,
+        /// The event `/signed create` returned.
+        event_id: EventId,
+    },
+    /// Waits for the relay's answer to a send: `{ send, accepted, message }`.
+    Settled {
+        /// The number `/send start` returned.
+        send: u64,
+    },
+    /// Fails if the send settles within the time, else shows it still waiting. A deadline of
+    /// this command, not the send's.
+    Unsettled {
+        /// The number `/send start` returned.
+        send: u64,
+        /// How long it must stay unsettled, in milliseconds.
+        #[arg(long)]
+        ms: u64,
+    },
+}
+
+impl SendCommand {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::Start { relay, event_id } => {
+                let event = signed(session, event_id)?;
+                let send = session.fava().relays().relay(relay, None).send(event);
+                let flights = session.state::<Flights>();
+                flights.last += 1;
+                flights
+                    .by_number
+                    .insert(flights.last, Flight(tokio::spawn(send)));
+                Ok(Output::record([("send", flights.last.into())]))
+            }
+            Self::Settled { send } => {
+                let flight = flight(session, send)?;
+                let sent = (&mut flight.0)
+                    .await
+                    .map_err(|error| CommandError::from_error(&error))?
+                    .ok_or_else(|| CommandError::new("fava shut down before the relay answered"))?;
+                Ok(Output::record([
+                    ("send", send.into()),
+                    ("accepted", matches!(sent, Sent::Accepted { .. }).into()),
+                    ("message", message(&sent).into()),
+                ]))
+            }
+            Self::Unsettled { send, ms } => {
+                let flight = flight(session, send)?;
+                match tokio::time::timeout(Duration::from_millis(ms), &mut flight.0).await {
+                    Err(_) => Ok(Output::record([
+                        ("send", send.into()),
+                        ("settled", false.into()),
+                    ])),
+                    Ok(_) => Err(CommandError::new(format!(
+                        "send {send} settled within {ms} ms"
+                    ))),
+                }
+            }
+        }
+    }
+}
+
+fn flight(session: &mut Session, send: u64) -> Result<&mut Flight, CommandError> {
+    session
+        .state::<Flights>()
+        .by_number
+        .get_mut(&send)
+        .ok_or_else(|| CommandError::new(format!("no send {send}")))
+}
+
+/// A read kept across lines, and the one relay it asks.
+struct Reading {
+    _subscription: Subscription,
+    live: Live<Results>,
+    relay: RelayUrl,
+}
+
+/// The reads kept, by number.
+#[derive(Default)]
+struct Reads {
+    by_number: BTreeMap<u64, Reading>,
+    last: u64,
+}
+
+#[derive(Subcommand)]
+enum ReadCommand {
+    /// Subscribes to events of a kind, asking only this relay, and keeps the read:
+    /// `{ read }`.
+    Open {
+        /// The only relay to ask.
+        relay: RelayUrl,
+        /// The event kind.
+        #[arg(long)]
+        kind: u16,
+        /// Only this author's events.
+        #[arg(long)]
+        author: Option<PublicKey>,
+        /// At most this many events.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Waits until the relay sent EOSE to the read, and shows the events that relay sent it:
+    /// `{ read, events }`. Fails if the relay closed the REQ.
+    Wait {
+        /// The number `/read open` returned.
+        read: u64,
+    },
+    /// Drops the read and waits until its relay is no longer connected.
+    Release {
+        /// The number `/read open` returned.
+        read: u64,
+    },
+}
+
+impl ReadCommand {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::Open {
+                relay,
+                kind,
+                author,
+                limit,
+            } => {
+                let mut filter = Filter::new().kind(Kind::from(kind));
+                if let Some(author) = author {
+                    filter = filter.author(author);
+                }
+                if let Some(limit) = limit {
+                    filter = filter.limit(limit);
+                }
+                let subscription = session
+                    .fava()
+                    .scoped(only(relay.clone()))
+                    .map_err(|error| CommandError::from_error(&error))?
+                    .subscribe(Request::new([filter]))
+                    .map_err(|error| CommandError::from_error(&error))?;
+                let live = subscription.live();
+                let reads = session.state::<Reads>();
+                reads.last += 1;
+                reads.by_number.insert(
+                    reads.last,
+                    Reading {
+                        _subscription: subscription,
+                        live,
+                        relay,
+                    },
+                );
+                Ok(Output::record([("read", reads.last.into())]))
+            }
+            Self::Wait { read } => {
+                let reading = session
+                    .state::<Reads>()
+                    .by_number
+                    .get_mut(&read)
+                    .ok_or_else(|| CommandError::new(format!("no read {read}")))?;
+                let relay = reading.relay.clone();
+                let level = wait_until(&mut reading.live, |results| {
+                    match results.relays.get(&relay) {
+                        Some(reply) => match &reply.closed {
+                            Some(message) => Err(CommandError::new(format!(
+                                "{relay} closed the REQ: {message:?}"
+                            ))),
+                            None => Ok(reply.eosed),
+                        },
+                        None => Ok(false),
+                    }
+                })
+                .await?;
+                let source = Source::Relay(relay);
+                let mut events: Vec<_> = level
+                    .value()
+                    .events
+                    .values()
+                    .filter(|record| record.sources().contains(&source))
+                    .map(|record| record.event())
+                    .collect();
+                events.sort_by_key(|event| (event.created_at, event.id));
+                Ok(Output::record([
+                    ("read", read.into()),
+                    (
+                        "events",
+                        Output::List(events.into_iter().map(event_output).collect()),
+                    ),
+                ]))
+            }
+            Self::Release { read } => {
+                let reading = session
+                    .state::<Reads>()
+                    .by_number
+                    .remove(&read)
+                    .ok_or_else(|| CommandError::new(format!("no read {read}")))?;
+                let relay = reading.relay.clone();
+                drop(reading);
+                let mut connected = session.fava().relays().relay(relay, None).connected();
+                wait_until(&mut connected, |connected| Ok(!*connected)).await?;
+                Ok(Output::record([("released", read.into())]))
+            }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    e2e_repl::run::<AuthApp>()
 }

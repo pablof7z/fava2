@@ -985,11 +985,12 @@ dependencies = [
 name = "fava2-relay-auth"
 version = "0.1.0"
 dependencies = [
+ "clap",
+ "e2e-repl",
  "fava",
- "fava-event-store-sqlite",
+ "fava-live",
  "fava-publications",
  "fava-relay",
- "fava-signer-local",
  "nostr",
  "tokio",
 ]

@@ -19,7 +19,7 @@ pub use account::{AccountCommand, KeyCommand};
 pub use args::{PublishArgs, ReadArgs, publish_in};
 pub use event::EventCommand;
 pub use output::{CommandError, Output, event_output, tags_output};
-pub use run::{Commands, Session, run};
+pub use run::{Commands, CurrentAccount, Session, States, run};
 pub use scope::ScopeCommand;
 pub use sent::sent_by;
 pub use wait::wait_until;

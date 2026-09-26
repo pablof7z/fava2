@@ -1,0 +1,116 @@
+# NIP-42 with the script as the app's policy. Run through the relay-auth fixture profile
+# (`auth-matrix`): FAVA_E2E_AUTH_ACCEPT_URL accepts a valid AUTH and resumes what waited,
+# _DECLINE_URL must never see an AUTH, _REJECT_URL answers AUTH `error:`, _RESTRICTED_URL
+# answers it `restricted:` and _STALE_URL closes the first connection while its decision is
+# pending and re-challenges while the AUTH is in flight. Every challenge waits as a prompt
+# until a line answers it.
+
+$alice = /key generate
+$bob = /key generate
+/account add-signer $alice.secret_key
+/account add-signer $bob.secret_key
+/account select $alice.public_key
+
+# A read whose decision is pending does not hold back Bob's author-bound publication. The read
+# then authenticates as Alice and shows exactly Bob's event, which the relay itself sent.
+$read = /read open $env.FAVA_E2E_AUTH_ACCEPT_URL --kind 1 --author $bob.public_key --limit 1
+$read_prompt = /auth next
+/expect $read_prompt.required_account null
+$proof = /publication publish "relay-auth disposable proof" --kind 1 --relay $env.FAVA_E2E_AUTH_ACCEPT_URL --as $bob.public_key
+/publication wait $proof.publication
+$bob_prompt = /auth next
+/expect $bob_prompt.required_account $bob.public_key
+/auth allow $bob_prompt.prompt $bob.public_key
+$proved = /publication wait $proof.publication --answered
+/expect $proved.answer Accepted
+/auth allow $read_prompt.prompt $alice.public_key
+$seen = /read wait $read.read
+/expect $seen.events.0.id $proof.event_id
+/expect-failure /expect $seen.events.1.id $proof.event_id
+/read release $read.read
+
+# A send whose author has no signer yet stays unsettled after the policy decided, until Accounts
+# attaches the signer. Without the wait, the relay's `auth-required:` answer refuses it at once.
+$late = /key generate
+/account add $late.public_key
+$late_event = /signed create $late.secret_key "late signer" --kind 1
+$late_send = /send start $env.FAVA_E2E_AUTH_ACCEPT_URL $late_event.event_id
+$late_prompt = /auth next
+/expect $late_prompt.required_account $late.public_key
+/auth allow $late_prompt.prompt $late.public_key
+$late_before = /account list --account $late.public_key
+/expect $late_before.accounts.0.can_sign false
+/send unsettled $late_send.send --ms 500
+$late_after = /account list --account $late.public_key
+/expect $late_after.accounts.0.can_sign false
+/account add-signer $late.secret_key
+$late_done = /send settled $late_send.send
+/expect $late_done.accepted true
+
+# A signed author absent from Accounts reaches the policy as the required account, is declined,
+# and the send is refused with the relay's own answer. The fixture fails the run if an AUTH
+# arrives.
+$foreign = /key generate
+$foreign_event = /signed create $foreign.secret_key "foreign author" --kind 1
+$absent = /account list --account $foreign.public_key
+/expect-failure /expect $absent.accounts.0.public_key $foreign.public_key
+$foreign_publication = /publication publish-signed $foreign_event.event_id --relay $env.FAVA_E2E_AUTH_DECLINE_URL
+$foreign_prompt = /auth next
+/expect $foreign_prompt.required_account $foreign.public_key
+/auth decline $foreign_prompt.prompt
+$foreign_answer = /publication wait $foreign_publication.publication --answered
+/expect $foreign_answer.answer Refused
+/expect $foreign_answer.message "auth-required: this relay requires authentication for writes"
+$foreign_idle = /auth idle
+/expect $foreign_idle.idle true
+
+# A relay that rejects the AUTH refuses the send with that answer, and the policy is not asked again.
+$rejected_event = /signed create $bob.secret_key "relay rejects auth" --kind 1
+$rejected_send = /send start $env.FAVA_E2E_AUTH_REJECT_URL $rejected_event.event_id
+$rejected_prompt = /auth next
+/expect $rejected_prompt.required_account $bob.public_key
+/auth allow $rejected_prompt.prompt $bob.public_key
+$rejected = /send settled $rejected_send.send
+/expect $rejected.accepted false
+/expect $rejected.message "error: authentication rejected by policy"
+$rejected_idle = /auth idle
+/expect $rejected_idle.idle true
+
+# The same with a `restricted:` answer.
+$restricted_event = /signed create $bob.secret_key "relay restricts auth" --kind 1
+$restricted_send = /send start $env.FAVA_E2E_AUTH_RESTRICTED_URL $restricted_event.event_id
+$restricted_prompt = /auth next
+/expect $restricted_prompt.required_account $bob.public_key
+/auth allow $restricted_prompt.prompt $bob.public_key
+$restricted = /send settled $restricted_send.send
+/expect $restricted.accepted false
+/expect $restricted.message "restricted: pubkey not permitted by policy"
+$restricted_idle = /auth idle
+/expect $restricted_idle.idle true
+
+# Releasing a read that holds the relay's last handle cancels its pending decision, and a late
+# answer is rejected.
+$cancelled_read = /read open $env.FAVA_E2E_AUTH_ACCEPT_URL --kind 1
+$cancelled_prompt = /auth next
+/expect $cancelled_prompt.required_account null
+/read release $cancelled_read.read
+$cancelled = /auth cancelled $cancelled_prompt.prompt
+/expect $cancelled.late_answer_rejected true
+
+# A connection that ends while its decision is pending leaves a decision whose late answer is
+# rejected. On the next connection the replacement challenge, sent while the AUTH is in flight,
+# asks the policy nothing, and the AUTH's acknowledgement resumes the exact REQ, which gets EOSE.
+$stale_read = /read open $env.FAVA_E2E_AUTH_STALE_URL --kind 1 --limit 1
+$first = /auth next
+/expect $first.attempt 1
+$second = /auth next
+/expect-failure /expect $second.attempt 1
+$superseded = /auth cancelled $first.prompt
+/expect $superseded.late_answer_rejected true
+/expect $second.required_account null
+/auth allow $second.prompt $alice.public_key
+/read wait $stale_read.read
+$stale_idle = /auth idle
+/expect $stale_idle.idle true
+
+/shutdown

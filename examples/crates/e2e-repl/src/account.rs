@@ -67,8 +67,13 @@ pub enum AccountCommand {
         /// The account, as npub or hex.
         public_key: PublicKey,
     },
-    /// Reads the current account, the accounts and the revision.
-    List,
+    /// Reads the current account, the accounts and the revision. With `--account`,
+    /// `accounts` holds only that account, so a script reads its `can_sign` at index 0.
+    List {
+        /// Show only this account.
+        #[arg(long)]
+        account: Option<PublicKey>,
+    },
     /// Keeps a live view of the accounts past this line; returns its number.
     Watch,
     /// Waits for a watch's next change and rereads the accounts.
@@ -121,7 +126,10 @@ impl AccountCommand {
                 removed.map_err(|error| CommandError::from_error(&error))?;
                 Ok(Output::record([("public_key", public_key.into())]))
             }
-            Self::List => Ok(Output::Record(level_fields(&accounts.live().level()))),
+            Self::List { account } => Ok(Output::Record(level_fields(
+                &accounts.live().level(),
+                account,
+            ))),
             Self::Watch => {
                 let live = accounts.live();
                 let level = live.level();
@@ -161,7 +169,10 @@ impl AccountCommand {
     }
 }
 
-fn level_fields(level: &Level<AccountsSnapshot>) -> Vec<(String, Output)> {
+fn level_fields(
+    level: &Level<AccountsSnapshot>,
+    only: Option<PublicKey>,
+) -> Vec<(String, Output)> {
     let snapshot = level.value();
     vec![
         ("revision".to_owned(), level.revision().into()),
@@ -172,6 +183,7 @@ fn level_fields(level: &Level<AccountsSnapshot>) -> Vec<(String, Output)> {
                 snapshot
                     .accounts()
                     .iter()
+                    .filter(|account| only.is_none_or(|only| account.public_key() == only))
                     .map(|account| {
                         Output::record([
                             ("public_key", account.public_key().into()),
@@ -186,7 +198,7 @@ fn level_fields(level: &Level<AccountsSnapshot>) -> Vec<(String, Output)> {
 
 fn watch_result(number: u64, level: &Level<AccountsSnapshot>) -> Output {
     let mut fields = vec![("watch".to_owned(), number.into())];
-    fields.extend(level_fields(level));
+    fields.extend(level_fields(level, None));
     fields.push(("closed".to_owned(), level.is_closed().into()));
     Output::Record(fields)
 }

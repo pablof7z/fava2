@@ -8,11 +8,11 @@ rust_binary(
     edition = crate_edition(),
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
-        "//crates/fava-event-store-sqlite:lib",
+        "//crates/fava-live:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-relay:lib",
-        "//crates/fava-signer-local:lib",
         "//crates/fava:lib",
+        "//examples/crates/e2e-repl:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml"],
@@ -22,13 +22,19 @@ rust_binary(
 rust_test(
     name = "e2e",
     crate_name = "fava2_relay_auth_e2e",
-    srcs = ["bazel_e2e.rs"],
+    srcs = ["tests/bazel_e2e.rs"],
     edition = crate_edition(),
+    aliases = aliases(),
     data = [
         ":relay-auth",
+        "scripts/auth.txt",
         "//examples/crates/e2e-support:nip01-wire",
         "//examples/crates/e2e-support/live:fixture_files",
     ],
     env_inherit = ["PATH"],
+    rustc_env = {
+        "FAVA_E2E_NIP01_WIRE_RUNFILE": "$(rootpath //examples/crates/e2e-support:nip01-wire)",
+    },
+    proc_macro_deps = all_crate_deps(proc_macro = True),
     timeout = "long",
 )
