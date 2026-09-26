@@ -998,8 +998,9 @@ dependencies = [
 name = "fava2-relay-query-routing-explorer"
 version = "0.1.0"
 dependencies = [
+ "clap",
+ "e2e-repl",
  "fava",
- "fava-event-model",
  "fava-event-store-sqlite",
  "fava-follows",
  "fava-live",
@@ -1008,7 +1009,6 @@ dependencies = [
  "fava-router-outbox",
  "fava-routing",
  "nostr",
- "tokio",
 ]
 
 [[package]]
