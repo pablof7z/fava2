@@ -262,6 +262,8 @@ impl Subscriptions {
                 },
                 reported: BTreeMap::new(),
                 reported_closed: BTreeSet::new(),
+                synced_relays: BTreeMap::new(),
+                synced_routing_pending: false,
                 revisions,
                 applied,
                 request_number: 1,
@@ -400,6 +402,11 @@ struct CoreState {
     /// `ReqKey`s already reported `Closed`, pruned to the currently held set
     /// each sync so a reacquired REQ is reported again.
     reported_closed: BTreeSet<ReqKey>,
+    /// The relay results folded from the REQ states `Core::sync` read before it drained the
+    /// events, and whether routing was pending then. `results` and new readers show these
+    /// beside `shown`, so an EOSE is never shown ahead of the events that preceded it.
+    synced_relays: BTreeMap<RelayUrl, RelayReply>,
+    synced_routing_pending: bool,
     revisions: Vec<u64>,
     applied: AppliedRequest,
     request_number: u64,
@@ -771,6 +778,8 @@ impl Core {
                 }
             }
         }
+        state.synced_relays = current.clone();
+        state.synced_routing_pending = routing_pending;
         state.reported = current;
         state.reported_closed = reported_closed;
         changed
@@ -839,10 +848,10 @@ impl Core {
     fn results(&self) -> Results {
         self.sync();
         let state = self.lock();
-        let held_states = read_held_states(&state.held);
-        let routing_pending = state.held.request_number != state.request_number;
-        let relays = fold_relays(&state.held, &held_states, routing_pending);
-        let eose = results_eose(routing_pending, &relays);
+        // The relay state of the same pass that drained `shown`: a REQ's states read after
+        // that drain could show an EOSE whose preceding events `shown` lacks.
+        let relays = state.synced_relays.clone();
+        let eose = results_eose(state.synced_routing_pending, &relays);
         Results {
             events: state.shown.clone(),
             relays,
@@ -855,9 +864,7 @@ impl Core {
     fn add_reader(&self, accepts_ephemeral: bool) -> usize {
         self.sync();
         let mut state = self.lock();
-        let held_states = read_held_states(&state.held);
-        let routing_pending = state.held.request_number != state.request_number;
-        let relays = fold_relays(&state.held, &held_states, routing_pending);
+        let relays = state.synced_relays.clone();
         let mut queue = ReaderQueue::eager();
         for event in state.shown.values() {
             queue.push(Item::Event(event.clone()), true);
@@ -3823,6 +3830,106 @@ mod tests {
         }
         assert_eq!(core.results().relays, before.relays);
         assert_eq!(core.results().eose, before.eose);
+    }
+
+    /// A read never shows a relay's EOSE without the events the relay sent before it (A8),
+    /// however the network task interleaves with the read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn results_never_show_eose_ahead_of_the_events_before_it() {
+        use fava_relay::{InboundFrame, OutboundFrame};
+
+        let owner = test_events();
+        let relay = RelayUrl::parse("wss://eose-order.example").unwrap();
+        let (subscriptions, mut control) = relay_backed(&owner.events);
+        // Holds the connection open across rounds; its kind is one no round reads.
+        let _keeper = subscriptions
+            .subscribe(
+                Request::new([Filter::new().kind(Kind::Metadata)]),
+                explicit(&relay),
+            )
+            .unwrap();
+        let mut connection = None;
+        for round in 0_u64..300 {
+            let author = Keys::generate();
+            let subscription = subscriptions
+                .subscribe(
+                    Request::new([Filter::new().kind(Kind::TextNote).author(author.public_key())]),
+                    explicit(&relay),
+                )
+                .unwrap();
+            let core = Arc::clone(subscription.core());
+            if connection.is_none() {
+                connection = Some(
+                    tokio::time::timeout(Duration::from_secs(5), control.connects.recv())
+                        .await
+                        .expect("no connect")
+                        .expect("transport closed")
+                        .succeed(),
+                );
+            }
+            let connection = connection.as_mut().unwrap();
+            let id = loop {
+                let write = tokio::time::timeout(Duration::from_secs(5), connection.writes.recv())
+                    .await
+                    .expect("no REQ written")
+                    .expect("connection closed");
+                let frame = write.frame.clone();
+                write.complete();
+                if let OutboundFrame::Req {
+                    subscription_id,
+                    filters,
+                } = frame
+                    && filters.iter().any(|filter| {
+                        filter
+                            .authors
+                            .as_ref()
+                            .is_some_and(|authors| authors.contains(&author.public_key()))
+                    })
+                {
+                    break subscription_id;
+                }
+            };
+            let sent: Vec<Event> = (0..5)
+                .map(|index| event(&author, Kind::TextNote, round * 10 + index, "note"))
+                .collect();
+            let reader = {
+                let core = Arc::clone(&core);
+                let relay = relay.clone();
+                let expected = sent.len();
+                std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    while std::time::Instant::now() < deadline {
+                        let results = core.results();
+                        if results.relays.get(&relay).is_some_and(|reply| reply.eosed) {
+                            return results.events.len() == expected;
+                        }
+                    }
+                    false
+                })
+            };
+            for event in &sent {
+                connection
+                    .incoming
+                    .send(Ok(InboundFrame::Event {
+                        subscription_id: id.clone(),
+                        event: event.clone(),
+                    }))
+                    .await
+                    .unwrap();
+            }
+            connection
+                .incoming
+                .send(Ok(InboundFrame::Eose {
+                    subscription_id: id,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                reader.join().unwrap(),
+                "round {round}: a read showed EOSE before the events sent ahead of it"
+            );
+            drop(subscription);
+        }
     }
 
     #[tokio::test]

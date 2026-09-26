@@ -40,7 +40,7 @@ name = "fava2-e2e-isolated"
 description = "Disposable loopback-only Fava2 E2E relay"
 
 [database]
-in_memory = true
+in_memory = false
 
 [network]
 address = "127.0.0.1"
