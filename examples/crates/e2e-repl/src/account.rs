@@ -15,7 +15,8 @@ use crate::run::Session;
 /// `/key`
 #[derive(Subcommand)]
 pub enum KeyCommand {
-    /// Generates a key pair: `{ public_key, secret_key }`.
+    /// Generates a key pair: `{ public_key, secret_key, public_key_hex }`. Tags
+    /// name a key in hex.
     Generate,
 }
 
@@ -32,6 +33,7 @@ impl KeyCommand {
                 Ok(Output::record([
                     ("public_key", keys.public_key().into()),
                     ("secret_key", secret.into()),
+                    ("public_key_hex", keys.public_key().to_hex().into()),
                 ]))
             }
         }

@@ -11,6 +11,7 @@ mod input;
 mod line;
 mod output;
 mod run;
+mod scope;
 mod wait;
 
 pub use account::{AccountCommand, KeyCommand};
@@ -18,4 +19,5 @@ pub use args::{PublishArgs, ReadArgs};
 pub use event::EventCommand;
 pub use output::{CommandError, Output};
 pub use run::{Commands, Session, run};
+pub use scope::ScopeCommand;
 pub use wait::wait_until;

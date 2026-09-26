@@ -481,9 +481,10 @@ The user decided these; master does not do them.
 
 - Every e2e app is a REPL a person uses and a script drives ("the idea is that e2e apps is a repl
   that allows the user to do real things with it", 2026-08-27 20:24). Firm. Master: only `account`
-  is a REPL (A2).
+  and `reactive-feed` are REPLs (A2).
 - The README shows an external developer how the app uses fava2 (2026-08-27 20:50). Firm. Master:
-  the `account` README does; the other seven describe fixture contracts and scenarios (A7).
+  the `account` and `reactive-feed` READMEs do; the other six describe fixture contracts and
+  scenarios (A7).
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. Master: no app calls several `Fava` and `FavaHandle` methods ([Public API owed an
   app](#public-api-owed-an-app)).
@@ -494,8 +495,8 @@ The user decided these; master does not do them.
   workspace member with its Bazel tests under `//examples/...`. Example-only shared crates live in
   `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
-- A2. Only `account` is a REPL. The other seven apps are fixed scenario runs: each runs its
-  asserted scenarios once and exits, and none reads commands from its user. That falls short of
+- A2. Only `account` and `reactive-feed` are REPLs. The other six apps are fixed scenario runs:
+  each runs its asserted scenarios once and exits, and none reads commands from its user. That falls short of
   the user's 2026-08-27 20:24 demand that an e2e app be a REPL a person can use and a script can
   drive; each moves into its vertical's REPL in its own change (A19).
 - A3. Every app has an automated run in Cargo (`tests/e2e.rs`) and Bazel (`:e2e`) that runs its
@@ -515,8 +516,8 @@ The user decided these; master does not do them.
 - A6. An automated run never reaches the network. A person may give the explorer up to three
   `--relay wss://…` relays for read-only reads; these are never publication destinations.
 - A7. Each app's README says what a person can do with it (a short session), then the Rust that
-  does it, taken from the app, and how to run it. The `account` README does; the other seven still
-  describe their fixture contracts and scenarios in detail and change as each becomes a REPL
+  does it, taken from the app, and how to run it. The `account` and `reactive-feed` READMEs do; the
+  other six still describe their fixture contracts and scenarios in detail and change as each becomes a REPL
   (A19). The user asked for a README that shows an app developer how the app uses fava2
   (2026-08-27 20:50).
 - A8. Apps reach fava2 only through its public API: no mock, no direct store or transport access,
@@ -579,6 +580,27 @@ The user decided these; master does not do them.
   should be treated special").
 - A23. Secrets are test data: a generated `secret_key` prints in full as `nsec`, and nothing hides
   or filters keys in output (2026-08-29, 2026-08-30).
+- A24. An app keeps state that outlives a line (a live composition, say) with
+  `Session::state::<T>()`: one `Default` value per type, dropped before `Fava` shuts down. The
+  engine keeps no app-specific field.
+- A25. A converted app's script drives the same binary the app's `run.sh` runs, pipes into the
+  launcher's fixture profile, and `tests/e2e.rs` and `tests/bazel_e2e.rs` assert the script exits
+  0 and that every command line was echoed, so a script that stops early fails.
+- A26. `/event publish` takes `--tags <name> <value>... ; <name> <value>...` (rows separated by a
+  `;` word, because a reference substitutes only a whole word) and `--created-at <seconds>`, and
+  `/key generate` also returns `public_key_hex`, since a tag names a key in hex. `/scope apply
+  --relay <url>...` is `Fava::apply` with `on_relays`, so an app whose subscriptions have no
+  router asks a default relay. A script that needs an event to win or lose by time fixes
+  `--created-at`, since it has no arithmetic.
+- A27. The `reactive-feed` app is the REPL of the live chain from the current account to group
+  state: `/feed open` composes `follows` and `saved_by` over the current account, `/feed level
+  --group <id> <relay>... --connected <relay>... --disconnected <relay>...` waits until the saved
+  groups, the state operation replaced from their snapshot, and the relays `Fava` holds equal the
+  arguments, and `/feed provenance --discovery <relay>` reads each relay alone and fails unless it
+  sent what the feed shows. Its seed events are published by the session's own `Fava` with
+  `/event publish`, where the fixed scenario used a second `Fava`, so the feed also holds them as
+  its own publications. `/feed provenance`, which reads the relays alone, is what shows the relays
+  hold them; the scenario no longer shows a relay pushing an edit to the open subscription.
 
 ## Design
 
@@ -596,7 +618,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 | --- | --- |
 | `account` | The account vertical's REPL: generating keys; adding, selecting, clearing and removing accounts through `Accounts`; two watches across a burst of transitions, and closure after `/shutdown`; signing as the current or a named account; publishing on a fixture relay and reading it back from the relay with the cache off; a subscription that follows the current account across a switch. Driven by three checked-in scripts (A18, A21). |
 | `publish-as-account` | Publishing as the current or a scoped account, signing without publishing, publishing an already-signed event (including an author absent from Accounts), the refusals with no current account or no signer, and NIP-42 challenges that name the event author. |
-| `reactive-feed` | A feed that stays live as the current account changes: the current account feeds its follow list, whose authors feed their saved groups, and each group's state; relay connections open and close with that demand. |
+| `reactive-feed` | A REPL (A27) over a feed that stays live as the current account changes: the current account feeds its follow list, whose authors feed their saved groups, and each group's state; relay connections open and close with that demand. |
 | `relay-auth` | NIP-42: one app policy, a pending read decision, author-bound sends, a send waiting for a signer, declines, relay rejections, and stale results after reconnect. |
 | `simple-groups` | NIP-29 on two real group relays: group state, metadata and membership changes, one event posted to two groups, saved-group lists, and host keys checked against NIP-11. |
 | `publication-progress` | Publication outcomes: exact per-relay answers, terminal fixed publications, routed ones that stay open, and an unanswered relay. |
@@ -635,7 +657,8 @@ relays of one profile (`ordinary` and its `ordinary-auth-*` variants, `auth-matr
 `post-handshake-close`, and the single-relay `auth-*` profiles), passes their URLs to the app as
 `FAVA_E2E_*` variables, runs the app, and tears every relay down. An app's `run.sh` (every app
 but `account` and `publish-as-account` has one) and its automated run use the same launcher and
-binary (A3), so what a person runs is what the suite checks. `account` runs as
+binary (A3), so what a person runs is what the suite checks; a converted app's `run.sh` opens its
+REPL on a terminal and runs a script given on standard input. `account` runs as
 `tools/cargow run -p fava2-account`, interactively or with a script on standard input. Fixture
 executables are prepared before tests, as [Verification](verification.md) describes; a missing
 one fails the run, and no scenario is skipped. The explorer can also read from real relays given
@@ -644,9 +667,9 @@ with `--relay` (A6).
 ### Public API owed an app
 
 Every public fava2 API is exercised by the e2e app of its area; an API no app uses gets an app
-that uses it, and is not deleted for lack of one. Today no app calls `Fava::{apply, accept, query,
+that uses it, and is not deleted for lack of one. Today no app calls `Fava::{accept, query,
 count, watch, log_out, replace_signer}` or `FavaHandle::{count, watch}`; `FavaHandle::query` is
-called by the REPL's reads (`git grep -n -E
+called by the REPL's reads and `Fava::apply` by `/scope apply` (`git grep -n -E
 '\.(count|query|watch|accept|apply|log_out|replace_signer)\([^)]' master -- examples/e2e
-examples/crates/e2e-repl` finds that `query`, `Events::watch` in `publish-as-account`, and the
+examples/crates/e2e-repl` finds those, `Events::watch` in `publish-as-account`, and the
 REPL's own `Session::watch`).

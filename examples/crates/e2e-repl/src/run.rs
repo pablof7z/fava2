@@ -1,6 +1,7 @@
 //! The engine: modes, prompting, the deadline, the session and the built-in commands.
 
-use std::collections::BTreeMap;
+use std::any::{Any as AnyValue, TypeId};
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::future::Future;
 use std::io::{self, IsTerminal, Write};
@@ -39,11 +40,14 @@ pub trait Commands: Subcommand + Send + 'static {
     ) -> impl Future<Output = Result<Output, CommandError>> + Send;
 }
 
-/// One REPL session: the app's `Fava` and the account watches kept across lines.
+/// One REPL session: the app's `Fava`, the account watches kept across lines
+/// and the app's own state.
 pub struct Session {
     fava: Fava,
     watches: BTreeMap<u64, Live<AccountsSnapshot>>,
     feeds: BTreeMap<u64, Feed>,
+    /// One value per type, made on first use.
+    state: HashMap<TypeId, Box<dyn AnyValue + Send + Sync>>,
     /// Watches and feeds share one numbering.
     last_watch: u64,
     shut_down: bool,
@@ -68,6 +72,7 @@ impl Session {
             fava,
             watches: BTreeMap::new(),
             feeds: BTreeMap::new(),
+            state: HashMap::new(),
             last_watch: 0,
             shut_down: false,
             store,
@@ -77,6 +82,17 @@ impl Session {
     /// The app's `Fava`.
     pub fn fava(&self) -> &Fava {
         &self.fava
+    }
+
+    /// The app's own state of type `T`, kept across lines and made with
+    /// `Default` the first time it is asked for. It is dropped when the
+    /// session ends, before `Fava` shuts down.
+    pub fn state<T: Default + Send + Sync + 'static>(&mut self) -> &mut T {
+        self.state
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Box::new(T::default()))
+            .downcast_mut()
+            .expect("the entry under a type's id holds that type")
     }
 
     /// The terminal prompt: the current account, shortened, or `fava`.
@@ -137,6 +153,7 @@ impl Session {
     async fn finish(mut self) {
         self.watches.clear();
         self.feeds.clear();
+        self.state.clear();
         self.shutdown().await;
         let _ = std::fs::remove_file(&self.store);
     }
@@ -718,6 +735,15 @@ mod tests {
         let outcome = script(&["/help"]).await;
         assert!(outcome.passed);
         assert!(outcome.out.contains("expect-failure"), "{}", outcome.out);
+    }
+
+    #[tokio::test]
+    async fn app_state_is_kept_per_type_across_calls() {
+        let mut session = Session::new().unwrap();
+        *session.state::<Vec<u8>>() = vec![7];
+        assert_eq!(*session.state::<String>(), "");
+        assert_eq!(*session.state::<Vec<u8>>(), vec![7]);
+        session.finish().await;
     }
 
     #[tokio::test]
