@@ -511,6 +511,7 @@ dependencies = [
  "fava-event-store-sqlite",
  "fava-live",
  "fava-publications",
+ "fava-relay",
  "fava-signer-local",
  "nostr",
  "reedline",
@@ -1026,15 +1027,13 @@ dependencies = [
 name = "fava2-simple-groups"
 version = "0.1.0"
 dependencies = [
+ "clap",
+ "e2e-repl",
  "fava",
- "fava-event-store-sqlite",
  "fava-live",
  "fava-publications",
- "fava-relay",
- "fava-signer-local",
  "fava-simple-groups",
  "nostr",
- "tokio",
 ]
 
 [[package]]

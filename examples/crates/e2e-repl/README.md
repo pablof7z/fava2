@@ -28,6 +28,8 @@ $me = /account add-signer $bob.secret_key
 - **Built-ins.** `/expect <actual> <expected>`, `/expect-failure <line>`,
   `/shutdown` (shuts the app's `Fava` down; lines keep running so closure can be
   read), `/help`.
+- **Authentication.** The session's `Fava` answers a relay's NIP-42 challenge as the account
+  the relay requires, else as the current account, and declines with neither.
 - **Deadline.** Every command ends within 30 s or fails naming the deadline.
 - **Watches.** `/account watch` and `/event follow` keep a live view past their
   line and return its number; `/account changed <n>` and `/event changed <n>` wait
@@ -44,14 +46,15 @@ $me = /account add-signer $bob.secret_key
 | `account` | `KeyCommand`, `AccountCommand` |
 | `event` | `EventCommand`: `/event publish`, `read`, `follow`, `changed`; the kind is always given |
 | `scope` | `ScopeCommand`: `/scope apply --relay`, the relays every operation asks by default |
-| `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share; `--as`, `--tags <name> <value>... ; ...` and `--created-at` shape the published event |
+| `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share; `--as`, `--tags <name> <value>... ; ...` and `--created-at` shape the published event; `publish_in`, the one publishing door, for a command whose destinations are its protocol's |
+| `sent` | `sent_by`: the events one relay sent, read by a subscription that asks only that relay |
 | `wait` | `wait_until`: waits on a `Live` until a predicate holds; the one wait every app uses |
 
 ## Public surface
 
 `run`, `Commands`, `Session` (`fava()`, `state::<T>()`), `Output`, `CommandError`,
 `KeyCommand`, `AccountCommand`, `EventCommand`, `ScopeCommand`, `PublishArgs`, `ReadArgs`,
-`wait_until`, and `event_output` and `tags_output`, which render an event as
+`publish_in`, `sent_by`, `wait_until`, and `event_output` and `tags_output`, which render an event as
 `{ id, author, kind, created_at, content, tags }` and tags as rows of text, as the shared
 commands do. An app defines one clap `Subcommand` enum that mounts the shared commands it
 needs beside its own, implements `Commands::run` and calls `e2e_repl::run::<App>()`. An app
@@ -59,4 +62,5 @@ that routes also overrides `Commands::configure(fava)`, which completes the sess
 while it is built (`fava.routers(..)`); the default leaves it as it is. Its
 own state that outlives a line (a live composition, say) is `Session::state::<T>()`: one
 `Default` value per type, dropped before `Fava` shuts down. See
-`examples/e2e/account/src/main.rs` and `examples/e2e/reactive-feed/src/main.rs`.
+`examples/e2e/account/src/main.rs`, `examples/e2e/reactive-feed/src/main.rs` and
+`examples/e2e/simple-groups/src/main.rs`.

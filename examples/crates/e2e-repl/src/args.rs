@@ -55,52 +55,64 @@ impl PublishArgs {
         if let Some(seconds) = self.created_at {
             builder = builder.custom_created_at(Timestamp::from_secs(seconds));
         }
-        let handle = session
-            .fava()
-            .scoped(scope)
-            .map_err(|error| CommandError::from_error(&error))?;
-        let publication = handle
-            .publish(builder)
-            .map_err(|error| CommandError::from_error(&error))?;
-        let state = loop {
-            let state = publication
-                .current()
-                .ok_or_else(|| CommandError::new("the publication disappeared"))?;
-            if state.is_terminal() {
-                break state;
-            }
-            if !publication.changed().await {
-                return Err(CommandError::new("the publication observation closed"));
-            }
-        };
-        if let Some(error) = state.error() {
-            return Err(CommandError::from_error(error));
-        }
-        let answers = state
-            .answers()
-            .map(|(relay, sent)| {
-                let (accepted, message) = match sent {
-                    Sent::Accepted { message } => (true, message),
-                    Sent::Refused { message } => (false, message),
-                };
-                Output::record([
-                    ("relay", relay.into()),
-                    ("accepted", accepted.into()),
-                    ("message", message.as_str().into()),
-                ])
-            })
-            .collect();
-        Ok(Output::record([
-            ("event_id", state.event().id.into()),
-            ("event", event_output(state.event())),
-            ("published", state.published().into()),
-            (
-                "destinations",
-                Output::List(state.destinations().map(Into::into).collect()),
-            ),
-            ("answers", Output::List(answers)),
-        ]))
+        publish_in(session, scope, builder).await
     }
+}
+
+/// Publishes the builder under `scope` and returns once the publication is
+/// terminal: `{ event_id, event, published, destinations, answers }`. The one
+/// publishing door of every command, whether the destinations are named
+/// relays or a protocol's own (a group's host).
+pub async fn publish_in(
+    session: &Session,
+    scope: Scope,
+    builder: EventBuilder,
+) -> Result<Output, CommandError> {
+    let handle = session
+        .fava()
+        .scoped(scope)
+        .map_err(|error| CommandError::from_error(&error))?;
+    let publication = handle
+        .publish(builder)
+        .map_err(|error| CommandError::from_error(&error))?;
+    let state = loop {
+        let state = publication
+            .current()
+            .ok_or_else(|| CommandError::new("the publication disappeared"))?;
+        if state.is_terminal() {
+            break state;
+        }
+        if !publication.changed().await {
+            return Err(CommandError::new("the publication observation closed"));
+        }
+    };
+    if let Some(error) = state.error() {
+        return Err(CommandError::from_error(error));
+    }
+    let answers = state
+        .answers()
+        .map(|(relay, sent)| {
+            let (accepted, message) = match sent {
+                Sent::Accepted { message } => (true, message),
+                Sent::Refused { message } => (false, message),
+            };
+            Output::record([
+                ("relay", relay.into()),
+                ("accepted", accepted.into()),
+                ("message", message.as_str().into()),
+            ])
+        })
+        .collect();
+    Ok(Output::record([
+        ("event_id", state.event().id.into()),
+        ("event", event_output(state.event())),
+        ("published", state.published().into()),
+        (
+            "destinations",
+            Output::List(state.destinations().map(Into::into).collect()),
+        ),
+        ("answers", Output::List(answers)),
+    ]))
 }
 
 /// `--relay <url>`... and `--no-cache`: where to read from.

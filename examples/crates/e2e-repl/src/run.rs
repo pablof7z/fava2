@@ -10,15 +10,20 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{Command, FromArgMatches, Subcommand};
 use fava::{Fava, Stores};
-use fava_accounts::AccountsSnapshot;
+use fava_accounts::{Accounts, AccountsSnapshot};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_live::Live;
 use fava_publications::MemoryPublicationStore;
+use fava_relay::{
+    AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationPolicy,
+};
 use nostr::prelude::ToBech32;
 
 use crate::event::Feed;
@@ -30,6 +35,23 @@ use crate::output::{CommandError, Output};
 const DEADLINE: Duration = Duration::from_secs(30);
 
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
+
+/// The NIP-42 policy of every REPL: a relay's challenge is answered as the
+/// account it requires, else as the current account, and declined with neither.
+struct AsCurrentAccount(Arc<OnceLock<Accounts>>);
+
+impl AuthenticationPolicy for AsCurrentAccount {
+    fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
+        let account = challenge
+            .required_account
+            .or_else(|| self.0.get().and_then(Accounts::current_account));
+        Box::pin(async move {
+            account.map_or(AuthenticationDecision::Decline, |account| {
+                AuthenticationDecision::Authenticate { account }
+            })
+        })
+    }
+}
 
 /// An app's own commands: one clap `Subcommand` enum for the whole vertical.
 pub trait Commands: Subcommand + Send + 'static {
@@ -70,12 +92,15 @@ impl Session {
             NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
         ));
         let event_store: SqliteEventStore = SqliteEventStore::create(&store, Default::default())?;
+        let accounts = Arc::new(OnceLock::new());
         let fava = Fava::builder(Stores {
             event_cache: event_store,
             unpublished_queue: MemoryPublicationStore::new(),
         })
+        .auth_policy(AsCurrentAccount(Arc::clone(&accounts)))
         .build()?;
         let fava = C::configure(fava)?;
+        let _ = accounts.set(fava.accounts().clone());
         Ok(Self {
             fava,
             watches: BTreeMap::new(),
