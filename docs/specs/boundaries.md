@@ -1014,9 +1014,8 @@ ruling is open.
 1. **Two implementations of the replaceable-winner rule and the deletion rule (open owner).**
    `crates/fava-event-store-sqlite/src/lib.rs:49` (the `winners` table), `:316-346` (replacement)
    and `:355-395` (deletion) rank a replaceable event by `created_at` and id;
-   `crates/fava-subscriptions/src/lib.rs:518-531` (`EventRank`), `:597-1000` (`LevelIndex`,
-   `coordinate_members`, `coordinate_winners`) and `:862-998` (the deletion index and
-   `is_deleted`) do the same over accepted events and publications. `fava-event-model` owns
+   `crates/fava-subscriptions/src/level.rs` (`EventRank`, `LevelIndex`, `coordinate_members`,
+   `coordinate_winners`, the deletion index and `is_deleted`) do the same over accepted events and publications. `fava-event-model` owns
    `deletes` (`crates/fava-event-model/src/lib.rs:107`), which subscriptions uses. Rule: one owner
    per fact (2026-08-30). Owner open: A9.
 2. **`fava-publications` builds other protocols' events (open owner).** `crates/fava-publications/src/lib.rs:122-355`

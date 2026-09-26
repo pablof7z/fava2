@@ -918,7 +918,7 @@ fn abort_all(observed: impl IntoIterator<Item = Observed>) {
 /// and each of those does its stopping work synchronously before it
 /// returns a future (e.g. `Subscriptions::shutdown` sends `stop` and
 /// closes its task tracker at once, `crates/fava-subscriptions/src/
-/// lib.rs:439-452`) -- so `Fava`'s `Drop` calling `self.shutdown()` does
+/// lib.rs`) -- so `Fava`'s `Drop` calling `self.shutdown()` does
 /// start shutdown even though it drops the returned future unpolled. What
 /// it does *not* do is wait for the owners' already-spawned tasks to
 /// finish. So relying on `Bench` simply going out of scope is not a
