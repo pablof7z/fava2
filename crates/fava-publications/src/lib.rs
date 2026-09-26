@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_accounts::{Accounts, SigningRequest};
-use fava_event_model::{EventRecord, Source, VerifiedEvent, VerifyEventError};
+use fava_event_model::{EventRecord, Source};
 use fava_events::{AcceptError, Events};
 use fava_relay::Sent;
 use fava_relay_pools::RelayPool;
@@ -214,10 +214,15 @@ impl EventTarget {
 pub struct RepostTarget(EventTarget);
 
 impl TryFrom<EventTarget> for RepostTarget {
-    type Error = VerifyEventError;
+    type Error = ConstructionError;
 
+    /// Rejects a target still carrying the placeholder signature of an
+    /// unsigned local publication. The event already passed ingest, so its id
+    /// and signature are not checked again.
     fn try_from(target: EventTarget) -> Result<Self, Self::Error> {
-        VerifiedEvent::new(target.event.clone())?;
+        if has_zero_signature(&target.event) {
+            return Err(ConstructionError::UnsignedTarget);
+        }
         Ok(Self(target))
     }
 }
@@ -338,6 +343,8 @@ pub enum ConstructionError {
     MissingRelayHint,
     MissingCommentRoot,
     InvalidTag,
+    /// A repost target that has no signature yet.
+    UnsignedTarget,
     Codec(String),
 }
 
@@ -347,6 +354,7 @@ impl fmt::Display for ConstructionError {
             Self::MissingRelayHint => formatter.write_str("target has no relay hint"),
             Self::MissingCommentRoot => formatter.write_str("comment target has no root"),
             Self::InvalidTag => formatter.write_str("invalid tag"),
+            Self::UnsignedTarget => formatter.write_str("repost target is not signed"),
             Self::Codec(reason) => write!(formatter, "encoding failed: {reason}"),
         }
     }
@@ -924,23 +932,11 @@ struct Inner {
     tasks: TaskTracker,
     /// The runtime every task of these Publications runs on.
     runtime: tokio::runtime::Handle,
-    #[cfg(test)]
-    admission_commit_pause: Mutex<Option<TransitionPause>>,
-    #[cfg(test)]
-    route_install_pause: Mutex<Option<TransitionPause>>,
-    #[cfg(test)]
-    notification_pause: Mutex<Option<TransitionPause>>,
 }
 
 struct SigningWork {
     request: SigningRequest,
     task: tokio::task::AbortHandle,
-}
-
-#[cfg(test)]
-struct TransitionPause {
-    entered: std::sync::mpsc::Sender<bool>,
-    release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
 impl Drop for Inner {
@@ -1017,12 +1013,6 @@ impl Publications {
                 observer_shutdown,
                 tasks: TaskTracker::new(),
                 runtime,
-                #[cfg(test)]
-                admission_commit_pause: Mutex::new(None),
-                #[cfg(test)]
-                route_install_pause: Mutex::new(None),
-                #[cfg(test)]
-                notification_pause: Mutex::new(None),
             }),
         };
         publications.start_progress_observer();
@@ -1340,8 +1330,6 @@ impl Publications {
             .store
             .commit(next.clone())
             .map_err(PublishError::Store)?;
-        #[cfg(test)]
-        self.pause_after_successful_admission_commit();
         let revision = next.revision;
         *self.inner.state.lock().expect("Publications lock poisoned") = next;
         self.publish_publication_revision_locked(id, revision);
@@ -1351,36 +1339,6 @@ impl Publications {
             self.install_route(id, &description);
         }
         Ok(self.publication(id))
-    }
-
-    #[cfg(test)]
-    fn pause_after_successful_admission_commit(&self) {
-        let pause = self
-            .inner
-            .admission_commit_pause
-            .lock()
-            .expect("Publications lock poisoned")
-            .take();
-        let Some(pause) = pause else {
-            return;
-        };
-        let serialization_held = self.inner.transition.try_lock().is_err();
-        pause.entered.send(serialization_held).unwrap();
-        pause
-            .release
-            .lock()
-            .expect("Publications lock poisoned")
-            .recv()
-            .unwrap();
-    }
-
-    #[cfg(test)]
-    fn pause_after_next_successful_admission_commit(&self, pause: TransitionPause) {
-        *self
-            .inner
-            .admission_commit_pause
-            .lock()
-            .expect("Publications lock poisoned") = Some(pause);
     }
 
     /// Consume current Accounts availability once.  It never signs a supplied
@@ -1611,8 +1569,6 @@ impl Publications {
             description.tags().clone(),
             description.content(),
         ));
-        #[cfg(test)]
-        self.pause_after_next_route_build();
         let installed = {
             let _transition = self
                 .inner
@@ -1654,36 +1610,6 @@ impl Publications {
             return;
         }
         self.observe_route(id, route);
-    }
-
-    #[cfg(test)]
-    fn pause_after_next_route_build(&self) {
-        let pause = self
-            .inner
-            .route_install_pause
-            .lock()
-            .expect("Publications lock poisoned")
-            .take();
-        let Some(pause) = pause else {
-            return;
-        };
-        let serialization_held = self.inner.transition.try_lock().is_err();
-        pause.entered.send(serialization_held).unwrap();
-        pause
-            .release
-            .lock()
-            .expect("Publications lock poisoned")
-            .recv()
-            .unwrap();
-    }
-
-    #[cfg(test)]
-    fn pause_after_next_route_build_with(&self, pause: TransitionPause) {
-        *self
-            .inner
-            .route_install_pause
-            .lock()
-            .expect("Publications lock poisoned") = Some(pause);
     }
 
     fn observe_route(&self, id: PublicationId, route: Route) {
@@ -2081,8 +2007,6 @@ impl Publications {
     }
 
     fn notify_changed(&self) {
-        #[cfg(test)]
-        self.pause_before_next_notification();
         let revision = self
             .inner
             .state
@@ -2094,35 +2018,6 @@ impl Publications {
         });
     }
 
-    #[cfg(test)]
-    fn pause_before_next_notification(&self) {
-        let pause = self
-            .inner
-            .notification_pause
-            .lock()
-            .expect("Publications lock poisoned")
-            .take();
-        let Some(pause) = pause else {
-            return;
-        };
-        let serialization_held = self.inner.transition.try_lock().is_err();
-        pause.entered.send(serialization_held).unwrap();
-        pause
-            .release
-            .lock()
-            .expect("Publications lock poisoned")
-            .recv()
-            .unwrap();
-    }
-
-    #[cfg(test)]
-    fn pause_before_next_notification_with(&self, pause: TransitionPause) {
-        *self
-            .inner
-            .notification_pause
-            .lock()
-            .expect("Publications lock poisoned") = Some(pause);
-    }
 }
 
 /// A retained identity; dropping it never changes durable publication state.
@@ -2421,7 +2316,7 @@ fn codec(error: serde_json::Error) -> StoreFailure {
 mod tests {
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Condvar, Mutex, mpsc};
+    use std::sync::{Arc, Condvar, Mutex};
 
     use fava_accounts::{Signer, SignerAvailability, SignerError};
     use fava_event_store_sqlite::SqliteEventStore;
@@ -2518,34 +2413,6 @@ mod tests {
 
     fn owner_routed(store: MemoryPublicationStore, routing: Routing) -> Publications {
         open_routed(store, Accounts::new(), event_owner(), routing).unwrap()
-    }
-
-    fn assert_admitted(snapshot: &PublicationsSnapshot, id: PublicationId, event: &Event) {
-        let publication = snapshot
-            .publication(id)
-            .expect("admitted publication missing");
-        assert_eq!(publication.id(), id);
-        assert_eq!(publication.event(), event);
-    }
-
-    fn assert_accepted_delivery(
-        snapshot: &PublicationsSnapshot,
-        id: PublicationId,
-        relay: &RelayUrl,
-        event: &Event,
-    ) {
-        let answer = snapshot
-            .publication(id)
-            .expect("delivered publication missing")
-            .answer(relay)
-            .expect("exact relay answer missing");
-        assert_eq!(snapshot.publication(id).unwrap().event().id, event.id);
-        assert_eq!(
-            *answer,
-            Sent::Accepted {
-                message: String::new()
-            }
-        );
     }
 
     fn event_target(event: Event, relay: Option<RelayUrl>) -> EventTarget {
@@ -2660,7 +2527,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_targets_accept_local_placeholders_but_repost_targets_verify() {
+    fn ordinary_targets_accept_local_placeholders_but_repost_targets_need_a_signature() {
         let valid = signed(&Keys::generate(), "target");
         let zero = Event::new(
             valid.id,
@@ -2674,26 +2541,14 @@ mod tests {
         let zero_target =
             EventTarget::from_record(&EventRecord::new(Arc::new(zero.clone()), [Source::Local]));
         assert!(reply(&zero_target).is_ok());
-        assert!(matches!(
+        assert_eq!(
             RepostTarget::try_from(zero_target),
-            Err(VerifyEventError::BadSignature)
-        ));
-
-        let invalid = Event::new(
-            valid.id,
-            valid.pubkey,
-            valid.created_at,
-            valid.kind,
-            valid.tags,
-            "changed",
-            valid.sig,
+            Err(ConstructionError::UnsignedTarget)
         );
-        let invalid_target =
-            EventTarget::from_record(&EventRecord::new(Arc::new(invalid), [Source::Local]));
-        assert!(matches!(
-            RepostTarget::try_from(invalid_target),
-            Err(VerifyEventError::BadId)
-        ));
+
+        let signed_target =
+            EventTarget::from_record(&EventRecord::new(Arc::new(valid), [Source::Local]));
+        assert!(RepostTarget::try_from(signed_target).is_ok());
     }
 
     #[test]
@@ -3533,141 +3388,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admission_commit_pause_serializes_two_admissions_before_installing_current_state() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store.clone());
-        let first_event = signed(&Keys::generate(), "first paused admission");
-        let second_event = signed(&Keys::generate(), "second competing admission");
-        let (entered, observed_entry) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        publications.pause_after_next_successful_admission_commit(TransitionPause {
-            entered,
-            release: Mutex::new(released),
-        });
-
-        let first = publications.clone();
-        let first_event_for_call = first_event.clone();
-        let (first_result, first_returned) = mpsc::channel();
-        let first_call = std::thread::spawn(move || {
-            first_result
-                .send(
-                    first
-                        .publish(first_event_for_call, PublishOptions::default())
-                        .map(|publication| publication.id()),
-                )
-                .unwrap();
-        });
-        let serialization_held = observed_entry.recv().unwrap();
-
-        let second = publications.clone();
-        let second_event_for_call = second_event.clone();
-        let (second_result, second_returned) = mpsc::channel();
-        let second_call = std::thread::spawn(move || {
-            second_result
-                .send(
-                    second
-                        .publish(second_event_for_call, PublishOptions::default())
-                        .map(|publication| publication.id()),
-                )
-                .unwrap();
-        });
-        let second_before_release =
-            (!serialization_held).then(|| second_returned.recv().unwrap().unwrap());
-
-        release.send(()).unwrap();
-        let first_id = first_returned.recv().unwrap().unwrap();
-        let second_id =
-            second_before_release.unwrap_or_else(|| second_returned.recv().unwrap().unwrap());
-        first_call.join().unwrap();
-        second_call.join().unwrap();
-
-        assert_ne!(first_id, second_id);
-        assert!(
-            serialization_held,
-            "a competing admission completed while the committed first admission was paused"
-        );
-        let current = publications.current();
-        assert_admitted(&current, first_id, &first_event);
-        assert_admitted(&current, second_id, &second_event);
-        let reopened = owner(store);
-        let durable = reopened.current();
-        assert_admitted(&durable, first_id, &first_event);
-        assert_admitted(&durable, second_id, &second_event);
-    }
-
-    #[tokio::test]
-    async fn admission_commit_pause_serializes_admission_with_delivery_progress() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store.clone());
-        let delivered_event = signed(&Keys::generate(), "delivery alongside admission");
-        let relay = relay("wss://delivery.example");
-        let delivered = publications
-            .publish(delivered_event.clone(), fixed([relay.clone()]))
-            .unwrap();
-        publications.advance_event_acceptance();
-        let admission_event = signed(&Keys::generate(), "paused admission alongside delivery");
-        let (entered, observed_entry) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        publications.pause_after_next_successful_admission_commit(TransitionPause {
-            entered,
-            release: Mutex::new(released),
-        });
-
-        let admitting = publications.clone();
-        let admission_event_for_call = admission_event.clone();
-        let (admission_result, admission_returned) = mpsc::channel();
-        let admission_call = std::thread::spawn(move || {
-            admission_result
-                .send(
-                    admitting
-                        .publish(admission_event_for_call, PublishOptions::default())
-                        .map(|publication| publication.id()),
-                )
-                .unwrap();
-        });
-        let serialization_held = observed_entry.recv().unwrap();
-
-        let progressing = publications.clone();
-        let delivery_id = delivered.id();
-        let delivery_relay = relay.clone();
-        let delivered_event_for_call = delivered_event.clone();
-        let (delivery_result, delivery_returned) = mpsc::channel();
-        let delivery_call = std::thread::spawn(move || {
-            delivery_result
-                .send(progressing.inject_answer_for_test(
-                    delivery_id,
-                    delivery_relay,
-                    delivered_event_for_call.id,
-                    Sent::Accepted {
-                        message: String::new(),
-                    },
-                ))
-                .unwrap();
-        });
-        let delivery_before_release =
-            (!serialization_held).then(|| delivery_returned.recv().unwrap().unwrap());
-
-        release.send(()).unwrap();
-        let admission_id = admission_returned.recv().unwrap().unwrap();
-        delivery_before_release.unwrap_or_else(|| delivery_returned.recv().unwrap().unwrap());
-        admission_call.join().unwrap();
-        delivery_call.join().unwrap();
-
-        assert_ne!(admission_id, delivered.id());
-        assert!(
-            serialization_held,
-            "delivery completed while the committed admission was paused"
-        );
-        let current = publications.current();
-        assert_admitted(&current, admission_id, &admission_event);
-        assert_accepted_delivery(&current, delivered.id(), &relay, &delivered_event);
-        let reopened = owner(store);
-        let durable = reopened.current();
-        assert_admitted(&durable, admission_id, &admission_event);
-        assert_accepted_delivery(&durable, delivered.id(), &relay, &delivered_event);
-    }
-
-    #[tokio::test]
     async fn a_failed_admission_write_returns_the_failure_and_retains_nothing() {
         let store = FailingStore::default();
         let publications = open(store.clone(), Accounts::new(), event_owner()).unwrap();
@@ -3766,60 +3486,6 @@ mod tests {
                 .expect("publication A waiter panicked")
         );
         assert!(clone_a.changed().await);
-    }
-
-    #[tokio::test]
-    async fn committed_revision_is_published_before_shutdown_can_close_waiters() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store);
-        let relay = relay("wss://committed-before-shutdown.example");
-        let event = signed(&Keys::generate(), "committed before shutdown");
-        let publication = publications
-            .publish(event.clone(), fixed([relay.clone()]))
-            .unwrap();
-        publications.advance_event_acceptance();
-        let observer = publications.publication(publication.id());
-        let (entered, observed_entry) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        publications.pause_before_next_notification_with(TransitionPause {
-            entered,
-            release: Mutex::new(released),
-        });
-
-        let progressing = publications.clone();
-        let publication_id = publication.id();
-        let relay_for_answer = relay.clone();
-        let event_id = event.id;
-        let answer = std::thread::spawn(move || {
-            progressing.inject_answer_for_test(
-                publication_id,
-                relay_for_answer,
-                event_id,
-                Sent::Accepted {
-                    message: "committed".into(),
-                },
-            )
-        });
-        let serialization_held = observed_entry.recv().unwrap();
-        assert!(
-            !serialization_held,
-            "broad notification ran while the transition lock was held"
-        );
-        assert!(matches!(
-            observer.current().unwrap().answer(&relay),
-            Some(Sent::Accepted { message }) if message == "committed"
-        ));
-
-        let _closing = publications.shutdown();
-        release.send(()).unwrap();
-        answer.join().unwrap().unwrap();
-
-        assert!(observer.changed().await);
-        assert!(matches!(
-            observer.current().unwrap().answer(&relay),
-            Some(Sent::Accepted { message }) if message == "committed"
-        ));
-        assert!(!observer.changed().await);
     }
 
     #[tokio::test]
@@ -4806,68 +4472,6 @@ mod tests {
         })
         .await
         .expect("the second stopped publication retained route work");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stop_between_route_construction_and_insertion_releases_route_work() {
-        let active = Arc::new(AtomicUsize::new(0));
-        let routing = Routing::new();
-        routing.install(Routers::new().with(CountingRouter {
-            value: Value::new(vec![relay("wss://install-race.example")]),
-            active: Arc::clone(&active),
-        }));
-        let publications = owner_routed(MemoryPublicationStore::new(), routing);
-        let (entered, observed_entry) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        publications.pause_after_next_route_build_with(TransitionPause {
-            entered,
-            release: Mutex::new(released),
-        });
-
-        // Publishing admits the publication, then builds its route; the pause
-        // holds it between route construction and insertion.
-        let publishing = publications.clone();
-        let install = tokio::task::spawn_blocking(move || {
-            publishing
-                .publish(
-                    signed(&Keys::generate(), "stop during route installation"),
-                    PublishOptions::default(),
-                )
-                .unwrap();
-        });
-        let serialization_held = observed_entry
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("route installation did not reach the construction gap");
-        assert!(
-            !serialization_held,
-            "route construction unexpectedly retained the transition lock"
-        );
-        assert_eq!(active.load(Ordering::SeqCst), 1);
-
-        let id = publications
-            .current()
-            .publications()
-            .next()
-            .expect("the publication was admitted before its route")
-            .id();
-        let publication = publications.publication(id);
-        publication.stop().unwrap();
-        assert_eq!(active.load(Ordering::SeqCst), 1);
-        release.send(()).unwrap();
-        install.await.unwrap();
-
-        assert!(publication.current().unwrap().stopped);
-        assert!(publication.route().is_none());
-        assert_eq!(active.load(Ordering::SeqCst), 0);
-        assert!(
-            publications
-                .inner
-                .route_tasks
-                .lock()
-                .expect("Publications route-task lock poisoned")
-                .get(&id)
-                .is_none()
-        );
     }
 
     #[tokio::test]

@@ -137,8 +137,9 @@ relay or publish by itself.
 
 A repost embeds its target's complete Event in content, so construct a
 `RepostTarget` with `RepostTarget::try_from(target)` first. That conversion
-rejects a non-canonical id, an all-zero signature, or any other invalid
-signature; ordinary replies and tags continue to accept `EventTarget`.
+rejects a target with the all-zero placeholder signature of an unsigned local
+publication; it does not verify the signature again (events are verified once, at
+ingest). Ordinary replies and tags continue to accept `EventTarget`.
 
 ## Boundary
 
