@@ -10,12 +10,12 @@ watch retains the same observation with relay work and routing disabled.
 # use fava::{Fava, Stores};
 # use fava_event_store_sqlite::SqliteEventStore;
 # use fava_live::Value;
-# use fava_publications::MemoryPublicationStore;
+# use fava_publications::MemoryUnpublishedQueue;
 # use nostr::prelude::{Filter, Kind};
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
-# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryPublicationStore::new() })
+# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryUnpublishedQueue::new() })
 #     .build()?;
 # let following = Value::new(BTreeSet::new()).live();
 use fava_subscriptions::{Item, LiveFilter, Request};

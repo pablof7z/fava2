@@ -10,7 +10,7 @@ use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_live::Value;
-use fava_publications::{MemoryPublicationStore, Publications};
+use fava_publications::{MemoryUnpublishedQueue, Publications};
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{InboundFrame, OutboundFrame, Relay, TransportError};
 use fava_relay_pools::RelayPool;
@@ -48,7 +48,7 @@ fn subscriptions(events: Events) -> Subscriptions {
     let relay_events = events.clone();
     let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
     let publications = Publications::new(
-        MemoryPublicationStore::new(),
+        MemoryUnpublishedQueue::new(),
         Accounts::new(),
         events.clone(),
         pool,

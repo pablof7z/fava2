@@ -9,8 +9,8 @@ use fava_accounts::{Accounts, SignError};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_events::Events;
 use fava_publications::{
-    Publication, PublicationId, PublicationState, PublicationStore, Publications,
-    PublicationsSnapshot, PublishError, PublishOptions, StoreFailure, default_done_when,
+    Publication, PublicationId, PublicationState, Publications, PublicationsSnapshot,
+    PublishError, PublishOptions, StoreFailure, UnpublishedQueueStore, default_done_when,
 };
 use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, Decline, Transport};
 use fava_routing::{Routers, Routing};
@@ -71,7 +71,7 @@ pub struct Stores<C, Q> {
     /// Where accepted events are kept: an [`EventStore`].
     pub event_cache: C,
     /// Where accepted publication intent and delivery progress are kept: a
-    /// [`PublicationStore`].
+    /// [`UnpublishedQueueStore`].
     pub unpublished_queue: Q,
 }
 
@@ -85,7 +85,7 @@ pub struct FavaBuilder<C, Q> {
 
 impl Fava {
     /// The one way to build a Fava. Fava builds every owner itself.
-    pub fn builder<C: EventStore, Q: PublicationStore>(stores: Stores<C, Q>) -> FavaBuilder<C, Q> {
+    pub fn builder<C: EventStore, Q: UnpublishedQueueStore>(stores: Stores<C, Q>) -> FavaBuilder<C, Q> {
         FavaBuilder {
             stores,
             transport: Arc::new(WebSocketTransport::new()),
@@ -210,7 +210,7 @@ impl Fava {
     }
 }
 
-impl<C: EventStore, Q: PublicationStore> FavaBuilder<C, Q> {
+impl<C: EventStore, Q: UnpublishedQueueStore> FavaBuilder<C, Q> {
     /// The policy that answers relays' NIP-42 challenges. Default: decline
     /// every challenge.
     pub fn auth_policy(mut self, policy: impl AuthenticationPolicy) -> Self {
@@ -377,7 +377,7 @@ mod tests {
     use super::*;
     use fava_accounts::{Signer, SignerAvailability, SignerError};
     use fava_event_store_sqlite::SqliteEventStore;
-    use fava_publications::MemoryPublicationStore;
+    use fava_publications::MemoryUnpublishedQueue;
     use fava_relay::{
         AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
         InboundFrame, OutboundFrame, Sent,
@@ -409,7 +409,7 @@ mod tests {
         let (transport, control) = ChannelTransport::new();
         let fava = Fava::builder(Stores {
             event_cache: event_store(),
-            unpublished_queue: MemoryPublicationStore::new(),
+            unpublished_queue: MemoryUnpublishedQueue::new(),
         })
         .transport(transport)
         .build()
@@ -545,7 +545,7 @@ mod tests {
         let (transport, mut control) = ChannelTransport::new();
         let fava = Fava::builder(Stores {
             event_cache: event_store(),
-            unpublished_queue: MemoryPublicationStore::new(),
+            unpublished_queue: MemoryUnpublishedQueue::new(),
         })
         .transport(transport)
         .auth_policy(AllowRequired)

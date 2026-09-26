@@ -841,7 +841,7 @@ impl std::error::Error for StoreFailure {}
 /// Publications serializes calls to this synchronous boundary with its native
 /// transition lock. Implementations must not synchronously reenter the same
 /// Publications owner or invoke its observers from `read` or `commit`.
-pub trait PublicationStore: Send + Sync + 'static {
+pub trait UnpublishedQueueStore: Send + Sync + 'static {
     /// Reads the complete persisted publication owner state.
     fn read(&self) -> Result<PublicationStoreState, StoreFailure>;
     /// Persists the complete next owner state. A failure loses that write:
@@ -853,7 +853,7 @@ pub trait PublicationStore: Send + Sync + 'static {
     fn commit(&self, next: PublicationStoreState) -> Result<(), StoreFailure>;
 }
 
-/// The complete opaque value read from and committed to a PublicationStore.
+/// The complete opaque value read from and committed to an UnpublishedQueueStore.
 #[derive(Debug, Clone, Default)]
 pub struct PublicationStoreState {
     revision: u64,
@@ -869,28 +869,28 @@ impl PublicationStoreState {
     }
 }
 
-/// Volatile fixture-only PublicationStore.
+/// Volatile fixture-only UnpublishedQueueStore.
 #[derive(Clone, Default)]
-pub struct MemoryPublicationStore {
+pub struct MemoryUnpublishedQueue {
     state: Arc<Mutex<PublicationStoreState>>,
 }
 
-impl MemoryPublicationStore {
+impl MemoryUnpublishedQueue {
     /// Creates an empty volatile store suitable for tests and examples.
     ///
     /// # Examples
     ///
     /// ```
-    /// use fava_publications::MemoryPublicationStore;
+    /// use fava_publications::MemoryUnpublishedQueue;
     ///
-    /// let _store = MemoryPublicationStore::new();
+    /// let _store = MemoryUnpublishedQueue::new();
     /// ```
     pub fn new() -> Self {
         Self::default()
     }
 }
 
-impl PublicationStore for MemoryPublicationStore {
+impl UnpublishedQueueStore for MemoryUnpublishedQueue {
     /// Returns the volatile complete state.
     fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
         Ok(self
@@ -911,7 +911,7 @@ impl PublicationStore for MemoryPublicationStore {
 }
 
 struct Inner {
-    store: Box<dyn PublicationStore>,
+    store: Box<dyn UnpublishedQueueStore>,
     accounts: Accounts,
     events: Events,
     state: Mutex<PublicationStoreState>,
@@ -973,7 +973,7 @@ impl Publications {
     /// Panics outside a Tokio runtime, as `fava-relay` does: the publications'
     /// tasks run on the runtime current here.
     pub fn new(
-        store: impl PublicationStore,
+        store: impl UnpublishedQueueStore,
         accounts: Accounts,
         events: Events,
         relays: RelayPool,
@@ -2347,11 +2347,11 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct RecordingStore {
-        memory: MemoryPublicationStore,
+        memory: MemoryUnpublishedQueue,
         commits: Arc<AtomicUsize>,
     }
 
-    impl PublicationStore for RecordingStore {
+    impl UnpublishedQueueStore for RecordingStore {
         fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
             self.memory.read()
         }
@@ -2389,7 +2389,7 @@ mod tests {
     }
 
     fn open_routed(
-        store: impl PublicationStore,
+        store: impl UnpublishedQueueStore,
         accounts: Accounts,
         events: Events,
         routing: Routing,
@@ -2400,18 +2400,18 @@ mod tests {
 
     /// Opens Publications with a Routing that has no routers installed.
     fn open(
-        store: impl PublicationStore,
+        store: impl UnpublishedQueueStore,
         accounts: Accounts,
         events: Events,
     ) -> Result<Publications, StoreFailure> {
         open_routed(store, accounts, events, Routing::new())
     }
 
-    fn owner(store: MemoryPublicationStore) -> Publications {
+    fn owner(store: MemoryUnpublishedQueue) -> Publications {
         open(store, Accounts::new(), event_owner()).unwrap()
     }
 
-    fn owner_routed(store: MemoryPublicationStore, routing: Routing) -> Publications {
+    fn owner_routed(store: MemoryUnpublishedQueue, routing: Routing) -> Publications {
         open_routed(store, Accounts::new(), event_owner(), routing).unwrap()
     }
 
@@ -2695,7 +2695,7 @@ mod tests {
 
     #[tokio::test]
     async fn tagged_builder_remains_the_exact_durable_publication_input() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let author = Keys::generate();
         let mentioned = Keys::generate();
@@ -2901,7 +2901,7 @@ mod tests {
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
         let events = event_owner();
-        let publications = open(MemoryPublicationStore::new(), accounts, events).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, events).unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "offline routed").tag(
@@ -3130,7 +3130,7 @@ mod tests {
 
     #[tokio::test]
     async fn routed_empty_publication_is_admitted() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let publication = publications
             .publish(
                 signed(&Keys::generate(), "routed empty"),
@@ -3211,7 +3211,7 @@ mod tests {
 
     #[tokio::test]
     async fn signed_event_never_needs_an_account_and_keeps_exact_identity() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let calls = Arc::new(AtomicUsize::new(0));
         let accounts = Accounts::new();
         let account = Keys::generate();
@@ -3256,7 +3256,7 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
-        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, event_owner()).unwrap();
         let relay = relay("wss://one.example");
 
         let builder = publications
@@ -3315,7 +3315,7 @@ mod tests {
         );
         assert!(invalid.verify_id());
         assert!(!invalid.verify_signature());
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let publication = publications
             .publish(invalid.clone(), fixed([relay("wss://one.example")]))
             .unwrap();
@@ -3348,7 +3348,7 @@ mod tests {
             Signature::from_byte_array([0; 64]),
         );
         let publications = open(
-            MemoryPublicationStore::new(),
+            MemoryUnpublishedQueue::new(),
             accounts.clone(),
             event_owner(),
         )
@@ -3371,11 +3371,11 @@ mod tests {
     /// Fixture store whose writes fail while `failing` is set.
     #[derive(Clone, Default)]
     struct FailingStore {
-        inner: MemoryPublicationStore,
+        inner: MemoryUnpublishedQueue,
         failing: Arc<AtomicBool>,
     }
 
-    impl PublicationStore for FailingStore {
+    impl UnpublishedQueueStore for FailingStore {
         fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
             self.inner.read()
         }
@@ -3436,7 +3436,7 @@ mod tests {
 
     #[tokio::test]
     async fn publication_changes_are_isolated_and_each_clone_reports_them() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let relay_a = relay("wss://a.example");
         let relay_b = relay("wss://b.example");
         let event_a = signed(&Keys::generate(), "a");
@@ -3496,7 +3496,7 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner { keys: keys.clone() }))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, event_owner()).unwrap();
         let id = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "shutdown"),
@@ -3521,7 +3521,7 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_terminality_uses_only_the_fixed_exact_delivery_set() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let publications = owner(store);
         let event = signed(&Keys::generate(), "deliver");
         let r1 = relay("wss://one.example");
@@ -3576,7 +3576,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_settled_delivery_keeps_the_relays_first_answer() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "answered twice");
         let relay = relay("wss://one.example");
         let publication = publications
@@ -3608,7 +3608,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_settled_delivery_is_not_sent_again() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "already answered");
         let relay = relay("wss://one.example");
         let publication = publications
@@ -3649,7 +3649,7 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_relay_silence_stays_waiting_and_nonterminal() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "silent");
         let publication = publications
             .publish(
@@ -3668,7 +3668,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_retains_event_destinations_and_answers_and_survives_restart() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let events = event_owner();
         let publications = open(store.clone(), Accounts::new(), events.clone()).unwrap();
         let event = signed(&Keys::generate(), "stopped publication");
@@ -3749,7 +3749,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_before_signing_retains_the_same_placeholder_event() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
         accounts
@@ -3802,7 +3802,7 @@ mod tests {
 
     #[tokio::test]
     async fn builder_waits_for_its_selected_account_then_signs_once() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
         accounts
@@ -3832,7 +3832,7 @@ mod tests {
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
         let publications = open(
-            MemoryPublicationStore::new(),
+            MemoryUnpublishedQueue::new(),
             accounts.clone(),
             event_owner(),
         )
@@ -3871,7 +3871,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_restart_signs_the_same_event() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let keys = Keys::generate();
         let offline = Accounts::new();
         offline
@@ -3936,7 +3936,7 @@ mod tests {
             .add_signer(Arc::new(Refusing(keys.clone())))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, event_owner()).unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "refused"),
@@ -3955,7 +3955,7 @@ mod tests {
 
     #[tokio::test]
     async fn unsigned_selected_account_without_a_signer_is_not_admitted() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
         let account = keys.public_key();
@@ -4007,7 +4007,7 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner { keys: keys.clone() }))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, event_owner()).unwrap();
 
         let publication = publications
             .publish(
@@ -4022,7 +4022,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovered_unsigned_publication_resumes_on_its_exact_signer_attachment() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let keys = Keys::generate();
         let recovered_accounts = Accounts::new();
         recovered_accounts
@@ -4076,7 +4076,7 @@ mod tests {
         accounts
             .add_signer(Arc::new(LocalSigner::new(bob.clone())))
             .unwrap();
-        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, event_owner()).unwrap();
 
         let alice_publication = publications
             .publish(
@@ -4139,7 +4139,7 @@ mod tests {
         let event = signed(&Keys::generate(), "routed");
         let relay = relay("wss://found.example");
         let route = TestRoute::new([relay.clone()]);
-        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
+        let publications = owner_routed(MemoryUnpublishedQueue::new(), route.routing());
         let routed = publications
             .publish(event.clone(), PublishOptions::default())
             .unwrap();
@@ -4184,7 +4184,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_default_is_two_relays_or_every_relay_when_fewer() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let relays = [
             relay("wss://one.example"),
             relay("wss://two.example"),
@@ -4219,7 +4219,7 @@ mod tests {
     async fn a_routed_publication_is_published_only_after_its_routers_finish() {
         let relays = [relay("wss://found.example"), relay("wss://more.example")];
         let route = TestRoute::new([relays[0].clone()]);
-        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
+        let publications = owner_routed(MemoryUnpublishedQueue::new(), route.routing());
         let event = signed(&Keys::generate(), "routed");
         let routed = publications
             .publish(event.clone(), PublishOptions::default())
@@ -4239,7 +4239,7 @@ mod tests {
     #[tokio::test]
     async fn routers_that_find_no_relay_leave_the_publication_unpublished() {
         let route = TestRoute::new([]);
-        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
+        let publications = owner_routed(MemoryUnpublishedQueue::new(), route.routing());
         let routed = publications
             .publish(
                 signed(&Keys::generate(), "nowhere"),
@@ -4256,7 +4256,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_app_function_decides_and_is_applied_again_to_recovered_publications() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let relay = relay("wss://one.example");
         let event = signed(&Keys::generate(), "custom");
         let events = event_owner();
@@ -4294,7 +4294,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_wrong_event_cannot_settle_a_delivery() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "routed");
         let relay = relay("wss://one.example");
         let explicit = publications
@@ -4320,7 +4320,7 @@ mod tests {
         let event = signed(&Keys::generate(), "routed acquisition");
         let relay = relay("wss://later.example");
         let route = TestRoute::new([relay.clone()]);
-        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
+        let publications = owner_routed(MemoryUnpublishedQueue::new(), route.routing());
         let publication = publications
             .publish(event.clone(), PublishOptions::default())
             .unwrap();
@@ -4361,7 +4361,7 @@ mod tests {
         let r2 = relay("wss://r2.example");
         let route = TestRoute::new([r1.clone()]);
         let publications = open_routed(
-            MemoryPublicationStore::new(),
+            MemoryUnpublishedQueue::new(),
             accounts.clone(),
             event_owner(),
             route.routing(),
@@ -4411,7 +4411,7 @@ mod tests {
             value: value.clone(),
             active: Arc::clone(&active),
         }));
-        let publications = owner_routed(MemoryPublicationStore::new(), routing);
+        let publications = owner_routed(MemoryUnpublishedQueue::new(), routing);
         let first = publications
             .publish(
                 signed(&Keys::generate(), "first routed"),
@@ -4476,7 +4476,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_rebuilds_routes_without_losing_acquired_or_completed_delivery() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let fallback = relay("wss://fallback.example");
         let ordinary = relay("wss://ordinary.example");
         let fallback_route = TestRoute::new([fallback.clone()]);
@@ -4515,7 +4515,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_handle_does_not_cancel_its_durable_publication() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "retained");
         let relay = relay("wss://one.example");
         let id = publications
@@ -4542,7 +4542,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_signed_bytes_create_independent_publications_and_demands() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "same bytes");
         let relay = relay("wss://one.example");
         let first = publications
@@ -4570,7 +4570,7 @@ mod tests {
 
     #[tokio::test]
     async fn replaceable_race_keeps_the_original_publication_to_one_event_id() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
         accounts
@@ -4635,7 +4635,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_replaceable_updates_keep_independent_ids_and_deliveries() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
         accounts
@@ -4697,7 +4697,7 @@ mod tests {
 
     #[tokio::test]
     async fn publication_storage_omits_router_policy_metadata() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let author = Keys::generate();
         accounts

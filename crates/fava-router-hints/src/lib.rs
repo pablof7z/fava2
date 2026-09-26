@@ -205,7 +205,7 @@ mod tests {
     use fava_event_model::VerifiedEvent;
     use fava_event_store::EventStore;
     use fava_event_store_sqlite::SqliteEventStore;
-    use fava_publications::MemoryPublicationStore;
+    use fava_publications::MemoryUnpublishedQueue;
     use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -223,7 +223,7 @@ mod tests {
     fn app<S: EventStore>(store: S) -> Fava {
         Fava::builder(Stores {
             event_cache: store,
-            unpublished_queue: MemoryPublicationStore::new(),
+            unpublished_queue: MemoryUnpublishedQueue::new(),
         })
         .build()
         .unwrap()

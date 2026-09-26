@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use fava::{Fava, LiveFilter, Stores, Subscription};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_publications::MemoryPublicationStore;
+use fava_publications::MemoryUnpublishedQueue;
 use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
@@ -31,7 +31,7 @@ fn app(name: &str) -> Fava {
             Default::default(),
         )
         .unwrap(),
-        unpublished_queue: MemoryPublicationStore::new(),
+        unpublished_queue: MemoryUnpublishedQueue::new(),
     })
     .build()
     .unwrap()

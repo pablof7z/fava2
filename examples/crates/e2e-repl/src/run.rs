@@ -19,7 +19,7 @@ use fava::{Fava, Stores};
 use fava_accounts::{Accounts, AccountsSnapshot};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_live::Live;
-use fava_publications::MemoryPublicationStore;
+use fava_publications::MemoryUnpublishedQueue;
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy,
@@ -137,7 +137,7 @@ impl Session {
         let mut state = States::default();
         let fava = Fava::builder(Stores {
             event_cache: event_store,
-            unpublished_queue: MemoryPublicationStore::new(),
+            unpublished_queue: MemoryUnpublishedQueue::new(),
         })
         .auth_policy(C::auth_policy(
             CurrentAccount(Arc::clone(&accounts)),

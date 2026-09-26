@@ -6,7 +6,7 @@ use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
+use fava_publications::{MemoryUnpublishedQueue, Publications, PublishOptions};
 use fava_relay::Relay;
 use fava_relay::channel_transport::ChannelTransport;
 use fava_relay_pools::RelayPool;
@@ -52,7 +52,7 @@ async fn sync_bench() {
     let relay_events = events.clone();
     let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
     let publications = Publications::new(
-        MemoryPublicationStore::new(),
+        MemoryUnpublishedQueue::new(),
         Accounts::new(),
         events.clone(),
         pool,

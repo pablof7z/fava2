@@ -1061,7 +1061,7 @@ deleting the account persistence crate at the user's request. It was kept.
 
 2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, reviewing an agent's API
 exploration. At 08:58 (below) the user proposed "PublishQueue" instead. Master still says
-`PublicationStore` (A18, open). How stores are passed to `Fava` is
+`PublicationStore`; the trait is now `UnpublishedQueueStore` (A18). How stores are passed to `Fava` is
 [Fava](fava.md)'s.
 
 > 1. `outbox` doesn't work because it conflicts with the outbox router. Outbox is a well-known term in nostr. How about "PublishQueue"?
@@ -1233,17 +1233,17 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
   owner-failure state; the owner is either running or shut down (A28). The user said a persistence
   error may simply lose the data and that the failure-state machinery needs "Complete deletion"
   (predecessor, 2026-08-18 20:29).
-- A18. `PublicationStore` reads and commits the complete owner state as one opaque value.
-  `commit` returns `Result<(), StoreFailure>`. `MemoryPublicationStore` is volatile, for tests and
+- A18. `UnpublishedQueueStore` reads and commits the complete owner state as one opaque value.
+  `commit` returns `Result<(), StoreFailure>`. `MemoryUnpublishedQueue` is volatile, for tests and
   examples. `RedbPublicationStore` keeps the value, JSON from `encode_store_state`, under one key of
   one redb table, committed with immediate durability. The format has no version; a value in any
   other layout fails to decode and is never migrated. No test asserts that an old layout is
   refused, and decoding has no check for a publication with no delivery path
   ([Verification](verification.md) A16, [Product](product.md) A9). Open: the user wants unpublished items "just
   in memory" and written "somewhere durable", and called redb "a research task" (predecessor,
-  2026-08-19); on 2026-09-23 the user asked why `fava-publications-redb` is kept. The store's name is
-  also open: the user preferred "unpublished queue store" and then "PublishQueue" (2026-09-07); master
-  says `PublicationStore`. The trait has no `Clone` bound, Publications holds it as a trait
+  2026-08-19); on 2026-09-23 the user asked why `fava-publications-redb` is kept. The trait is named
+  `UnpublishedQueueStore` and the volatile fixture `MemoryUnpublishedQueue`, after the user's
+  "unpublished queue store" (2026-09-07; "PublishQueue" named the queue itself). The trait has no `Clone` bound, Publications holds it as a trait
   object, and the app gives it to `Fava` as `unpublished_queue` ([Fava](fava.md) A1).
 - A19. Every publication is kept durably, whatever its state, until the store is discarded;
   there is no call that removes one. This is master's behavior against the user's 2026-09-07 decision
@@ -1365,8 +1365,8 @@ never removed and all survive restart, finished or not (A19).
 
 ### Storage and restart
 
-Publications commits its complete state through a `PublicationStore` on every change (A18):
-`RedbPublicationStore` in `fava-publications-redb` for apps, `MemoryPublicationStore` for tests. A
+Publications commits its complete state through an `UnpublishedQueueStore` on every change (A18):
+`RedbPublicationStore` in `fava-publications-redb` for apps, `MemoryUnpublishedQueue` for tests. A
 new `Publications` over the same store resumes signing, acceptance, routing and unanswered sends
 where they stood (A20). A store failure fails only the call that hit it, or loses that write (A17). `shutdown()` ends work without
 changing durable state (A28).

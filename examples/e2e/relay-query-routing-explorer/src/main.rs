@@ -15,7 +15,7 @@ use fava::{Fava, LiveFilter, RelayReply, RelayStatus, Request, Results, Scope, S
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_follows::follows;
 use fava_live::{Live, Value};
-use fava_publications::MemoryPublicationStore;
+use fava_publications::MemoryUnpublishedQueue;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_routing::Routers;
@@ -314,7 +314,7 @@ impl Seed {
             SqliteEventStore::create(&path, Default::default()).map_err(|error| fail(&error))?;
         let seeder = Fava::builder(Stores {
             event_cache,
-            unpublished_queue: MemoryPublicationStore::new(),
+            unpublished_queue: MemoryUnpublishedQueue::new(),
         })
         .build()
         .map_err(|error| fail(&error))?;

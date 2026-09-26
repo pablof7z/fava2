@@ -113,7 +113,7 @@ mod tests {
     use fava_event_model::{EventRecord, SystemClock};
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_live::Value;
-    use fava_publications::{MemoryPublicationStore, Publication, PublicationState};
+    use fava_publications::{MemoryUnpublishedQueue, Publication, PublicationState};
     use nostr::prelude::{EventId, FinalizeEvent, Keys, SignEvent, Timestamp, UnsignedEvent};
 
     use super::*;
@@ -173,7 +173,7 @@ mod tests {
         ));
         let fava = Fava::builder(Stores {
             event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap(),
-            unpublished_queue: MemoryPublicationStore::new(),
+            unpublished_queue: MemoryUnpublishedQueue::new(),
         })
         .build()
         .unwrap();
