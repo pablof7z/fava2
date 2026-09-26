@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use fava::{EventRecord, Fava, LiveFilter, SubscribeError, Subscription};
+use fava::{EventRecord, EventStoreError, Fava, LiveFilter, Subscription};
 use fava_live::Live;
 use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, Tag, Tags, Timestamp};
 
@@ -12,7 +12,7 @@ use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, Tag, Tags, Ti
 pub fn follow_lists(
     fava: &Fava,
     authors: Live<BTreeSet<PublicKey>>,
-) -> Result<Subscription, SubscribeError> {
+) -> Result<Subscription, EventStoreError> {
     fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::ContactList)).authors(authors))
 }
 
@@ -21,7 +21,7 @@ pub fn follow_lists(
 pub fn follows(
     fava: &Fava,
     authors: Live<BTreeSet<PublicKey>>,
-) -> Result<Live<BTreeSet<PublicKey>>, SubscribeError> {
+) -> Result<Live<BTreeSet<PublicKey>>, EventStoreError> {
     Ok(follow_lists(fava, authors)?.flat_map(|list| {
         let event = list.event();
         keys(event.kind, &event.tags)

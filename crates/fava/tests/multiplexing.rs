@@ -33,10 +33,7 @@ use fava_live::{Live, Value};
 use fava_publications::MemoryUnpublishedQueue;
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{InboundFrame, OutboundFrame};
-use fava_subscriptions::{
-    Item, LiveFilter, Request, Results, Subscription, begin_sync_hold_measurement,
-    end_sync_hold_measurement,
-};
+use fava_subscriptions::{Item, LiveFilter, Request, Results, Subscription};
 use nostr::prelude::*;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
@@ -913,7 +910,7 @@ fn abort_all(observed: impl IntoIterator<Item = Observed>) {
 /// and each of those does its stopping work synchronously before it
 /// returns a future (e.g. `Subscriptions::shutdown` sends `stop` and
 /// closes its task tracker at once, `crates/fava-subscriptions/src/
-/// lib.rs:439-452`) -- so `Fava`'s `Drop` calling `self.shutdown()` does
+/// lib.rs`) -- so `Fava`'s `Drop` calling `self.shutdown()` does
 /// start shutdown even though it drops the returned future unpolled. What
 /// it does *not* do is wait for the owners' already-spawned tasks to
 /// finish. So relying on `Bench` simply going out of scope is not a
@@ -2121,8 +2118,7 @@ async fn memory_measure() {
         .saturating_sub(residue);
     let retained_limit = readers * (4 * entry_size + 94);
     println!(
-        "memory stalled-together readers={readers} flat_maps={readers} churn={churn}: queue_bytes={queue_bytes} queued_items={queued_items} bytes/item={bytes_per_item:.1} limit={per_item_limit}; retained_after_read={retained} (residue={residue}) limit={retained_limit}; longest_core_sync={:?}",
-        stalled.longest_sync_hold
+        "memory stalled-together readers={readers} flat_maps={readers} churn={churn}: queue_bytes={queue_bytes} queued_items={queued_items} bytes/item={bytes_per_item:.1} limit={per_item_limit}; retained_after_read={retained} (residue={residue}) limit={retained_limit}"
     );
     assert!(
         bytes_per_item <= per_item_limit as f64,
@@ -2191,7 +2187,6 @@ async fn memory_fan_out(shape: FanOutShape) {
 struct MemoryQueueMetrics {
     peak_delta: usize,
     final_delta: usize,
-    longest_sync_hold: Duration,
 }
 
 async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> MemoryQueueMetrics {
@@ -2245,7 +2240,6 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
     }
     let baseline = LIVE_BYTES.load(Ordering::Relaxed);
     let mut level = (!keep_up).then(|| subscriptions[0].live());
-    begin_sync_hold_measurement();
     for index in 0..churn {
         let note = EventBuilder::new(Kind::TextNote, format!("memory churn {index}"))
             .finalize(&author)
@@ -2263,7 +2257,6 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
             let _ = level.snapshot();
         }
     }
-    let longest_sync_hold = end_sync_hold_measurement();
     let peak = LIVE_BYTES.load(Ordering::Relaxed);
     if !keep_up {
         for subscription in &mut subscriptions {
@@ -2291,7 +2284,6 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
     MemoryQueueMetrics {
         peak_delta: peak.saturating_sub(baseline),
         final_delta: final_bytes.saturating_sub(before_open),
-        longest_sync_hold,
     }
 }
 

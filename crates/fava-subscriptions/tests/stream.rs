@@ -23,6 +23,23 @@ use nostr::prelude::{
     Timestamp,
 };
 
+/// Test shorthand for the default options; the crate has one door per read.
+trait DefaultOptions {
+    fn subscribe_default(
+        &self,
+        request: impl Into<Request>,
+    ) -> Result<Subscription, fava_event_store::EventStoreError>;
+}
+
+impl DefaultOptions for Subscriptions {
+    fn subscribe_default(
+        &self,
+        request: impl Into<Request>,
+    ) -> Result<Subscription, fava_event_store::EventStoreError> {
+        self.subscribe(request, SubscribeOptions::default())
+    }
+}
+
 const BOUND: Duration = Duration::from_secs(2);
 static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
 
@@ -131,7 +148,7 @@ async fn scenario_cached_first_then_the_network() {
     accept(&net.events, two.clone(), Source::Local);
     let mut notes = net
         .subscriptions
-        .subscribe(Filter::new().kind(Kind::TextNote).author(bob.public_key()))
+        .subscribe_default(Filter::new().kind(Kind::TextNote).author(bob.public_key()))
         .unwrap();
 
     let first = set([added(next(&mut notes).await), added(next(&mut notes).await)]);
@@ -162,7 +179,7 @@ async fn scenario_cached_first_then_the_network() {
 async fn scenario_two_relays_send_the_same_event() {
     let events = events();
     let mut notes = subscriptions(events.clone())
-        .subscribe(Filter::new().kind(Kind::TextNote))
+        .subscribe_default(Filter::new().kind(Kind::TextNote))
         .unwrap();
     let note = at(&Keys::generate(), Kind::TextNote, 1, "n", vec![]);
     for relay in ["wss://r.example", "wss://s.example"] {
@@ -183,7 +200,7 @@ async fn scenario_a_result_is_replaced() {
     let old = at(&bob, Kind::Metadata, 1, "{}", vec![]);
     accept(&events, old.clone(), Source::Local);
     let mut profile = subscriptions(events.clone())
-        .subscribe(Filter::new().kind(Kind::Metadata).author(bob.public_key()))
+        .subscribe_default(Filter::new().kind(Kind::Metadata).author(bob.public_key()))
         .unwrap();
     assert_eq!(added(next(&mut profile).await), old.id);
 
@@ -199,7 +216,7 @@ async fn two_versions_from_two_relays_end_with_newest(old_first: bool) {
     let old = at(&alice, Kind::Metadata, 1, "old", vec![]);
     let new = at(&alice, Kind::Metadata, 2, "new", vec![]);
     let profile = subscriptions(events.clone())
-        .subscribe(
+        .subscribe_default(
             Filter::new()
                 .kind(Kind::Metadata)
                 .author(alice.public_key()),
@@ -250,7 +267,7 @@ async fn deleting_the_newest_version_leaves_the_subscription_empty() {
     let profile = at(&alice, Kind::Metadata, 2, "profile", vec![]);
     accept(&events, profile.clone(), Source::Local);
     let subscription = subscriptions(events.clone())
-        .subscribe(
+        .subscribe_default(
             Filter::new()
                 .kind(Kind::Metadata)
                 .author(alice.public_key()),
@@ -281,10 +298,10 @@ async fn an_ephemeral_event_reaches_next_but_not_flat_map() {
     let subscriptions = subscriptions(events.clone());
     let filter = Filter::new().kind(Kind::Custom(20_001));
     let mapped = subscriptions
-        .subscribe(filter.clone())
+        .subscribe_default(filter.clone())
         .unwrap()
         .flat_map(|matched| [matched.event().id]);
-    let mut streamed = subscriptions.subscribe(filter).unwrap();
+    let mut streamed = subscriptions.subscribe_default(filter).unwrap();
     let ephemeral = at(&Keys::generate(), Kind::Custom(20_001), 1, "typing", vec![]);
     let next = tokio::spawn(async move { streamed.next().await });
     tokio::task::yield_now().await;
@@ -316,7 +333,9 @@ async fn live_authors_add_and_remove_matches() {
     accept(&events, from_bob.clone(), Source::Local);
     let follows = Value::new(set([alice.public_key()]));
     let mut notes = subscriptions(events)
-        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()))
+        .subscribe_default(
+            LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()),
+        )
         .unwrap();
     assert_eq!(added(next(&mut notes).await), from_alice.id);
 
@@ -344,7 +363,7 @@ async fn an_empty_live_set_matches_nothing() {
     );
     let liked = Value::new(BTreeSet::<EventId>::new());
     let mut feed = subscriptions(events)
-        .subscribe(LiveFilter::from(Filter::new()).ids(liked.live()))
+        .subscribe_default(LiveFilter::from(Filter::new()).ids(liked.live()))
         .unwrap();
     quiet(&mut feed).await;
     assert!(feed.live().snapshot().events.is_empty());
@@ -371,7 +390,9 @@ async fn per_event_mappings_count_contributions() {
     }
     let follows = Value::new(set([carol.public_key(), bob.public_key()]));
     let liked = subscriptions(events)
-        .subscribe(LiveFilter::from(Filter::new().kind(Kind::Reaction)).authors(follows.live()))
+        .subscribe_default(
+            LiveFilter::from(Filter::new().kind(Kind::Reaction)).authors(follows.live()),
+        )
         .unwrap()
         .flat_map(liked_id);
     assert_eq!(*liked.snapshot(), set([target.id]));
@@ -385,7 +406,7 @@ async fn per_event_mappings_count_contributions() {
 #[tokio::test]
 async fn search_filter_is_stripped_and_subscription_succeeds() {
     let subs = subscriptions(events());
-    let result = subs.subscribe(Filter::new().kind(Kind::TextNote).search("nostr"));
+    let result = subs.subscribe_default(Filter::new().kind(Kind::TextNote).search("nostr"));
     assert!(result.is_ok());
 }
 
@@ -584,7 +605,7 @@ async fn scenario_waiting_for_relay_r() {
     let mut net = network([(alice.public_key(), relay_of("a"))].into());
     let mut notes = net
         .subscriptions
-        .subscribe(
+        .subscribe_default(
             Filter::new()
                 .kind(Kind::TextNote)
                 .author(alice.public_key()),
@@ -622,7 +643,7 @@ async fn scenario_a_relay_refuses_the_request() {
     let mut net = network([(alice.public_key(), relay_of("a"))].into());
     let mut notes = net
         .subscriptions
-        .subscribe(
+        .subscribe_default(
             Filter::new()
                 .kind(Kind::TextNote)
                 .author(alice.public_key()),
@@ -669,7 +690,7 @@ async fn another_reqs_eose_keeps_a_relays_closed_message() {
     let mut net = network([(alice.public_key(), relay_of("a"))].into());
     let notes = net
         .subscriptions
-        .subscribe(Request::new([
+        .subscribe_default(Request::new([
             Filter::new()
                 .kind(Kind::TextNote)
                 .author(alice.public_key()),
@@ -730,7 +751,9 @@ async fn scenario_the_route_drops_a_relay() {
     let follows = Value::new(set([alice.public_key()]));
     let mut notes = net
         .subscriptions
-        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()))
+        .subscribe_default(
+            LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()),
+        )
         .unwrap();
     let (_, mut on_a) = connect(&mut net.control).await;
     let (_, alice_filters) = req(written(&mut on_a).await);
@@ -771,7 +794,9 @@ async fn scenario_a_relay_joins_the_request() {
     let authors = Value::new(set([alice.public_key()]));
     let mut notes = net
         .subscriptions
-        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .subscribe_default(
+            LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()),
+        )
         .unwrap();
     let results = notes.live();
     let (_, mut relay_one) = connect(&mut net.control).await;
@@ -832,7 +857,7 @@ async fn scenario_what_was_asked_where() {
     let filter = Filter::new()
         .kind(Kind::Metadata)
         .authors([alice.public_key(), bob.public_key()]);
-    let subscription = net.subscriptions.subscribe(filter).unwrap();
+    let subscription = net.subscriptions.subscribe_default(filter).unwrap();
     let results = subscription.live();
     wait_for(|| results.snapshot().relays.len() == 2).await;
     let current = results.snapshot();
@@ -852,7 +877,7 @@ async fn scenario_waiting_for_an_offline_relay() {
     let relay = relay_of("offline");
     let subscription = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             Request::new([Filter::new().kind(Kind::TextNote)]),
             on_relays(set([relay.clone()])),
         )
@@ -904,7 +929,7 @@ async fn scenario_different_relays_in_different_states() {
     );
     let subscription = net
         .subscriptions
-        .subscribe(
+        .subscribe_default(
             Filter::new()
                 .kind(Kind::TextNote)
                 .authors([alice.public_key(), bob.public_key()]),
@@ -941,7 +966,7 @@ async fn scenario_all_stored_events_received() {
     );
     let subscription = net
         .subscriptions
-        .subscribe(
+        .subscribe_default(
             Filter::new()
                 .kind(Kind::TextNote)
                 .authors([alice.public_key(), bob.public_key()]),
@@ -967,7 +992,7 @@ async fn scenario_connection_drops_after_eose() {
     let relay = relay_of("r");
     let subscription = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             Request::new([Filter::new().kind(Kind::TextNote)]),
             on_relays(set([relay.clone()])),
         )
@@ -1024,7 +1049,9 @@ async fn a_relays_eose_resets_when_the_request_grows_on_it() {
     let follows = Value::new(set([alice.public_key()]));
     let notes = net
         .subscriptions
-        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()))
+        .subscribe_default(
+            LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(follows.live()),
+        )
         .unwrap();
     let results = notes.live();
     let (_, mut connection) = connect(&mut net.control).await;
@@ -1080,7 +1107,7 @@ async fn explicit_relays_ask_no_router_and_dropping_closes_the_reqs() {
     let mut net = network(BTreeMap::new());
     let notes = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             Request::new([Filter::new().kind(Kind::TextNote)]),
             on_relays(set([relay_of("h")])),
         )
@@ -1107,17 +1134,17 @@ async fn equal_fixed_options_share_and_different_explicit_relays_do_not() {
     };
     let _first = net
         .subscriptions
-        .subscribe_with(request.clone(), options.clone())
+        .subscribe(request.clone(), options.clone())
         .unwrap();
     let _shared = net
         .subscriptions
-        .subscribe_with(request.clone(), options)
+        .subscribe(request.clone(), options)
         .unwrap();
     wait_for(|| net.router.opened.load(Ordering::SeqCst) == 1).await;
 
     let _different = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             request,
             SubscribeOptions {
                 on_relays: set([relay_of("i")]),
@@ -1136,7 +1163,7 @@ async fn different_required_accounts_open_separate_connections() {
     let request = Request::new([Filter::new().kind(Kind::TextNote)]);
     let _alice = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             request.clone(),
             SubscribeOptions {
                 on_relays: set([relay.clone()]),
@@ -1148,7 +1175,7 @@ async fn different_required_accounts_open_separate_connections() {
         .unwrap();
     let _bob = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             request,
             SubscribeOptions {
                 on_relays: set([relay.clone()]),
@@ -1175,7 +1202,7 @@ async fn no_required_account_and_required_account_open_separate_connections() {
     let request = Request::new([Filter::new().kind(Kind::TextNote)]);
     let _public = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             request.clone(),
             SubscribeOptions {
                 on_relays: set([relay.clone()]),
@@ -1187,7 +1214,7 @@ async fn no_required_account_and_required_account_open_separate_connections() {
         .unwrap();
     let _alice = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             request,
             SubscribeOptions {
                 on_relays: set([relay.clone()]),
@@ -1223,11 +1250,11 @@ async fn same_required_account_shares_one_connection_with_distinct_reqs() {
     };
     let _notes = net
         .subscriptions
-        .subscribe_with(Request::new([text_notes.clone()]), options.clone())
+        .subscribe(Request::new([text_notes.clone()]), options.clone())
         .unwrap();
     let _profiles = net
         .subscriptions
-        .subscribe_with(Request::new([metadata.clone()]), options)
+        .subscribe(Request::new([metadata.clone()]), options)
         .unwrap();
 
     let (connected_relay, mut connection) = connect(&mut net.control).await;
@@ -1252,7 +1279,7 @@ async fn router_route_changes_add_beside_retained_router_and_explicit_relays() {
     let (mut net, router) = controlled_network(vec![destination(relay_of("r"))]);
     let notes = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             Request::new([filter.clone()]),
             SubscribeOptions {
                 on_relays: set([relay_of("h")]),
@@ -1309,7 +1336,7 @@ async fn an_empty_live_set_opens_no_req() {
     let liked = Value::new(BTreeSet::<EventId>::new());
     let _feed = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             Request::new([LiveFilter::from(Filter::new()).ids(liked.live())]),
             SubscribeOptions {
                 on_relays: set([relay_of("f")]),
@@ -1373,7 +1400,9 @@ async fn a_relays_eose_is_for_the_request_the_results_show() {
     let authors = Value::new(set([alice.public_key()]));
     let mut notes = net
         .subscriptions
-        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .subscribe_default(
+            LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()),
+        )
         .unwrap();
     let results = notes.live();
 
@@ -1426,7 +1455,7 @@ async fn a_reader_started_after_eose_yields_it() {
     let mut net = network([(alice.public_key(), relay_of("r"))].into());
     let mut notes = net
         .subscriptions
-        .subscribe(
+        .subscribe_default(
             Filter::new()
                 .kind(Kind::TextNote)
                 .author(alice.public_key()),
@@ -1489,7 +1518,9 @@ async fn a_kept_req_is_neither_released_nor_reported_again() {
     let authors = Value::new(set([alice.public_key(), bob.public_key()]));
     let mut notes = net
         .subscriptions
-        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .subscribe_default(
+            LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()),
+        )
         .unwrap();
     let (mut on_a, mut on_b) = (None, None);
     for _ in 0..2 {
@@ -1547,7 +1578,7 @@ async fn diff_items_match_what_changed_on_the_relays() {
     let mut net = network([(alice.public_key(), relay_of("a"))].into());
     let mut notes = net
         .subscriptions
-        .subscribe(Request::new([
+        .subscribe_default(Request::new([
             Filter::new()
                 .kind(Kind::TextNote)
                 .author(alice.public_key()),
@@ -1604,7 +1635,9 @@ async fn a_relay_reentering_eose_yields_it_again() {
     let authors = Value::new(set([alice.public_key()]));
     let mut notes = net
         .subscriptions
-        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .subscribe_default(
+            LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()),
+        )
         .unwrap();
     let (_, mut first) = connect(&mut net.control).await;
     let (first_id, _) = req(written(&mut first).await);
@@ -1648,7 +1681,9 @@ async fn a_relay_whose_filters_change_yields_no_relay_item() {
     let authors = Value::new(set([alice.public_key()]));
     let mut notes = net
         .subscriptions
-        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .subscribe_default(
+            LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()),
+        )
         .unwrap();
     let (_, mut connection) = connect(&mut net.control).await;
     let (first_id, _) = req(written(&mut connection).await);
@@ -1704,7 +1739,7 @@ async fn eose_follows_every_event_the_relay_sent_before_it() {
     let mut net = network([(alice.public_key(), relay_of("a"))].into());
     let mut notes = net
         .subscriptions
-        .subscribe(
+        .subscribe_default(
             Filter::new()
                 .kind(Kind::TextNote)
                 .author(alice.public_key()),
@@ -1778,7 +1813,7 @@ async fn a_released_req_cannot_affect_results_when_its_relay_answers() {
     // still answer the released REQ.
     let _keep_a_connected = net
         .subscriptions
-        .subscribe_with(
+        .subscribe(
             Request::new([Filter::new().kind(Kind::Metadata)]),
             on_relays(set([relay_of("a")])),
         )
@@ -1786,7 +1821,9 @@ async fn a_released_req_cannot_affect_results_when_its_relay_answers() {
     let authors = Value::new(set([alice.public_key()]));
     let mut notes = net
         .subscriptions
-        .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+        .subscribe_default(
+            LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()),
+        )
         .unwrap();
     let results = notes.live();
     let (_, mut on_a) = connect(&mut net.control).await;
