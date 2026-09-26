@@ -1019,6 +1019,12 @@ The user decided these; master does not do them.
   placed", 2026-09-09 21:09); the 2026-09-15 11:27 agreement was to a plan about each relay's REQ
   demands and sharing, and says nothing of the pool. A1 and A2 put connection demand on each
   `Relay`, with a pool that keeps membership only.
+- A36. A relay that sends an event whose id or signature fails verification is counted, not
+  dropped: `Events::accept` returns `BadId` or `BadSignature` for it, the relay adds each to one
+  per-relay total, and `Req::forged()` is that total as a `Live<u64>`. The subscription folds it
+  into `RelayReply::forged` ([Subscriptions](subscriptions.md) A7). The relay stays connected and
+  no relay policy is added; what a forging relay costs is the app's call (the user's "flag this to
+  the app in some way, perhaps disconnect", 2026-07-11 08:00, is met by the flag).
 
 ## Design
 

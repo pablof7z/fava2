@@ -407,6 +407,50 @@ async fn wait_for(mut check: impl FnMut() -> bool) {
 }
 
 #[tokio::test]
+async fn forged_events_are_counted_and_the_relay_is_kept() {
+    let mut h = harness();
+    let relay = demanding(h.relay.clone());
+    let mut connection = connect(&mut h.control).await;
+    let req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let forged = req.forged();
+    assert_eq!(*forged.snapshot(), 0);
+    let (sub, _) = req_of(written(&mut connection).await);
+    let keys = Keys::generate();
+    let good = note(&keys, "good");
+    let bad_signature = Event::new(
+        good.id,
+        good.pubkey,
+        good.created_at,
+        good.kind,
+        good.tags.clone(),
+        good.content.clone(),
+        nostr::prelude::Signature::from_byte_array([0; 64]),
+    );
+    let bad_id = Event::new(
+        EventId::from_byte_array([1; 32]),
+        good.pubkey,
+        good.created_at,
+        good.kind,
+        good.tags.clone(),
+        good.content.clone(),
+        good.sig,
+    );
+    for event in [bad_signature, bad_id, good.clone()] {
+        send(
+            &connection,
+            InboundFrame::Event {
+                subscription_id: sub.clone(),
+                event,
+            },
+        )
+        .await;
+    }
+    wait_for(|| *forged.snapshot() == 2).await;
+    wait_for(|| stored(&h.events, good.id).is_some()).await;
+    assert!(*relay.connected().snapshot());
+}
+
+#[tokio::test]
 async fn events_are_in_the_cache_when_eose_is_yielded() {
     let mut h = harness();
     let relay = demanding(h.relay.clone());

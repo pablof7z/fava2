@@ -779,8 +779,9 @@ follow it while adding relay demand; the separate pending machinery goes. The us
   is unwritten on the current connection, Active otherwise. EOSE is a flag beside it
   (`RelayReply::eosed`, A7), true when every open REQ has eosed; a Closed relay is not eosed. It
   is a flag, not a status value ([Relays](relays.md) A29).
-- A7. `RelayReply` carries `filters`, `status`, `eosed` and `closed`, the last CLOSED message from
-  the relay even while another REQ is open there, which `status` does not carry.
+- A7. `RelayReply` carries `filters`, `status`, `eosed`, `closed` and `forged`. `closed` is the last CLOSED message from
+  the relay even while another REQ is open there, which `status` does not carry. `forged` is the
+  relay's lifetime count of events that failed id or signature verification ([Relays](relays.md) A36).
 - A8. The aggregate `eose` is true when the subscription asks no relay, false while its held
   relay demand has not caught up with the current request, and otherwise true when every routed
   relay has eosed or is Closed. A relay's `Eose` item comes once it sent EOSE for every REQ the

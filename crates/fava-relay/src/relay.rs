@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
-use fava_events::{Events, Source};
+use fava_events::{AcceptError, Events, Source};
 use fava_live::{Live, Value};
 use futures_util::Stream;
 use nostr::prelude::{Event, EventId, Filter, PublicKey, RelayUrl};
@@ -238,6 +238,10 @@ struct Shared {
     document: Arc<DocumentSlot>,
     state: Mutex<State>,
     connected: Value<bool>,
+    /// Events this relay sent whose id or signature failed verification.
+    /// `forged_total` serializes the increment and the publish of `forged`.
+    forged: Value<u64>,
+    forged_total: Mutex<u64>,
     demands: AtomicUsize,
     main_running: AtomicBool,
 }
@@ -256,6 +260,7 @@ impl Shared {
             .expect("relay authentication poisoned")
             .take();
         self.connected.close();
+        self.forged.close();
         self.document.value.close();
         self.tasks.close();
         let tasks = self.tasks.clone();
@@ -269,8 +274,20 @@ impl Shared {
         }
         let owner = owner.expect("checked event owner");
         let source = Source::Relay(self.url.clone());
+        let shared = Arc::clone(self);
         let accepted = self.tasks.spawn_blocking(move || {
-            let _ = owner.accept(events, source);
+            let forged = owner
+                .accept(events, source)
+                .iter()
+                .filter(|result| {
+                    matches!(result, Err(AcceptError::BadId | AcceptError::BadSignature))
+                })
+                .count() as u64;
+            if forged > 0 {
+                let mut total = shared.forged_total.lock().expect("relay forged poisoned");
+                *total += forged;
+                let _ = shared.forged.set(*total);
+            }
         });
         Box::pin(async move {
             let _ = accepted.await;
@@ -392,6 +409,8 @@ impl Relay {
             }),
             state: Mutex::new(state),
             connected: Value::new(false),
+            forged: Value::new(0),
+            forged_total: Mutex::new(0),
             demands: AtomicUsize::new(0),
             main_running: AtomicBool::new(false),
         });
@@ -549,6 +568,13 @@ impl Req {
     /// is dropped or the relay shuts down.
     pub fn state(&self) -> Live<ReqState> {
         self.state.live()
+    }
+
+    /// How many events this REQ's relay has sent, on any REQ, whose id or
+    /// signature failed verification. The relay is not dropped; the app
+    /// decides what a forging relay costs. Closes with the relay.
+    pub fn forged(&self) -> Live<u64> {
+        self.shared.forged.live()
     }
 }
 

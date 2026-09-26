@@ -367,6 +367,9 @@ pub struct RelayReply {
     pub eosed: bool,
     /// The last CLOSED message from this relay, including when another REQ is open.
     pub closed: Option<String>,
+    /// Events this relay has sent whose id or signature failed verification,
+    /// counted over the relay's lifetime. The relay is kept; the app decides.
+    pub forged: u64,
 }
 
 /// A subscription's current results.
@@ -2626,6 +2629,11 @@ fn fold_relays(
                 ReqPhase::Closed(message) => Some(message.clone()),
                 _ => None,
             });
+            let forged = entries
+                .iter()
+                .map(|(held_req, _)| *held_req.req.forged().snapshot())
+                .max()
+                .unwrap_or(0);
             (
                 relay,
                 RelayReply {
@@ -2633,6 +2641,7 @@ fn fold_relays(
                     status,
                     eosed,
                     closed,
+                    forged,
                 },
             )
         })
@@ -2859,7 +2868,12 @@ async fn run_network(
                 .held
                 .reqs
                 .values()
-                .map(|held_req| Input::from(held_req.req.state()))
+                .flat_map(|held_req| {
+                    [
+                        Input::from(held_req.req.state()),
+                        Input::from(held_req.req.forged()),
+                    ]
+                })
                 .collect();
             (!states.is_empty())
                 .then(|| Live::derived(states, || ()).changes())

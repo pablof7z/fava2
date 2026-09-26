@@ -54,7 +54,8 @@ let connected = relay.connected();        // Live<bool>
   A REQ reports what the relay answered only as its current `Req::state()`,
   a phase (`Pending`, `Active`, or terminal `Closed(message)`) and an `eosed` flag. A
   relay subscription is never replaced or rewritten; after a reconnect it is
-  sent exactly as written.
+  sent exactly as written. `Req::forged()` is a live count of the events this
+  relay sent that failed id or signature verification; the relay is kept.
 - REQs share relay subscriptions by reference. A new REQ compares its filters
   against open relay subscriptions, referencing those that cover part of its
   filters (the same filters, or a superset with the same `since` and `until`
