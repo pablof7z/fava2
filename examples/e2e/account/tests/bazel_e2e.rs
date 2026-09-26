@@ -25,14 +25,14 @@ fn external_runfile(name: &str) -> PathBuf {
     matches.into_iter().next().unwrap()
 }
 
-#[test]
-fn events_script_runs_against_the_ordinary_fixture() {
-    let script = std::fs::read_to_string(runfile("examples/e2e/account/scripts/events.txt"))
-        .expect("read scripts/events.txt");
+fn against_the_fixture(name: &str) {
+    let script = std::fs::read_to_string(runfile(&format!("examples/e2e/account/scripts/{name}")))
+        .unwrap_or_else(|error| panic!("read scripts/{name}: {error}"));
     let temporary = PathBuf::from(std::env::var("TEST_TMPDIR").expect("Bazel writable directory"));
-    scenarios::against_the_ordinary_relay(
+    scenarios::against_the_fixture(
         &runfile("examples/crates/e2e-support/live/run-supervised.py"),
         &runfile("examples/e2e/account/account"),
+        name,
         &script,
         &[
             (
@@ -46,4 +46,19 @@ fn events_script_runs_against_the_ordinary_fixture() {
         ],
         Some(&temporary),
     );
+}
+
+#[test]
+fn events_script_runs_against_the_ordinary_fixture() {
+    against_the_fixture("events.txt");
+}
+
+#[test]
+fn publish_script_runs_against_the_ordinary_fixture() {
+    against_the_fixture("publish.txt");
+}
+
+#[test]
+fn auth_script_runs_against_the_authenticating_fixture() {
+    against_the_fixture("auth.txt");
 }

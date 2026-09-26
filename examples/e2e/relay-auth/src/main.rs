@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use e2e_repl::{
-    AccountCommand, CommandError, Commands, CurrentAccount, KeyCommand, Output, Session, States,
-    event_output, wait_until,
+    AccountCommand, CommandError, Commands, CurrentAccount, KeyCommand, Output, Session,
+    SignedCommand, States, event_output, signed_event, wait_until,
 };
 use fava::{EventInput, Request, Results, Scope, Sent, Source, Sources, Subscription, Update};
 use fava_live::Live;
@@ -18,9 +18,7 @@ use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy,
 };
-use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
-};
+use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -55,7 +53,7 @@ impl Commands for AuthApp {
             Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
             Self::Auth(command) => command.run(session).await,
-            Self::Signed(command) => command.run(session),
+            Self::Signed(command) => command.run(session).await,
             Self::Publication(command) => command.run(session).await,
             Self::Send(command) => command.run(session).await,
             Self::Read(command) => command.run(session).await,
@@ -173,7 +171,9 @@ impl AuthCommand {
                 let answer = desk.prompt(prompt)?.answer;
                 answer
                     .send(AuthenticationDecision::Authenticate { account })
-                    .map_err(|_| CommandError::new(format!("prompt {prompt} is no longer awaited")))?;
+                    .map_err(|_| {
+                        CommandError::new(format!("prompt {prompt} is no longer awaited"))
+                    })?;
                 Ok(Output::record([
                     ("prompt", prompt.into()),
                     ("decision", "authenticate".into()),
@@ -181,9 +181,9 @@ impl AuthCommand {
             }
             Self::Decline { prompt } => {
                 let answer = desk.prompt(prompt)?.answer;
-                answer
-                    .send(AuthenticationDecision::Decline)
-                    .map_err(|_| CommandError::new(format!("prompt {prompt} is no longer awaited")))?;
+                answer.send(AuthenticationDecision::Decline).map_err(|_| {
+                    CommandError::new(format!("prompt {prompt} is no longer awaited"))
+                })?;
                 Ok(Output::record([
                     ("prompt", prompt.into()),
                     ("decision", "decline".into()),
@@ -215,54 +215,6 @@ impl AuthCommand {
             },
         }
     }
-}
-
-/// The events signed outside Accounts, by id.
-#[derive(Default)]
-struct Signed(BTreeMap<EventId, Event>);
-
-#[derive(Subcommand)]
-enum SignedCommand {
-    /// Signs an event with this secret key, which is not added to Accounts, and keeps it:
-    /// `{ event_id, author }`. Whether Accounts holds the author is the script's setup.
-    Create {
-        /// The secret key, as nsec or hex.
-        secret_key: String,
-        /// The event content.
-        content: String,
-        /// The event kind.
-        #[arg(long)]
-        kind: u16,
-    },
-}
-
-impl SignedCommand {
-    fn run(self, session: &mut Session) -> Result<Output, CommandError> {
-        let Self::Create {
-            secret_key,
-            content,
-            kind,
-        } = self;
-        let keys = Keys::parse(&secret_key).map_err(|error| CommandError::from_error(&error))?;
-        let event = EventBuilder::new(Kind::from(kind), content)
-            .finalize(&keys)
-            .map_err(|error| CommandError::from_error(&error))?;
-        let output = Output::record([
-            ("event_id", event.id.into()),
-            ("author", event.pubkey.into()),
-        ]);
-        session.state::<Signed>().0.insert(event.id, event);
-        Ok(output)
-    }
-}
-
-fn signed(session: &mut Session, id: EventId) -> Result<Event, CommandError> {
-    session
-        .state::<Signed>()
-        .0
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| CommandError::new(format!("no signed event {id}")))
 }
 
 fn only(relay: RelayUrl) -> Scope {
@@ -334,14 +286,10 @@ impl PublicationCommand {
                     account: account.map_or(Update::Inherit, |account| Update::set(Some(account))),
                     ..only(relay)
                 };
-                keep(
-                    session,
-                    scope,
-                    EventBuilder::new(Kind::from(kind), content),
-                )
+                keep(session, scope, EventBuilder::new(Kind::from(kind), content))
             }
             Self::PublishSigned { event_id, relay } => {
-                let event = signed(session, event_id)?;
+                let event = signed_event(session, event_id)?;
                 keep(session, only(relay), event)
             }
             Self::Wait {
@@ -467,7 +415,7 @@ impl SendCommand {
     async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
         match self {
             Self::Start { relay, event_id } => {
-                let event = signed(session, event_id)?;
+                let event = signed_event(session, event_id)?;
                 let send = session.fava().relays().relay(relay, None).send(event);
                 let flights = session.state::<Flights>();
                 flights.last += 1;

@@ -1,7 +1,7 @@
 //! The flags every publishing and reading command shares.
 
 use clap::Args;
-use fava::{FavaHandle, Request, Results, Scope, Sent, Sources, Update};
+use fava::{EventInput, FavaHandle, Request, Results, Scope, Sent, Sources, Update};
 use fava_live::{Level, Live};
 use nostr::prelude::{Event, EventBuilder, Filter, PublicKey, RelayUrl, Tag, Timestamp};
 
@@ -66,14 +66,14 @@ impl PublishArgs {
 pub async fn publish_in(
     session: &Session,
     scope: Scope,
-    builder: EventBuilder,
+    event: impl Into<EventInput>,
 ) -> Result<Output, CommandError> {
     let handle = session
         .fava()
         .scoped(scope)
         .map_err(|error| CommandError::from_error(&error))?;
     let publication = handle
-        .publish(builder)
+        .publish(event)
         .map_err(|error| CommandError::from_error(&error))?;
     let state = loop {
         let state = publication
