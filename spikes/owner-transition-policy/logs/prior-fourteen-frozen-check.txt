@@ -1,7 +1,0 @@
-spikes/owner-transitions/tests/reentry.rs: OK
-spikes/owner-transitions/Cargo.toml: OK
-spikes/owner-transitions/Cargo.lock: OK
-spikes/owner-transition-errors/tests/events_errors.rs: OK
-spikes/owner-transition-errors/Cargo.toml: OK
-spikes/owner-transition-errors/Cargo.lock: OK
-spikes/owner-transition-errors/run.sh: OK
