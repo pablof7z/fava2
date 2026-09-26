@@ -165,7 +165,10 @@ impl Fava {
             .publication(id)
             .map(|_| self.publications.publication(id))
     }
-    /// Accepts an event as originating from this application.
+    /// Hands one already-signed event to Events as `Source::Local`: it is
+    /// verified, saved by the store's rules and delivered to matching
+    /// watches like any received event. It is not published; use `publish`
+    /// to send an event to relays.
     pub fn accept(&self, event: Event) -> Result<(), AcceptError> {
         self.events
             .accept([event], Source::Local)
