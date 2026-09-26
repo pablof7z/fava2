@@ -1013,12 +1013,9 @@ Each item was found by reading `master`; A7 says how to read the list. Item 1 br
 the user stated in Requested. Items 2 and 3 are confirmed duplication whose owner is still open
 (A9, A8); items 4 to 6 are candidates whose ruling is open.
 
-1. **`fava` builds a NIP-42 event.** `crates/fava/src/lib.rs:49-79` (`AccountAuthenticationSigner`)
-   builds the kind 22242 AUTH event with its `relay` and `challenge` tags (line 60) and waits for the
-   signature. The entry point holds protocol knowledge and translates between two owners. Rules:
-   "fava shouldn't know" a protocol (2026-08-29), `fava` "orchestrating work at all" (2026-09-10,
-   in the ledger), one owner per fact. The event belongs to the owner of AUTH
-   ([Authentication](authentication.md)). Second breach: `fava-relay` re-checks the id and
+1. **`fava-relay` re-checks its own signer's event.** `fava-relay` builds the NIP-42 AUTH event
+   (`crates/fava-relay/src/context.rs`, `auth_builder`); `AccountAuthenticationSigner` in
+   `crates/fava/src/lib.rs` only signs the given builder as an account. `fava-relay` re-checks the id and
    signature of the event its own signer just produced
    (`crates/fava-relay/src/relay.rs:835-836`, `verify_id` and `verify_signature`), against
    "sig verification MUST ONLY HAPPNE ONCE! ONLY AT EVENT INGEST" (2026-08-17).

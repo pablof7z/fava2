@@ -651,8 +651,9 @@ an account by its public key ([Accounts](accounts.md)).
   "just need to know i they tried to do something and it was stopped/limited by authentication"
   (2026-09-01 22:07).
 - A19. AUTH lives inside each relay's connection in `fava-relay`; no other crate or owner handles
-  it. `AuthenticationSigner` is the relay's seam to signing, and `fava` supplies the one that signs
-  through Accounts.
+  it. `AuthenticationSigner` is the relay's seam to signing: `fava-relay` builds the kind 22242
+  event (`relay` and `challenge` tags) and hands the builder to `sign(account, builder)`, and
+  `fava` supplies the signer that signs that builder through Accounts.
 - A20. Events read on an authenticated connection enter Events like any relay's events, with source
   `Source::Relay(url)`; which account read them is not recorded.
 
@@ -679,7 +680,7 @@ authenticate (A6), without waiting for a refusal (A7). A `CLOSED` or `OK` false 
 `auth-required:` message makes the refused REQ, COUNT or send wait for authentication when the
 connection can still authenticate; otherwise it ends with the relay's message (A14).
 
-When the policy agrees, the account's signer signs a kind 22242 event through Accounts (A17), fava
+When the policy agrees, the relay builds the kind 22242 event and its signer signs it as that account through Accounts (A17); the relay
 writes it as an `AUTH` frame (A10). The relay's `OK` for that event settles it:
 
 - `OK` true: the connection is authenticated as that account. Every open REQ on it is written

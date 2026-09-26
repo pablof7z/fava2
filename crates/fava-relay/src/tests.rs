@@ -12,7 +12,7 @@ use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Change, Events, Source};
 use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
     Timestamp,
 };
 use serde_json::json;
@@ -231,8 +231,7 @@ impl AuthenticationSigner for Signer {
     fn sign(
         &self,
         account: PublicKey,
-        relay: RelayUrl,
-        challenge: String,
+        builder: EventBuilder,
     ) -> BoxFuture<Result<Event, String>> {
         let keys = self
             .0
@@ -241,11 +240,7 @@ impl AuthenticationSigner for Signer {
             .cloned();
         Box::pin(async move {
             let keys = keys.ok_or("no key for this account")?;
-            EventBuilder::new(Kind::from(22242), "")
-                .tag(Tag::parse(["relay", relay.as_str()]).unwrap())
-                .tag(Tag::parse(["challenge", challenge.as_str()]).unwrap())
-                .finalize(&keys)
-                .map_err(|error| error.to_string())
+            builder.finalize(&keys).map_err(|error| error.to_string())
         })
     }
 }
@@ -254,7 +249,7 @@ impl AuthenticationSigner for Signer {
 struct PendingSigner(Mutex<Option<oneshot::Receiver<Result<Event, String>>>>);
 
 impl AuthenticationSigner for PendingSigner {
-    fn sign(&self, _: PublicKey, _: RelayUrl, _: String) -> BoxFuture<Result<Event, String>> {
+    fn sign(&self, _: PublicKey, _: EventBuilder) -> BoxFuture<Result<Event, String>> {
         let result = self
             .0
             .lock()
