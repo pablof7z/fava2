@@ -6,6 +6,7 @@ LOCAL_DEPS = [
     "//crates/fava-event-store-sqlite:lib",
     "//crates/fava-live:lib",
     "//crates/fava-publications:lib",
+    "//crates/fava-relay:lib",
     "//crates/fava-signer-local:lib",
     "//crates/fava:lib",
 ]

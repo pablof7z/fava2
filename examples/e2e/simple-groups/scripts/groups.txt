@@ -1,0 +1,111 @@
+# NIP-29 on two real group relays and a relay whose NIP-11 key appears later. Run through the
+# simple-groups fixture profile: FAVA_E2E_NIP29_RELAY_A_URL and FAVA_E2E_NIP29_RELAY_B_URL host
+# groups, FAVA_E2E_NIP11_RELAY_URL is a permissive relay whose NIP-11 document starts without
+# `self`, FAVA_E2E_NIP11_HOST_NSEC is the key it will name, and FAVA_E2E_NIP11_CONTROL_SOCKET
+# makes it name that key. Each group relay answers the current account's AUTH challenge.
+
+$admin = /key generate
+$bob = /key generate
+/account add-signer $admin.secret_key
+/account select $admin.public_key
+
+# Group state: read through the host's own key, before and after management events.
+$none_a = /group state group-a $env.FAVA_E2E_NIP29_RELAY_A_URL --now
+/expect $none_a.shown false
+$none_b = /group state group-b $env.FAVA_E2E_NIP29_RELAY_B_URL --now
+/expect $none_b.shown false
+$create_a = /group create group-a $env.FAVA_E2E_NIP29_RELAY_A_URL
+/expect $create_a.published true
+$create_b = /group create group-b $env.FAVA_E2E_NIP29_RELAY_B_URL
+/expect $create_b.published true
+$created_a = /group state group-a $env.FAVA_E2E_NIP29_RELAY_A_URL
+$created_b = /group state group-b $env.FAVA_E2E_NIP29_RELAY_B_URL
+
+# A metadata edit and a membership change come back as relay-authored state.
+$edit = /group metadata group-a $env.FAVA_E2E_NIP29_RELAY_A_URL --name "fava e2e managed group" --about "changed by a real NIP-29 management event"
+/expect $edit.published true
+$named = /group state group-a $env.FAVA_E2E_NIP29_RELAY_A_URL --name "fava e2e managed group"
+$put = /group put-user group-a $env.FAVA_E2E_NIP29_RELAY_A_URL $bob.public_key --role member
+/expect $put.published true
+$member = /group state group-a $env.FAVA_E2E_NIP29_RELAY_A_URL --member $bob.public_key
+# `--member` returned only once bob was among the members shown.
+
+# Every state event is signed by the key in its host's NIP-11 document, and only the host sent it.
+$host_a = /group host-key $env.FAVA_E2E_NIP29_RELAY_A_URL
+$host_b = /group host-key $env.FAVA_E2E_NIP29_RELAY_B_URL
+/expect $named.metadata_author $host_a.self
+/expect $member.metadata_author $host_a.self
+/expect $created_b.metadata_author $host_b.self
+$named_sent_a = /group sent-by $env.FAVA_E2E_NIP29_RELAY_A_URL $named.metadata_id
+/expect $named_sent_a.sent true
+$named_sent_b = /group sent-by $env.FAVA_E2E_NIP29_RELAY_B_URL $named.metadata_id
+/expect $named_sent_b.sent false
+$member_sent_a = /group sent-by $env.FAVA_E2E_NIP29_RELAY_A_URL $member.metadata_id
+/expect $member_sent_a.sent true
+$member_sent_b = /group sent-by $env.FAVA_E2E_NIP29_RELAY_B_URL $member.metadata_id
+/expect $member_sent_b.sent false
+
+# One event posted into two groups on two relays, seen through both groups' content.
+/group content group-a $env.FAVA_E2E_NIP29_RELAY_A_URL --kind 1
+/group content group-b $env.FAVA_E2E_NIP29_RELAY_B_URL --kind 1
+$post = /group post "one event for two real groups" --kind 1 --group group-a $env.FAVA_E2E_NIP29_RELAY_A_URL --group group-b $env.FAVA_E2E_NIP29_RELAY_B_URL
+/expect $post.published true
+/expect $post.answers.0.accepted true
+/expect $post.answers.1.accepted true
+/expect-failure /expect $post.answers.2.accepted true
+$content_a = /group content group-a $env.FAVA_E2E_NIP29_RELAY_A_URL --kind 1 --event $post.event_id
+/expect $content_a.events.0.id $post.event_id
+/expect $content_a.events.0.tags.0.0 h
+/expect $content_a.events.0.tags.0.1 group-a
+/expect $content_a.events.0.tags.1.0 h
+/expect $content_a.events.0.tags.1.1 group-b
+/expect-failure /expect $content_a.events.0.tags.2.0 h
+$content_b = /group content group-b $env.FAVA_E2E_NIP29_RELAY_B_URL --kind 1 --event $post.event_id
+/expect $content_b.events.0.id $post.event_id
+/expect $content_b.events.0.tags.0.1 group-a
+/expect $content_b.events.0.tags.1.1 group-b
+$post_sent_a = /group sent-by $env.FAVA_E2E_NIP29_RELAY_A_URL $post.event_id
+/expect $post_sent_a.sent true
+$post_sent_b = /group sent-by $env.FAVA_E2E_NIP29_RELAY_B_URL $post.event_id
+/expect $post_sent_b.sent true
+
+# A saved-groups list: a newer kind-10009 winner replaces the older one, and the value's revision grows.
+$saved_none = /group saved $admin.public_key
+/expect-failure /expect $saved_none.groups.0.id group-a
+/event publish "" --kind 10009 --relay $env.FAVA_E2E_NIP29_RELAY_A_URL --created-at 1700000000 --tags group group-a $env.FAVA_E2E_NIP29_RELAY_A_URL
+$saved_first = /group saved $admin.public_key --group group-a $env.FAVA_E2E_NIP29_RELAY_A_URL --after $saved_none.revision
+/expect $saved_first.groups.0.id group-a
+/event publish "" --kind 10009 --relay $env.FAVA_E2E_NIP29_RELAY_A_URL --created-at 1700000001 --tags group group-b $env.FAVA_E2E_NIP29_RELAY_B_URL
+$saved_second = /group saved $admin.public_key --group group-b $env.FAVA_E2E_NIP29_RELAY_B_URL --after $saved_first.revision
+/expect $saved_second.groups.0.id group-b
+/expect $saved_second.groups.0.relay $env.FAVA_E2E_NIP29_RELAY_B_URL
+
+# Qualification: state counts only events signed by the key the host's document names.
+$host = /account add-signer $env.FAVA_E2E_NIP11_HOST_NSEC
+$foreign = /key generate
+/account add-signer $foreign.secret_key
+$q_before = /group state qualified $env.FAVA_E2E_NIP11_RELAY_URL --now
+/expect $q_before.shown false
+$doc_before = /group host-key $env.FAVA_E2E_NIP11_RELAY_URL --absent
+/expect-failure /expect $doc_before.self $host.public_key
+$host_event = /event publish "" --kind 39000 --as $host.public_key --relay $env.FAVA_E2E_NIP11_RELAY_URL --created-at 1700000000 --tags d qualified ; name "host-qualified metadata"
+$foreign_event = /event publish "" --kind 39000 --as $foreign.public_key --relay $env.FAVA_E2E_NIP11_RELAY_URL --created-at 1700000001 --tags d qualified ; name "foreign metadata"
+# The relay sends both, the cache holds both, and the group still shows nothing.
+$host_sent = /group sent-by $env.FAVA_E2E_NIP11_RELAY_URL $host_event.event_id
+/expect $host_sent.sent true
+$foreign_sent = /group sent-by $env.FAVA_E2E_NIP11_RELAY_URL $foreign_event.event_id
+/expect $foreign_sent.sent true
+$unqualified = /group state qualified $env.FAVA_E2E_NIP11_RELAY_URL --now
+/expect $unqualified.shown false
+# A relay's document is fetched again when the relay connects anew: drop the operation,
+# which releases the connection, then start another.
+/group enable-host-key $env.FAVA_E2E_NIP11_CONTROL_SOCKET
+/group release qualified $env.FAVA_E2E_NIP11_RELAY_URL
+$qualified = /group state qualified $env.FAVA_E2E_NIP11_RELAY_URL --name "host-qualified metadata"
+/expect $qualified.metadata_id $host_event.event_id
+/expect $qualified.metadata_author $host.public_key
+/expect-failure /expect $qualified.metadata_id $foreign_event.event_id
+$doc_after = /group host-key $env.FAVA_E2E_NIP11_RELAY_URL
+/expect $doc_after.self $host.public_key
+$host_sent_again = /group sent-by $env.FAVA_E2E_NIP11_RELAY_URL $host_event.event_id
+/expect $host_sent_again.sent true

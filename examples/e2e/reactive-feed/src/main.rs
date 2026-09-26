@@ -3,14 +3,13 @@
 
 use std::collections::BTreeSet;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::{Args, Subcommand};
 use e2e_repl::{
     AccountCommand, CommandError, Commands, EventCommand, KeyCommand, Output, ScopeCommand,
-    Session, wait_until,
+    Session, sent_by, wait_until,
 };
-use fava::{Fava, Request, Scope, Source, Sources};
+use fava::Fava;
 use fava_follows::{followed_keys, follows};
 use fava_live::Live;
 use fava_simple_groups::{SimpleGroup, SimpleGroupState, saved_by, state_of};
@@ -254,46 +253,6 @@ fn saved_rows(event: &Event) -> GroupSet {
         .filter(|row| row.first().is_some_and(|name| name == "group"))
         .filter_map(|row| Some((row.get(1)?.clone(), row.get(2)?.parse::<RelayUrl>().ok()?)))
         .collect()
-}
-
-/// What reaches a subscription asking only `relay`, up to its EOSE.
-async fn sent_by(
-    fava: &Fava,
-    relay: &RelayUrl,
-    filter: Filter,
-) -> Result<Vec<Arc<Event>>, CommandError> {
-    let subscription = fava
-        .scoped(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::from([relay.clone()])),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        })
-        .map_err(|error| CommandError::from_error(&error))?
-        .subscribe(Request::new([filter]))
-        .map_err(|error| CommandError::from_error(&error))?;
-    let mut live = subscription.live();
-    let level = wait_until(&mut live, |results| match results.relays.get(relay) {
-        Some(reply) => {
-            if let Some(message) = &reply.closed {
-                return Err(CommandError::new(format!(
-                    "{relay} closed the REQ: {message:?}"
-                )));
-            }
-            Ok(reply.eosed)
-        }
-        None => Ok(false),
-    })
-    .await?;
-    let source = Source::Relay(relay.clone());
-    Ok(level
-        .value()
-        .events
-        .values()
-        .filter(|record| record.sources().contains(&source))
-        .map(|record| record.event_arc())
-        .collect())
 }
 
 async fn provenance(

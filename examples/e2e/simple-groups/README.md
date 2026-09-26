@@ -1,25 +1,107 @@
-# simple groups
+# simple-groups
 
-this executable creates two disposable groups on two owned NIP-29 relays, observes relay-authored state through `fava_simple_groups::state_of` (a `Live<Vec<SimpleGroupState>>`), changes metadata and membership with real management events, publishes one signed event to both groups through two `tag_value` calls, and reads that event through both `events_in` subscriptions. it also keeps one `saved_by` live value while a newer accepted kind `10009` winner replaces the prior saved-group list. each state event is checked against its host: it is signed by the key in the host's NIP-11 document (`fava.relays().relay(url).nip11()`), and a scoped explicit-relay subscription shows that the host relay sends it and the other group relay does not.
+NIP-29 groups on their host relays, driven from a REPL. You create a group, change its
+metadata and members, post one event into several groups, watch what the host says the
+group is, and see which relay sent what. The commands are the shared ones of
+[`e2e-repl`](../../crates/e2e-repl/README.md) plus `/group`.
 
-its Fava assembly installs an app-local `fava_relay::AuthenticationPolicy` only for the two fixture group URLs. challenges with no required account or the selected disposable account authenticate as that account through Accounts; every other relay or required author is declined. this uses `Fava::builder(..).auth_policy(..)` and does not alter shared policy state or production defaults.
-
-its qualification scenario publishes host-signed and foreign-signed kind `39000` events through Fava to a third owned relay. the relay initially serves a real NIP-11 document without `self`, and a `relay.req` shows the relay sends both events while the group's state stays empty. after the fixture enables `self`, the app drops the fixed-group `state_of` operation, which releases the relay's connection, then starts a new `state_of` operation from another fixed snapshot. a relay's document is fetched again when the relay connects anew, and the replacement operation admits only the event whose author equals the newly fetched `self`. the app does not inject events or document state.
-
-run `./examples/e2e/simple-groups/run.sh`. it selects the shared launcher's `simple-groups` profile. that profile must supply these values to the app process; they are not pre-existing host services:
-
-```text
-FAVA_E2E_NIP29_RELAY_A_URL=ws://127.0.0.1:PORT
-FAVA_E2E_NIP29_RELAY_B_URL=ws://127.0.0.1:PORT
-FAVA_E2E_NIP11_RELAY_URL=ws://127.0.0.1:PORT
-FAVA_E2E_NIP11_HOST_NSEC=nsec...
-FAVA_E2E_NIP11_CONTROL_SOCKET=/path/to/owned-fixture.sock
+```sh
+examples/e2e/simple-groups/run.sh                                 # a person types
+examples/e2e/simple-groups/run.sh < examples/e2e/simple-groups/scripts/groups.txt
 ```
 
-relay A and relay B must be fresh, independently addressed, actual NIP-29 implementations. each must expose its real relay signing key as NIP-11 `self`, allow a disposable creator to create a unique group, turn kind `9002` into relay-authored kind `39000` state, turn kind `9000` into relay-authored membership state, accept ordinary kind `10009`, and accept one text note containing valid `h` tags for groups hosted by both relays. rejection of that multi-`h` event is reported as a real upstream incompatibility, not treated as success.
+`run.sh` starts the fixture's relays: two independently keyed NIP-29 group relays and a
+permissive relay whose NIP-11 document starts without a `self` key. It gives their addresses
+to the REPL as `$env.FAVA_E2E_NIP29_RELAY_A_URL`, `$env.FAVA_E2E_NIP29_RELAY_B_URL` and
+`$env.FAVA_E2E_NIP11_RELAY_URL`, the key the third will name as `$env.FAVA_E2E_NIP11_HOST_NSEC`,
+and the socket that makes it name that key as `$env.FAVA_E2E_NIP11_CONTROL_SOCKET`.
 
-the third relay must be a fresh permissive local relay that accepts both supplied signed kind `39000` events. its actual NIP-11 response starts without `self`. its unix control socket accepts `enable-self\n`, atomically changes the HTTP-served document to `self = <public key derived from FAVA_E2E_NIP11_HOST_NSEC>`, then replies `self-enabled\n`. the socket is fixture lifecycle control only: all event writes, reads, and document reads still use public Fava relay APIs. it must notify rather than require polling.
+## A session
 
-`tests/e2e.rs` runs the Cargo-built app through the same shared launcher and requires explicit executable paths in `FAVA_E2E_ORDINARY_RELAY_BIN`, `FAVA_E2E_GROUP_RELAY_BIN`, and `FAVA_E2E_NIP01_WIRE_BIN`: `cargo test -p fava2-simple-groups --locked --test e2e -- --nocapture`. `//examples/e2e/simple-groups:e2e` is the matching Rust runfiles wrapper; it resolves all three declared tools plus the app and launcher from Bazel runfiles and gives the launcher only Bazel's writable temporary directory. it uses no `rules_shell` target or private launcher. `cargo test --no-run` and the Bazel binary target prove compilation only. a passing Cargo E2E or `:e2e` run proves the real AUTH, management, two-relay multi-`h`, reactive winner, foreign-author, and reconnect-refreshed key scenarios.
+```text
+> $me = /key generate
+> /account add-signer $me.secret_key
+> /account select $me.public_key
+> /group create photos $env.FAVA_E2E_NIP29_RELAY_A_URL
+> /group state photos $env.FAVA_E2E_NIP29_RELAY_A_URL
+{"shown":true,"metadata_id":"…","metadata_author":"<the relay's own key>","name":"photos",…}
+> /group metadata photos $env.FAVA_E2E_NIP29_RELAY_A_URL --name "Photography"
+> /group state photos $env.FAVA_E2E_NIP29_RELAY_A_URL --name Photography
+> $post = /group post "hello" --kind 1 --group photos $env.FAVA_E2E_NIP29_RELAY_A_URL --group art $env.FAVA_E2E_NIP29_RELAY_B_URL
+> /group content photos $env.FAVA_E2E_NIP29_RELAY_A_URL --kind 1 --event $post.event_id
+```
 
-the shared `simple-groups` profile now supplies two independently keyed patched Verse relays and the mutable-self qualification relay. functional runs may explicitly provide the recorded prepared Verse executable as `FAVA_E2E_GROUP_RELAY_BIN`; declaring and reproducing that pinned executable in root Cargo/Bazel remains core-owned. compilation alone does not prove management effects, multi-`h` acceptance, saved-group replacement, or document-key requalification; only a successful full profile run does.
+The group relays ask for NIP-42 AUTH. Every REPL answers a challenge as the account the
+relay requires, or else as the current account.
+
+`/group state` opens the state operation the first time it names a group, and keeps it, so a
+later call reads what the relay has sent since. `--now` reads without waiting, and a group with
+no metadata shown yet reads `"shown":false`. A group's state counts only events signed by the
+key its host's NIP-11 document names.
+
+## The Rust behind it
+
+Group state and content are live values over one group's host relay; management events are
+builders published to the host:
+
+```rust
+let group = SimpleGroup::new(SimpleGroupId::new("photos")?, host);
+
+let states = state_of(&fava, BTreeSet::from([group.clone()]))?; // Live<Vec<SimpleGroupState>>
+let notes = events_in(&fava, BTreeSet::from([group.clone()]), Filter::new().kind(Kind::TextNote))?;
+
+// A management builder carries its group's `h` tag; a post gets one per group, added by `tag_value`.
+fava.scoped(scope([&group]))?.publish(edit_metadata(&group, MetadataEdit { name: Some(name), ..Default::default() }))?;
+let post = EventBuilder::new(Kind::TextNote, "hello").tag_value(a.clone())?.tag_value(b.clone())?;
+fava.scoped(scope([&a, &b]))?.publish(post)?;
+
+let saved = saved_by(&fava, Live::fixed(BTreeSet::from([author])))?; // Live<BTreeSet<SimpleGroup>>
+```
+
+Waiting is `e2e_repl::wait_until(&mut live, |value| ...)`. What one relay sent is
+`e2e_repl::sent_by`, a subscription that asks only that relay. The relay's key is
+`fava.relays().relay(url, None).nip11()`, whose value holds `self_key`.
+
+## Commands
+
+```text
+/group create <id> <relay>
+/group metadata <id> <relay> [--name <text>] [--about <text>]
+/group put-user <id> <relay> <key>... [--role <name>]...
+/group post <content> --kind <n> --group <id> <relay> [--group <id> <relay>]...
+/group state <id> <relay> [--name <text>] [--member <key>] [--now]
+/group release <id> <relay>
+/group content <id> <relay> --kind <n> [--event <id>]
+/group host-key <relay> [--absent]
+/group sent-by <relay> <event>
+/group saved <author> [--group <id> <relay>]... [--after <revision>]
+/group enable-host-key <socket>
+```
+
+Plus `/key`, `/account` and `/event` from `e2e-repl`. A saved-groups list is an ordinary
+kind-10009 event: `/event publish "" --kind 10009 --relay <url> --tags group <id> <relay>`.
+
+## Automated run
+
+`scripts/groups.txt` runs four scenarios against the `simple-groups` fixture profile:
+
+- **Management.** Two groups on two relays are created and read back through their hosts'
+  own keys; a metadata edit and a membership change appear in the state shown; each
+  state event is signed by the key in its host's NIP-11 document, the host sent it and the
+  other group relay did not.
+- **One event, two groups.** One kind-1 event tagged for a group on each relay is accepted by
+  both, appears in each group's content with its signature verified and both `h` tags, and
+  each relay sent it.
+- **Saved groups.** A newer kind-10009 list replaces the older one in `saved_by`, and its
+  revision grows each time.
+- **Qualification.** A host-signed and a foreign-signed kind-39000 event reach the third relay,
+  which sends both, while the group shows nothing: its document has no `self`. The fixture then
+  serves `self`; the state operation is released, so the relay's connection closes, and a new
+  one connects anew, fetches the document again and shows only the host's event.
+
+Cargo: `cargo test -p fava2-simple-groups --locked --test e2e`, with
+`FAVA_E2E_ORDINARY_RELAY_BIN`, `FAVA_E2E_GROUP_RELAY_BIN` and `FAVA_E2E_NIP01_WIRE_BIN` naming
+the prepared executables ([testing](../../../docs/testing.md)). Bazel:
+`//examples/e2e/simple-groups:e2e`. Both pipe `scripts/groups.txt` to the binary under
+`run-supervised.py` with the `simple-groups` profile, and fail if any script line did not run,
+so a person runs what the suite checks.

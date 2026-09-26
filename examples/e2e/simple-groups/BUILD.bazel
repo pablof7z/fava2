@@ -4,17 +4,15 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 rust_binary(
     name = "simple-groups",
     crate_name = "fava2_simple_groups",
-    srcs = ["main.rs"],
+    srcs = ["src/main.rs"],
     edition = crate_edition(),
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
-        "//crates/fava-event-store-sqlite:lib",
         "//crates/fava-live:lib",
         "//crates/fava-publications:lib",
-        "//crates/fava-relay:lib",
-        "//crates/fava-signer-local:lib",
         "//crates/fava-simple-groups:lib",
         "//crates/fava:lib",
+        "//examples/crates/e2e-repl:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml"],
@@ -29,6 +27,7 @@ rust_test(
     aliases = aliases(),
     data = [
         ":simple-groups",
+        "scripts/groups.txt",
         "//:nostr-rs-relay",
         "//:verse-groups-relay",
         "//examples/crates/e2e-support:nip01-wire",
@@ -41,4 +40,5 @@ rust_test(
         "FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)",
     },
     proc_macro_deps = all_crate_deps(proc_macro = True),
+    timeout = "long",
 )
