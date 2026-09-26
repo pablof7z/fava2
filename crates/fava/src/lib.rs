@@ -16,7 +16,7 @@ use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, Decline,
 use fava_routing::{Routers, Routing};
 use fava_subscriptions::{SubscribeOptions, Subscriptions};
 use fava_transport_websocket::WebSocketTransport;
-use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag};
+use nostr::prelude::{Event, EventBuilder, Filter, PublicKey, RelayUrl};
 
 pub use fava_events::{AcceptError, EventRecord, Source};
 pub use fava_publications::EventInput;
@@ -47,17 +47,10 @@ impl AuthenticationSigner for AccountAuthenticationSigner {
     fn sign(
         &self,
         account: PublicKey,
-        relay: RelayUrl,
-        challenge: String,
+        builder: EventBuilder,
     ) -> BoxFuture<Result<Event, String>> {
         let accounts = self.0.clone();
         Box::pin(async move {
-            let builder = EventBuilder::new(Kind::from(22242), "")
-                .tag(Tag::parse(["relay", relay.as_str()]).map_err(|error| error.to_string())?)
-                .tag(
-                    Tag::parse(["challenge", challenge.as_str()])
-                        .map_err(|error| error.to_string())?,
-                );
             let signing = accounts.wait_and_sign(builder, account);
             let mut changes = signing.live();
             loop {

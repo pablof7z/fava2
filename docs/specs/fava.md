@@ -307,8 +307,8 @@ The user decided these; master does not do them.
   called once; a second call panics. The user asked for `.routers([..])` at construction; the
   closure replaces the list because a router needs `Fava` before `Fava` is finished.
 - A4. The builder's defaults are the WebSocket transport and a policy that declines every AUTH
-  challenge; `transport` and `auth_policy` replace them. An AUTH event is signed through Accounts by an adapter inside
-  `fava`: it builds the kind-22242 event with `relay` and `challenge` tags and waits for the
+  challenge; `transport` and `auth_policy` replace them. `fava-relay` builds the AUTH event; an adapter inside
+  `fava` signs that builder as the required account through Accounts and waits for the
   account's signer. That adapter is the only adapter `fava` keeps; `FavaHandle` also maps its
   scope onto the owners' options (`PublishOptions`, subscription options).
 - A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `shutdown()`

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use fava_live::Value;
-use nostr::prelude::{Event, PublicKey, RelayUrl};
+use nostr::prelude::{Event, EventBuilder, Kind, PublicKey, RelayUrl, Tag};
 use serde_json::Value as JsonValue;
 
 use crate::transport::BoxFuture;
@@ -38,19 +38,21 @@ impl AuthenticationPolicy for Decline {
 }
 
 pub trait AuthenticationSigner: Send + Sync + 'static {
-    /// Signs a NIP-42 AUTH event for `account`.
-    fn sign(
-        &self,
-        account: PublicKey,
-        relay: RelayUrl,
-        challenge: String,
-    ) -> BoxFuture<Result<Event, String>>;
+    /// Signs `builder`, the relay's NIP-42 AUTH event, as `account`.
+    fn sign(&self, account: PublicKey, builder: EventBuilder) -> BoxFuture<Result<Event, String>>;
+}
+
+/// The NIP-42 AUTH event answering `challenge` from `relay`.
+pub(crate) fn auth_builder(relay: &RelayUrl, challenge: &str) -> Result<EventBuilder, String> {
+    Ok(EventBuilder::new(Kind::from(22242), "")
+        .tag(Tag::parse(["relay", relay.as_str()]).map_err(|error| error.to_string())?)
+        .tag(Tag::parse(["challenge", challenge]).map_err(|error| error.to_string())?))
 }
 
 pub(crate) struct NoSigner;
 
 impl AuthenticationSigner for NoSigner {
-    fn sign(&self, _: PublicKey, _: RelayUrl, _: String) -> BoxFuture<Result<Event, String>> {
+    fn sign(&self, _: PublicKey, _: EventBuilder) -> BoxFuture<Result<Event, String>> {
         Box::pin(async { Err("no authentication signer is installed".into()) })
     }
 }

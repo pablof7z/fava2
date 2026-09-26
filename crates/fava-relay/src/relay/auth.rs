@@ -7,7 +7,7 @@ use std::sync::Arc;
 use nostr::prelude::{Event, EventId, PublicKey};
 
 use super::{Auth, Conn, ConnState, Sent, Shared, State, count_id, sub_id};
-use crate::context::{AuthenticationChallenge, AuthenticationDecision};
+use crate::context::{AuthenticationChallenge, AuthenticationDecision, auth_builder};
 use crate::wire::OutboundFrame;
 
 pub(super) fn auth_required(message: &str) -> bool {
@@ -51,10 +51,8 @@ impl Shared {
         if required.is_some_and(|required| required != account) {
             return Err("chosen account is not the event's author".into());
         }
-        let event = authentication
-            .signer
-            .sign(account, self.url.clone(), challenge.clone())
-            .await?;
+        let builder = auth_builder(&self.url, &challenge)?;
+        let event = authentication.signer.sign(account, builder).await?;
         Ok(event)
     }
 
