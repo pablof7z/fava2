@@ -1270,8 +1270,10 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
   NIP-10 kind-1 reply to a kind-1 target and a NIP-22 kind-1111 comment to anything else.
   `repost(&RepostTarget)` builds a kind-6 repost of a kind-1 target and kind 16 otherwise, and needs
   a relay hint. `EventTarget::from_record` takes the relay hint from a record with exactly one relay
-  source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target with a valid id and
-  signature, so a repost never embeds an unsigned event. They are free functions and a trait, not
+  source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target that carries a signature
+  (not the all-zero placeholder of an unsigned local publication), so a repost never embeds an
+  unsigned event; it does not verify the signature again, since events are verified once, at ingest
+  (`ConstructionError::UnsignedTarget`). They are free functions and a trait, not
   methods of a fava builder type. No mention substitution in content exists.
 - A23. For a routed publication, Publications gives [Routing](routing.md) the author, kind, tags
   and content (`RoutedPublicationDescription`, through `RouteRequest::publication`) and reads back
