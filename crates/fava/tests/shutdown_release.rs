@@ -12,7 +12,7 @@ use fava_event_model::{EventRecord, ManualClock, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::AcceptError;
-use fava_publications::{MemoryPublicationStore, PublishError};
+use fava_publications::{MemoryUnpublishedQueue, PublishError};
 use fava_publications_redb::RedbPublicationStore;
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -529,7 +529,7 @@ async fn publications_shutdown_tracks_started_signing() {
         let (signer_lifetime, mut signer_dropped) = oneshot::channel();
         let fava = Fava::builder(Stores {
             event_cache: event_store(),
-            unpublished_queue: MemoryPublicationStore::new(),
+            unpublished_queue: MemoryUnpublishedQueue::new(),
         })
         .build()
         .unwrap();

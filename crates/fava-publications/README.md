@@ -10,7 +10,7 @@ Publication progress never removes the retained Event.
 The owner retains stable `PublicationId` values, one Event, selected author, an
 error if signing or the event failed, whether the publication was stopped,
 acquired destination URLs, relay
-answers with their exact messages, and a revisioned complete level. `PublicationStore`
+answers with their exact messages, and a revisioned complete level. `UnpublishedQueueStore`
 backends persist that level atomically. Explicit destinations are closed;
 routed destinations come from the shared `fava_routing::Routing` engine. Router
 identity and policy reasons are not publication state.
@@ -29,7 +29,7 @@ use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_publications::{
-    MemoryPublicationStore, Publications, PublishOptions, default_done_when,
+    MemoryUnpublishedQueue, Publications, PublishOptions, default_done_when,
 };
 use fava_relay::Relay;
 use fava_relay_pools::RelayPool;
@@ -43,7 +43,7 @@ let relays = RelayPool::new({
     move |url| Relay::new(url, transport.clone(), events.clone())
 });
 let publications = Publications::new(
-    MemoryPublicationStore::new(),
+    MemoryUnpublishedQueue::new(),
     Accounts::new(),
     events,
     relays,
@@ -137,8 +137,9 @@ relay or publish by itself.
 
 A repost embeds its target's complete Event in content, so construct a
 `RepostTarget` with `RepostTarget::try_from(target)` first. That conversion
-rejects a non-canonical id, an all-zero signature, or any other invalid
-signature; ordinary replies and tags continue to accept `EventTarget`.
+rejects a target with the all-zero placeholder signature of an unsigned local
+publication; it does not verify the signature again (events are verified once, at
+ingest). Ordinary replies and tags continue to accept `EventTarget`.
 
 ## Boundary
 

@@ -5,7 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fava_publications::{
-    PublicationStore, PublicationStoreState, StoreFailure, decode_store_state, encode_store_state,
+    PublicationStoreState, StoreFailure, UnpublishedQueueStore, decode_store_state,
+    encode_store_state,
 };
 use redb::{Database, Durability, ReadableDatabase, TableDefinition};
 
@@ -65,7 +66,7 @@ impl RedbPublicationStore {
     }
 }
 
-impl PublicationStore for RedbPublicationStore {
+impl UnpublishedQueueStore for RedbPublicationStore {
     /// Reads the complete durable Publications level.
     fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
         let read = self.database.begin_read().map_err(error)?;

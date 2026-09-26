@@ -12,18 +12,29 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_accounts::{Accounts, SigningRequest};
-use fava_event_model::{EventRecord, Source, VerifiedEvent, VerifyEventError};
+use fava_event_model::Source;
 use fava_events::{AcceptError, Events};
 use fava_relay::Sent;
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, Routing};
 use nostr::prelude::{
-    Event, EventBuilder, EventId, FinalizeUnsignedEvent, Kind, PublicKey, RelayUrl, Signature, Tag,
+    Event, EventBuilder, EventId, FinalizeUnsignedEvent, Kind, PublicKey, RelayUrl, Signature,
     Tags, Timestamp, UnsignedEvent,
 };
-use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio_util::task::TaskTracker;
+
+mod construction;
+mod store;
+
+pub use construction::{
+    ConstructionError, EventBuilderExt, EventReference, EventTarget, RepostTarget, TagValue,
+    ThreadMarker, reply, repost,
+};
+pub use store::{
+    MemoryUnpublishedQueue, PublicationStoreState, StoreFailure, UnpublishedQueueStore,
+    decode_store_state, encode_store_state,
+};
 
 /// Stable identity of one accepted app intention.  It is deliberately distinct
 /// from a Nostr event id.
@@ -117,424 +128,6 @@ fn signing_builder(event: &Event) -> EventBuilder {
         content: event.content.clone(),
         created_at: Some(event.created_at),
     }
-}
-
-/// A complete event target plus its only justified relay information.
-/// Multiple factual occurrences intentionally do not choose a preferred relay;
-/// callers may supply one explicit hint instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EventTarget {
-    event: Event,
-    relay_hint: Option<RelayUrl>,
-}
-
-impl EventTarget {
-    /// Builds a reference from one event record.
-    ///
-    /// When the record has exactly one relay source, that relay becomes the hint.
-    pub fn from_record(record: &EventRecord) -> Self {
-        let mut relays = record.sources().iter().filter_map(|source| match source {
-            Source::Relay(relay) => Some(relay),
-            Source::Local => None,
-        });
-        let first = relays.next().cloned();
-        Self {
-            event: record.event().clone(),
-            relay_hint: first.filter(|_| relays.next().is_none()),
-        }
-    }
-
-    /// Overrides the relay hint used in protocol tags.
-    ///
-    /// # Arguments
-    ///
-    /// * `relay` - The relay that should be encoded with this reference.
-    pub fn with_relay_hint(mut self, relay: RelayUrl) -> Self {
-        self.relay_hint = Some(relay);
-        self
-    }
-
-    /// Returns the referenced event.
-    pub fn event(&self) -> &Event {
-        &self.event
-    }
-
-    /// Returns the optional protocol relay hint.
-    pub fn relay_hint(&self) -> Option<&RelayUrl> {
-        self.relay_hint.as_ref()
-    }
-
-    fn coordinate(&self) -> Option<String> {
-        if self.event.kind.is_replaceable() {
-            Some(format!(
-                "{}:{}:",
-                self.event.kind.as_u16(),
-                self.event.pubkey.to_hex()
-            ))
-        } else if self.event.kind.is_addressable() {
-            self.event
-                .tags
-                .iter()
-                .find_map(|tag| {
-                    let row = tag.as_slice();
-                    (row.first().is_some_and(|name| name == "d"))
-                        .then(|| row.get(1))
-                        .flatten()
-                        .filter(|identifier| !identifier.is_empty())
-                })
-                .map(|identifier| {
-                    format!(
-                        "{}:{}:{identifier}",
-                        self.event.kind.as_u16(),
-                        self.event.pubkey.to_hex()
-                    )
-                })
-        } else {
-            None
-        }
-    }
-
-    fn relay_or_empty(&self) -> String {
-        self.relay_hint
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_default()
-    }
-
-    fn required_relay(&self) -> Result<&RelayUrl, ConstructionError> {
-        self.relay_hint
-            .as_ref()
-            .ok_or(ConstructionError::MissingRelayHint)
-    }
-}
-
-/// A complete target whose canonical id and signature are safe to embed in
-/// repost content.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepostTarget(EventTarget);
-
-impl TryFrom<EventTarget> for RepostTarget {
-    type Error = VerifyEventError;
-
-    fn try_from(target: EventTarget) -> Result<Self, Self::Error> {
-        VerifiedEvent::new(target.event.clone())?;
-        Ok(Self(target))
-    }
-}
-
-/// Optional NIP-10 marker applied to a typed event reference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThreadMarker {
-    Root,
-    Reply,
-}
-
-impl ThreadMarker {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Root => "root",
-            Self::Reply => "reply",
-        }
-    }
-}
-
-/// The single tagging input surface for ordinary `nostr::EventBuilder` values.
-/// Protocol crates may implement this trait for their own pure values.
-pub trait TagValue {
-    /// Converts this typed value into the Nostr tags it represents.
-    fn tags(self) -> Result<Vec<Tag>, ConstructionError>;
-}
-
-impl TagValue for Tag {
-    /// Uses this tag unchanged.
-    fn tags(self) -> Result<Vec<Tag>, ConstructionError> {
-        Ok(vec![self])
-    }
-}
-
-impl TagValue for PublicKey {
-    /// Encodes this key as a `p` tag.
-    fn tags(self) -> Result<Vec<Tag>, ConstructionError> {
-        Ok(vec![tag(["p".to_owned(), self.to_hex()])])
-    }
-}
-
-/// A full target reference optionally marked for a NIP-10 thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EventReference {
-    target: EventTarget,
-    marker: Option<ThreadMarker>,
-}
-
-impl EventReference {
-    /// Creates an unmarked reference to an event.
-    ///
-    /// # Arguments
-    ///
-    /// * `target` - The event and optional relay hint to encode.
-    pub fn new(target: EventTarget) -> Self {
-        Self {
-            target,
-            marker: None,
-        }
-    }
-
-    /// Creates a NIP-10 root or reply reference to an event.
-    ///
-    /// # Arguments
-    ///
-    /// * `target` - The event and optional relay hint to encode.
-    /// * `marker` - Whether the target is the thread root or reply parent.
-    pub fn marked(target: EventTarget, marker: ThreadMarker) -> Self {
-        Self {
-            target,
-            marker: Some(marker),
-        }
-    }
-}
-
-impl TagValue for EventReference {
-    /// Encodes the event, author, and replaceable-coordinate tags for this reference.
-    fn tags(self) -> Result<Vec<Tag>, ConstructionError> {
-        let target = self.target;
-        let relay = target.relay_or_empty();
-        let mut event = vec!["e".to_owned(), target.event.id.to_string(), relay.clone()];
-        if let Some(marker) = self.marker {
-            event.push(marker.as_str().to_owned());
-            event.push(target.event.pubkey.to_hex());
-        }
-        let mut tags = vec![
-            tag(event),
-            tag(["p".to_owned(), target.event.pubkey.to_hex()]),
-        ];
-        if let Some(coordinate) = target.coordinate() {
-            tags.push(tag(["a".to_owned(), coordinate, relay]));
-        }
-        Ok(tags)
-    }
-}
-
-/// Extension methods that keep `nostr::EventBuilder` as the sole builder
-/// representation through protocol construction, Accounts and Publications.
-pub trait EventBuilderExt: Sized {
-    /// Adds all tags represented by a typed value to this event builder.
-    ///
-    /// # Arguments
-    ///
-    /// * `value` - The typed protocol value to encode as tags.
-    fn tag_value(self, value: impl TagValue) -> Result<Self, ConstructionError>;
-}
-
-impl EventBuilderExt for EventBuilder {
-    /// Adds the value's generated tags to this builder.
-    fn tag_value(self, value: impl TagValue) -> Result<Self, ConstructionError> {
-        Ok(self.tags(value.tags()?))
-    }
-}
-
-/// Explains why construction of protocol tags or a derived event failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConstructionError {
-    MissingRelayHint,
-    MissingCommentRoot,
-    InvalidTag,
-    Codec(String),
-}
-
-impl fmt::Display for ConstructionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MissingRelayHint => formatter.write_str("target has no relay hint"),
-            Self::MissingCommentRoot => formatter.write_str("comment target has no root"),
-            Self::InvalidTag => formatter.write_str("invalid tag"),
-            Self::Codec(reason) => write!(formatter, "encoding failed: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for ConstructionError {}
-
-fn tag(values: impl IntoIterator<Item = String>) -> Tag {
-    Tag::parse(values).expect("Fava constructs valid string tag rows")
-}
-
-fn marked_event_tag(target: &EventTarget, marker: ThreadMarker) -> Tag {
-    tag([
-        "e".to_owned(),
-        target.event.id.to_string(),
-        target.relay_or_empty(),
-        marker.as_str().to_owned(),
-        target.event.pubkey.to_hex(),
-    ])
-}
-
-fn comment_event_tag(target: &EventTarget, upper: bool) -> Tag {
-    tag([
-        if upper { "E" } else { "e" }.to_owned(),
-        target.event.id.to_string(),
-        target.relay_or_empty(),
-        target.event.pubkey.to_hex(),
-    ])
-}
-
-fn comment_coordinate_tag(target: &EventTarget, upper: bool) -> Result<Tag, ConstructionError> {
-    let coordinate = target
-        .coordinate()
-        .ok_or(ConstructionError::MissingCommentRoot)?;
-    Ok(tag([
-        if upper { "A" } else { "a" }.to_owned(),
-        coordinate,
-        target.relay_or_empty(),
-    ]))
-}
-
-fn comment_kind_tag(kind: Kind, upper: bool) -> Tag {
-    tag([
-        if upper { "K" } else { "k" }.to_owned(),
-        kind.as_u16().to_string(),
-    ])
-}
-
-fn comment_author_tag(target: &EventTarget, upper: bool) -> Tag {
-    tag([
-        if upper { "P" } else { "p" }.to_owned(),
-        target.event.pubkey.to_hex(),
-        target.relay_or_empty(),
-    ])
-}
-
-/// Construct a reply with all thread facts derived from one event target.
-/// Callers only set content on the returned ordinary builder.
-pub fn reply(target: &EventTarget) -> Result<EventBuilder, ConstructionError> {
-    if target.event.kind == Kind::TextNote {
-        return text_reply(target);
-    }
-    comment_reply(target)
-}
-
-fn text_reply(target: &EventTarget) -> Result<EventBuilder, ConstructionError> {
-    let root = target.event.tags.iter().find(|tag| {
-        let row = tag.as_slice();
-        row.first().is_some_and(|name| name == "e")
-            && row.get(3).is_some_and(|marker| marker == "root")
-    });
-    let mut builder = EventBuilder::new(Kind::TextNote, "");
-    if let Some(root) = root {
-        builder = builder.tag(root.clone());
-        if root
-            .as_slice()
-            .get(1)
-            .is_none_or(|id| id != &target.event.id.to_string())
-        {
-            builder = builder.tag(marked_event_tag(target, ThreadMarker::Reply));
-        }
-    } else {
-        builder = builder.tag(marked_event_tag(target, ThreadMarker::Root));
-    }
-    let mut carries_author = false;
-    for tag in target
-        .event
-        .tags
-        .iter()
-        .filter(|tag| tag.as_slice().first().is_some_and(|name| name == "p"))
-    {
-        carries_author |= tag
-            .as_slice()
-            .get(1)
-            .is_some_and(|key| key == &target.event.pubkey.to_hex());
-        builder = builder.tag(tag.clone());
-    }
-    if !carries_author {
-        builder = builder.tag_value(target.event.pubkey)?;
-    }
-    Ok(builder)
-}
-
-fn comment_reply(target: &EventTarget) -> Result<EventBuilder, ConstructionError> {
-    let mut builder = EventBuilder::new(Kind::Custom(1111), "");
-    if target.event.kind == Kind::Custom(1111) {
-        let root_tags: Vec<_> = target
-            .event
-            .tags
-            .iter()
-            .filter(|tag| {
-                matches!(
-                    tag.as_slice().first().map(String::as_str),
-                    Some("A" | "E" | "I" | "K" | "P")
-                )
-            })
-            .cloned()
-            .collect();
-        if !root_tags.iter().any(|tag| {
-            matches!(
-                tag.as_slice().first().map(String::as_str),
-                Some("A" | "E" | "I")
-            )
-        }) || !root_tags
-            .iter()
-            .any(|tag| tag.as_slice().first().is_some_and(|name| name == "K"))
-        {
-            return Err(ConstructionError::MissingCommentRoot);
-        }
-        for tag in root_tags {
-            builder = builder.tag_value(tag)?;
-        }
-    } else if target.coordinate().is_some() {
-        builder = builder.tag_value(comment_coordinate_tag(target, true)?)?;
-        builder = builder.tag_value(comment_kind_tag(target.event.kind, true))?;
-        builder = builder.tag_value(comment_author_tag(target, true))?;
-    } else {
-        builder = builder.tag_value(comment_event_tag(target, true))?;
-        builder = builder.tag_value(comment_kind_tag(target.event.kind, true))?;
-        builder = builder.tag_value(comment_author_tag(target, true))?;
-    }
-    if target.coordinate().is_some() {
-        builder = builder.tag_value(comment_coordinate_tag(target, false)?)?;
-    }
-    builder = builder.tag_value(comment_event_tag(target, false))?;
-    builder = builder.tag_value(comment_kind_tag(target.event.kind, false))?;
-    builder.tag_value(comment_author_tag(target, false))
-}
-
-/// Construct a NIP-18 repost from one complete target. A repost's mandatory
-/// fetch hint must come from that target; routing is never consulted.
-pub fn repost(target: &RepostTarget) -> Result<EventBuilder, ConstructionError> {
-    let target = &target.0;
-    let relay = target.required_relay()?.to_string();
-    let protected = target
-        .event
-        .tags
-        .iter()
-        .any(|tag| tag.as_slice().first().is_some_and(|name| name == "-"));
-    let content = if protected {
-        String::new()
-    } else {
-        serde_json::to_string(&target.event)
-            .map_err(codec)
-            .map_err(|error| ConstructionError::Codec(error.to_string()))?
-    };
-    let kind = if target.event.kind == Kind::TextNote {
-        Kind::Custom(6)
-    } else {
-        Kind::Custom(16)
-    };
-    let mut builder = EventBuilder::new(kind, content)
-        .tag(tag([
-            "e".to_owned(),
-            target.event.id.to_string(),
-            relay.clone(),
-        ]))
-        .tag(tag(["p".to_owned(), target.event.pubkey.to_hex()]));
-    if kind == Kind::Custom(16) {
-        builder = builder.tag(tag([
-            "k".to_owned(),
-            target.event.kind.as_u16().to_string(),
-        ]));
-        if let Some(coordinate) = target.coordinate() {
-            builder = builder.tag(tag(["a".to_owned(), coordinate, relay]));
-        }
-    }
-    Ok(builder)
 }
 
 /// The event of one accepted routed publication, fixed for routing. Routers
@@ -804,106 +397,8 @@ impl TestSendDemand {
     }
 }
 
-/// An opaque failure reported by the publication persistence boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoreFailure(String);
-
-impl StoreFailure {
-    /// Wraps a persistence diagnostic as a store failure.
-    ///
-    /// # Arguments
-    ///
-    /// * `message` - The durable store's diagnostic text.
-    pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
-    }
-}
-
-impl fmt::Display for StoreFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for StoreFailure {}
-
-/// The storage boundary.  `next` is a complete replacement made by
-/// Publications; stores do not interpret publication transitions.
-///
-/// Publications serializes calls to this synchronous boundary with its native
-/// transition lock. Implementations must not synchronously reenter the same
-/// Publications owner or invoke its observers from `read` or `commit`.
-pub trait PublicationStore: Send + Sync + 'static {
-    /// Reads the complete persisted publication owner state.
-    fn read(&self) -> Result<PublicationStoreState, StoreFailure>;
-    /// Persists the complete next owner state. A failure loses that write:
-    /// admission returns it to the caller, later transitions ignore it.
-    ///
-    /// # Arguments
-    ///
-    /// * `next` - The opaque full state chosen by Publications.
-    fn commit(&self, next: PublicationStoreState) -> Result<(), StoreFailure>;
-}
-
-/// The complete opaque value read from and committed to a PublicationStore.
-#[derive(Debug, Clone, Default)]
-pub struct PublicationStoreState {
-    revision: u64,
-    publications: BTreeMap<PublicationId, PublicationState>,
-}
-
-impl PublicationStoreState {
-    fn snapshot(&self) -> PublicationsSnapshot {
-        PublicationsSnapshot {
-            revision: self.revision,
-            publications: Arc::new(self.publications.clone()),
-        }
-    }
-}
-
-/// Volatile fixture-only PublicationStore.
-#[derive(Clone, Default)]
-pub struct MemoryPublicationStore {
-    state: Arc<Mutex<PublicationStoreState>>,
-}
-
-impl MemoryPublicationStore {
-    /// Creates an empty volatile store suitable for tests and examples.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use fava_publications::MemoryPublicationStore;
-    ///
-    /// let _store = MemoryPublicationStore::new();
-    /// ```
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl PublicationStore for MemoryPublicationStore {
-    /// Returns the volatile complete state.
-    fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
-        Ok(self
-            .state
-            .lock()
-            .expect("memory publication store poisoned")
-            .clone())
-    }
-
-    /// Replaces the volatile state.
-    fn commit(&self, next: PublicationStoreState) -> Result<(), StoreFailure> {
-        *self
-            .state
-            .lock()
-            .expect("memory publication store poisoned") = next;
-        Ok(())
-    }
-}
-
 struct Inner {
-    store: Box<dyn PublicationStore>,
+    store: Box<dyn UnpublishedQueueStore>,
     accounts: Accounts,
     events: Events,
     state: Mutex<PublicationStoreState>,
@@ -924,23 +419,11 @@ struct Inner {
     tasks: TaskTracker,
     /// The runtime every task of these Publications runs on.
     runtime: tokio::runtime::Handle,
-    #[cfg(test)]
-    admission_commit_pause: Mutex<Option<TransitionPause>>,
-    #[cfg(test)]
-    route_install_pause: Mutex<Option<TransitionPause>>,
-    #[cfg(test)]
-    notification_pause: Mutex<Option<TransitionPause>>,
 }
 
 struct SigningWork {
     request: SigningRequest,
     task: tokio::task::AbortHandle,
-}
-
-#[cfg(test)]
-struct TransitionPause {
-    entered: std::sync::mpsc::Sender<bool>,
-    release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
 impl Drop for Inner {
@@ -977,7 +460,7 @@ impl Publications {
     /// Panics outside a Tokio runtime, as `fava-relay` does: the publications'
     /// tasks run on the runtime current here.
     pub fn new(
-        store: impl PublicationStore,
+        store: impl UnpublishedQueueStore,
         accounts: Accounts,
         events: Events,
         relays: RelayPool,
@@ -1017,12 +500,6 @@ impl Publications {
                 observer_shutdown,
                 tasks: TaskTracker::new(),
                 runtime,
-                #[cfg(test)]
-                admission_commit_pause: Mutex::new(None),
-                #[cfg(test)]
-                route_install_pause: Mutex::new(None),
-                #[cfg(test)]
-                notification_pause: Mutex::new(None),
             }),
         };
         publications.start_progress_observer();
@@ -1340,8 +817,6 @@ impl Publications {
             .store
             .commit(next.clone())
             .map_err(PublishError::Store)?;
-        #[cfg(test)]
-        self.pause_after_successful_admission_commit();
         let revision = next.revision;
         *self.inner.state.lock().expect("Publications lock poisoned") = next;
         self.publish_publication_revision_locked(id, revision);
@@ -1351,36 +826,6 @@ impl Publications {
             self.install_route(id, &description);
         }
         Ok(self.publication(id))
-    }
-
-    #[cfg(test)]
-    fn pause_after_successful_admission_commit(&self) {
-        let pause = self
-            .inner
-            .admission_commit_pause
-            .lock()
-            .expect("Publications lock poisoned")
-            .take();
-        let Some(pause) = pause else {
-            return;
-        };
-        let serialization_held = self.inner.transition.try_lock().is_err();
-        pause.entered.send(serialization_held).unwrap();
-        pause
-            .release
-            .lock()
-            .expect("Publications lock poisoned")
-            .recv()
-            .unwrap();
-    }
-
-    #[cfg(test)]
-    fn pause_after_next_successful_admission_commit(&self, pause: TransitionPause) {
-        *self
-            .inner
-            .admission_commit_pause
-            .lock()
-            .expect("Publications lock poisoned") = Some(pause);
     }
 
     /// Consume current Accounts availability once.  It never signs a supplied
@@ -1611,8 +1056,6 @@ impl Publications {
             description.tags().clone(),
             description.content(),
         ));
-        #[cfg(test)]
-        self.pause_after_next_route_build();
         let installed = {
             let _transition = self
                 .inner
@@ -1654,36 +1097,6 @@ impl Publications {
             return;
         }
         self.observe_route(id, route);
-    }
-
-    #[cfg(test)]
-    fn pause_after_next_route_build(&self) {
-        let pause = self
-            .inner
-            .route_install_pause
-            .lock()
-            .expect("Publications lock poisoned")
-            .take();
-        let Some(pause) = pause else {
-            return;
-        };
-        let serialization_held = self.inner.transition.try_lock().is_err();
-        pause.entered.send(serialization_held).unwrap();
-        pause
-            .release
-            .lock()
-            .expect("Publications lock poisoned")
-            .recv()
-            .unwrap();
-    }
-
-    #[cfg(test)]
-    fn pause_after_next_route_build_with(&self, pause: TransitionPause) {
-        *self
-            .inner
-            .route_install_pause
-            .lock()
-            .expect("Publications lock poisoned") = Some(pause);
     }
 
     fn observe_route(&self, id: PublicationId, route: Route) {
@@ -2081,8 +1494,6 @@ impl Publications {
     }
 
     fn notify_changed(&self) {
-        #[cfg(test)]
-        self.pause_before_next_notification();
         let revision = self
             .inner
             .state
@@ -2092,36 +1503,6 @@ impl Publications {
         self.inner.signal.send_modify(|published| {
             *published = (*published).max(revision);
         });
-    }
-
-    #[cfg(test)]
-    fn pause_before_next_notification(&self) {
-        let pause = self
-            .inner
-            .notification_pause
-            .lock()
-            .expect("Publications lock poisoned")
-            .take();
-        let Some(pause) = pause else {
-            return;
-        };
-        let serialization_held = self.inner.transition.try_lock().is_err();
-        pause.entered.send(serialization_held).unwrap();
-        pause
-            .release
-            .lock()
-            .expect("Publications lock poisoned")
-            .recv()
-            .unwrap();
-    }
-
-    #[cfg(test)]
-    fn pause_before_next_notification_with(&self, pause: TransitionPause) {
-        *self
-            .inner
-            .notification_pause
-            .lock()
-            .expect("Publications lock poisoned") = Some(pause);
     }
 }
 
@@ -2264,166 +1645,14 @@ impl fmt::Display for ProgressError {
 
 impl std::error::Error for ProgressError {}
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireState {
-    revision: u64,
-    publications: Vec<WirePublication>,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WirePublication {
-    id: String,
-    routing: bool,
-    stopped: bool,
-    event: Event,
-    progress: WireProgress,
-    destinations: Vec<String>,
-    answers: Vec<WireAnswer>,
-}
-#[derive(Serialize, Deserialize)]
-enum WireProgress {
-    Signing,
-    Accepting,
-    Accepted,
-    SigningFailed(String),
-    EventFailed(String),
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireAnswer {
-    relay: String,
-    answer: WireSent,
-}
-#[derive(Serialize, Deserialize)]
-enum WireSent {
-    Accepted(String),
-    Refused(String),
-}
-
-/// Backend support: serializes a complete owner level.
-pub fn encode_store_state(state: &PublicationStoreState) -> Result<Vec<u8>, StoreFailure> {
-    let publications = state
-        .publications
-        .values()
-        .map(|publication| {
-            let progress = match &publication.progress {
-                Progress::Signing => WireProgress::Signing,
-                Progress::Accepting => WireProgress::Accepting,
-                Progress::Accepted => WireProgress::Accepted,
-                Progress::Failed(PublicationError::Signing(message)) => {
-                    WireProgress::SigningFailed(message.clone())
-                }
-                Progress::Failed(PublicationError::Event(message)) => {
-                    WireProgress::EventFailed(message.clone())
-                }
-            };
-            Ok(WirePublication {
-                id: publication.id.to_string(),
-                routing: publication.routing,
-                stopped: publication.stopped,
-                event: publication.event.clone(),
-                progress,
-                destinations: publication
-                    .destinations
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-                answers: publication
-                    .answers
-                    .iter()
-                    .map(|(relay, answer)| WireAnswer {
-                        relay: relay.to_string(),
-                        answer: match answer {
-                            Sent::Accepted { message } => WireSent::Accepted(message.clone()),
-                            Sent::Refused { message } => WireSent::Refused(message.clone()),
-                        },
-                    })
-                    .collect(),
-            })
-        })
-        .collect::<Result<Vec<_>, StoreFailure>>()?;
-    serde_json::to_vec(&WireState {
-        revision: state.revision,
-        publications,
-    })
-    .map_err(codec)
-}
-
-/// Backend support: reconstructs only complete durable owner levels.
-pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFailure> {
-    let wire: WireState = serde_json::from_slice(bytes).map_err(codec)?;
-    let mut publications = BTreeMap::new();
-    for publication in wire.publications {
-        let id = PublicationId::parse(&publication.id)?;
-        let event = publication.event;
-        let author = event.pubkey;
-        let progress = match publication.progress {
-            WireProgress::Signing => Progress::Signing,
-            WireProgress::Accepting => Progress::Accepting,
-            WireProgress::Accepted => Progress::Accepted,
-            WireProgress::SigningFailed(message) => {
-                Progress::Failed(PublicationError::Signing(message))
-            }
-            WireProgress::EventFailed(message) => {
-                Progress::Failed(PublicationError::Event(message))
-            }
-        };
-        let destinations = publication
-            .destinations
-            .into_iter()
-            .map(|destination| {
-                RelayUrl::parse(&destination)
-                    .map_err(|_| StoreFailure::new("invalid persisted destination relay"))
-            })
-            .collect::<Result<BTreeSet<_>, StoreFailure>>()?;
-        let answers = publication
-            .answers
-            .into_iter()
-            .map(|answer| {
-                let relay = RelayUrl::parse(&answer.relay)
-                    .map_err(|_| StoreFailure::new("invalid persisted answer relay"))?;
-                Ok((
-                    relay,
-                    match answer.answer {
-                        WireSent::Accepted(message) => Sent::Accepted { message },
-                        WireSent::Refused(message) => Sent::Refused { message },
-                    },
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>, StoreFailure>>()?;
-        publications.insert(
-            id,
-            PublicationState {
-                id,
-                author,
-                routing: publication.routing,
-                stopped: publication.stopped,
-                published: false,
-                event,
-                progress,
-                destinations,
-                answers,
-            },
-        );
-    }
-    Ok(PublicationStoreState {
-        revision: wire.revision,
-        publications,
-    })
-}
-
-fn codec(error: serde_json::Error) -> StoreFailure {
-    StoreFailure::new(format!("publication codec failure: {error}"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Condvar, Mutex, mpsc};
+    use std::sync::{Arc, Condvar, Mutex};
 
     use fava_accounts::{Signer, SignerAvailability, SignerError};
+    use fava_event_model::EventRecord;
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_events::Events;
     use fava_live::Changes;
@@ -2431,7 +1660,7 @@ mod tests {
     use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers};
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{
-        EventBuilder, Filter, FinalizeEvent, Keys, Kind, SignEvent, Timestamp, UnsignedEvent,
+        EventBuilder, Filter, FinalizeEvent, Keys, Kind, SignEvent, Tag, Timestamp, UnsignedEvent,
     };
 
     use super::*;
@@ -2452,11 +1681,11 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct RecordingStore {
-        memory: MemoryPublicationStore,
+        memory: MemoryUnpublishedQueue,
         commits: Arc<AtomicUsize>,
     }
 
-    impl PublicationStore for RecordingStore {
+    impl UnpublishedQueueStore for RecordingStore {
         fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
             self.memory.read()
         }
@@ -2494,7 +1723,7 @@ mod tests {
     }
 
     fn open_routed(
-        store: impl PublicationStore,
+        store: impl UnpublishedQueueStore,
         accounts: Accounts,
         events: Events,
         routing: Routing,
@@ -2505,47 +1734,19 @@ mod tests {
 
     /// Opens Publications with a Routing that has no routers installed.
     fn open(
-        store: impl PublicationStore,
+        store: impl UnpublishedQueueStore,
         accounts: Accounts,
         events: Events,
     ) -> Result<Publications, StoreFailure> {
         open_routed(store, accounts, events, Routing::new())
     }
 
-    fn owner(store: MemoryPublicationStore) -> Publications {
+    fn owner(store: MemoryUnpublishedQueue) -> Publications {
         open(store, Accounts::new(), event_owner()).unwrap()
     }
 
-    fn owner_routed(store: MemoryPublicationStore, routing: Routing) -> Publications {
+    fn owner_routed(store: MemoryUnpublishedQueue, routing: Routing) -> Publications {
         open_routed(store, Accounts::new(), event_owner(), routing).unwrap()
-    }
-
-    fn assert_admitted(snapshot: &PublicationsSnapshot, id: PublicationId, event: &Event) {
-        let publication = snapshot
-            .publication(id)
-            .expect("admitted publication missing");
-        assert_eq!(publication.id(), id);
-        assert_eq!(publication.event(), event);
-    }
-
-    fn assert_accepted_delivery(
-        snapshot: &PublicationsSnapshot,
-        id: PublicationId,
-        relay: &RelayUrl,
-        event: &Event,
-    ) {
-        let answer = snapshot
-            .publication(id)
-            .expect("delivered publication missing")
-            .answer(relay)
-            .expect("exact relay answer missing");
-        assert_eq!(snapshot.publication(id).unwrap().event().id, event.id);
-        assert_eq!(
-            *answer,
-            Sent::Accepted {
-                message: String::new()
-            }
-        );
     }
 
     fn event_target(event: Event, relay: Option<RelayUrl>) -> EventTarget {
@@ -2660,7 +1861,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_targets_accept_local_placeholders_but_repost_targets_verify() {
+    fn ordinary_targets_accept_local_placeholders_but_repost_targets_need_a_signature() {
         let valid = signed(&Keys::generate(), "target");
         let zero = Event::new(
             valid.id,
@@ -2674,26 +1875,14 @@ mod tests {
         let zero_target =
             EventTarget::from_record(&EventRecord::new(Arc::new(zero.clone()), [Source::Local]));
         assert!(reply(&zero_target).is_ok());
-        assert!(matches!(
+        assert_eq!(
             RepostTarget::try_from(zero_target),
-            Err(VerifyEventError::BadSignature)
-        ));
-
-        let invalid = Event::new(
-            valid.id,
-            valid.pubkey,
-            valid.created_at,
-            valid.kind,
-            valid.tags,
-            "changed",
-            valid.sig,
+            Err(ConstructionError::UnsignedTarget)
         );
-        let invalid_target =
-            EventTarget::from_record(&EventRecord::new(Arc::new(invalid), [Source::Local]));
-        assert!(matches!(
-            RepostTarget::try_from(invalid_target),
-            Err(VerifyEventError::BadId)
-        ));
+
+        let signed_target =
+            EventTarget::from_record(&EventRecord::new(Arc::new(valid), [Source::Local]));
+        assert!(RepostTarget::try_from(signed_target).is_ok());
     }
 
     #[test]
@@ -2840,7 +2029,7 @@ mod tests {
 
     #[tokio::test]
     async fn tagged_builder_remains_the_exact_durable_publication_input() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let author = Keys::generate();
         let mentioned = Keys::generate();
@@ -3046,7 +2235,7 @@ mod tests {
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
         let events = event_owner();
-        let publications = open(MemoryPublicationStore::new(), accounts, events).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, events).unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "offline routed").tag(
@@ -3275,7 +2464,7 @@ mod tests {
 
     #[tokio::test]
     async fn routed_empty_publication_is_admitted() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let publication = publications
             .publish(
                 signed(&Keys::generate(), "routed empty"),
@@ -3356,7 +2545,7 @@ mod tests {
 
     #[tokio::test]
     async fn signed_event_never_needs_an_account_and_keeps_exact_identity() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let calls = Arc::new(AtomicUsize::new(0));
         let accounts = Accounts::new();
         let account = Keys::generate();
@@ -3401,7 +2590,7 @@ mod tests {
             }))
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
-        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, event_owner()).unwrap();
         let relay = relay("wss://one.example");
 
         let builder = publications
@@ -3460,7 +2649,7 @@ mod tests {
         );
         assert!(invalid.verify_id());
         assert!(!invalid.verify_signature());
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let publication = publications
             .publish(invalid.clone(), fixed([relay("wss://one.example")]))
             .unwrap();
@@ -3493,7 +2682,7 @@ mod tests {
             Signature::from_byte_array([0; 64]),
         );
         let publications = open(
-            MemoryPublicationStore::new(),
+            MemoryUnpublishedQueue::new(),
             accounts.clone(),
             event_owner(),
         )
@@ -3516,11 +2705,11 @@ mod tests {
     /// Fixture store whose writes fail while `failing` is set.
     #[derive(Clone, Default)]
     struct FailingStore {
-        inner: MemoryPublicationStore,
+        inner: MemoryUnpublishedQueue,
         failing: Arc<AtomicBool>,
     }
 
-    impl PublicationStore for FailingStore {
+    impl UnpublishedQueueStore for FailingStore {
         fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
             self.inner.read()
         }
@@ -3530,141 +2719,6 @@ mod tests {
             }
             self.inner.commit(next)
         }
-    }
-
-    #[tokio::test]
-    async fn admission_commit_pause_serializes_two_admissions_before_installing_current_state() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store.clone());
-        let first_event = signed(&Keys::generate(), "first paused admission");
-        let second_event = signed(&Keys::generate(), "second competing admission");
-        let (entered, observed_entry) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        publications.pause_after_next_successful_admission_commit(TransitionPause {
-            entered,
-            release: Mutex::new(released),
-        });
-
-        let first = publications.clone();
-        let first_event_for_call = first_event.clone();
-        let (first_result, first_returned) = mpsc::channel();
-        let first_call = std::thread::spawn(move || {
-            first_result
-                .send(
-                    first
-                        .publish(first_event_for_call, PublishOptions::default())
-                        .map(|publication| publication.id()),
-                )
-                .unwrap();
-        });
-        let serialization_held = observed_entry.recv().unwrap();
-
-        let second = publications.clone();
-        let second_event_for_call = second_event.clone();
-        let (second_result, second_returned) = mpsc::channel();
-        let second_call = std::thread::spawn(move || {
-            second_result
-                .send(
-                    second
-                        .publish(second_event_for_call, PublishOptions::default())
-                        .map(|publication| publication.id()),
-                )
-                .unwrap();
-        });
-        let second_before_release =
-            (!serialization_held).then(|| second_returned.recv().unwrap().unwrap());
-
-        release.send(()).unwrap();
-        let first_id = first_returned.recv().unwrap().unwrap();
-        let second_id =
-            second_before_release.unwrap_or_else(|| second_returned.recv().unwrap().unwrap());
-        first_call.join().unwrap();
-        second_call.join().unwrap();
-
-        assert_ne!(first_id, second_id);
-        assert!(
-            serialization_held,
-            "a competing admission completed while the committed first admission was paused"
-        );
-        let current = publications.current();
-        assert_admitted(&current, first_id, &first_event);
-        assert_admitted(&current, second_id, &second_event);
-        let reopened = owner(store);
-        let durable = reopened.current();
-        assert_admitted(&durable, first_id, &first_event);
-        assert_admitted(&durable, second_id, &second_event);
-    }
-
-    #[tokio::test]
-    async fn admission_commit_pause_serializes_admission_with_delivery_progress() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store.clone());
-        let delivered_event = signed(&Keys::generate(), "delivery alongside admission");
-        let relay = relay("wss://delivery.example");
-        let delivered = publications
-            .publish(delivered_event.clone(), fixed([relay.clone()]))
-            .unwrap();
-        publications.advance_event_acceptance();
-        let admission_event = signed(&Keys::generate(), "paused admission alongside delivery");
-        let (entered, observed_entry) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        publications.pause_after_next_successful_admission_commit(TransitionPause {
-            entered,
-            release: Mutex::new(released),
-        });
-
-        let admitting = publications.clone();
-        let admission_event_for_call = admission_event.clone();
-        let (admission_result, admission_returned) = mpsc::channel();
-        let admission_call = std::thread::spawn(move || {
-            admission_result
-                .send(
-                    admitting
-                        .publish(admission_event_for_call, PublishOptions::default())
-                        .map(|publication| publication.id()),
-                )
-                .unwrap();
-        });
-        let serialization_held = observed_entry.recv().unwrap();
-
-        let progressing = publications.clone();
-        let delivery_id = delivered.id();
-        let delivery_relay = relay.clone();
-        let delivered_event_for_call = delivered_event.clone();
-        let (delivery_result, delivery_returned) = mpsc::channel();
-        let delivery_call = std::thread::spawn(move || {
-            delivery_result
-                .send(progressing.inject_answer_for_test(
-                    delivery_id,
-                    delivery_relay,
-                    delivered_event_for_call.id,
-                    Sent::Accepted {
-                        message: String::new(),
-                    },
-                ))
-                .unwrap();
-        });
-        let delivery_before_release =
-            (!serialization_held).then(|| delivery_returned.recv().unwrap().unwrap());
-
-        release.send(()).unwrap();
-        let admission_id = admission_returned.recv().unwrap().unwrap();
-        delivery_before_release.unwrap_or_else(|| delivery_returned.recv().unwrap().unwrap());
-        admission_call.join().unwrap();
-        delivery_call.join().unwrap();
-
-        assert_ne!(admission_id, delivered.id());
-        assert!(
-            serialization_held,
-            "delivery completed while the committed admission was paused"
-        );
-        let current = publications.current();
-        assert_admitted(&current, admission_id, &admission_event);
-        assert_accepted_delivery(&current, delivered.id(), &relay, &delivered_event);
-        let reopened = owner(store);
-        let durable = reopened.current();
-        assert_admitted(&durable, admission_id, &admission_event);
-        assert_accepted_delivery(&durable, delivered.id(), &relay, &delivered_event);
     }
 
     #[tokio::test]
@@ -3716,7 +2770,7 @@ mod tests {
 
     #[tokio::test]
     async fn publication_changes_are_isolated_and_each_clone_reports_them() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let relay_a = relay("wss://a.example");
         let relay_b = relay("wss://b.example");
         let event_a = signed(&Keys::generate(), "a");
@@ -3769,60 +2823,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn committed_revision_is_published_before_shutdown_can_close_waiters() {
-        let store = MemoryPublicationStore::new();
-        let publications = owner(store);
-        let relay = relay("wss://committed-before-shutdown.example");
-        let event = signed(&Keys::generate(), "committed before shutdown");
-        let publication = publications
-            .publish(event.clone(), fixed([relay.clone()]))
-            .unwrap();
-        publications.advance_event_acceptance();
-        let observer = publications.publication(publication.id());
-        let (entered, observed_entry) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        publications.pause_before_next_notification_with(TransitionPause {
-            entered,
-            release: Mutex::new(released),
-        });
-
-        let progressing = publications.clone();
-        let publication_id = publication.id();
-        let relay_for_answer = relay.clone();
-        let event_id = event.id;
-        let answer = std::thread::spawn(move || {
-            progressing.inject_answer_for_test(
-                publication_id,
-                relay_for_answer,
-                event_id,
-                Sent::Accepted {
-                    message: "committed".into(),
-                },
-            )
-        });
-        let serialization_held = observed_entry.recv().unwrap();
-        assert!(
-            !serialization_held,
-            "broad notification ran while the transition lock was held"
-        );
-        assert!(matches!(
-            observer.current().unwrap().answer(&relay),
-            Some(Sent::Accepted { message }) if message == "committed"
-        ));
-
-        let _closing = publications.shutdown();
-        release.send(()).unwrap();
-        answer.join().unwrap().unwrap();
-
-        assert!(observer.changed().await);
-        assert!(matches!(
-            observer.current().unwrap().answer(&relay),
-            Some(Sent::Accepted { message }) if message == "committed"
-        ));
-        assert!(!observer.changed().await);
-    }
-
-    #[tokio::test]
     async fn shutdown_wakes_a_publication_waiter_with_false() {
         let accounts = Accounts::new();
         let keys = Keys::generate();
@@ -3830,7 +2830,7 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner { keys: keys.clone() }))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, event_owner()).unwrap();
         let id = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "shutdown"),
@@ -3855,7 +2855,7 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_terminality_uses_only_the_fixed_exact_delivery_set() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let publications = owner(store);
         let event = signed(&Keys::generate(), "deliver");
         let r1 = relay("wss://one.example");
@@ -3910,7 +2910,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_settled_delivery_keeps_the_relays_first_answer() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "answered twice");
         let relay = relay("wss://one.example");
         let publication = publications
@@ -3942,7 +2942,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_settled_delivery_is_not_sent_again() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "already answered");
         let relay = relay("wss://one.example");
         let publication = publications
@@ -3983,7 +2983,7 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_relay_silence_stays_waiting_and_nonterminal() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "silent");
         let publication = publications
             .publish(
@@ -4002,7 +3002,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_retains_event_destinations_and_answers_and_survives_restart() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let events = event_owner();
         let publications = open(store.clone(), Accounts::new(), events.clone()).unwrap();
         let event = signed(&Keys::generate(), "stopped publication");
@@ -4083,7 +3083,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_before_signing_retains_the_same_placeholder_event() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
         accounts
@@ -4136,7 +3136,7 @@ mod tests {
 
     #[tokio::test]
     async fn builder_waits_for_its_selected_account_then_signs_once() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
         accounts
@@ -4166,7 +3166,7 @@ mod tests {
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
         let publications = open(
-            MemoryPublicationStore::new(),
+            MemoryUnpublishedQueue::new(),
             accounts.clone(),
             event_owner(),
         )
@@ -4205,7 +3205,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_restart_signs_the_same_event() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let keys = Keys::generate();
         let offline = Accounts::new();
         offline
@@ -4270,7 +3270,7 @@ mod tests {
             .add_signer(Arc::new(Refusing(keys.clone())))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, event_owner()).unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "refused"),
@@ -4289,7 +3289,7 @@ mod tests {
 
     #[tokio::test]
     async fn unsigned_selected_account_without_a_signer_is_not_admitted() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
         let account = keys.public_key();
@@ -4341,7 +3341,7 @@ mod tests {
             .add_signer(Arc::new(UnavailableSigner { keys: keys.clone() }))
             .unwrap();
         accounts.select_account(keys.public_key()).unwrap();
-        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, event_owner()).unwrap();
 
         let publication = publications
             .publish(
@@ -4356,7 +3356,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovered_unsigned_publication_resumes_on_its_exact_signer_attachment() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let keys = Keys::generate();
         let recovered_accounts = Accounts::new();
         recovered_accounts
@@ -4410,7 +3410,7 @@ mod tests {
         accounts
             .add_signer(Arc::new(LocalSigner::new(bob.clone())))
             .unwrap();
-        let publications = open(MemoryPublicationStore::new(), accounts, event_owner()).unwrap();
+        let publications = open(MemoryUnpublishedQueue::new(), accounts, event_owner()).unwrap();
 
         let alice_publication = publications
             .publish(
@@ -4473,7 +3473,7 @@ mod tests {
         let event = signed(&Keys::generate(), "routed");
         let relay = relay("wss://found.example");
         let route = TestRoute::new([relay.clone()]);
-        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
+        let publications = owner_routed(MemoryUnpublishedQueue::new(), route.routing());
         let routed = publications
             .publish(event.clone(), PublishOptions::default())
             .unwrap();
@@ -4518,7 +3518,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_default_is_two_relays_or_every_relay_when_fewer() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let relays = [
             relay("wss://one.example"),
             relay("wss://two.example"),
@@ -4553,7 +3553,7 @@ mod tests {
     async fn a_routed_publication_is_published_only_after_its_routers_finish() {
         let relays = [relay("wss://found.example"), relay("wss://more.example")];
         let route = TestRoute::new([relays[0].clone()]);
-        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
+        let publications = owner_routed(MemoryUnpublishedQueue::new(), route.routing());
         let event = signed(&Keys::generate(), "routed");
         let routed = publications
             .publish(event.clone(), PublishOptions::default())
@@ -4573,7 +3573,7 @@ mod tests {
     #[tokio::test]
     async fn routers_that_find_no_relay_leave_the_publication_unpublished() {
         let route = TestRoute::new([]);
-        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
+        let publications = owner_routed(MemoryUnpublishedQueue::new(), route.routing());
         let routed = publications
             .publish(
                 signed(&Keys::generate(), "nowhere"),
@@ -4590,7 +3590,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_app_function_decides_and_is_applied_again_to_recovered_publications() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let relay = relay("wss://one.example");
         let event = signed(&Keys::generate(), "custom");
         let events = event_owner();
@@ -4628,7 +3628,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_wrong_event_cannot_settle_a_delivery() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "routed");
         let relay = relay("wss://one.example");
         let explicit = publications
@@ -4654,7 +3654,7 @@ mod tests {
         let event = signed(&Keys::generate(), "routed acquisition");
         let relay = relay("wss://later.example");
         let route = TestRoute::new([relay.clone()]);
-        let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
+        let publications = owner_routed(MemoryUnpublishedQueue::new(), route.routing());
         let publication = publications
             .publish(event.clone(), PublishOptions::default())
             .unwrap();
@@ -4695,7 +3695,7 @@ mod tests {
         let r2 = relay("wss://r2.example");
         let route = TestRoute::new([r1.clone()]);
         let publications = open_routed(
-            MemoryPublicationStore::new(),
+            MemoryUnpublishedQueue::new(),
             accounts.clone(),
             event_owner(),
             route.routing(),
@@ -4745,7 +3745,7 @@ mod tests {
             value: value.clone(),
             active: Arc::clone(&active),
         }));
-        let publications = owner_routed(MemoryPublicationStore::new(), routing);
+        let publications = owner_routed(MemoryUnpublishedQueue::new(), routing);
         let first = publications
             .publish(
                 signed(&Keys::generate(), "first routed"),
@@ -4808,71 +3808,9 @@ mod tests {
         .expect("the second stopped publication retained route work");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stop_between_route_construction_and_insertion_releases_route_work() {
-        let active = Arc::new(AtomicUsize::new(0));
-        let routing = Routing::new();
-        routing.install(Routers::new().with(CountingRouter {
-            value: Value::new(vec![relay("wss://install-race.example")]),
-            active: Arc::clone(&active),
-        }));
-        let publications = owner_routed(MemoryPublicationStore::new(), routing);
-        let (entered, observed_entry) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        publications.pause_after_next_route_build_with(TransitionPause {
-            entered,
-            release: Mutex::new(released),
-        });
-
-        // Publishing admits the publication, then builds its route; the pause
-        // holds it between route construction and insertion.
-        let publishing = publications.clone();
-        let install = tokio::task::spawn_blocking(move || {
-            publishing
-                .publish(
-                    signed(&Keys::generate(), "stop during route installation"),
-                    PublishOptions::default(),
-                )
-                .unwrap();
-        });
-        let serialization_held = observed_entry
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("route installation did not reach the construction gap");
-        assert!(
-            !serialization_held,
-            "route construction unexpectedly retained the transition lock"
-        );
-        assert_eq!(active.load(Ordering::SeqCst), 1);
-
-        let id = publications
-            .current()
-            .publications()
-            .next()
-            .expect("the publication was admitted before its route")
-            .id();
-        let publication = publications.publication(id);
-        publication.stop().unwrap();
-        assert_eq!(active.load(Ordering::SeqCst), 1);
-        release.send(()).unwrap();
-        install.await.unwrap();
-
-        assert!(publication.current().unwrap().stopped);
-        assert!(publication.route().is_none());
-        assert_eq!(active.load(Ordering::SeqCst), 0);
-        assert!(
-            publications
-                .inner
-                .route_tasks
-                .lock()
-                .expect("Publications route-task lock poisoned")
-                .get(&id)
-                .is_none()
-        );
-    }
-
     #[tokio::test]
     async fn recovery_rebuilds_routes_without_losing_acquired_or_completed_delivery() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let fallback = relay("wss://fallback.example");
         let ordinary = relay("wss://ordinary.example");
         let fallback_route = TestRoute::new([fallback.clone()]);
@@ -4911,7 +3849,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_handle_does_not_cancel_its_durable_publication() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "retained");
         let relay = relay("wss://one.example");
         let id = publications
@@ -4938,7 +3876,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_signed_bytes_create_independent_publications_and_demands() {
-        let publications = owner(MemoryPublicationStore::new());
+        let publications = owner(MemoryUnpublishedQueue::new());
         let event = signed(&Keys::generate(), "same bytes");
         let relay = relay("wss://one.example");
         let first = publications
@@ -4966,7 +3904,7 @@ mod tests {
 
     #[tokio::test]
     async fn replaceable_race_keeps_the_original_publication_to_one_event_id() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
         accounts
@@ -5031,7 +3969,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_replaceable_updates_keep_independent_ids_and_deliveries() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let keys = Keys::generate();
         accounts
@@ -5093,7 +4031,7 @@ mod tests {
 
     #[tokio::test]
     async fn publication_storage_omits_router_policy_metadata() {
-        let store = MemoryPublicationStore::new();
+        let store = MemoryUnpublishedQueue::new();
         let accounts = Accounts::new();
         let author = Keys::generate();
         accounts

@@ -11,7 +11,7 @@ use fava_accounts::{Signer, SignerAvailability, SignerError};
 use fava_event_model::{EventRecord, Source, SystemClock, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_publications::MemoryPublicationStore;
+use fava_publications::MemoryUnpublishedQueue;
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -271,7 +271,7 @@ fn app_with_policy(cache: impl EventStore, policy: impl AuthenticationPolicy) ->
     let (transport, control) = ChannelTransport::new();
     let fava = Fava::builder(Stores {
         event_cache: cache,
-        unpublished_queue: MemoryPublicationStore::new(),
+        unpublished_queue: MemoryUnpublishedQueue::new(),
     })
     .transport(transport)
     .auth_policy(policy)

@@ -661,9 +661,9 @@ for it to be simplified.
 - A23. `Clock`, `SystemClock` and `ManualClock` live in `fava-event-model` because stores share them;
   `fava-events` itself reads no clock.
 - A24. Stored events are handed to watches without being checked again. Outside this area,
-  Publications checks a repost target's id and signature again before building the repost
-  ([Publications](publications.md)); the user's 2026-08-17 rule that events coming out of the
-  database are not validated bears on that check.
+  Publications checks only that a repost target is signed (not the placeholder signature of an
+  unsigned local publication), without verifying it again ([Publications](publications.md) A22),
+  as the user's 2026-08-17 rule that events coming out of the database are not validated requires.
 - A25. `Watch::refilter(filters)` changes a watch's filters in place: records the new filters no
   longer match are removed, and the store is read only for what the new filters add (nothing when
   `include_history` is false). If that read fails, the watch keeps its old filters.

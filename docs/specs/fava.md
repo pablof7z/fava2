@@ -289,7 +289,7 @@ The user decided these; master does not do them.
 ## Assumptions
 
 - A1. The app passes its two stores as one value, `Stores { event_cache, unpublished_queue }`
-  (an `EventStore` and a `PublicationStore`). `fava` builds Accounts, Events over the event cache,
+  (an `EventStore` and an `UnpublishedQueueStore`). `fava` builds Accounts, Events over the event cache,
   the relay pool, Routing, Publications over the unpublished queue, and Subscriptions. The user
   settled `.stores({ event_cache: ...., unpublished_queue: .... })` on 2026-09-07 08:58, and
   hedged the syntax ("just wild ideas", 08:34); `Stores { .. }` is an agent's spelling of that
@@ -360,7 +360,7 @@ router crate and no protocol crate; `fava-router-outbox`, `fava-router-hints`, `
 // Illustrative, after the crate README; `indexer` and `fallback` are relay URLs.
 let fava = Fava::builder(Stores {
     event_cache: SqliteEventStore::create("events.sqlite", Default::default())?,
-    unpublished_queue: MemoryPublicationStore::new(),
+    unpublished_queue: MemoryUnpublishedQueue::new(),
 })
 .build()?
 .routers(|fava| {

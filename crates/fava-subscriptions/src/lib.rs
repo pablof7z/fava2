@@ -2936,7 +2936,7 @@ mod tests {
     use fava_event_model::{ManualClock, VerifiedEvent};
     use fava_event_store::{EventStore, EventStoreError};
     use fava_event_store_sqlite::SqliteEventStore;
-    use fava_publications::{MemoryPublicationStore, Publications, PublishOptions};
+    use fava_publications::{MemoryUnpublishedQueue, Publications, PublishOptions};
     use fava_relay::{Relay, channel_transport::ChannelTransport};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Signature, Tag};
 
@@ -3120,7 +3120,7 @@ mod tests {
         let pool =
             RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
         Publications::new(
-            MemoryPublicationStore::new(),
+            MemoryUnpublishedQueue::new(),
             Accounts::new(),
             events.clone(),
             pool,

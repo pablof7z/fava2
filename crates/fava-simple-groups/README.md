@@ -12,12 +12,12 @@ at different relays are different groups.
 ```rust,no_run
 # use fava::{Fava, Stores};
 # use fava_event_store_sqlite::SqliteEventStore;
-# use fava_publications::MemoryPublicationStore;
+# use fava_publications::MemoryUnpublishedQueue;
 # use nostr::prelude::{Filter, Kind};
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
-# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryPublicationStore::new() })
+# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryUnpublishedQueue::new() })
 #     .build()?;
 use fava_simple_groups::{events_in, saved_by, state_of};
 
@@ -68,12 +68,12 @@ current key.
 ```rust,no_run
 # use fava::{Fava, Stores};
 # use fava_event_store_sqlite::SqliteEventStore;
-# use fava_publications::MemoryPublicationStore;
+# use fava_publications::MemoryUnpublishedQueue;
 # use fava_simple_groups::{SimpleGroupId, SimpleGroup};
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
-# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryPublicationStore::new() })
+# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryUnpublishedQueue::new() })
 #     .build()?;
 # let group = SimpleGroup::new(SimpleGroupId::new("photos").unwrap(), "wss://groups.example".parse()?);
 use fava_publications::EventBuilderExt;

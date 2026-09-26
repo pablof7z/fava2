@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fava::{Fava, Stores};
 use fava_event_model::SystemClock;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_publications::MemoryPublicationStore;
+use fava_publications::MemoryUnpublishedQueue;
 use fava_relay::channel_transport::{ChannelConnection, Control};
 use fava_relay::{InboundFrame, OutboundFrame, channel_transport::ChannelTransport};
 use fava_router_fallback::Fallback;
@@ -83,7 +83,7 @@ async fn a_routed_publication_reaches_fallback_at_once_and_keeps_it_after_the_au
     let fava = Fava::builder(Stores {
         event_cache: SqliteEventStore::<SystemClock>::create(&event_path, Default::default())
             .unwrap(),
-        unpublished_queue: MemoryPublicationStore::new(),
+        unpublished_queue: MemoryUnpublishedQueue::new(),
     })
     .transport(transport)
     .build()
@@ -171,7 +171,7 @@ async fn shutting_down_fava_with_an_outbox_lookup_open_releases_every_owner_and_
     let indexer: RelayUrl = "wss://indexer.example".parse().unwrap();
     let fava = Fava::builder(Stores {
         event_cache: SqliteEventStore::<SystemClock>::create(&path, Default::default()).unwrap(),
-        unpublished_queue: MemoryPublicationStore::new(),
+        unpublished_queue: MemoryUnpublishedQueue::new(),
     })
     .transport(transport)
     .build()
