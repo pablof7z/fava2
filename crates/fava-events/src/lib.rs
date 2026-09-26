@@ -70,7 +70,8 @@ pub struct Drained {
 /// Controls the cache history visible to a watch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchOptions {
-    /// Whether opening and refiltering the watch may read stored history.
+    /// The cache flag. False: opening and refiltering never read stored
+    /// history, and events only cache-off watches match are not saved.
     pub include_history: bool,
 }
 
@@ -204,11 +205,15 @@ impl Registry {
     }
 
     fn matching(&self, event: &Event) -> Vec<Arc<WatchShared>> {
-        let ids = self
-            .matcher
-            .lock()
-            .expect("matcher lock poisoned")
-            .matching(event);
+        self.matching_at(event).0
+    }
+
+    /// The matching watches and the registration epoch they were matched at.
+    fn matching_at(&self, event: &Event) -> (Vec<Arc<WatchShared>>, u64) {
+        let (ids, epoch) = {
+            let mut matcher = self.matcher.lock().expect("matcher lock poisoned");
+            (matcher.matching(event), matcher.epoch())
+        };
         let mut watches = self.watches.lock().expect("watch registry lock poisoned");
         let mut found = Vec::with_capacity(ids.len());
         for id in ids {
@@ -218,7 +223,11 @@ impl Registry {
                 watches.remove(&id);
             }
         }
-        found
+        (found, epoch)
+    }
+
+    fn epoch(&self) -> u64 {
+        self.matcher.lock().expect("matcher lock poisoned").epoch()
     }
 
     fn all(&self) -> Vec<Arc<WatchShared>> {
@@ -482,7 +491,8 @@ impl Events {
                                 .lock()
                                 .expect("recent event lock poisoned")
                                 .put(event_id, ());
-                            self.stream_added(record(&verified, &source), true);
+                            let matched = self.inner.registry.matching(verified.event());
+                            Self::stream_added(&matched, record(&verified, &source), true);
                             results[index] = Some(Ok(()));
                         }
                         Err(error) => results[index] = Some(Err(error)),
@@ -510,7 +520,8 @@ impl Events {
                         sources.insert(source.clone());
                         let updated = EventRecord::new(held.event_arc(), sources);
                         valid.push(VerifiedEvent::from_held(&held));
-                        valid_work.push((index, Stream::Added(updated)));
+                        let matched = self.inner.registry.matching_at(held.event());
+                        valid_work.push((index, Stream::Added(updated), matched));
                         continue;
                     }
                     Ok(None) => {}
@@ -518,6 +529,7 @@ impl Events {
                 Ok(false) => {}
             }
 
+            let matched: (Vec<Arc<WatchShared>>, u64);
             let stream = if let Some(coordinate) = event.coordinate() {
                 let previous = if let Some(previous) = planned_versions.get(&coordinate).copied() {
                     Ok(Some(previous))
@@ -545,7 +557,10 @@ impl Events {
                 };
                 planned_versions.insert(coordinate.clone(), incoming);
                 let stream = Stream::Replacement(record(&verified, &source), previous, coordinate);
-                valid.push(verified);
+                matched = self.inner.registry.matching_at(verified.event());
+                if Self::is_cached(&matched.0) {
+                    valid.push(verified);
+                }
                 stream
             } else if event.kind == Kind::EventDeletion {
                 let verified = match verify(event) {
@@ -572,7 +587,10 @@ impl Events {
                 targets.sort_by_key(|target| target.event().id);
                 targets.dedup_by_key(|target| target.event().id);
                 let stream = Stream::Deletion(record(&verified, &source), targets);
-                valid.push(verified);
+                matched = self.inner.registry.matching_at(verified.event());
+                if Self::is_cached(&matched.0) {
+                    valid.push(verified);
+                }
                 stream
             } else {
                 let verified = match verify(event) {
@@ -583,7 +601,10 @@ impl Events {
                     }
                 };
                 let stream = Stream::Added(record(&verified, &source));
-                valid.push(verified);
+                matched = self.inner.registry.matching_at(verified.event());
+                if Self::is_cached(&matched.0) {
+                    valid.push(verified);
+                }
                 stream
             };
             let planned = match &stream {
@@ -592,23 +613,23 @@ impl Events {
                 | Stream::Deletion(record, ..) => record.clone(),
             };
             planned_records.push(planned);
-            valid_work.push((index, stream));
+            valid_work.push((index, stream, matched));
         }
 
-        if !valid.is_empty() {
-            if let Err(error) = self.inner.store.save(&valid, &source) {
-                for (index, _) in valid_work {
-                    results[index] = Some(Err(AcceptError::Store(error.clone())));
-                }
-                return results
-                    .into_iter()
-                    .map(|result| result.unwrap_or(Ok(())))
-                    .collect();
+        if !valid.is_empty()
+            && let Err(error) = self.inner.store.save(&valid, &source)
+        {
+            for (index, ..) in valid_work {
+                results[index] = Some(Err(AcceptError::Store(error.clone())));
             }
-            for (index, stream) in valid_work {
-                results[index] = Some(Ok(()));
-                self.emit(stream);
-            }
+            return results
+                .into_iter()
+                .map(|result| result.unwrap_or(Ok(())))
+                .collect();
+        }
+        for (index, stream, matched) in valid_work {
+            results[index] = Some(Ok(()));
+            self.emit(stream, matched);
         }
         results
             .into_iter()
@@ -630,7 +651,9 @@ impl Events {
     ) -> Result<(Watch, Vec<EventRecord>), EventStoreError> {
         let store = self.inner.store.clone();
         let query: Arc<Query> = Arc::new(move |filters| {
-            store.query(filters, None).map_err(|error| error.to_string())
+            store
+                .query(filters, None)
+                .map_err(|error| error.to_string())
         });
         let shared = Arc::new(WatchShared {
             id: self
@@ -688,15 +711,33 @@ impl Events {
         }
     }
 
-    fn emit(&self, stream: Stream) {
+    /// Delivers after the save. `matched` was taken before it; a watch registered
+    /// since has queried the store, possibly before the save, so the match is
+    /// redone whenever the registrations changed.
+    fn emit(&self, stream: Stream, (matched, epoch): (Vec<Arc<WatchShared>>, u64)) {
+        let (Stream::Added(record)
+        | Stream::Replacement(record, ..)
+        | Stream::Deletion(record, ..)) = &stream;
+        let matched = if self.inner.registry.epoch() == epoch {
+            matched
+        } else {
+            self.inner.registry.matching(record.event())
+        };
+        let matched = matched.as_slice();
         match stream {
-            Stream::Added(record) => self.stream_added(record, false),
+            Stream::Added(record) => Self::stream_added(matched, record, false),
             Stream::Replacement(record, previous, coordinate) => {
                 self.remember_version(coordinate.clone(), Version::of(record.event()));
-                self.stream_replacement(record, previous, &coordinate);
+                self.stream_replacement(matched, record, previous, &coordinate);
             }
-            Stream::Deletion(record, targets) => self.stream_deletion(record, targets),
+            Stream::Deletion(record, targets) => self.stream_deletion(matched, record, targets),
         }
+    }
+
+    /// An event is saved unless it matches watches and every one of them has
+    /// the cache off. An event no watch matches is saved.
+    fn is_cached(matched: &[Arc<WatchShared>]) -> bool {
+        matched.is_empty() || matched.iter().any(|watch| watch.include_history)
     }
 
     /// The record the store holds under the copy's id. A copy whose signature
@@ -794,19 +835,20 @@ impl Events {
         Ok(targets.into_values().collect())
     }
 
-    fn stream_added(&self, record: EventRecord, ephemeral: bool) {
-        for watch in self.inner.registry.matching(record.event()) {
+    fn stream_added(matched: &[Arc<WatchShared>], record: EventRecord, ephemeral: bool) {
+        for watch in matched {
             watch.offer_matched_added(record.clone(), ephemeral);
         }
     }
 
     fn stream_replacement(
         &self,
+        matched: &[Arc<WatchShared>],
         record: EventRecord,
         previous: Option<Version>,
         coordinate: &Coordinate,
     ) {
-        self.stream_added(record, false);
+        Self::stream_added(matched, record, false);
         if let Some(previous) = previous {
             for watch in self.inner.registry.all() {
                 if watch.could_match(previous, coordinate) {
@@ -816,8 +858,29 @@ impl Events {
         }
     }
 
-    fn stream_deletion(&self, deletion: EventRecord, targets: Vec<EventRecord>) {
-        self.stream_added(deletion, false);
+    fn stream_deletion(
+        &self,
+        matched: &[Arc<WatchShared>],
+        deletion: EventRecord,
+        targets: Vec<EventRecord>,
+    ) {
+        let deleting = deletion.event_arc();
+        Self::stream_added(matched, deletion, false);
+        // A watch with the cache off can hold a target the store never saw.
+        for watch in self.inner.registry.all() {
+            let held: Vec<EventId> = watch
+                .state
+                .lock()
+                .expect("watch state lock poisoned")
+                .current
+                .values()
+                .filter(|held| fava_event_model::deletes(&deleting, held.event()))
+                .map(|held| held.event().id)
+                .collect();
+            for id in held {
+                watch.offer_removed(id);
+            }
+        }
         for target in targets {
             for watch in self.inner.registry.all() {
                 let matches = watch

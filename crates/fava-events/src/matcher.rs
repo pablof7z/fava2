@@ -40,10 +40,17 @@ pub(crate) struct Matcher {
     always: Vec<usize>,
     probe: u64,
     checks: u64,
+    /// Counts registrations, so a caller can tell whether a match result is stale.
+    epoch: u64,
 }
 
 impl Matcher {
+    pub(crate) const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     pub(crate) fn register(&mut self, watch: WatchId, filters: &[Filter]) {
+        self.epoch = self.epoch.wrapping_add(1);
         for filter in filters {
             self.register_filter(watch, filter);
         }
