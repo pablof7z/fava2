@@ -1,23 +1,87 @@
-# relay query/routing explorer
+# relay-query-routing-explorer
 
-this app uses public Fava APIs against disposable loopback fixtures. it observes NIP-11, performs an exact signed kind-1 round trip, runs the live-filter subscription scenario in [`QUERY-MILESTONE.md`](QUERY-MILESTONE.md), and runs the real-data routed-read scenarios in [`ROUTING-MILESTONE.md`](ROUTING-MILESTONE.md). output omits event content and secret/public keys.
+Reading, driven from a REPL. You read a relay's NIP-11 document and what the relay itself sends,
+follow a live query whose authors change, and watch a read with no relay named go to the relays
+the routers choose. The commands are the shared ones of
+[`e2e-repl`](../../crates/e2e-repl/README.md) plus `/relay`, `/query`, `/route` and `/seed`.
 
-```console
-examples/e2e/relay-query-routing-explorer/run.sh \
-  --message "hello from the disposable relay"
+```sh
+examples/e2e/relay-query-routing-explorer/run.sh                                        # a person types
+examples/e2e/relay-query-routing-explorer/run.sh < examples/e2e/relay-query-routing-explorer/scripts/query.txt
+examples/e2e/relay-query-routing-explorer/run.sh < examples/e2e/relay-query-routing-explorer/scripts/routing.txt
 ```
 
-add up to three explicit read-only relays:
+`run.sh` starts three local relays and gives their addresses to the REPL:
+`$env.FAVA_E2E_RELAY_URL` (an ordinary relay), `_INDEXER_URL` (where relay lists are looked up) and
+`_FALLBACK_URL` (the fallback router's relay). To read a relay on the internet, type
+`/relay sent wss://relay.example.com --kind 1 --within-seconds 3600 --limit 20`; nothing is
+published to it.
 
-```console
-examples/e2e/relay-query-routing-explorer/run.sh \
-  --relay wss://relay.damus.io
+## A session
+
+```text
+> $me = /key generate
+> /account add-signer $me.secret_key
+> $note = /event publish "hello" --kind 1 --as $me.public_key --relay $env.FAVA_E2E_RELAY_URL
+> /relay sent $env.FAVA_E2E_RELAY_URL --id $note.event_id --limit 1
+{"relay":"ws://127.0.0.1:…","count":1,"events":[{"id":"…","created_at":…,"occurrence_count":1,"occurrences":["ws://127.0.0.1:…"]}]}
 ```
 
-relay reads accept only `wss://`, send one `relay.req` for kind 1, `since=now-3600`, `limit=20`, and give the relay ten seconds to send EOSE. these URLs never enter publication destinations. each event the relay sent prints its id, creation timestamp, and factual relay sources from the `EventRecord` carried by a store-only subscription match.
+`occurrences` are the relays the cache saw that event on. A live query keeps its notes right as
+its authors change:
 
-`run.sh` delegates to the shared Python launcher in `examples/crates/e2e-support/live`, which owns the declared fixture inputs, fixtures, and app in separate process groups. it starts isolated ordinary, NIP-65 indexer, and fallback relays plus the continuously bound HTTP-503 discovery-failure endpoint; client resets cannot terminate that listener. fixture seeding uses explicit local destinations and a separate Fava assembly; each routed case starts with a fresh SQLite event store. relay and failure-endpoint readiness and each Fava operation are bounded to ten seconds. one monotonic 300-second deadline covers execution. subprocess creation is shielded, settled, and registered before cancellation can enter cleanup. each controlled command and descendant preserves an inherited ownership descriptor; its EOF witnesses descriptor closure for that controlled tree. cancellation and normal exit retain and signal every owned process group even after its leader exits successfully, allow two seconds before `SIGKILL`, and wait at most one further second for descriptor closure through event-loop readiness rather than a blocking worker. any required fixture exit terminates and fails the app. `check-fixture-lifetime.sh` verifies immediate required-fixture death; `check-supervisor-lifetime.py` verifies cancellation during subprocess creation, an exited leader with a resistant bound descendant, terminal cancellation, and bounded failure when a descriptor never closes; the controlled-process cases confirm owned PIDs and ports are gone. `check-local-relay.sh` remains independent `nak` infrastructure validation. supervision is POSIX-specific (`start_new_session`, `pass_fds`, and `killpg`). the narrow fixture contract requires controlled descendants to preserve the ownership descriptor and remain in their process group; descriptor-scrubbing children and detached sessions are unsupported. EOF is not claimed as generic proof that an arbitrary process group is empty.
+```text
+> $q = /query open --relay $env.FAVA_E2E_RELAY_URL --direct $a.public_key_hex --live $a.public_key_hex --viewer $v.public_key_hex
+> /query wait $q.query --event $a_note.event_id --event $b_note.event_id    # $v follows $b
+> /event publish "" --kind 3 --as $v.public_key --relay … --tags p $c.public_key_hex   # replaces the list
+> /query wait $q.query --event $a_note.event_id --event $c_note.event_id
+> /query author $q.query $b.public_key_hex                                  # the settable key
+> /query wait $q.query --event $a_note.event_id --event $b_note.event_id --event $c_note.event_id
+```
 
-routing runs Outbox then Fallback through ordinary `Fava::subscribe` and proves two cases. in both, the first relay the subscription asks is the fallback alone, because Outbox has no cached list yet and fallback does not wait for discovery. with an accepted NIP-65 list on the indexer, Outbox then adds the listed relay and the fallback stays, because routes only grow. an author with no list stays on the fallback alone. failed and empty discovery now select the same route, so neither case distinguishes them. the relays the subscription asks and their replies (`Results::relays`) and actual event occurrences are printed independently. real-run output from before ordered routers (fallback waited for discovery) is retained in [`RUN-LOCAL.log`](RUN-LOCAL.log), [`RUN-PUBLIC.log`](RUN-PUBLIC.log), and [`RUN-FAULT.log`](RUN-FAULT.log).
+A routed read names no relay. Outbox looks the author's NIP-65 list up on the indexer and Fallback
+covers the author meanwhile, so the route opens on the fallback alone and then grows to the
+author's write relay; routes only grow:
 
-public surface exercised includes `Fava::{new,routers,scoped,subscribe,relays,shutdown}`, `FavaHandle::{publish,subscribe}`, `Scope`, `Sources`, `Routers::{new,with}`, `Outbox::new`, `Fallback::new`, `RelayPool::relay`, `Relay::nip11`, `Request::new`, `LiveFilter::{from,authors}`, `fava_follows::follows`, `Live::{fixed,zip,map,snapshot,changes}`, `Value::{new,live,set}`, `Subscription::{live,next}`, `Item::{RelayAdded,RelayRemoved,Event,Eose,Closed}`, `Results::{events,relays,eose,error}`, `RelayReply::{filters,status,closed}`, `RelayStatus`, `EventRecord::{event,sources}`, and publication delivery observation.
+```text
+> $first = /route open $author.public_key_hex
+{"route":1,"asked_count":1,"asked":["<fallback>"]}
+> /route wait $first.route --asked $env.FAVA_E2E_FALLBACK_URL --asked $env.FAVA_E2E_RELAY_URL --event $note.event_id
+```
+
+`/seed` puts an event on a relay through a second `Fava` that shares no cache with the session.
+The session's `Fava` saves what it publishes, and Outbox reads relay lists from that cache, so a
+routing case starts from data the session never saw.
+
+## The Rust behind it
+
+A live query's authors are one `Live` set built from three branches, and the filter takes it:
+
+```rust
+let followed = follows(&fava, Live::fixed(BTreeSet::from([viewer])))?;
+let author = Value::new(live_author);                    // /query author sets it
+let authors = Live::fixed(BTreeSet::from([direct]))
+    .zip(&author.live())
+    .zip(&followed)
+    .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
+let subscription = fava.scoped(Scope { sources: Sources { on_relays: Some(relays), ..Sources::default() }, ..Scope::default() })?
+    .subscribe(Request::new([LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors)]))?;
+let mut live = subscription.live();      // Live<Results>
+```
+
+Each reply is `Results`: `events`, `relays` (each asked relay's status and `eosed`), `eose` and
+`error`. The REPL waits with `e2e_repl::wait_until(&mut live, |results| …)`. Routing is installed
+once when the session's `Fava` is built (`Commands::configure`):
+
+```rust
+let outbox = Outbox::new(&fava, [indexer])?;
+fava.routers(move |_| Routers::new().with(outbox).with(Fallback::new([fallback])))
+```
+
+Public surface exercised includes `Fava::{builder, routers, scoped, subscribe, relays, shutdown}`,
+`FavaHandle::{publish, subscribe, query, count}`, `Scope`, `Sources`, `Routers::{new, with}`,
+`Outbox::new`, `Fallback::new`, `RelayPool::relay`, `Relay::nip11`, `Request::new`,
+`LiveFilter::{from, authors}`, `fava_follows::follows`, `Live::{fixed, zip, map, level, changed}`,
+`Value::{new, live, set}`, `Subscription::live`, `Results::{events, relays, eose, error}`,
+`RelayReply::{status, eosed}`, `RelayStatus`, `EventRecord::{event, sources}` and publication
+answers.

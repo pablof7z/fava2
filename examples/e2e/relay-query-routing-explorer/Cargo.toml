@@ -11,9 +11,14 @@ autotests = false
 name = "e2e"
 path = "tests/e2e.rs"
 
+[[bin]]
+name = "relay-query-routing-explorer"
+path = "src/main.rs"
+
 [dependencies]
+clap.workspace = true
+e2e-repl.workspace = true
 fava.workspace = true
-fava-event-model.workspace = true
 fava-event-store-sqlite.workspace = true
 fava-follows.workspace = true
 fava-live.workspace = true
@@ -22,4 +27,3 @@ fava-router-fallback.workspace = true
 fava-router-outbox.workspace = true
 fava-routing.workspace = true
 nostr.workspace = true
-tokio.workspace = true

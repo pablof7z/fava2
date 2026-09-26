@@ -481,11 +481,11 @@ The user decided these; master does not do them.
 
 - Every e2e app is a REPL a person uses and a script drives ("the idea is that e2e apps is a repl
   that allows the user to do real things with it", 2026-08-27 20:24). Firm. Master: only `account`,
-  `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups` and `relay-auth`
-  are REPLs (A2).
+  `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups`, `relay-auth` and
+  `relay-query-routing-explorer` are REPLs (A2).
 - The README shows an external developer how the app uses fava2 (2026-08-27 20:50). Firm. Master:
-  the `account`, `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups`
-  and `relay-auth` READMEs do; the other two describe fixture contracts and scenarios (A7).
+  the `account`, `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups`,
+  `relay-auth` and `relay-query-routing-explorer` READMEs do; `publish-as-account` describes its fixture contract and scenarios (A7).
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. Master: no app calls several `Fava` and `FavaHandle` methods ([Public API owed an
   app](#public-api-owed-an-app)).
@@ -496,8 +496,8 @@ The user decided these; master does not do them.
   workspace member with its Bazel tests under `//examples/...`. Example-only shared crates live in
   `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
-- A2. Only `account`, `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups`
-  and `relay-auth` are REPLs. The other two apps are fixed scenario runs: each runs its asserted scenarios once and exits,
+- A2. Only `account`, `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups`,
+  `relay-auth` and `relay-query-routing-explorer` are REPLs. The other app, `publish-as-account`, is a fixed scenario run: it runs its asserted scenarios once and exits,
   and none reads commands from its user. That falls short of
   the user's 2026-08-27 20:24 demand that an e2e app be a REPL a person can use and a script can
   drive; each moves into its vertical's REPL in its own change (A19).
@@ -515,11 +515,13 @@ The user decided these; master does not do them.
   repository.
 - A5. Keys, the app's and the fixtures', are made for each run and discarded; no app keeps key
   material.
-- A6. An automated run never reaches the network. A person may give the explorer up to three
-  `--relay wss://…` relays for read-only reads; these are never publication destinations.
+- A6. An automated run never reaches the network. A person may point `/relay sent` at any relay
+  for a read; it is never a publication destination unless the person names it in a publishing
+  command. The fixed explorer's `wss://`-only rule and cap of three relays are gone (A34).
 - A7. Each app's README says what a person can do with it (a short session), then the Rust that
   does it, taken from the app, and how to run it. The `account`, `reactive-feed`,
-  `replaceable-update`, `publication-progress`, `simple-groups` and `relay-auth` READMEs do; the other two still describe their fixture contracts and scenarios in detail and change as each becomes a REPL
+  `replaceable-update`, `publication-progress`, `simple-groups`, `relay-auth` and
+  `relay-query-routing-explorer` READMEs do; `publish-as-account` still describes its fixture contract and scenarios in detail and changes when it folds into `account`
   (A19). The user asked for a README that shows an app developer how the app uses fava2
   (2026-08-27 20:50).
 - A8. Apps reach fava2 only through its public API: no mock, no direct store or transport access,
@@ -686,6 +688,31 @@ The user decided these; master does not do them.
   scenario's stdout witness lines, and its check that a stale attempt is numbered above 1
   exactly (the script checks the first attempt is 1 and the second is not). `--limit 1` and
   the exact-event check stay: the read shows exactly the one event the relay sent.
+- A34. The `relay-query-routing-explorer` app is the REPL of reading, on the ordinary fixture
+  profile. `/relay document <url>` waits for the NIP-11 document and returns its name; `/relay
+  sent <url> [--id|--kind|--author|--within-seconds|--limit]` is `sent_by` and lists each event
+  with the relays the cache saw it on. `/query open --relay <url> --direct <key> --live <key>
+  --viewer <key>` keeps one subscription on that relay whose authors are three branches of one
+  live set (a fixed key, a settable key, the keys the viewer's kind-3 list follows); `/query
+  wait <n> --event <id>...` waits until the relay sent EOSE and the notes shown are exactly those
+  named, and `/query author <n> <key>` sets the settable key. `/route open <author>` reads one
+  author's notes with no relay named and returns the relays first asked; `/route wait <n>
+  --asked <url>... --event <id>...` waits until exactly those relays are asked, all sent EOSE and
+  the notes are those named, and returns how many notes the cache holds. `Commands::configure`
+  installs Outbox over the indexer, then Fallback. `/seed` publishes one event signed by a given
+  secret key through a second `Fava` of its own, because the session's `Fava` saves every event
+  it publishes and Outbox reads relay lists from that cache: a relay list the session published
+  would be known before the route opens and the case proving the fallback is asked first would
+  not exist. The seeder is the fixed app's own second `Fava`; no engine feature is added.
+  `scripts/query.txt` and `scripts/routing.txt` run as separate processes, so each starts with
+  an empty cache. Dropped from the fixed app, none kept by a script line: the fresh event store
+  for each routed case (the two cases share the session's cache, and the second's `cached_notes`
+  is 2, its own note and the first's, checked after the read settles, where the fixed app failed
+  during it); the unit tests of its constants and of its reply naming; the ten-second bounds
+  (the engine's 30 seconds apply); the loopback check of each fixture URL and the omission of
+  keys from output (A23); the `wss://`-only rule and the three-relay cap on a person's reads (A6).
+  The fixed app's `QUERY-MILESTONE.md` and `ROUTING-MILESTONE.md` are gone: the scripts and the
+  README state what they stated.
 
 ## Design
 
@@ -708,7 +735,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 | `simple-groups` | A REPL (A30) for NIP-29 on two real group relays: group state, metadata and membership changes, one event posted to two groups, saved-group lists, and host keys checked against NIP-11, including a key that appears after the relay was first read. |
 | `publication-progress` | A REPL (A29) over publication outcomes: exact per-relay answers, terminal fixed publications, routed ones that stay open and expand their route, a relay that drops the connection and one that stays silent. |
 | `replaceable-update` | A REPL (A28) for editing a follow list from a chosen current record, and an optimistic race where a later replacement wins without the edit absorbing it. |
-| `relay-query-routing-explorer` | NIP-11, a signed round trip, live-filter subscriptions, and routed reads through Outbox then Fallback. |
+| `relay-query-routing-explorer` | A REPL (A33) for reading: NIP-11, a signed round trip read back from the relay, a live query whose authors change with a follow list and a settable key, and routed reads through Outbox then Fallback. Two checked-in scripts. |
 
 Each app is package `fava2-<app>` (A1) with a README of what it does, how to run it and the public
 API it exercises (A7). Keys are made for each run (A5). Apps are workspace members, so a change
@@ -746,8 +773,8 @@ binary (A3), so what a person runs is what the suite checks; a converted app's `
 REPL on a terminal and runs a script given on standard input. `account` runs as
 `tools/cargow run -p fava2-account`, interactively or with a script on standard input. Fixture
 executables are prepared before tests, as [Verification](verification.md) describes; a missing
-one fails the run, and no scenario is skipped. The explorer can also read from real relays given
-with `--relay` (A6).
+one fails the run, and no scenario is skipped. A person can point the explorer's `/relay sent` at
+real relays (A6).
 
 ### Public API owed an app
 

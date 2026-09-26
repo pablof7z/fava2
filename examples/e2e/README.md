@@ -9,7 +9,7 @@ the shared [fixture instructions](../crates/e2e-support/live/README.md) describe
 | Directory | What the app does |
 | --- | --- |
 | [`account/`](account/) | the account vertical's REPL on the shared `e2e-repl` engine: generates keys, adds, selects, removes, watches and signs as accounts through `Accounts`, and sets and reads a profile on an owned fixture relay, driven by checked-in scripts. |
-| [`relay-query-routing-explorer/`](relay-query-routing-explorer/) | observes NIP-11, performs a disposable signed-event round trip through an owned local relay, and optionally performs bounded read-only relay reads. |
+| [`relay-query-routing-explorer/`](relay-query-routing-explorer/) | the reading REPL: a relay's NIP-11 document and what it sends, a live query whose authors change with a follow list and a settable key, and a read the routers send to relays (Outbox, then Fallback), driven by two checked-in scripts. |
 | [`publish-as-account/`](publish-as-account/) | Publishing and accounts. Publishes with the current or one-call account, signs directly without creating work, and publishes signed Events without changing their authors—including an author absent from Accounts. |
 | [`reactive-feed/`](reactive-feed/) | the subscription vertical's REPL: the current account feeds its follow list, whose keys feed their saved groups, and each group's state and relay connections follow, driven by a checked-in script. |
 | [`relay-auth/`](relay-auth/) | the NIP-42 REPL: the script is the app's policy and answers each challenge as a prompt, so a pending read, an author-bound publication, a send waiting for a signer, declines, relay rejections and stale results are held and read line by line, driven by a checked-in script. |

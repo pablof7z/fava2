@@ -1,15 +1,17 @@
+//! The relay query and routing explorer's REPL: read a relay's NIP-11 document and what it
+//! sends, follow a live query whose authors change, and watch a routed read choose relays.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::process::ExitCode;
 
-use fava::{
-    Fava, FavaHandle, Item, LiveFilter, RelayReply, RelayStatus, Request, Results, Scope,
-    ScopeError, Sources, Stores,
+use clap::{Args, Subcommand};
+use e2e_repl::{
+    AccountCommand, CommandError, Commands, EventCommand, KeyCommand, Output, Session, sent_by,
+    wait_until,
 };
-use fava_event_model::Source;
+use fava::{Fava, LiveFilter, RelayReply, RelayStatus, Request, Results, Scope, Sources, Stores};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_follows::follows;
 use fava_live::{Live, Value};
@@ -18,246 +20,130 @@ use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_routing::Routers;
 use nostr::prelude::{
-    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
-    Timestamp,
+    Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
+    SecretKey, Tag, Timestamp,
 };
 
-const OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_RELAYS: usize = 3;
-const RELAY_LIMIT: usize = 20;
-const RELAY_WINDOW_SECONDS: u64 = 3_600;
-
-type App = Fava;
-static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
-
-fn on(
-    fava: &App,
-    relays: impl IntoIterator<Item = RelayUrl>,
-) -> Result<FavaHandle, ScopeError> {
-    fava.scoped(Scope {
-        sources: Sources {
-            on_relays: Some(relays.into_iter().collect()),
-            ..Sources::default()
-        },
-        ..Scope::default()
-    })
+#[derive(Subcommand)]
+enum ExplorerApp {
+    /// Keys.
+    #[command(subcommand)]
+    Key(KeyCommand),
+    /// Accounts.
+    #[command(subcommand)]
+    Account(AccountCommand),
+    /// Events of any kind, published as and read for accounts.
+    #[command(subcommand)]
+    Event(EventCommand),
+    /// A relay's NIP-11 document and what it sends.
+    #[command(subcommand)]
+    Relay(RelayCommand),
+    /// Puts an event on a relay without the session's `Fava` learning it.
+    Seed(Seed),
+    /// A live query whose authors are a fixed key, a settable key and a follow list.
+    #[command(subcommand)]
+    Query(QueryCommand),
+    /// A read the routers send to relays.
+    #[command(subcommand)]
+    Route(RouteCommand),
 }
 
-fn local(fava: &App) -> Result<FavaHandle, ScopeError> {
-    fava.scoped(Scope {
-        sources: Sources {
-            relays: Some(false),
-            ..Sources::default()
-        },
-        ..Scope::default()
-    })
-}
-
-fn event_store() -> Result<SqliteEventStore, Box<dyn Error>> {
-    let path = std::env::temp_dir().join(format!(
-        "fava2-relay-query-routing-{}-{}.db",
-        std::process::id(),
-        NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
-    ));
-    Ok(SqliteEventStore::create(path, Default::default())?)
-}
-
-struct Options {
-    fixture: RelayUrl,
-    indexer: RelayUrl,
-    fallback: RelayUrl,
-    message: String,
-    relays: Vec<RelayUrl>,
-}
-
-fn usage() -> &'static str {
-    "usage: fava2-relay-query-routing-explorer [--message TEXT] [--relay wss://RELAY]..."
-}
-
-fn loopback_env(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
-    let relay: RelayUrl = std::env::var(name)
-        .map_err(|_| io::Error::other(format!("{name} must name an owned fixture")))?
-        .parse()?;
-    if !relay.as_str().starts_with("ws://127.0.0.1:")
-        && !relay.as_str().starts_with("ws://localhost:")
-    {
-        return Err(io::Error::other(format!("{name} must be a loopback ws:// URL")).into());
-    }
-    Ok(relay)
-}
-
-fn options() -> Result<Options, Box<dyn Error>> {
-    let fixture = loopback_env("FAVA_E2E_RELAY_URL")?;
-    let indexer = loopback_env("FAVA_E2E_INDEXER_URL")?;
-    let fallback = loopback_env("FAVA_E2E_FALLBACK_URL")?;
-    let mut message = format!("fava2 disposable relay round trip {}", std::process::id());
-    let mut relays = Vec::new();
-    let mut args = std::env::args().skip(1);
-    while let Some(argument) = args.next() {
-        match argument.as_str() {
-            "--message" => message = args.next().ok_or_else(|| io::Error::other(usage()))?,
-            "--relay" => {
-                let relay: RelayUrl = args
-                    .next()
-                    .ok_or_else(|| io::Error::other(usage()))?
-                    .parse()?;
-                if !relay.as_str().starts_with("wss://") {
-                    return Err(io::Error::other("--relay requires wss://").into());
-                }
-                relays.push(relay);
-            }
-            "--help" | "-h" => {
-                println!("{}", usage());
-                std::process::exit(0);
-            }
-            _ => return Err(io::Error::other(usage()).into()),
+impl Commands for ExplorerApp {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::Key(command) => command.run(session).await,
+            Self::Account(command) => command.run(session).await,
+            Self::Event(command) => command.run(session).await,
+            Self::Relay(command) => command.run(session).await,
+            Self::Seed(seed) => seed.run().await,
+            Self::Query(command) => command.run(session).await,
+            Self::Route(command) => command.run(session).await,
         }
     }
-    if relays.len() > MAX_RELAYS {
-        return Err(io::Error::other("at most three --relay values are allowed").into());
+
+    /// Routes reads through Outbox, whose lists come from the indexer, then Fallback.
+    fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
+        let outbox = Outbox::new(&fava, [fixture_url("FAVA_E2E_INDEXER_URL")?])?;
+        let fallback = Fallback::new([fixture_url("FAVA_E2E_FALLBACK_URL")?]);
+        Ok(fava.routers(move |_| Routers::new().with(outbox).with(fallback)))
     }
-    Ok(Options {
-        fixture,
-        indexer,
-        fallback,
-        message,
-        relays,
-    })
 }
 
-fn assembly() -> Result<App, Box<dyn Error>> {
-    Ok(Fava::builder(Stores {
-        event_cache: event_store()?,
-        unpublished_queue: MemoryPublicationStore::new(),
-    })
-    .build()?)
+fn fixture_url(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
+    Ok(std::env::var(name)
+        .map_err(|_| io::Error::other(format!("{name} must name a fixture relay")))?
+        .parse()?)
 }
 
-fn routed_assembly(indexer: RelayUrl, fallback: RelayUrl) -> Result<App, Box<dyn Error>> {
-    let fava = assembly()?;
-    let outbox = Outbox::new(&fava, [indexer])?;
-    Ok(fava.routers(move |_| Routers::new().with(outbox).with(Fallback::new([fallback]))))
+fn fail(error: &impl std::fmt::Debug) -> CommandError {
+    CommandError::from_error(error)
 }
 
-async fn observe_document(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn Error>> {
-    let document = fava.relays().relay(relay.clone(), None).nip11();
-    let mut changes = document.changes();
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            match document.snapshot().as_ref() {
-                None => {
-                    changes
-                        .changed()
-                        .await
-                        .map_err(|_| io::Error::other("relay document observation closed"))?;
-                }
-                Some(Ok(document)) => {
-                    let name = document
-                        .fields
-                        .get("name")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("-");
-                    println!(
-                        "local document relay={} state=present name={:?}",
-                        relay, name
-                    );
-                    return Ok(());
-                }
-                Some(Err(reason)) => {
-                    return Err(io::Error::other(format!(
-                        "owned relay NIP-11 request failed: {reason}"
-                    )));
-                }
-            }
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other("owned relay NIP-11 request exceeded ten seconds"))??;
-    Ok(())
-}
-
-async fn publish_owned(fava: &App, relay: &RelayUrl, event: Event) -> Result<(), Box<dyn Error>> {
-    let publication = on(fava, [relay.clone()])?.publish(event)?;
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            let state = publication
-                .current()
-                .ok_or_else(|| io::Error::other("publication disappeared"))?;
-            if let Some(answer) = state.answer(relay) {
-                match answer {
-                    fava::Sent::Accepted { .. } => return Ok(()),
-                    ended => {
-                        return Err(io::Error::other(format!(
-                            "fixture delivery ended as {ended:?}"
-                        )));
-                    }
-                }
-            }
-            if !publication.changed().await {
-                return Err(io::Error::other("publication observation closed"));
-            }
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other("fixture publication exceeded ten seconds"))??;
-    Ok(())
-}
-
-/// The relays the cache factually saw each of `ids` on, from one snapshot.
+/// The relays the cache saw each of `ids` on.
 fn occurrences(
-    fava: &App,
-    ids: impl IntoIterator<Item = EventId>,
-) -> Result<BTreeMap<EventId, BTreeSet<RelayUrl>>, Box<dyn Error>> {
-    let ids = ids.into_iter().collect::<Vec<_>>();
-    let subscription = local(fava)?
-        .subscribe(Request::new([Filter::new().ids(ids.clone())]))
-        .map_err(|error| {
-            io::Error::other(format!("reading stored event sources failed: {error}"))
-        })?;
-    let results = subscription.live().snapshot();
-    Ok(ids
-        .into_iter()
-        .map(|id| {
-            let seen = results
-                .events
-                .get(&id)
-                .map(|event| {
-                    event
-                        .sources()
-                        .iter()
-                        .filter_map(|source| match source {
-                            Source::Relay(relay) => Some(relay.clone()),
-                            Source::Local => None,
-                        })
-                        .collect()
+    fava: &Fava,
+    ids: Vec<EventId>,
+) -> Result<BTreeMap<EventId, BTreeSet<RelayUrl>>, CommandError> {
+    let records = fava
+        .scoped(Scope {
+            sources: Sources {
+                relays: Some(false),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        })
+        .map_err(|error| fail(&error))?
+        .query(&[Filter::new().ids(ids)])
+        .map_err(|error| fail(&error))?;
+    Ok(records
+        .iter()
+        .map(|record| {
+            let relays = record
+                .sources()
+                .iter()
+                .filter_map(|source| match source {
+                    fava::Source::Relay(relay) => Some(relay.clone()),
+                    fava::Source::Local => None,
                 })
-                .unwrap_or_default();
-            (id, seen)
+                .collect();
+            (record.event().id, relays)
         })
         .collect())
 }
 
-fn joined(relays: &BTreeSet<RelayUrl>) -> String {
-    relays
-        .iter()
-        .map(RelayUrl::as_str)
-        .collect::<Vec<_>>()
-        .join(",")
+/// Events as `{ id, created_at, occurrences }`, each with the relays the cache saw it on.
+fn listed<'a>(
+    fava: &Fava,
+    events: impl IntoIterator<Item = &'a Event>,
+) -> Result<Output, CommandError> {
+    let events: Vec<&Event> = events.into_iter().collect();
+    let seen = occurrences(fava, events.iter().map(|event| event.id).collect())?;
+    Ok(Output::List(
+        events
+            .into_iter()
+            .map(|event| {
+                let relays: Vec<&RelayUrl> = seen.get(&event.id).into_iter().flatten().collect();
+                Output::record([
+                    ("id", event.id.into()),
+                    ("created_at", event.created_at.as_secs().into()),
+                    ("occurrence_count", (relays.len() as u64).into()),
+                    (
+                        "occurrences",
+                        Output::List(relays.into_iter().map(Into::into).collect()),
+                    ),
+                ])
+            })
+            .collect(),
+    ))
 }
 
-/// A relay's answer to the subscription's current REQs on it.
-fn reply_name(reply: &RelayReply) -> &'static str {
-    match &reply.status {
-        RelayStatus::Pending => "pending",
-        RelayStatus::Active if reply.eosed => "eose",
-        RelayStatus::Active => "active",
-        RelayStatus::Closed(_) => "closed",
-    }
+fn event_ids(results: &Results) -> BTreeSet<EventId> {
+    results.events.keys().copied().collect()
 }
 
-/// A relay's CLOSED message or a failed cache read fails the observation; a
-/// relay that has not answered yet does not.
-fn failure(results: &Results) -> Result<(), io::Error> {
+/// A relay's CLOSED message or a failed cache read fails the observation; a relay that has
+/// not answered yet does not.
+fn failure(results: &Results) -> Result<(), CommandError> {
     if let Some((relay, message)) =
         results
             .relays
@@ -267,527 +153,475 @@ fn failure(results: &Results) -> Result<(), io::Error> {
                 _ => None,
             })
     {
-        return Err(io::Error::other(format!(
+        return Err(CommandError::new(format!(
             "{relay} closed the query: {message}"
         )));
     }
     if let Some(reason) = &results.error {
-        return Err(io::Error::other(format!("subscription failed: {reason}")));
+        return Err(CommandError::new(format!("subscription failed: {reason}")));
     }
     Ok(())
 }
 
-fn event_ids(results: &Results) -> BTreeSet<EventId> {
-    results.events.keys().copied().collect()
-}
-
-/// Waits until `done` holds for the subscription's results.
-async fn wait_for(
-    live: &Live<Results>,
-    what: &str,
-    mut done: impl FnMut(&Results) -> Result<bool, Box<dyn Error>>,
-) -> Result<Arc<Results>, Box<dyn Error>> {
-    let mut changes = live.changes();
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            let results = live.snapshot();
-            failure(&results)?;
-            if done(&results)? {
-                return Ok::<_, Box<dyn Error>>(results);
-            }
-            changes
-                .changed()
-                .await
-                .map_err(|_| io::Error::other(format!("{what} observation closed")))?;
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other(format!("{what} exceeded ten seconds")))?
-}
-
-/// What reaches a subscription asking only `relay`, up to its EOSE.
-async fn relay_sent(
-    fava: &App,
-    relay: &RelayUrl,
-    filter: Filter,
-) -> Result<Vec<Arc<Event>>, Box<dyn Error>> {
-    let mut subscription = on(fava, [relay.clone()])?.subscribe(Request::new([filter.clone()]))?;
-    let source = Source::Relay(relay.clone());
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        loop {
-            match subscription.next().await {
-                Some(Item::Eose(answered)) if answered == *relay => return Ok(()),
-                Some(Item::Closed {
-                    relay: closed,
-                    message,
-                }) if closed == *relay => {
-                    return Err(io::Error::other(format!(
-                        "{relay} closed the REQ before EOSE: {message}"
-                    )));
-                }
-                Some(_) => {}
-                None => return Err(io::Error::other("subscription ended before EOSE")),
-            }
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other(format!("{relay} sent no EOSE within ten seconds")))??;
-    let cached = local(fava)?.subscribe(Request::new([filter]))?;
-    Ok(cached
-        .live()
-        .snapshot()
-        .events
-        .values()
-        .filter(|event| event.sources().contains(&source))
-        .map(|record| record.event_arc())
-        .collect())
-}
-
-fn print_query_state(
-    fava: &App,
-    stage: &str,
-    results: &Results,
-    roles: &[(EventId, &str)],
-) -> Result<(), Box<dyn Error>> {
-    println!(
-        "typed query stage={} events={}",
-        stage,
-        results.events.len()
-    );
-    let seen = occurrences(fava, results.events.keys().copied())?;
-    for event in results.events.values() {
-        let role = roles
-            .iter()
-            .find_map(|(id, role)| (*id == event.event().id).then_some(*role))
-            .unwrap_or("unknown");
-        println!(
-            "typed event role={} id={} created_at={} occurrences=[{}]",
-            role,
-            event.event().id,
-            event.event().created_at.as_secs(),
-            joined(&seen[&event.event().id])
-        );
+fn reply_name(reply: &RelayReply) -> &'static str {
+    match &reply.status {
+        RelayStatus::Pending => "pending",
+        RelayStatus::Active if reply.eosed => "eose",
+        RelayStatus::Active => "active",
+        RelayStatus::Closed(_) => "closed",
     }
-    Ok(())
 }
 
-async fn local_round_trip(
-    fava: &App,
-    relay: RelayUrl,
-    message: String,
-) -> Result<(), Box<dyn Error>> {
-    let event = EventBuilder::new(Kind::TextNote, message).finalize(&Keys::generate())?;
-    publish_owned(fava, &relay, event.clone()).await?;
-    println!(
-        "local publish relay={} event_id={} delivery=accepted",
-        relay, event.id
-    );
-
-    let sent = relay_sent(fava, &relay, Filter::new().id(event.id).limit(1)).await?;
-    if sent.iter().map(|sent| sent.id).collect::<Vec<_>>() != [event.id] {
-        return Err(
-            io::Error::other("the fixture relay did not send back the published event").into(),
-        );
-    }
-    let seen = occurrences(fava, [event.id])?;
-    println!(
-        "local read relay={} event_id={} reply=eose occurrences={}",
-        relay,
-        event.id,
-        seen[&event.id].len()
-    );
-    Ok(())
+#[derive(Subcommand)]
+enum RelayCommand {
+    /// Waits for the relay's NIP-11 document: `{ relay, name }`.
+    Document {
+        /// The relay.
+        relay: RelayUrl,
+    },
+    /// What the relay itself sends for a filter, read once it has sent EOSE:
+    /// `{ relay, count, events: [{ id, created_at, occurrences }] }`.
+    Sent {
+        /// The relay to ask, and only it.
+        relay: RelayUrl,
+        /// Only this event.
+        #[arg(long)]
+        id: Option<EventId>,
+        /// Only this kind.
+        #[arg(long)]
+        kind: Option<u16>,
+        /// Only this author's events.
+        #[arg(long)]
+        author: Option<PublicKey>,
+        /// Only events created within this many seconds before now.
+        #[arg(long)]
+        within_seconds: Option<u64>,
+        /// At most this many events.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
 }
 
-async fn typed_query_scenario(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn Error>> {
-    let viewer = Keys::generate();
-    let direct = Keys::generate();
-    let old_follow = Keys::generate();
-    let new_follow = Keys::generate();
-    let base = Timestamp::now().as_secs().saturating_sub(1);
-
-    let direct_note = EventBuilder::new(Kind::TextNote, "direct")
-        .custom_created_at(Timestamp::from_secs(base.saturating_sub(3)))
-        .finalize(&direct)?;
-    let old_note = EventBuilder::new(Kind::TextNote, "old follow")
-        .custom_created_at(Timestamp::from_secs(base.saturating_sub(2)))
-        .finalize(&old_follow)?;
-    let new_note = EventBuilder::new(Kind::TextNote, "new follow")
-        .custom_created_at(Timestamp::from_secs(base.saturating_sub(1)))
-        .finalize(&new_follow)?;
-    let old_list = EventBuilder::new(Kind::ContactList, "")
-        .tag(Tag::public_key(old_follow.public_key()))
-        .custom_created_at(Timestamp::from_secs(base))
-        .finalize(&viewer)?;
-
-    for event in [&direct_note, &old_note, &new_note, &old_list] {
-        publish_owned(fava, &relay, event.clone()).await?;
-    }
-    let lists = Filter::new()
-        .kind(Kind::ContactList)
-        .author(viewer.public_key());
-    let sent = relay_sent(fava, &relay, lists.clone()).await?;
-    if !sent.iter().any(|list| list.id == old_list.id) {
-        return Err(
-            io::Error::other("the fixture relay did not send the viewer's follow list").into(),
-        );
-    }
-
-    // Three author branches as one live set: a fixed author, a live author
-    // that starts as the same key, and the keys the viewer follows.
-    let followed = follows(fava, Live::fixed(BTreeSet::from([viewer.public_key()])))?;
-    let live_author = Value::new(direct.public_key());
-    let authors = Live::fixed(BTreeSet::from([direct.public_key()]))
-        .zip(&live_author.live())
-        .zip(&followed)
-        .map(|(chosen, followed)| {
-            let (fixed, live) = &**chosen;
-            fixed
-                .iter()
-                .copied()
-                .chain([**live])
-                .chain(followed.iter().copied())
-                .collect::<BTreeSet<PublicKey>>()
-        });
-    let subscription = on(fava, [relay.clone()])?.subscribe(Request::new([LiveFilter::from(
-        Filter::new().kind(Kind::TextNote),
-    )
-    .authors(authors)]))?;
-    let roles = [
-        (direct_note.id, "direct"),
-        (old_note.id, "old-follow"),
-        (new_note.id, "new-follow"),
-    ];
-    let live = subscription.live();
-
-    let initial_expected = BTreeSet::from([direct_note.id, old_note.id]);
-    let initial = wait_for(&live, "initial query", |results| {
-        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eosed)
-            && event_ids(results) == initial_expected)
-    })
-    .await?;
-    print_query_state(fava, "initial", &initial, &roles)?;
-
-    let new_list = EventBuilder::new(Kind::ContactList, "")
-        .tag(Tag::public_key(new_follow.public_key()))
-        .custom_created_at(Timestamp::from_secs(base + 1))
-        .finalize(&viewer)?;
-    publish_owned(fava, &relay, new_list.clone()).await?;
-    let sent = relay_sent(fava, &relay, lists).await?;
-    if !sent.iter().any(|list| list.id == new_list.id) {
-        return Err(
-            io::Error::other("the fixture relay did not send the replacing follow list").into(),
-        );
-    }
-    let replaced_expected = BTreeSet::from([direct_note.id, new_note.id]);
-    let replaced = wait_for(&live, "replaced follow query", |results| {
-        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eosed)
-            && event_ids(results) == replaced_expected)
-    })
-    .await?;
-    print_query_state(fava, "follow-replaced", &replaced, &roles)?;
-
-    live_author.set(old_follow.public_key())?;
-    let live_expected = BTreeSet::from([direct_note.id, old_note.id, new_note.id]);
-    let live_changed = wait_for(&live, "live author query", |results| {
-        Ok(results.relays.get(&relay).is_some_and(|reply| reply.eosed)
-            && event_ids(results) == live_expected)
-    })
-    .await?;
-    print_query_state(fava, "live-author-changed", &live_changed, &roles)?;
-    Ok(())
-}
-
-struct RoutingData {
-    ordinary_author: PublicKey,
-    ordinary_note: Event,
-    empty_author: PublicKey,
-    empty_note: Event,
-}
-
-async fn seed_routing_data(
-    indexer: &RelayUrl,
-    ordinary: &RelayUrl,
-    fallback: &RelayUrl,
-) -> Result<RoutingData, Box<dyn Error>> {
-    let ordinary_author = Keys::generate();
-    let empty_author = Keys::generate();
-    let base = Timestamp::now().as_secs().saturating_sub(1);
-    let ordinary_note = EventBuilder::new(Kind::TextNote, "routing ordinary")
-        .custom_created_at(Timestamp::from_secs(base.saturating_sub(3)))
-        .finalize(&ordinary_author)?;
-    let empty_note = EventBuilder::new(Kind::TextNote, "routing empty discovery")
-        .custom_created_at(Timestamp::from_secs(base.saturating_sub(2)))
-        .finalize(&empty_author)?;
-    let ordinary_url = ordinary.to_string();
-    let relay_list = EventBuilder::new(Kind::RelayList, "")
-        .tag(Tag::parse(["r", ordinary_url.as_str(), "write"])?)
-        .custom_created_at(Timestamp::from_secs(base))
-        .finalize(&ordinary_author)?;
-
-    let seeder = assembly()?;
-    publish_owned(&seeder, ordinary, ordinary_note.clone()).await?;
-    publish_owned(&seeder, indexer, relay_list).await?;
-    publish_owned(&seeder, fallback, empty_note.clone()).await?;
-    seeder.shutdown().await;
-
-    Ok(RoutingData {
-        ordinary_author: ordinary_author.public_key(),
-        ordinary_note,
-        empty_author: empty_author.public_key(),
-        empty_note,
-    })
-}
-
-#[derive(Clone, Copy)]
-enum RoutingExpectation {
-    /// The author's kind-10002 list is on the indexer: Outbox adds its relay
-    /// beside the fallback that covered the author before the list arrived.
-    Ordinary,
-    /// No list anywhere: only the fallback ever covers the author.
-    NoRelayList,
-}
-
-impl RoutingExpectation {
-    fn name(self) -> &'static str {
+impl RelayCommand {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        let fava = session.fava().clone();
         match self {
-            Self::Ordinary => "ordinary",
-            Self::NoRelayList => "no-relay-list",
+            Self::Document { relay } => {
+                let mut document = fava.relays().relay(relay.clone(), None).nip11();
+                let level = wait_until(&mut document, |state| match state {
+                    None => Ok(false),
+                    Some(Ok(_)) => Ok(true),
+                    Some(Err(reason)) => Err(CommandError::new(format!(
+                        "the NIP-11 request failed: {reason}"
+                    ))),
+                })
+                .await?;
+                let name = level
+                    .value()
+                    .as_ref()
+                    .and_then(|state| state.as_ref().ok())
+                    .and_then(|document| document.fields.get("name"))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned);
+                Ok(Output::record([
+                    ("relay", (&relay).into()),
+                    ("name", name.into()),
+                ]))
+            }
+            Self::Sent {
+                relay,
+                id,
+                kind,
+                author,
+                within_seconds,
+                limit,
+            } => {
+                let mut filter = Filter::new();
+                if let Some(id) = id {
+                    filter = filter.id(id);
+                }
+                if let Some(kind) = kind {
+                    filter = filter.kind(Kind::from(kind));
+                }
+                if let Some(author) = author {
+                    filter = filter.author(author);
+                }
+                if let Some(seconds) = within_seconds {
+                    filter = filter.since(Timestamp::from_secs(
+                        Timestamp::now().as_secs().saturating_sub(seconds),
+                    ));
+                }
+                if let Some(limit) = limit {
+                    filter = filter.limit(limit);
+                }
+                let sent = sent_by(&fava, &relay, filter).await?;
+                Ok(Output::record([
+                    ("relay", (&relay).into()),
+                    ("count", (sent.len() as u64).into()),
+                    ("events", listed(&fava, sent.iter().map(|event| &**event))?),
+                ]))
+            }
         }
     }
+}
+
+/// `/seed`: an event signed with a secret key and published to one relay by a `Fava` of its
+/// own, which shares no cache with the session. The session's `Fava` saves every event it
+/// publishes, so a routed read whose point is a cold cache needs the data put there by another
+/// client.
+#[derive(Args)]
+struct Seed {
+    /// The event content.
+    content: String,
+    /// The event kind.
+    #[arg(long)]
+    kind: u16,
+    /// The author's secret key.
+    #[arg(long)]
+    secret_key: SecretKey,
+    /// The relay to publish to.
+    #[arg(long)]
+    relay: RelayUrl,
+    /// The event's creation time in seconds; the time of publishing when absent.
+    #[arg(long)]
+    created_at: Option<u64>,
+    /// The tags: each its name then its values, tags separated by a `;` word.
+    #[arg(long, num_args = 1.., value_name = "WORD")]
+    tags: Vec<String>,
+}
+
+impl Seed {
+    /// Publishes and returns once the relay answered: `{ event_id }`.
+    async fn run(self) -> Result<Output, CommandError> {
+        let mut builder = EventBuilder::new(Kind::from(self.kind), self.content);
+        if !self.tags.is_empty() {
+            for row in self.tags.split(|word| word == ";") {
+                builder = builder.tag(Tag::parse(row).map_err(|error| fail(&error))?);
+            }
+        }
+        if let Some(seconds) = self.created_at {
+            builder = builder.custom_created_at(Timestamp::from_secs(seconds));
+        }
+        let event = builder
+            .finalize(&Keys::new(self.secret_key))
+            .map_err(|error| fail(&error))?;
+        let path = std::env::temp_dir().join(format!(
+            "fava2-relay-query-routing-seed-{}-{}.db",
+            std::process::id(),
+            event.id
+        ));
+        let event_cache: SqliteEventStore =
+            SqliteEventStore::create(&path, Default::default()).map_err(|error| fail(&error))?;
+        let seeder = Fava::builder(Stores {
+            event_cache,
+            unpublished_queue: MemoryPublicationStore::new(),
+        })
+        .build()
+        .map_err(|error| fail(&error))?;
+        let outcome = async {
+            let publication = seeder
+                .scoped(Scope {
+                    sources: Sources {
+                        on_relays: Some(BTreeSet::from([self.relay.clone()])),
+                        ..Sources::default()
+                    },
+                    ..Scope::default()
+                })
+                .map_err(|error| fail(&error))?
+                .publish(event.clone())
+                .map_err(|error| fail(&error))?;
+            loop {
+                let state = publication
+                    .current()
+                    .ok_or_else(|| CommandError::new("the publication disappeared"))?;
+                if state.is_terminal() {
+                    return if state.published() {
+                        Ok(())
+                    } else {
+                        Err(CommandError::new(format!(
+                            "{} did not accept the event",
+                            self.relay
+                        )))
+                    };
+                }
+                if !publication.changed().await {
+                    return Err(CommandError::new("the publication observation closed"));
+                }
+            }
+        }
+        .await;
+        seeder.shutdown().await;
+        let _ = std::fs::remove_file(&path);
+        outcome?;
+        Ok(Output::record([("event_id", event.id.into())]))
+    }
+}
+
+/// A live query kept across lines, with the author it lets a script change.
+struct Query {
+    live: Live<Results>,
+    relay: RelayUrl,
+    author: Value<PublicKey>,
+}
+
+/// The reads the session keeps across lines.
+#[derive(Default)]
+struct Reads {
+    queries: Vec<Query>,
+    routes: Vec<Live<Results>>,
+}
+
+#[derive(Subcommand)]
+enum QueryCommand {
+    /// Opens a subscription to kind-1 notes on one relay whose authors are three branches of
+    /// one live set: `--direct` fixed, `--live` a value `/query author` sets, and the keys
+    /// `--viewer`'s kind-3 list follows. Returns `{ query }`.
+    Open(Open),
+    /// Waits until the relay has sent EOSE and the notes shown are exactly the `--event`s
+    /// given: `{ query, events: [{ id, created_at, occurrences }] }`.
+    Wait {
+        /// The number `/query open` returned.
+        query: usize,
+        /// A note the query must show. Repeat; none means the query shows no note.
+        #[arg(long = "event")]
+        events: Vec<EventId>,
+    },
+    /// Sets the query's `--live` author.
+    Author {
+        /// The number `/query open` returned.
+        query: usize,
+        /// The new author.
+        author: PublicKey,
+    },
+}
+
+#[derive(Args)]
+struct Open {
+    /// The relay to ask, and only it.
+    #[arg(long)]
+    relay: RelayUrl,
+    /// An author that never changes.
+    #[arg(long)]
+    direct: PublicKey,
+    /// The author `/query author` changes; starts as this key.
+    #[arg(long = "live")]
+    live_author: PublicKey,
+    /// The key whose kind-3 follow list names more authors.
+    #[arg(long)]
+    viewer: PublicKey,
+}
+
+fn query(session: &mut Session, number: usize) -> Result<&Query, CommandError> {
+    number
+        .checked_sub(1)
+        .and_then(|index| session.state::<Reads>().queries.get(index))
+        .ok_or_else(|| CommandError::new(format!("no query {number}")))
+}
+
+impl QueryCommand {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        let fava = session.fava().clone();
+        match self {
+            Self::Open(Open {
+                relay,
+                direct,
+                live_author,
+                viewer,
+            }) => {
+                let followed = follows(&fava, Live::fixed(BTreeSet::from([viewer])))
+                    .map_err(|error| fail(&error))?;
+                let author = Value::new(live_author);
+                let authors = Live::fixed(BTreeSet::from([direct]))
+                    .zip(&author.live())
+                    .zip(&followed)
+                    .map(|(chosen, followed)| {
+                        let (fixed, live) = &**chosen;
+                        fixed
+                            .iter()
+                            .copied()
+                            .chain([**live])
+                            .chain(followed.iter().copied())
+                            .collect::<BTreeSet<PublicKey>>()
+                    });
+                let subscription = fava
+                    .scoped(Scope {
+                        sources: Sources {
+                            on_relays: Some(BTreeSet::from([relay.clone()])),
+                            ..Sources::default()
+                        },
+                        ..Scope::default()
+                    })
+                    .map_err(|error| fail(&error))?
+                    .subscribe(Request::new([LiveFilter::from(
+                        Filter::new().kind(Kind::TextNote),
+                    )
+                    .authors(authors)]))
+                    .map_err(|error| fail(&error))?;
+                let queries = &mut session.state::<Reads>().queries;
+                queries.push(Query {
+                    live: subscription.live(),
+                    relay,
+                    author,
+                });
+                Ok(Output::record([("query", (queries.len() as u64).into())]))
+            }
+            Self::Wait {
+                query: number,
+                events,
+            } => {
+                let expected: BTreeSet<EventId> = events.into_iter().collect();
+                query(session, number)?;
+                let Query { live, relay, .. } = &mut session.state::<Reads>().queries[number - 1];
+                let relay = relay.clone();
+                let level = wait_until(live, |results| {
+                    failure(results)?;
+                    Ok(results.relays.get(&relay).is_some_and(|reply| reply.eosed)
+                        && event_ids(results) == expected)
+                })
+                .await?;
+                let mut shown: Vec<&Event> = level
+                    .value()
+                    .events
+                    .values()
+                    .map(|record| record.event())
+                    .collect();
+                shown.sort_by_key(|event| (event.created_at, event.id));
+                Ok(Output::record([
+                    ("query", (number as u64).into()),
+                    ("events", listed(&fava, shown)?),
+                ]))
+            }
+            Self::Author {
+                query: number,
+                author,
+            } => {
+                query(session, number)?
+                    .author
+                    .set(author)
+                    .map_err(|error| fail(&error))?;
+                Ok(Output::record([("query", (number as u64).into())]))
+            }
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum RouteCommand {
+    /// Reads one author's kind-1 notes with no relay named, so the routers choose, and
+    /// returns the relays first asked, once the route has any: `{ route, asked }`.
+    Open {
+        /// The author.
+        author: PublicKey,
+    },
+    /// Waits until the relays asked are exactly the `--asked` ones, every relay sent EOSE and
+    /// the notes shown are exactly the `--event`s given: `{ route, asked, replies, events,
+    /// cached_notes }`, with the number of kind-1 notes the cache holds.
+    Wait {
+        /// The number `/route open` returned.
+        route: usize,
+        /// A relay the route must ask. Repeat.
+        #[arg(long = "asked", required = true)]
+        asked: Vec<RelayUrl>,
+        /// A note the route must show. Repeat.
+        #[arg(long = "event")]
+        events: Vec<EventId>,
+    },
 }
 
 fn asked_relays(results: &Results) -> BTreeSet<RelayUrl> {
     results.relays.keys().cloned().collect()
 }
 
-/// The ids of every kind-1 note in the cache, wherever it came from.
-fn cached_notes(fava: &App) -> Result<BTreeSet<EventId>, Box<dyn Error>> {
-    let subscription = local(fava)?
-        .subscribe(Request::new([Filter::new().kind(Kind::TextNote)]))
-        .map_err(|error| io::Error::other(format!("reading stored notes failed: {error}")))?;
-    Ok(subscription
-        .live()
-        .snapshot()
-        .events
-        .keys()
-        .copied()
-        .collect())
-}
-
-struct RoutedReadCase<'a> {
-    indexer: RelayUrl,
-    fallback: RelayUrl,
-    /// Every relay the subscription must finally ask.
-    relays: BTreeSet<RelayUrl>,
-    /// The one relay the fixture event actually lives on.
-    occurrence: RelayUrl,
-    author: PublicKey,
-    event: &'a Event,
-    expectation: RoutingExpectation,
-    role: &'static str,
-}
-
-async fn routed_read_case(case: RoutedReadCase<'_>) -> Result<(), Box<dyn Error>> {
-    let name = case.expectation.name();
-    let fava = routed_assembly(case.indexer, case.fallback.clone())?;
-    let subscription = fava.subscribe(Filter::new().kind(Kind::TextNote).author(case.author))?;
-    let live = subscription.live();
-    // Routers answer from memory when the route opens. With an empty cache
-    // Outbox covers no one yet, so the first relay the subscription asks is
-    // the fallback alone, before the indexer has answered.
-    let opened = wait_for(&live, &format!("{name} routing open"), |results| {
-        Ok(!results.relays.is_empty())
-    })
-    .await?;
-    let asked = asked_relays(&opened);
-    if asked != BTreeSet::from([case.fallback.clone()]) {
-        return Err(io::Error::other(format!(
-            "{name} subscription did not ask the fallback alone when its route opened: [{}]",
-            joined(&asked)
-        ))
-        .into());
-    }
-    println!(
-        "routing opened case={} relays=[{}] fallback=selected",
-        name,
-        joined(&asked)
-    );
-
-    // Finally: exactly the expected relays asked, each has sent EOSE, the
-    // note is the one result and was seen only where it lives, and no relay
-    // sent a note by anyone else.
-    let expected = BTreeSet::from([case.event.id]);
-    let finished = wait_for(&live, &format!("{name} routing case"), |results| {
-        if asked_relays(results) != case.relays || !results.eose {
-            return Ok(false);
+impl RouteCommand {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        let fava = session.fava().clone();
+        match self {
+            Self::Open { author } => {
+                let subscription = fava
+                    .subscribe(Filter::new().kind(Kind::TextNote).author(author))
+                    .map_err(|error| fail(&error))?;
+                let mut live = subscription.live();
+                // Routers answer from memory when the route opens: the first relays asked are
+                // the ones covering the author before any discovery answered.
+                let level = wait_until(&mut live, |results| {
+                    failure(results)?;
+                    Ok(!results.relays.is_empty())
+                })
+                .await?;
+                let asked = asked_relays(level.value());
+                let routes = &mut session.state::<Reads>().routes;
+                routes.push(live);
+                Ok(Output::record([
+                    ("route", (routes.len() as u64).into()),
+                    ("asked_count", (asked.len() as u64).into()),
+                    (
+                        "asked",
+                        Output::List(asked.iter().map(Into::into).collect()),
+                    ),
+                ]))
+            }
+            Self::Wait {
+                route,
+                asked,
+                events,
+            } => {
+                let asked: BTreeSet<RelayUrl> = asked.into_iter().collect();
+                let expected: BTreeSet<EventId> = events.into_iter().collect();
+                let live = route
+                    .checked_sub(1)
+                    .and_then(|index| session.state::<Reads>().routes.get_mut(index))
+                    .ok_or_else(|| CommandError::new(format!("no route {route}")))?;
+                let level = wait_until(live, |results| {
+                    failure(results)?;
+                    Ok(asked_relays(results) == asked
+                        && results.eose
+                        && event_ids(results) == expected)
+                })
+                .await?;
+                let results = level.value();
+                let cached_notes = fava
+                    .scoped(Scope {
+                        sources: Sources {
+                            relays: Some(false),
+                            ..Sources::default()
+                        },
+                        ..Scope::default()
+                    })
+                    .map_err(|error| fail(&error))?
+                    .count(&[Filter::new().kind(Kind::TextNote)])
+                    .map_err(|error| fail(&error))?;
+                Ok(Output::record([
+                    ("route", (route as u64).into()),
+                    (
+                        "asked",
+                        Output::List(asked.iter().map(Into::into).collect()),
+                    ),
+                    (
+                        "replies",
+                        Output::List(
+                            results
+                                .relays
+                                .iter()
+                                .map(|(relay, reply)| {
+                                    Output::record([
+                                        ("relay", relay.into()),
+                                        ("reply", reply_name(reply).into()),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    (
+                        "events",
+                        listed(&fava, results.events.values().map(|record| record.event()))?,
+                    ),
+                    ("cached_notes", cached_notes.into()),
+                ]))
+            }
         }
-        let notes = cached_notes(&fava)?;
-        if !notes.is_subset(&expected) {
-            return Err(io::Error::other(format!(
-                "{name} relays sent {} notes that are not the author's",
-                notes.difference(&expected).count()
-            ))
-            .into());
-        }
-        Ok(event_ids(results) == expected
-            && occurrences(&fava, [case.event.id])?[&case.event.id]
-                == BTreeSet::from([case.occurrence.clone()]))
-    })
-    .await?;
-    for (relay, reply) in &finished.relays {
-        println!(
-            "routing relay case={} relay={} reply={}",
-            name,
-            relay,
-            reply_name(reply)
-        );
     }
-    let Some(event) = finished.events.values().next() else {
-        return Err(io::Error::other("routed event is absent").into());
-    };
-    let seen = occurrences(&fava, [event.event().id])?;
-    println!(
-        "routing event case={} role={} id={} created_at={} occurrences=[{}] cached_notes={}",
-        name,
-        case.role,
-        event.event().id,
-        event.event().created_at.as_secs(),
-        joined(&seen[&event.event().id]),
-        cached_notes(&fava)?.len()
-    );
-    drop((live, subscription));
-    fava.shutdown().await;
-    Ok(())
 }
 
-async fn routing_scenarios(
-    indexer: RelayUrl,
-    ordinary: RelayUrl,
-    fallback: RelayUrl,
-) -> Result<(), Box<dyn Error>> {
-    let data = seed_routing_data(&indexer, &ordinary, &fallback).await?;
-    // Routes only grow: the fallback that covered the author before the list
-    // arrived stays beside the author's own relay.
-    routed_read_case(RoutedReadCase {
-        indexer: indexer.clone(),
-        fallback: fallback.clone(),
-        relays: BTreeSet::from([fallback.clone(), ordinary.clone()]),
-        occurrence: ordinary,
-        author: data.ordinary_author,
-        event: &data.ordinary_note,
-        expectation: RoutingExpectation::Ordinary,
-        role: "ordinary",
-    })
-    .await?;
-    routed_read_case(RoutedReadCase {
-        indexer,
-        fallback: fallback.clone(),
-        relays: BTreeSet::from([fallback.clone()]),
-        occurrence: fallback.clone(),
-        author: data.empty_author,
-        event: &data.empty_note,
-        expectation: RoutingExpectation::NoRelayList,
-        role: "fallback",
-    })
-    .await?;
-    Ok(())
-}
-
-async fn bounded_read(fava: &App, relay: RelayUrl) -> Result<(), Box<dyn Error>> {
-    let since = Timestamp::from_secs(
-        Timestamp::now()
-            .as_secs()
-            .saturating_sub(RELAY_WINDOW_SECONDS),
-    );
-    let sent = relay_sent(
-        fava,
-        &relay,
-        Filter::new()
-            .kind(Kind::TextNote)
-            .since(since)
-            .limit(RELAY_LIMIT),
-    )
-    .await?;
-    println!(
-        "relay read relay={} since={} limit={} reply=eose events={} writes=none",
-        relay,
-        since.as_secs(),
-        RELAY_LIMIT,
-        sent.len()
-    );
-    let seen = occurrences(fava, sent.iter().map(|event| event.id))?;
-    for event in &sent {
-        println!(
-            "public event id={} created_at={} occurrences=[{}]",
-            event.id,
-            event.created_at.as_secs(),
-            joined(&seen[&event.id])
-        );
-    }
-    Ok(())
-}
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn Error>> {
-    let options = options()?;
-    let fava = assembly()?;
-    observe_document(&fava, options.fixture.clone()).await?;
-    local_round_trip(&fava, options.fixture.clone(), options.message).await?;
-    typed_query_scenario(&fava, options.fixture.clone()).await?;
-    for relay in options.relays {
-        bounded_read(&fava, relay).await?;
-    }
-    fava.shutdown().await;
-    drop(fava);
-    routing_scenarios(options.indexer, options.fixture, options.fallback).await?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use super::{
-        MAX_RELAYS, OPERATION_TIMEOUT, RELAY_LIMIT, RELAY_WINDOW_SECONDS, failure, reply_name,
-    };
-    use fava::{RelayReply, RelayStatus, Results};
-    use nostr::prelude::RelayUrl;
-
-    #[test]
-    fn network_bounds_are_explicit() {
-        assert_eq!(MAX_RELAYS, 3);
-        assert_eq!(RELAY_LIMIT, 20);
-        assert_eq!(RELAY_WINDOW_SECONDS, 3_600);
-        assert_eq!(OPERATION_TIMEOUT.as_secs(), 10);
-    }
-
-    #[test]
-    fn only_a_closed_message_fails_a_relay_reply() {
-        let relay: RelayUrl = "ws://127.0.0.1:1".parse().unwrap();
-        let results = |reply: RelayReply| Results {
-            relays: BTreeMap::from([(relay.clone(), reply)]),
-            ..Results::default()
-        };
-
-        let pending = RelayReply::default();
-        assert_eq!(reply_name(&pending), "pending");
-        assert!(failure(&results(pending)).is_ok());
-
-        let eose = RelayReply {
-            status: RelayStatus::Active,
-            eosed: true,
-            ..RelayReply::default()
-        };
-        assert_eq!(reply_name(&eose), "eose");
-        assert!(failure(&results(eose)).is_ok());
-
-        let closed = RelayReply {
-            closed: Some("error: controlled failure".into()),
-            status: RelayStatus::Closed("error: controlled failure".into()),
-            ..RelayReply::default()
-        };
-        assert_eq!(reply_name(&closed), "closed");
-        assert!(failure(&results(closed)).is_err());
-    }
+fn main() -> ExitCode {
+    e2e_repl::run::<ExplorerApp>()
 }
