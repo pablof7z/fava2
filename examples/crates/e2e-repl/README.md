@@ -43,13 +43,18 @@ $me = /account add-signer $bob.secret_key
 | `run` | modes, prompting, the deadline, `Session`, the built-ins |
 | `account` | `KeyCommand`, `AccountCommand` |
 | `event` | `EventCommand`: `/event publish`, `read`, `follow`, `changed`; the kind is always given |
-| `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share |
+| `scope` | `ScopeCommand`: `/scope apply --relay`, the relays every operation asks by default |
+| `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share; `--as`, `--tags <name> <value>... ; ...` and `--created-at` shape the published event |
 | `wait` | `wait_until`: waits on a `Live` until a predicate holds; the one wait every app uses |
 
 ## Public surface
 
-`run`, `Commands`, `Session` (`fava()`), `Output`, `CommandError`,
-`KeyCommand`, `AccountCommand`, `EventCommand`, `PublishArgs`, `ReadArgs`. An app defines one clap `Subcommand` enum that mounts
-`KeyCommand`, `AccountCommand` and `EventCommand` beside its own commands, implements
-`Commands::run` and calls `e2e_repl::run::<App>()`. See
-`examples/e2e/account/src/main.rs`.
+`run`, `Commands`, `Session` (`fava()`, `state::<T>()`), `Output`, `CommandError`,
+`KeyCommand`, `AccountCommand`, `EventCommand`, `ScopeCommand`, `PublishArgs`, `ReadArgs`,
+`wait_until`, and `event_output` and `tags_output`, which render an event as
+`{ id, author, kind, created_at, content, tags }` and tags as rows of text, as the shared
+commands do. An app defines one clap `Subcommand` enum that mounts the shared commands it
+needs beside its own, implements `Commands::run` and calls `e2e_repl::run::<App>()`. Its
+own state that outlives a line (a live composition, say) is `Session::state::<T>()`: one
+`Default` value per type, dropped before `Fava` shuts down. See
+`examples/e2e/account/src/main.rs` and `examples/e2e/reactive-feed/src/main.rs`.

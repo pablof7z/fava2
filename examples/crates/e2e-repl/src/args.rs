@@ -3,13 +3,14 @@
 use clap::Args;
 use fava::{FavaHandle, Request, Results, Scope, Sent, Sources, Update};
 use fava_live::{Level, Live};
-use nostr::prelude::{Event, EventBuilder, Filter, PublicKey, RelayUrl};
+use nostr::prelude::{Event, EventBuilder, Filter, PublicKey, RelayUrl, Tag, Timestamp};
 
-use crate::output::{CommandError, Output};
+use crate::output::{CommandError, Output, event_output};
 use crate::run::Session;
 use crate::wait::wait_until;
 
-/// `--relay <url>`... and `--as <public_key>`: where and as whom to publish.
+/// `--relay <url>`..., `--as <public_key>`, `--tag <name> <value>...` and
+/// `--created-at <seconds>`: where, as whom and with what to publish.
 #[derive(Args)]
 pub struct PublishArgs {
     /// A relay to publish to. Give one or more.
@@ -18,11 +19,18 @@ pub struct PublishArgs {
     /// Publish as this account instead of the current one.
     #[arg(long = "as")]
     account: Option<PublicKey>,
+    /// The tags: each its name then its values, tags separated by a `;` word
+    /// (`--tags p <hex key> ; d <id>`).
+    #[arg(long, num_args = 1.., value_name = "WORD")]
+    tags: Vec<String>,
+    /// The event's creation time in seconds; the time of publishing when absent.
+    #[arg(long)]
+    created_at: Option<u64>,
 }
 
 impl PublishArgs {
     /// Publishes the builder to exactly the named relays and returns once every
-    /// destination has answered: `{ event_id, published, destinations, answers }`.
+    /// destination has answered: `{ event_id, event, published, destinations, answers }`.
     pub async fn publish(
         &self,
         session: &Session,
@@ -37,6 +45,16 @@ impl PublishArgs {
                 ..Sources::default()
             },
         };
+        let mut builder = builder;
+        if !self.tags.is_empty() {
+            for row in self.tags.split(|word| word == ";") {
+                let tag = Tag::parse(row).map_err(|error| CommandError::from_error(&error))?;
+                builder = builder.tag(tag);
+            }
+        }
+        if let Some(seconds) = self.created_at {
+            builder = builder.custom_created_at(Timestamp::from_secs(seconds));
+        }
         let handle = session
             .fava()
             .scoped(scope)
@@ -74,6 +92,7 @@ impl PublishArgs {
             .collect();
         Ok(Output::record([
             ("event_id", state.event().id.into()),
+            ("event", event_output(state.event())),
             ("published", state.published().into()),
             (
                 "destinations",

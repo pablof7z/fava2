@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Write as _};
 
-use nostr::prelude::{Event, EventId, PublicKey, RelayUrl, ToBech32};
+use nostr::prelude::{Event, EventId, PublicKey, RelayUrl, Tags, ToBech32};
 
 /// A command's whole result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,15 +192,32 @@ impl<T: Into<Output>> From<Vec<T>> for Output {
     }
 }
 
-/// An event as a command returns it: `{ id, author, kind, created_at, content }`.
-pub(crate) fn event_output(event: &Event) -> Output {
+/// An event as a command returns it: `{ id, author, kind, created_at, content, tags }`.
+pub fn event_output(event: &Event) -> Output {
     Output::record([
         ("id", event.id.into()),
         ("author", event.pubkey.into()),
         ("kind", event.kind.as_u16().into()),
         ("created_at", event.created_at.as_secs().into()),
         ("content", event.content.as_str().into()),
+        ("tags", tags_output(&event.tags)),
     ])
+}
+
+/// Tags as a list of rows, each a list of text: the tag's name, then its values.
+pub fn tags_output(tags: &Tags) -> Output {
+    Output::List(
+        tags.iter()
+            .map(|tag| {
+                Output::List(
+                    tag.as_slice()
+                        .iter()
+                        .map(|word| word.as_str().into())
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
 }
 
 /// A command failure: the message names the fava2 error it came from.
