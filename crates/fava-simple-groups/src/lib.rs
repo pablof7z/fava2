@@ -11,7 +11,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use fava::{Fava, LiveFilter, Scope, Sources, SubscribeError, Subscription};
+use fava::{EventStoreError, Fava, LiveFilter, Scope, Sources, Subscription};
 use fava_live::{Input, Live};
 use fava_publications::{ConstructionError, EventBuilderExt, TagValue};
 use nostr::nips::nip01::Coordinate;
@@ -227,7 +227,7 @@ fn percent_decode(value: &str) -> Result<String, ReferenceError> {
 pub fn saved_by(
     fava: &Fava,
     authors: Live<BTreeSet<PublicKey>>,
-) -> Result<Live<BTreeSet<SimpleGroup>>, SubscribeError> {
+) -> Result<Live<BTreeSet<SimpleGroup>>, EventStoreError> {
     let lists =
         fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::Custom(10009))).authors(authors))?;
     Ok(lists.flat_map(|list| {
@@ -266,7 +266,7 @@ pub fn events_in(
     fava: &Fava,
     groups: BTreeSet<SimpleGroup>,
     filter: Filter,
-) -> Result<Subscription, SubscribeError> {
+) -> Result<Subscription, EventStoreError> {
     let group_ids = ids(&groups);
     let hosts = hosts(&groups);
     fava.scoped(Scope {
@@ -287,7 +287,7 @@ pub fn events_in(
 pub fn state_of(
     fava: &Fava,
     groups: BTreeSet<SimpleGroup>,
-) -> Result<Live<Vec<SimpleGroupState>>, SubscribeError> {
+) -> Result<Live<Vec<SimpleGroupState>>, EventStoreError> {
     let group_ids = ids(&groups);
     let hosts = hosts(&groups);
     let relays = fava.relays().clone();

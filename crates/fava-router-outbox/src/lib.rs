@@ -3,7 +3,7 @@
 //! only the map for it: no indexer request and no cache read.
 #![doc = include_str!("../README.md")]
 use fava::{
-    EventRecord, Fava, FavaHandle, Item, LiveFilter, Request, Scope, Sources, SubscribeError,
+    EventRecord, EventStoreError, Fava, FavaHandle, Item, LiveFilter, Request, Scope, Sources,
     Subscription, Update,
 };
 use fava_live::{Changes, Value};
@@ -40,7 +40,7 @@ impl Outbox {
     pub fn new(
         fava: &Fava,
         indexers: impl IntoIterator<Item = RelayUrl>,
-    ) -> Result<Self, SubscribeError> {
+    ) -> Result<Self, EventStoreError> {
         let indexers: BTreeSet<RelayUrl> = indexers.into_iter().collect();
         let local = fava
             .scoped(Scope {
@@ -138,7 +138,7 @@ impl Outbox {
             }
             drop(in_hand);
         }
-        // A failed in-hand read (`SubscribeError::Store`) leaves every
+        // A failed in-hand read (`EventStoreError`) leaves every
         // pubkey in `still_unknown`, asked of the indexers below.
 
         // Step 4: ask the indexers about whatever is still unknown.

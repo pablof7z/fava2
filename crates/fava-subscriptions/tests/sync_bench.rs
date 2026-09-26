@@ -77,7 +77,10 @@ async fn sync_bench() {
         .publish(malformed, PublishOptions::default())
         .unwrap();
     let subscription = Subscriptions::new(events.clone(), publications)
-        .subscribe(Filter::new().kind(Kind::TextNote))
+        .subscribe(
+            Filter::new().kind(Kind::TextNote),
+            fava_subscriptions::SubscribeOptions::default(),
+        )
         .unwrap();
     assert_eq!(subscription.live().snapshot().events.len(), 10_000);
 

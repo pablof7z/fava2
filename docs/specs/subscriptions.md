@@ -836,8 +836,9 @@ follow it while adding relay demand; the separate pending machinery goes. The us
 - A21. Dropping the last holder of a subscription, and of every value derived from it, releases
   its REQs and route at once, not through a task or timer. `shutdown` stops every subscription's
   task; results stay readable.
-- A22. `subscribe` and `watch` fail only with `SubscribeError::Store(String)`; `query` and `count`
-  return `EventStoreError`.
+- A22. All four reads (`subscribe`, `watch`, `query`, `count`) fail only with `EventStoreError`;
+  there is no `SubscribeError`. `Subscriptions::subscribe` and `watch` always take
+  `SubscribeOptions` (no default-options doors), and the crate exports no timing probe.
 - A23. `watch` is `subscribe` with relay work and routing forced off, whatever the scope; `query`
   and `count` open the same level without relay work and drop it. All four run through one
   `Subscriptions::open` path.

@@ -11,10 +11,10 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant};
 
 use fava_event_model::{Clock, SystemClock, deletes};
 use fava_event_store::EventStoreError;
@@ -32,22 +32,6 @@ use nostr::prelude::{
 use tokio::sync::{Notify, watch};
 use tokio_util::task::TaskTracker;
 
-static RECORD_SYNC_HOLDS: AtomicBool = AtomicBool::new(false);
-static LONGEST_SYNC_HOLD_NANOS: AtomicU64 = AtomicU64::new(0);
-
-/// Enables the timing probe used by the ignored memory benchmark.
-#[doc(hidden)]
-pub fn begin_sync_hold_measurement() {
-    LONGEST_SYNC_HOLD_NANOS.store(0, Ordering::Relaxed);
-    RECORD_SYNC_HOLDS.store(true, Ordering::Release);
-}
-
-/// Disables the timing probe and returns the longest measured Core lock hold.
-#[doc(hidden)]
-pub fn end_sync_hold_measurement() -> Duration {
-    RECORD_SYNC_HOLDS.store(false, Ordering::Release);
-    Duration::from_nanos(LONGEST_SYNC_HOLD_NANOS.load(Ordering::Acquire))
-}
 /// A filter whose set fields may follow live sets.
 ///
 /// A live field replaces the filter's own value for that field. A live set
@@ -393,21 +377,6 @@ impl Default for Results {
         }
     }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SubscribeError {
-    Store(String),
-}
-
-impl std::fmt::Display for SubscribeError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SubscribeError::Store(reason) => write!(formatter, "event cache: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for SubscribeError {}
 
 struct Network {
     routing: Option<Routing>,
@@ -1108,10 +1077,6 @@ impl Subscriptions {
         self
     }
 
-    pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
-        self.subscribe_with(request, SubscribeOptions::default())
-    }
-
     /// Reads the current one event level without retaining relay work.
     pub fn query(
         &self,
@@ -1143,29 +1108,22 @@ impl Subscriptions {
     }
 
     /// Retains a relay-free observation of the same event level as subscribe.
-    pub fn watch(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
-        self.watch_with(request, SubscribeOptions::default())
-    }
-
-    /// Retains a relay-free observation with explicit cache and source policy.
-    pub fn watch_with(
+    pub fn watch(
         &self,
         request: impl Into<Request>,
         mut options: SubscribeOptions,
-    ) -> Result<Subscription, SubscribeError> {
+    ) -> Result<Subscription, EventStoreError> {
         options.relay_work = false;
         options.routing = false;
         self.open(request.into(), options, true)
-            .map_err(|error| SubscribeError::Store(error.to_string()))
     }
 
-    pub fn subscribe_with(
+    pub fn subscribe(
         &self,
         request: impl Into<Request>,
         options: SubscribeOptions,
-    ) -> Result<Subscription, SubscribeError> {
+    ) -> Result<Subscription, EventStoreError> {
         self.open(request.into(), options, true)
-            .map_err(|error| SubscribeError::Store(error.to_string()))
     }
 
     fn open(
@@ -1831,7 +1789,6 @@ impl Core {
             self.lock().level_metrics.request_materializations += 1;
         }
         let mut state = self.lock();
-        let hold_started = RECORD_SYNC_HOLDS.load(Ordering::Acquire).then(Instant::now);
         let mut wakers = Vec::with_capacity(state.readers.len());
         // Decision 3 (subscription-demand-composition): read the held REQs'
         // levels before advancing the combined event opening below, so a REQ
@@ -1904,12 +1861,6 @@ impl Core {
                 let _ = self.relay_view.set(next);
             }
             wake_all(wakers);
-            if let Some(started) = hold_started {
-                LONGEST_SYNC_HOLD_NANOS.fetch_max(
-                    started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-                    Ordering::Relaxed,
-                );
-            }
             return;
         }
         let rebuild = !state.initialized || request_applied || state.publications_dirty;
@@ -2015,12 +1966,6 @@ impl Core {
         if relay_changed {
             let next = *self.relay_view.snapshot() + 1;
             let _ = self.relay_view.set(next);
-        }
-        if let Some(started) = hold_started {
-            LONGEST_SYNC_HOLD_NANOS.fetch_max(
-                started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-                Ordering::Relaxed,
-            );
         }
         wake_all(wakers);
     }
@@ -2926,6 +2871,33 @@ fn filter_key(filter: &Filter) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Test shorthand for the default options; the crate has one door per read.
+    trait DefaultOptions {
+        fn subscribe_default(
+            &self,
+            request: impl Into<Request>,
+        ) -> Result<Subscription, EventStoreError>;
+        fn watch_default(
+            &self,
+            request: impl Into<Request>,
+        ) -> Result<Subscription, EventStoreError>;
+    }
+
+    impl DefaultOptions for Subscriptions {
+        fn subscribe_default(
+            &self,
+            request: impl Into<Request>,
+        ) -> Result<Subscription, EventStoreError> {
+            self.subscribe(request, SubscribeOptions::default())
+        }
+        fn watch_default(
+            &self,
+            request: impl Into<Request>,
+        ) -> Result<Subscription, EventStoreError> {
+            self.watch(request, SubscribeOptions::default())
+        }
+    }
+
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -3388,8 +3360,8 @@ mod tests {
                 .unwrap(),
             2
         );
-        let watch = subscriptions.watch(filters.to_vec()).unwrap();
-        let subscribe = subscriptions.subscribe(filters.to_vec()).unwrap();
+        let watch = subscriptions.watch_default(filters.to_vec()).unwrap();
+        let subscribe = subscriptions.subscribe_default(filters.to_vec()).unwrap();
         assert_eq!(
             watch
                 .live()
@@ -3430,8 +3402,8 @@ mod tests {
             .unwrap();
         let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
         let filters = [Filter::new().kind(Kind::RelayList)];
-        let watch = subscriptions.watch(filters.to_vec()).unwrap();
-        let mut subscribe = subscriptions.subscribe(filters.to_vec()).unwrap();
+        let watch = subscriptions.watch_default(filters.to_vec()).unwrap();
+        let mut subscribe = subscriptions.subscribe_default(filters.to_vec()).unwrap();
         let mut initial = BTreeSet::new();
         for _ in 0..2 {
             let Some(Item::Event(record)) = subscribe.next().await else {
@@ -3529,8 +3501,8 @@ mod tests {
         let subscriptions = subscriptions(owner.events.clone());
         let authors = Value::new(BTreeSet::from([alice.public_key()]));
         let request = LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live());
-        let watch = subscriptions.watch(request.clone()).unwrap();
-        let subscribe = subscriptions.subscribe(request).unwrap();
+        let watch = subscriptions.watch_default(request.clone()).unwrap();
+        let subscribe = subscriptions.subscribe_default(request).unwrap();
 
         let assert_level = |author: PublicKey, expected: EventId| {
             let fixed = [Filter::new().kind(Kind::TextNote).author(author)];
@@ -3695,7 +3667,7 @@ mod tests {
             .publish(invalid_signature(&queued), PublishOptions::default())
             .unwrap();
         let mut subscription = Subscriptions::new(owner.events.clone(), publications)
-            .subscribe(Filter::new().kind(Kind::TextNote))
+            .subscribe_default(Filter::new().kind(Kind::TextNote))
             .unwrap();
 
         let mut ids = BTreeSet::new();
@@ -3848,7 +3820,7 @@ mod tests {
         let subscriptions =
             subscriptions_with_test_publications(owner.events.clone(), publications.clone());
         let filter = Filter::new().kind(Kind::TextNote);
-        let watch = subscriptions.watch(filter.clone()).unwrap();
+        let watch = subscriptions.watch_default(filter.clone()).unwrap();
         let opening_reads = publications.reads.load(Ordering::Relaxed);
 
         for _ in 0..20 {
@@ -3909,7 +3881,7 @@ mod tests {
         let subscriptions =
             subscriptions_with_test_publications(owner.events.clone(), publications.clone());
         let watch = subscriptions
-            .watch(Filter::new().kind(Kind::TextNote))
+            .watch_default(Filter::new().kind(Kind::TextNote))
             .unwrap();
         let live = watch.live();
         assert_eq!(
@@ -3942,7 +3914,7 @@ mod tests {
         let publications = TestPublicationEvents::new();
         let subscriptions =
             subscriptions_with_test_publications(owner.events.clone(), publications);
-        let watch = subscriptions.watch(Filter::new()).unwrap();
+        let watch = subscriptions.watch_default(Filter::new()).unwrap();
         let current = event(&Keys::generate(), Kind::TextNote, 2, "newer");
         let stale = event(&Keys::generate(), Kind::TextNote, 1, "older");
 
@@ -3995,7 +3967,7 @@ mod tests {
         );
         assert_eq!(subscriptions.holder_count(), 0);
 
-        let watch = subscriptions.watch(filter).unwrap();
+        let watch = subscriptions.watch_default(filter).unwrap();
         assert_eq!(subscriptions.holder_count(), 1);
         let local = event(&Keys::generate(), Kind::TextNote, 1, "live");
         publications.replace(
@@ -4020,7 +3992,7 @@ mod tests {
         let rejected = RelayUrl::parse("wss://rejected.example").unwrap();
         let subscriptions = subscriptions(owner.events.clone());
         let mut subscription = subscriptions
-            .watch_with(
+            .watch(
                 Filter::new().kind(Kind::Custom(20_001)),
                 SubscribeOptions {
                     include_history: false,
@@ -4091,10 +4063,10 @@ mod tests {
             ..SubscribeOptions::default()
         };
         let watch = subscriptions
-            .watch_with(filters.to_vec(), options.clone())
+            .watch(filters.to_vec(), options.clone())
             .unwrap();
         let subscribe = subscriptions
-            .subscribe_with(filters.to_vec(), options.clone())
+            .subscribe(filters.to_vec(), options.clone())
             .unwrap();
 
         assert!(
@@ -4135,7 +4107,7 @@ mod tests {
         let _publication = publications
             .publish(invalid_signature(&accepted), PublishOptions::default())
             .unwrap();
-        let mut watch = subscriptions.watch(Filter::new().id(accepted.id)).unwrap();
+        let mut watch = subscriptions.watch_default(Filter::new().id(accepted.id)).unwrap();
         assert!(
             matches!(watch.next().await, Some(Item::Event(record)) if record.sources() == &BTreeSet::from([Source::Local]))
         );
@@ -4172,8 +4144,8 @@ mod tests {
             .publish(expiring.clone(), PublishOptions::default())
             .unwrap();
         let filter = Filter::new().id(expiring.id);
-        let mut watch = subscriptions.watch(filter.clone()).unwrap();
-        let mut subscribe = subscriptions.subscribe(filter.clone()).unwrap();
+        let mut watch = subscriptions.watch_default(filter.clone()).unwrap();
+        let mut subscribe = subscriptions.subscribe_default(filter.clone()).unwrap();
         assert!(
             matches!(watch.next().await, Some(Item::Event(record)) if record.event().id == expiring.id)
         );
@@ -4297,7 +4269,7 @@ mod tests {
             LiveFilter::from(Filter::new().kind(Kind::Metadata).author(bob.public_key())),
         ]);
         let watch = Subscriptions::new(owner.events.clone(), publications.clone())
-            .watch_with(
+            .watch(
                 request,
                 SubscribeOptions {
                     include_history: false,
@@ -4421,7 +4393,7 @@ mod tests {
         );
         assert!(
             subscriptions
-                .watch(Filter::new().id(ephemeral.id))
+                .watch_default(Filter::new().id(ephemeral.id))
                 .unwrap()
                 .live()
                 .snapshot()
@@ -4430,7 +4402,7 @@ mod tests {
         );
         assert!(
             subscriptions
-                .subscribe(Filter::new().id(ephemeral.id))
+                .subscribe_default(Filter::new().id(ephemeral.id))
                 .unwrap()
                 .live()
                 .snapshot()
@@ -4473,13 +4445,13 @@ mod tests {
         let owner = test_events();
         let first_publications = test_publications(&owner.events);
         let first_owner = Subscriptions::new(owner.events.clone(), first_publications);
-        let first = first_owner.watch(Filter::new()).unwrap();
-        let shared = first_owner.watch(Filter::new()).unwrap();
+        let first = first_owner.watch_default(Filter::new()).unwrap();
+        let shared = first_owner.watch_default(Filter::new()).unwrap();
         assert!(Arc::ptr_eq(first.core(), shared.core()));
 
         let second_publications = test_publications(&owner.events);
         let second_owner = Subscriptions::new(owner.events.clone(), second_publications);
-        let separate = second_owner.watch(Filter::new()).unwrap();
+        let separate = second_owner.watch_default(Filter::new()).unwrap();
         assert!(!Arc::ptr_eq(first.core(), separate.core()));
     }
 
@@ -4560,7 +4532,7 @@ mod tests {
         let observations: Vec<_> = (0..40)
             .map(|_| {
                 subscriptions
-                    .watch_with(
+                    .watch(
                         vec![
                             Filter::new().kind(Kind::TextNote),
                             Filter::new().kind(Kind::Metadata),
@@ -4611,7 +4583,7 @@ mod tests {
             .publish(invalid_signature(&retained), PublishOptions::default())
             .unwrap();
         let subscription = Subscriptions::new(owner.events.clone(), publications)
-            .subscribe(Filter::new().kind(Kind::TextNote))
+            .subscribe_default(Filter::new().kind(Kind::TextNote))
             .unwrap();
         assert_eq!(subscription.live().snapshot().events.len(), 10_000);
         let before = subscription.core().level_metrics();
@@ -4639,7 +4611,7 @@ mod tests {
         let note = event(&Keys::generate(), Kind::TextNote, 1, "cached");
         accept(&owner.events, note);
         let subscription = subscriptions(owner.events.clone())
-            .subscribe(Filter::new().kind(Kind::TextNote))
+            .subscribe_default(Filter::new().kind(Kind::TextNote))
             .unwrap();
         let first = subscription.live().snapshot();
         let second = subscription.live().snapshot();
@@ -4650,7 +4622,7 @@ mod tests {
     async fn unchanged_reads_skip_request_materialization() {
         let owner = test_events();
         let subscription = subscriptions(owner.events.clone())
-            .subscribe(Filter::new().kind(Kind::TextNote))
+            .subscribe_default(Filter::new().kind(Kind::TextNote))
             .unwrap();
         assert_eq!(
             subscription.core().level_metrics().request_materializations,
@@ -4676,7 +4648,7 @@ mod tests {
             );
         }
         let mut subscription = subscriptions(owner.events.clone())
-            .subscribe(Filter::new().kind(Kind::TextNote))
+            .subscribe_default(Filter::new().kind(Kind::TextNote))
             .unwrap();
         for _ in 0..1_000 {
             assert!(matches!(subscription.next().await, Some(Item::Event(_))));
@@ -4695,7 +4667,7 @@ mod tests {
             );
         }
         let subscription = subscriptions(owner.events.clone())
-            .subscribe(Filter::new().kind(Kind::TextNote))
+            .subscribe_default(Filter::new().kind(Kind::TextNote))
             .unwrap();
         let core = Arc::clone(subscription.core());
         let mapped = subscription.flat_map(|matched| [matched.event().id]);
@@ -4765,7 +4737,7 @@ mod tests {
             ..SubscribeOptions::default()
         };
         let subscription = subscriptions
-            .subscribe_with(filters.to_vec(), options)
+            .subscribe(filters.to_vec(), options)
             .unwrap();
         let core = subscription.core();
         let assert_reference = || {
@@ -4867,7 +4839,7 @@ mod tests {
             );
         }
         let subscription = subscriptions(owner.events.clone())
-            .subscribe(Filter::new().kind(Kind::TextNote))
+            .subscribe_default(Filter::new().kind(Kind::TextNote))
             .unwrap();
         let core = subscription.core();
         assert_eq!(core.results().events.len(), 10_000);
@@ -4952,7 +4924,7 @@ mod tests {
         let authors = Value::new(BTreeSet::from([alice.public_key()]));
         let subscriptions = subscriptions(events.clone());
         let subscription = subscriptions
-            .subscribe(LiveFilter::from(Filter::new()).authors(authors.live()))
+            .subscribe_default(LiveFilter::from(Filter::new()).authors(authors.live()))
             .unwrap();
         let results = subscription.live();
 
@@ -5001,8 +4973,8 @@ mod tests {
         let owner = test_events();
         let subscriptions = subscriptions(owner.events.clone());
         let fixed = Filter::new().kind(Kind::TextNote);
-        let first = subscriptions.subscribe(fixed.clone()).unwrap();
-        let second = subscriptions.subscribe(fixed).unwrap();
+        let first = subscriptions.subscribe_default(fixed.clone()).unwrap();
+        let second = subscriptions.subscribe_default(fixed).unwrap();
         assert!(Arc::ptr_eq(first.core(), second.core()));
         assert_eq!(
             subscriptions
@@ -5016,10 +4988,10 @@ mod tests {
         let left = Value::new(BTreeSet::from([alice]));
         let right = Value::new(BTreeSet::from([alice]));
         let left = subscriptions
-            .subscribe(LiveFilter::from(Filter::new()).authors(left.live()))
+            .subscribe_default(LiveFilter::from(Filter::new()).authors(left.live()))
             .unwrap();
         let right = subscriptions
-            .subscribe(LiveFilter::from(Filter::new()).authors(right.live()))
+            .subscribe_default(LiveFilter::from(Filter::new()).authors(right.live()))
             .unwrap();
         assert!(!Arc::ptr_eq(left.core(), right.core()));
         assert_eq!(
@@ -5044,10 +5016,10 @@ mod tests {
         let right = Value::new(BTreeSet::from([alice.public_key()]));
         let subscriptions = subscriptions(owner.events.clone());
         let left_subscription = subscriptions
-            .subscribe(LiveFilter::from(Filter::new()).authors(left.live()))
+            .subscribe_default(LiveFilter::from(Filter::new()).authors(left.live()))
             .unwrap();
         let right_subscription = subscriptions
-            .subscribe(LiveFilter::from(Filter::new()).authors(right.live()))
+            .subscribe_default(LiveFilter::from(Filter::new()).authors(right.live()))
             .unwrap();
         assert!(!Arc::ptr_eq(
             left_subscription.core(),
@@ -5088,10 +5060,10 @@ mod tests {
             ..SubscribeOptions::default()
         };
         let clone_a = base
-            .subscribe_with(Request::new([Filter::new()]), options.clone())
+            .subscribe(Request::new([Filter::new()]), options.clone())
             .unwrap();
         let clone_b = base
-            .subscribe_with(Request::new([Filter::new()]), options.clone())
+            .subscribe(Request::new([Filter::new()]), options.clone())
             .unwrap();
         assert!(Arc::ptr_eq(clone_a.core(), clone_b.core()));
 
@@ -5100,23 +5072,23 @@ mod tests {
             ..options.clone()
         };
         let other = base
-            .subscribe_with(Request::new([Filter::new()]), other_options)
+            .subscribe(Request::new([Filter::new()]), other_options)
             .unwrap();
         assert!(!Arc::ptr_eq(clone_a.core(), other.core()));
 
         let fixed_a = base
-            .subscribe_with(Request::new([Filter::new()]), options.clone())
+            .subscribe(Request::new([Filter::new()]), options.clone())
             .unwrap();
         let fixed_b = base
-            .subscribe_with(Request::new([Filter::new()]), options)
+            .subscribe(Request::new([Filter::new()]), options)
             .unwrap();
         assert!(Arc::ptr_eq(fixed_a.core(), fixed_b.core()));
 
         let reference = Nip19Event::new(id(42));
         let referenced = base
-            .subscribe(Request::new([Filter::new()]).event_references([reference]))
+            .subscribe_default(Request::new([Filter::new()]).event_references([reference]))
             .unwrap();
-        let unreferenced = base.subscribe(Filter::new()).unwrap();
+        let unreferenced = base.subscribe_default(Filter::new()).unwrap();
         assert!(!Arc::ptr_eq(referenced.core(), unreferenced.core()));
     }
 
@@ -5127,14 +5099,14 @@ mod tests {
         accept(&owner.events, note.clone());
         let subscriptions = subscriptions(owner.events.clone());
         let mut first = subscriptions
-            .subscribe(Filter::new().kind(Kind::TextNote))
+            .subscribe_default(Filter::new().kind(Kind::TextNote))
             .unwrap();
         assert!(matches!(first.next().await, Some(Item::Event(_))));
         let first_reader = first.reader.as_ref().unwrap().id;
         assert_eq!(first.core().lock().readers[&first_reader].queue.len, 0);
 
         let mut second = subscriptions
-            .subscribe(Filter::new().kind(Kind::TextNote))
+            .subscribe_default(Filter::new().kind(Kind::TextNote))
             .unwrap();
         assert!(Arc::ptr_eq(first.core(), second.core()));
         assert_eq!(second.next().await, Some(Item::Event(record(note))));
@@ -5149,7 +5121,7 @@ mod tests {
             let mut opened: Vec<_> = (0..count)
                 .map(|_| {
                     subscriptions
-                        .subscribe(Filter::new().kind(Kind::TextNote))
+                        .subscribe_default(Filter::new().kind(Kind::TextNote))
                         .unwrap()
                 })
                 .collect();
@@ -5247,7 +5219,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://stale.example").unwrap();
         let (subscriptions, _control) = relay_backed(&owner.events);
         let subscription = subscriptions
-            .subscribe_with(
+            .subscribe(
                 Request::new([Filter::new().kind(Kind::TextNote)]),
                 explicit(&relay),
             )
@@ -5276,7 +5248,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://release.example").unwrap();
         let (subscriptions, _control) = relay_backed(&owner.events);
         let subscription = subscriptions
-            .subscribe_with(
+            .subscribe(
                 Request::new([Filter::new().kind(Kind::TextNote)]),
                 explicit(&relay),
             )
@@ -5327,7 +5299,7 @@ mod tests {
         routing.install(fava_routing::Routers::new().with(FixedRouter(relay.clone())));
         let subscriptions = subscriptions(owner.events.clone()).with_relays(Some(routing), pool);
         let subscription = subscriptions
-            .subscribe(
+            .subscribe_default(
                 Filter::new()
                     .kind(Kind::TextNote)
                     .author(Keys::generate().public_key()),
@@ -5360,7 +5332,7 @@ mod tests {
         let (alice, bob) = (Keys::generate().public_key(), Keys::generate().public_key());
         let authors = Value::new(BTreeSet::from([alice]));
         let subscription = subscriptions
-            .subscribe(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
+            .subscribe_default(LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors.live()))
             .unwrap();
         let core = Arc::clone(subscription.core());
         wait_until(|| core.lock().held.route.is_some()).await;
@@ -5387,13 +5359,13 @@ mod tests {
         let filter = Request::new([Filter::new().kind(Kind::TextNote)]);
 
         let plain = subscriptions(owner.events.clone());
-        let none = plain.subscribe(filter.clone()).unwrap();
+        let none = plain.subscribe_default(filter.clone()).unwrap();
         let results = none.core().results();
         assert!(results.relays.is_empty() && results.eose);
 
         let (backed, _control) = relay_backed(&owner.events);
         let disabled = backed
-            .subscribe_with(
+            .subscribe(
                 filter.clone(),
                 SubscribeOptions {
                     relay_work: false,
@@ -5407,7 +5379,7 @@ mod tests {
         assert_eq!(backed.test_metrics.reqs_opened.load(Ordering::Relaxed), 0);
 
         let enabled = backed
-            .subscribe_with(filter.clone(), explicit(&relay))
+            .subscribe(filter.clone(), explicit(&relay))
             .unwrap();
         assert!(
             !enabled.core().results().eose,
@@ -5418,7 +5390,7 @@ mod tests {
         let after_shutdown = backed.shutdown();
         after_shutdown.await;
         let late = backed
-            .subscribe_with(
+            .subscribe(
                 filter,
                 SubscribeOptions {
                     relay_work: false,
@@ -5449,7 +5421,7 @@ mod tests {
                     let _entered = runtime.enter();
                     barrier.wait();
                     subscriptions
-                        .subscribe_with(
+                        .subscribe(
                             Request::new([Filter::new().kind(Kind::TextNote)]),
                             SubscribeOptions {
                                 on_relays: BTreeSet::from([relay]),
@@ -5508,7 +5480,7 @@ mod tests {
         for kind in 1_000..11_000 {
             drop(
                 subscriptions
-                    .subscribe(Filter::new().kind(Kind::Custom(kind)))
+                    .subscribe_default(Filter::new().kind(Kind::Custom(kind)))
                     .unwrap(),
             );
         }

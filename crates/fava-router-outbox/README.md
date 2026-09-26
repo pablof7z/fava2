@@ -29,7 +29,7 @@ let fava = Fava::builder(Stores { event_cache, unpublished_queue })
 
 - `Outbox::new` is an ordinary fava user: it builds two `FavaHandle` views
   inside the `Fava::routers` closure and returns
-  `Result<Outbox, SubscribeError>`, since opening its retained observation
+  `Result<Outbox, EventStoreError>`, since opening its retained observation
   can fail.
 - It keeps one bounded map, pubkey to its relay list or to "looked up, none
   found", 1,000 entries in an `lru` cache, least recently used evicted. Once a pubkey has an

@@ -6,7 +6,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use fava_accounts::{Accounts, SignError};
-use fava_event_store::{EventStore, EventStoreError};
+use fava_event_store::EventStore;
+pub use fava_event_store::EventStoreError;
 use fava_events::Events;
 use fava_publications::{
     Publication, PublicationId, PublicationState, PublicationStore, Publications,
@@ -24,7 +25,7 @@ pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqPhase, ReqState, Sent}
 pub use fava_relay_pools::RelayPool;
 pub use fava_scope::{ResolvedScope, Scope, ScopeError, Sources, Update};
 pub use fava_subscriptions::{
-    Item, LiveFilter, RelayReply, RelayStatus, Request, Results, SubscribeError, Subscription,
+    Item, LiveFilter, RelayReply, RelayStatus, Request, Results, Subscription,
 };
 
 /// Assembly and delegation only; each domain owner retains its own truth.
@@ -174,7 +175,7 @@ impl Fava {
             .expect("one delivery has one result")
     }
     /// Watches the current event level without opening routes or relay work.
-    pub fn watch(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
+    pub fn watch(&self, request: impl Into<Request>) -> Result<Subscription, EventStoreError> {
         self.default_handle().watch(request)
     }
     /// Returns current records from the one event level, including retained
@@ -189,7 +190,7 @@ impl Fava {
     /// Subscribes to the one event level over accepted Events and retained
     /// Publications, then reports every matching record that enters, changes,
     /// or leaves. The request is routed, and relays are asked for it.
-    pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
+    pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, EventStoreError> {
         self.default_handle().subscribe(request)
     }
     /// Stops admission synchronously. Await the owned future for all assembly
@@ -337,14 +338,14 @@ impl FavaHandle {
             .count(filters, self.subscription_options())
     }
 
-    pub fn watch(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
+    pub fn watch(&self, request: impl Into<Request>) -> Result<Subscription, EventStoreError> {
         self.subscriptions
-            .watch_with(request, self.subscription_options())
+            .watch(request, self.subscription_options())
     }
 
-    pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, SubscribeError> {
+    pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, EventStoreError> {
         self.subscriptions
-            .subscribe_with(request, self.subscription_options())
+            .subscribe(request, self.subscription_options())
     }
 
     fn subscription_options(&self) -> SubscribeOptions {

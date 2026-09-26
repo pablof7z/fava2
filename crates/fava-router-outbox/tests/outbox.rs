@@ -1092,7 +1092,7 @@ async fn two_routes_for_the_same_unknown_pubkey_ask_each_indexer_once() {
 async fn store_failure_after_construction_leaves_pubkeys_unknown_for_retry() {
     // `held`'s retained watch opens over an empty author set (nothing is
     // tracked yet), so it never reads the store at construction and always
-    // succeeds; `SubscribeError::Store` is exercised through the in-hand read
+    // succeeds; `EventStoreError` is exercised through the in-hand read
     // and the lookup subscribe inside `open_for`, both driven by non-empty
     // author filters.
     let bob = Keys::generate();

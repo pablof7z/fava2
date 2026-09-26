@@ -399,7 +399,7 @@ same `watch` and `subscribe` an app uses ([Routing](routing.md)). It is called o
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`, `ScopeError`),
 the subscription types (`Subscription`, `Request`, `LiveFilter`, `Item`, `Results`,
-`RelayReply`, `RelayStatus`, `SubscribeError`), the relay types (`Relay`, `Req`, `ReqPhase`,
+`RelayReply`, `RelayStatus`), `EventStoreError`, the relay types (`Relay`, `Req`, `ReqPhase`,
 `ReqState`, `Count`, `Sent`, `RelayDocument`), `RelayPool`, `EventRecord`, `Source`, `AcceptError`,
 `EventInput` and `Stores` (A11).
 
