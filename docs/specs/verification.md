@@ -577,7 +577,11 @@ numbers in it are the user's example. A performance result is reported with how 
   no nextest and no leak-timeout check: nextest's stdout-leak failures under load came from a spawn
   race in the runner on macOS, not from a test.
 - A5. Relay fixtures are real relays built before tests, never downloaded or built by a test: pinned
-  `nostr-rs-relay` 0.8.12 (patched to report its bound address), Verse `groups_relay` for NIP-29,
+  `nostr-rs-relay` 0.8.12 (patched to report its bound address, and so that a query aborts only
+  while a checkpoint runs, not when another query briefly holds the checkpoint lock; it kept a
+  REQ's EOSE from ever coming), on a disk database in its disposable directory (its in-memory
+  mode shares one cache whose table locks fail a read that overlaps a write, again with no EOSE),
+  Verse `groups_relay` for NIP-29,
   and a NIP-01 wire helper behind the NIP-42 AUTH profiles. Every fixture binds `127.0.0.1:0`. The
   choice of relays is the agent's; the user named Croissant in the predecessor repository, which
   fava2 does not use because no verified Croissant binary is in the checkout.

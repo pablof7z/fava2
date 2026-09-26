@@ -38,3 +38,58 @@ diff --git a/src/server.rs b/src/server.rs
          // run hyper in this thread.  This is why the thread does not return.
          if let Err(e) = server.await {
             eprintln!("server error: {e}");
+diff --git a/src/repo/sqlite.rs b/src/repo/sqlite.rs
+--- a/src/repo/sqlite.rs
++++ b/src/repo/sqlite.rs
+@@ -21,6 +21,7 @@
+ use rusqlite::OpenFlags;
+ use std::fmt::Write as _;
+ use std::path::Path;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::Arc;
+ use std::thread;
+ use std::time::Duration;
+@@ -30,6 +31,11 @@
+ use tracing::{debug, info, trace, warn};
+
+ use crate::repo::{now_jitter, NostrRepo};
++
++/// True while a checkpoint holds `checkpoint_in_progress`. A running query asks this, never
++/// `checkpoint_in_progress.try_lock()`: another query's own brief hold of that lock made
++/// `try_lock` fail, and the query aborted with no EOSE.
++static CHECKPOINT_BLOCKING: AtomicBool = AtomicBool::new(false);
+ use nostr::key::Keys;
+
+ pub type SqlitePool = r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>;
+@@ -432,7 +438,7 @@
+                         // check if a checkpoint is trying to run, and abort
+                         if row_count % 100 == 0 {
+                             {
+-                                if self.checkpoint_in_progress.try_lock().is_err() {
++                                if CHECKPOINT_BLOCKING.load(Ordering::Acquire) {
+                                     // lock was held, abort this query
+                                     debug!(
+                                         "query aborted due to checkpoint (cid: {}, sub: {:?})",
+@@ -476,7 +482,7 @@
+                                 return ok;
+                             }
+                             // check if a checkpoint is trying to run, and abort
+-                            if self.checkpoint_in_progress.try_lock().is_err() {
++                            if CHECKPOINT_BLOCKING.load(Ordering::Acquire) {
+                                 // lock was held, abort this query
+                                 debug!(
+                                     "query aborted due to checkpoint (cid: {}, sub: {:?})",
+@@ -1302,11 +1308,13 @@
+                             // take a lock that will prevent new readers.
+                             info!("blocking new readers to perform wal_checkpoint");
+                             _guard = Some(checkpoint_in_progress.lock().await);
++                            CHECKPOINT_BLOCKING.store(true, Ordering::Release);
+                         }
+                         debug!("running wal_checkpoint(TRUNCATE)");
+                         if let Ok(new_size) = checkpoint_db(&mut conn) {
+                             current_wal_size = new_size;
+                         }
++                        CHECKPOINT_BLOCKING.store(false, Ordering::Release);
+                     }
+                 }
+             };

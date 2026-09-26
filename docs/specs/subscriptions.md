@@ -785,7 +785,12 @@ follow it while adding relay demand; the separate pending machinery goes. The us
 - A8. The aggregate `eose` is true when the subscription asks no relay, false while its held
   relay demand has not caught up with the current request, and otherwise true when every routed
   relay has eosed or is Closed. A relay's `Eose` item comes once it sent EOSE for every REQ the
-  subscription holds there, after every event it sent before that EOSE.
+  subscription holds there, after every event it sent before that EOSE. Every read of the
+  results (and a new reader's first items) shows the relay replies folded from the REQ states
+  read by the same pass that drained the events, never from a later read of those states: a
+  later read can show an EOSE whose preceding events the shown records lack (found by
+  `/query wait` and `/relay sent` in the explorer E2E, where a record already held from a
+  publication gained its relay source after `eosed` read true).
 - A9. `LiveFilter` takes live sets (`Live<BTreeSet<_>>`) for `ids`, `authors`, `kinds` and any
   single-letter tag. A live field replaces the filter's own value for that field; a union is
   built as one live value. A filter whose live set is empty matches nothing and opens no REQ.
