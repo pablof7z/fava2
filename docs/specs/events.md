@@ -587,7 +587,10 @@ for it to be simplified.
   read that then finds nothing (expired or deleted in between), the copy is treated as a new event.
 - A4. For a held copy, `fava-events` delivers the held record with the batch's source added as an
   `Added` change to the watches whose filters match it, after the save; a watch already holding it
-  gets the record replaced, not a second event.
+  gets the record replaced, not a second event. A copy whose source the held record already carries
+  changes nothing: it is neither saved nor delivered. The `slow_observer` and `observer_latency`
+  benchmarks caught the unchanged record being delivered again (1 to 4 times in 4.5 million
+  deliveries).
 - A5. A version of a replaceable or addressable event is newer when its `created_at` is later, or equal
   with the lower id. The best known version per coordinate is kept in memory for 4,096 coordinates;
   on a miss `fava-events` asks the store. An event that is not newer is ignored before verification.

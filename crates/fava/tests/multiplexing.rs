@@ -2309,6 +2309,9 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
 #[ignore]
 fn accept_baseline() {
     let _serial = BENCH_LOCK.blocking_lock();
+    // `Fava::builder(..).build()` takes the Tokio runtime once and panics off one.
+    let runtime = benchmark_runtime();
+    let _entered = runtime.enter();
     const PREFILL: usize = 50_000;
     const MEASURED: usize = 10_000;
     let corpus = load_events(&workload::events_path(), PREFILL + MEASURED);

@@ -500,6 +500,11 @@ impl Events {
                         results[index] = Some(Err(error));
                         continue;
                     }
+                    Ok(Some(held)) if held.sources().contains(&source) => {
+                        // A copy from a source the record already carries changes nothing.
+                        results[index] = Some(Ok(()));
+                        continue;
+                    }
                     Ok(Some(held)) => {
                         let mut sources = held.sources().clone();
                         sources.insert(source.clone());

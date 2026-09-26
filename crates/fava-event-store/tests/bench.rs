@@ -446,6 +446,8 @@ fn print_summary_row(name: &str, runs: usize, summary: Summary) {
 }
 
 fn run_cell(root: &Path, input: &Path, shapes: &[Shape], n: usize) -> BenchResult<CellResult> {
+    // A fresh worktree has no `tmp/bench` (the corpus can be given by `FAVA_BENCH_EVENTS`).
+    std::fs::create_dir_all(root.join("tmp/bench"))?;
     let database = DatabaseFiles::new(root.join("tmp/bench").join(format!(
         "event-store-bench-{}-{n}.sqlite",
         std::process::id()
