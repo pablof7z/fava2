@@ -1,5 +1,6 @@
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn runfile(path: &str) -> PathBuf {
     PathBuf::from(std::env::var("TEST_SRCDIR").expect("Bazel runfiles directory"))
@@ -7,36 +8,51 @@ fn runfile(path: &str) -> PathBuf {
         .join(path)
 }
 
-fn external_runfile(name: &str) -> PathBuf {
-    let root = PathBuf::from(std::env::var("TEST_SRCDIR").expect("Bazel runfiles directory"));
-    let matches = std::fs::read_dir(&root)
-        .expect("read Bazel runfiles directory")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path().join(name))
-        .filter(|candidate| candidate.is_file())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        matches.len(),
-        1,
-        "expected exactly one declared runfile named {name}"
-    );
-    matches.into_iter().next().unwrap()
-}
-
 #[test]
-fn replaceable_update_scenarios_use_shared_fixtures() {
+fn update_script_runs_against_the_ordinary_fixture() {
     let runner = runfile("examples/crates/e2e-support/live/run-supervised.py");
     let app = runfile("examples/e2e/replaceable-update/replaceable-update");
-    let ordinary_relay = external_runfile("nostr-rs-relay__bin");
+    let script =
+        std::fs::read_to_string(runfile("examples/e2e/replaceable-update/scripts/update.txt"))
+            .expect("read scripts/update.txt");
+    let ordinary_relay = runfile(env!("FAVA_E2E_ORDINARY_RELAY_RUNFILE"));
+    let verifier = runfile(env!("FAVA_E2E_NIP01_WIRE_RUNFILE"));
     let temporary = std::env::var("TEST_TMPDIR").expect("Bazel writable test directory");
-    let status = Command::new("python3")
+    let mut child = Command::new("python3")
         .arg(runner)
         .arg("--")
         .arg(app)
+        .env("TMPDIR", &temporary)
         .env("FAVA_E2E_PROFILE", "ordinary")
         .env("FAVA_E2E_ORDINARY_RELAY_BIN", ordinary_relay)
-        .env("TMPDIR", &temporary)
-        .status()
+        .env("FAVA_E2E_NIP01_WIRE_BIN", verifier)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("start the shared E2E launcher");
-    assert!(status.success(), "shared E2E launcher failed: {status}");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(script.as_bytes())
+        .expect("write the script");
+    let output = child.wait_with_output().expect("wait for the launcher");
+    assert!(
+        output.status.success(),
+        "the update script failed: {}\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("stdout is text");
+    for line in script
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+    {
+        assert!(
+            stdout.contains(&format!("> {line}\n")),
+            "`{line}` did not run"
+        );
+    }
 }

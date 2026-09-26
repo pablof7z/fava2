@@ -17,7 +17,7 @@ mod wait;
 pub use account::{AccountCommand, KeyCommand};
 pub use args::{PublishArgs, ReadArgs};
 pub use event::EventCommand;
-pub use output::{CommandError, Output};
+pub use output::{CommandError, Output, event_output, tags_output};
 pub use run::{Commands, Session, run};
 pub use scope::ScopeCommand;
 pub use wait::wait_until;

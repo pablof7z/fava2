@@ -5,7 +5,7 @@ use fava::{FavaHandle, Request, Results, Scope, Sent, Sources, Update};
 use fava_live::{Level, Live};
 use nostr::prelude::{Event, EventBuilder, Filter, PublicKey, RelayUrl, Tag, Timestamp};
 
-use crate::output::{CommandError, Output};
+use crate::output::{CommandError, Output, event_output};
 use crate::run::Session;
 use crate::wait::wait_until;
 
@@ -30,7 +30,7 @@ pub struct PublishArgs {
 
 impl PublishArgs {
     /// Publishes the builder to exactly the named relays and returns once every
-    /// destination has answered: `{ event_id, published, destinations, answers }`.
+    /// destination has answered: `{ event_id, event, published, destinations, answers }`.
     pub async fn publish(
         &self,
         session: &Session,
@@ -92,6 +92,7 @@ impl PublishArgs {
             .collect();
         Ok(Output::record([
             ("event_id", state.event().id.into()),
+            ("event", event_output(state.event())),
             ("published", state.published().into()),
             (
                 "destinations",

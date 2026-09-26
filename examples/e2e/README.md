@@ -15,4 +15,4 @@ the shared [fixture instructions](../crates/e2e-support/live/README.md) describe
 | [`relay-auth/`](relay-auth/) | NIP-42: one asynchronous app policy, current physical-Connection state, account isolation, reset and stale-result rejection. |
 | [`simple-groups/`](simple-groups/) | Simple groups: read, post into several at once, manage, and read saved groups. Observes group content and authoritative state, posts one event into two groups, runs NIP-29 management operations, and reacts to kind-10009 winners. |
 | [`publication-progress/`](publication-progress/) | Publication progress: fixed-destination terminality, exact success, and routed work that remains open. |
-| [`replaceable-update/`](replaceable-update/) | Replaceable updates: build once from the app-selected current `EventRecord`, publish one complete event, and accept optimistic races without hidden rebasing. |
+| [`replaceable-update/`](replaceable-update/) | the follow-list REPL: build an edit from the list shown (`follow`, `unfollow`), publish the complete event later, and accept optimistic races without hidden rebasing, driven by a checked-in script. |

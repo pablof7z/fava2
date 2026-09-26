@@ -51,7 +51,9 @@ $me = /account add-signer $bob.secret_key
 
 `run`, `Commands`, `Session` (`fava()`, `state::<T>()`), `Output`, `CommandError`,
 `KeyCommand`, `AccountCommand`, `EventCommand`, `ScopeCommand`, `PublishArgs`, `ReadArgs`,
-`wait_until`. An app defines one clap `Subcommand` enum that mounts the shared commands it
+`wait_until`, and `event_output` and `tags_output`, which render an event as
+`{ id, author, kind, created_at, content, tags }` and tags as rows of text, as the shared
+commands do. An app defines one clap `Subcommand` enum that mounts the shared commands it
 needs beside its own, implements `Commands::run` and calls `e2e_repl::run::<App>()`. Its
 own state that outlives a line (a live composition, say) is `Session::state::<T>()`: one
 `Default` value per type, dropped before `Fava` shuts down. See

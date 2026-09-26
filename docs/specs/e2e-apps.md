@@ -480,11 +480,11 @@ exist yet.
 The user decided these; master does not do them.
 
 - Every e2e app is a REPL a person uses and a script drives ("the idea is that e2e apps is a repl
-  that allows the user to do real things with it", 2026-08-27 20:24). Firm. Master: only `account`
-  and `reactive-feed` are REPLs (A2).
+  that allows the user to do real things with it", 2026-08-27 20:24). Firm. Master: only `account`,
+  `reactive-feed` and `replaceable-update` are REPLs (A2).
 - The README shows an external developer how the app uses fava2 (2026-08-27 20:50). Firm. Master:
-  the `account` and `reactive-feed` READMEs do; the other six describe fixture contracts and
-  scenarios (A7).
+  the `account`, `reactive-feed` and `replaceable-update` READMEs do; the other five describe
+  fixture contracts and scenarios (A7).
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. Master: no app calls several `Fava` and `FavaHandle` methods ([Public API owed an
   app](#public-api-owed-an-app)).
@@ -495,8 +495,9 @@ The user decided these; master does not do them.
   workspace member with its Bazel tests under `//examples/...`. Example-only shared crates live in
   `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
-- A2. Only `account` and `reactive-feed` are REPLs. The other six apps are fixed scenario runs:
-  each runs its asserted scenarios once and exits, and none reads commands from its user. That falls short of
+- A2. Only `account`, `reactive-feed` and `replaceable-update` are REPLs. The other five apps are
+  fixed scenario runs: each runs its asserted scenarios once and exits, and none reads commands
+  from its user. That falls short of
   the user's 2026-08-27 20:24 demand that an e2e app be a REPL a person can use and a script can
   drive; each moves into its vertical's REPL in its own change (A19).
 - A3. Every app has an automated run in Cargo (`tests/e2e.rs`) and Bazel (`:e2e`) that runs its
@@ -516,8 +517,8 @@ The user decided these; master does not do them.
 - A6. An automated run never reaches the network. A person may give the explorer up to three
   `--relay wss://…` relays for read-only reads; these are never publication destinations.
 - A7. Each app's README says what a person can do with it (a short session), then the Rust that
-  does it, taken from the app, and how to run it. The `account` and `reactive-feed` READMEs do; the
-  other six still describe their fixture contracts and scenarios in detail and change as each becomes a REPL
+  does it, taken from the app, and how to run it. The `account`, `reactive-feed` and `replaceable-update`
+  READMEs do; the other five still describe their fixture contracts and scenarios in detail and change as each becomes a REPL
   (A19). The user asked for a README that shows an app developer how the app uses fava2
   (2026-08-27 20:50).
 - A8. Apps reach fava2 only through its public API: no mock, no direct store or transport access,
@@ -601,6 +602,16 @@ The user decided these; master does not do them.
   `/event publish`, where the fixed scenario used a second `Fava`, so the feed also holds them as
   its own publications. `/feed provenance`, which reads the relays alone, is what shows the relays
   hold them; the scenario no longer shows a relay pushing an edit to the open subscription.
+- A28. The `replaceable-update` app is the REPL of editing a follow list: `/follow winner <author>
+  <event>` opens `follow_lists` for the author and waits until that event is the one list shown
+  and signed, `/follow add|remove <author> <key>...` builds the `follow` or `unfollow` edit of the
+  list shown and returns `{ edit, content, tags }`, and `/follow publish <edit>` publishes the
+  built edit as built, with the shared publishing flags. Building and publishing are two commands
+  because the race in the scenario needs the competing list to land between them. Every event
+  result carries `tags` and a publish result carries the published `event`, so a script checks
+  what an edit kept. A script fixes `--created-at` where the update must lose or win by time (a
+  base at 1700000000, an edit at 1700000001, a competitor at 1700000002); an edit published
+  without one is stamped now and differs from the base's time.
 
 ## Design
 
@@ -622,7 +633,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 | `relay-auth` | NIP-42: one app policy, a pending read decision, author-bound sends, a send waiting for a signer, declines, relay rejections, and stale results after reconnect. |
 | `simple-groups` | NIP-29 on two real group relays: group state, metadata and membership changes, one event posted to two groups, saved-group lists, and host keys checked against NIP-11. |
 | `publication-progress` | Publication outcomes: exact per-relay answers, terminal fixed publications, routed ones that stay open, and an unanswered relay. |
-| `replaceable-update` | Editing a follow list from a chosen current record, and an optimistic race where a later replacement wins without the edit absorbing it. |
+| `replaceable-update` | A REPL (A28) for editing a follow list from a chosen current record, and an optimistic race where a later replacement wins without the edit absorbing it. |
 | `relay-query-routing-explorer` | NIP-11, a signed round trip, live-filter subscriptions, and routed reads through Outbox then Fallback. |
 
 Each app is package `fava2-<app>` (A1) with a README of what it does, how to run it and the public
