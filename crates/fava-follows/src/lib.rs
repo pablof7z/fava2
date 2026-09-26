@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use fava::{EventRecord, Fava, LiveFilter, SubscribeError, Subscription};
 use fava_live::Live;
-use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, Tag, Tags};
+use nostr::prelude::{Event, EventBuilder, Filter, Kind, PublicKey, Tag, Tags, Timestamp};
 
 /// The current NIP-02 follow list of each of `authors`, including one the
 /// app published but has not signed yet.
@@ -50,7 +50,9 @@ fn keys(kind: Kind, tags: &Tags) -> Vec<PublicKey> {
 /// result is then a new kind-3 event with empty content and only the added
 /// `p` rows. Existing readable `p` entries are compared semantically. Every
 /// other tag, including malformed `p` rows, and the original content survive
-/// unchanged. The returned builder has no timestamp; publishing sets it.
+/// unchanged. An edit of `base` is stamped `max(now, base.created_at + 1)`, so
+/// it wins over `base` in the same second; a new list has no timestamp and
+/// publishing sets it.
 pub fn follow(
     base: Option<&EventRecord>,
     keys: impl IntoIterator<Item = PublicKey>,
@@ -72,8 +74,9 @@ pub fn follow(
 /// Removes the supplied keys from a follow list, signed or not.
 ///
 /// Only readable matching `p` rows are removed. Unknown tags, malformed rows,
-/// ordering among surviving tags and content are retained exactly. The returned
-/// builder has no timestamp; publishing sets it.
+/// ordering among surviving tags and content are retained exactly. The builder
+/// is stamped `max(now, base.created_at + 1)`, so it wins over `base` in the
+/// same second.
 pub fn unfollow(base: &EventRecord, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder {
     let keys: BTreeSet<_> = keys.into_iter().collect();
     let mut builder = edit_builder(base);
@@ -97,9 +100,14 @@ fn key_tag(key: PublicKey) -> Tag {
     Tag::parse(["p".to_owned(), key.to_hex()]).expect("a public key forms a valid p tag")
 }
 
+/// An edit of `base`, stamped `max(now, base.created_at + 1)` so it replaces
+/// `base` even when both fall in the same second.
 fn edit_builder(base: &EventRecord) -> EventBuilder {
     let event = base.event();
-    EventBuilder::new(event.kind, event.content.clone()).tags(event.tags.clone())
+    let after_base = Timestamp::from_secs(event.created_at.as_secs().saturating_add(1));
+    EventBuilder::new(event.kind, event.content.clone())
+        .tags(event.tags.clone())
+        .custom_created_at(Timestamp::now().max(after_base))
 }
 
 #[cfg(test)]
@@ -450,7 +458,7 @@ mod tests {
 
         let followed = follow(Some(&base), [kept, added]);
         assert_eq!(followed.content, "keep this content");
-        assert_eq!(followed.created_at, None);
+        assert!(followed.created_at.unwrap() >= Timestamp::now() - 5);
         assert_eq!(
             rows(&followed),
             vec![
@@ -471,7 +479,7 @@ mod tests {
 
         let unfollowed = unfollow(&base, [kept]);
         assert_eq!(unfollowed.content, "keep this content");
-        assert_eq!(unfollowed.created_at, None);
+        assert!(unfollowed.created_at.unwrap() >= Timestamp::now() - 5);
         assert_eq!(
             rows(&unfollowed),
             vec![
@@ -482,6 +490,25 @@ mod tests {
                     "unchanged".to_owned()
                 ],
             ]
+        );
+    }
+
+    #[test]
+    fn an_edit_of_a_list_stamped_now_or_later_is_one_second_after_it() {
+        let key = Keys::generate().public_key();
+        let stamped = Timestamp::now().as_secs() + 100;
+        let base = EventRecord::new(
+            Arc::new(list(&Keys::generate(), stamped, &[key])),
+            [Source::Local],
+        );
+        let other = Keys::generate().public_key();
+        assert_eq!(
+            follow(Some(&base), [other]).created_at,
+            Some(Timestamp::from_secs(stamped + 1))
+        );
+        assert_eq!(
+            unfollow(&base, [key]).created_at,
+            Some(Timestamp::from_secs(stamped + 1))
         );
     }
 }

@@ -38,7 +38,8 @@ fava.publish(follow(list.as_ref(), [dave]))?;
   events, so an ordinary `p` mention never becomes a follow.
 - `follow` and `unfollow` take the current list as an `EventRecord` and keep its
   content, unreadable rows and unrelated tags. `follow` takes `None` when no list
-  exists and starts from an empty kind-3 event. They return a builder with no
-  timestamp; publishing sets it.
+  exists and starts from an empty kind-3 event. An edit of a list is stamped
+  `max(now, list.created_at + 1)`, so it wins over that list even in the same
+  second; a new list has no timestamp and publishing sets it.
 
 This crate keeps no state. It opens subscriptions through `fava` like any app.
