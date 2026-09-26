@@ -60,9 +60,8 @@ impl Shared {
     /// when the policy agrees, even before anything is refused: some relays
     /// quietly leave events out for unauthenticated connections. The main
     /// connection answers as its required account when it has one; otherwise
-    /// a pending sender supplies ordinary send-only AUTH. REQs and counts
-    /// matter only when neither supplies an identity, and the policy is asked
-    /// only once per connection.
+    /// a pending sender supplies ordinary send-only AUTH. Otherwise the
+    /// policy still picks the account, and is asked only once per connection.
     pub(super) fn auth_wanted(&self, conn: Conn) -> Option<(String, Option<PublicKey>)> {
         let mut state = self.lock();
         let sender = state
@@ -73,9 +72,6 @@ impl Shared {
             })
             .min_by_key(|send| send.awaiting_auth.is_none())
             .map(|send| send.event.pubkey);
-        // Without a required account or send to authenticate for, Main asks
-        // only if it has REQs or counts whose answers could depend on it.
-        let reads = !state.subscriptions.is_empty() || !state.counts.is_empty();
         let current = state.conns.get_mut(&conn)?;
         if !matches!(current.auth, Auth::None) {
             return None;
@@ -84,7 +80,7 @@ impl Shared {
             Conn::Main => self.required_account.or(sender),
             Conn::Author(author) => Some(author),
         };
-        if required.is_none() && (current.declined || !reads) {
+        if required.is_none() && current.declined {
             return None;
         }
         let challenge = current.challenge.clone()?;

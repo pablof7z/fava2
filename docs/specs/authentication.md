@@ -577,16 +577,12 @@ an account by its public key ([Accounts](accounts.md)).
 - A5. `AuthenticationChallenge` carries `relay` (the URL), `text` (the challenge), `attempt` (which
   connection to that relay this is, counting from 1) and `required_account` (the account the
   connection must authenticate as, if any).
-- A6. The policy is asked only when the connection holds a challenge and has a reason to
-  authenticate: a required account, a pending send, or an open REQ or COUNT. A challenge that
-  arrives with none of these is kept, and the policy is asked when one appears. The user said
-  "we should always be listening for auth challenges and applying the auth policy the app wants
-  for it" (2026-08-31 10:29) and "even if the app had no signers, we would still need to run the
-  authentication policy of the app" (2026-08-31 10:32). Master always listens: every challenge is
-  kept on its connection. It does not apply the policy to a challenge on a connection with no
-  required account, no pending send and no open REQ or COUNT.
-  Open: whether that satisfies "always … applying the auth policy" is the user's decision; the user's
-  words do not say whether a challenge nothing is waiting on must reach the policy.
+- A6. Every challenge a connection receives reaches the policy, whether or not a required
+  account, a pending send, an open REQ or a COUNT is waiting. The user said "we should always
+  be listening for auth challenges and applying the auth policy the app wants for it"
+  (2026-08-31 10:29) and "even if the app had no signers, we would still need to run the
+  authentication policy of the app" (2026-08-31 10:32). The only exception is A8's: after the
+  policy declines with no required account, it is not asked again on that connection.
 - A7. A challenge is answered as soon as the policy agrees, before any `auth-required:` refusal,
   because some relays leave events out for an unauthenticated connection without saying so.
 - A8. The policy is asked once per challenge. When it declines with no required account, it is
@@ -675,8 +671,7 @@ completes leaves what waits waiting (A3).
 
 AUTH is handled inside the relay connection that received the challenge ([Relays](relays.md));
 REQs, COUNTs, sends and publications do not handle it (A19). A relay's `AUTH` frame stores the
-challenge on its connection. The policy is asked when the connection has a reason to
-authenticate (A6), without waiting for a refusal (A7). A `CLOSED` or `OK` false with an
+challenge on its connection. The policy is asked at once (A6), without waiting for a refusal (A7). A `CLOSED` or `OK` false with an
 `auth-required:` message makes the refused REQ, COUNT or send wait for authentication when the
 connection can still authenticate; otherwise it ends with the relay's message (A14).
 

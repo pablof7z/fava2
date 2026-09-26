@@ -2250,6 +2250,32 @@ async fn a_declined_author_is_refused_without_a_second_connection() {
     );
 }
 
+#[tokio::test]
+async fn a_challenge_nothing_waits_on_still_reaches_the_policy() {
+    let reader = Keys::generate();
+    let (transport, mut control) = ChannelTransport::new();
+    let context = Relay::with_authentication(
+        url(),
+        transport,
+        accepting_events(),
+        Arc::new(ReadsOnly(reader.clone())),
+        Arc::new(Signer(vec![reader.clone()])),
+    );
+    let _relay = demanding(context.clone());
+    let mut connection = connect(&mut control).await;
+    send(
+        &connection,
+        InboundFrame::Auth {
+            challenge: "idle".into(),
+        },
+    )
+    .await;
+    let OutboundFrame::Auth { event } = written(&mut connection).await else {
+        panic!("expected AUTH with nothing waiting");
+    };
+    assert_eq!(event.pubkey, reader.public_key());
+}
+
 /// Authenticates for reads; declines any required author after a moment.
 struct ReadsOnly(Keys);
 
