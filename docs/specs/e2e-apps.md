@@ -481,10 +481,11 @@ The user decided these; master does not do them.
 
 - Every e2e app is a REPL a person uses and a script drives ("the idea is that e2e apps is a repl
   that allows the user to do real things with it", 2026-08-27 20:24). Firm. Master: only `account`,
-  `reactive-feed`, `replaceable-update`, `publication-progress` and `simple-groups` are REPLs (A2).
+  `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups` and `relay-auth`
+  are REPLs (A2).
 - The README shows an external developer how the app uses fava2 (2026-08-27 20:50). Firm. Master:
-  the `account`, `reactive-feed`, `replaceable-update`, `publication-progress` and `simple-groups`
-  READMEs do; the other three describe fixture contracts and scenarios (A7).
+  the `account`, `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups`
+  and `relay-auth` READMEs do; the other two describe fixture contracts and scenarios (A7).
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. Master: no app calls several `Fava` and `FavaHandle` methods ([Public API owed an
   app](#public-api-owed-an-app)).
@@ -495,8 +496,8 @@ The user decided these; master does not do them.
   workspace member with its Bazel tests under `//examples/...`. Example-only shared crates live in
   `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
-- A2. Only `account`, `reactive-feed`, `replaceable-update`, `publication-progress` and `simple-groups` are
-  REPLs. The other three apps are fixed scenario runs: each runs its asserted scenarios once and exits,
+- A2. Only `account`, `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups`
+  and `relay-auth` are REPLs. The other two apps are fixed scenario runs: each runs its asserted scenarios once and exits,
   and none reads commands from its user. That falls short of
   the user's 2026-08-27 20:24 demand that an e2e app be a REPL a person can use and a script can
   drive; each moves into its vertical's REPL in its own change (A19).
@@ -518,7 +519,7 @@ The user decided these; master does not do them.
   `--relay wss://…` relays for read-only reads; these are never publication destinations.
 - A7. Each app's README says what a person can do with it (a short session), then the Rust that
   does it, taken from the app, and how to run it. The `account`, `reactive-feed`,
-  `replaceable-update`, `publication-progress` and `simple-groups` READMEs do; the other three still describe their fixture contracts and scenarios in detail and change as each becomes a REPL
+  `replaceable-update`, `publication-progress`, `simple-groups` and `relay-auth` READMEs do; the other two still describe their fixture contracts and scenarios in detail and change as each becomes a REPL
   (A19). The user asked for a README that shows an app developer how the app uses fava2
   (2026-08-27 20:50).
 - A8. Apps reach fava2 only through its public API: no mock, no direct store or transport access,
@@ -657,13 +658,34 @@ The user decided these; master does not do them.
   group is created, because the group relays send no state to an unauthenticated read.
 - A31. Every REPL's `Fava` answers a relay's NIP-42 challenge as the account the relay
   requires, else as the current account, and declines when neither exists, where an app passing
-  no policy declines every challenge. Group relays need this; the ordinary fixture relays never
-  challenge. Which challenges an app answered or declined is not observed by the engine.
+  no policy declines every challenge, unless the app supplies its own (A33). Group relays need
+  this; the ordinary fixture relays never challenge. Which challenges an app answered or declined
+  is not observed by the engine.
 - A32. `e2e_repl::publish_in(session, scope, builder)` is the one publishing door: it waits until
   the publication is terminal and returns `{ event_id, event, published, destinations,
   answers }`. `PublishArgs::publish` builds its scope from `--relay` and calls it, and `/group`
   calls it with a group's host scope. `e2e_repl::sent_by` reads what one relay sent by a
   subscription that asks only that relay; `/feed provenance` and `/group sent-by` both use it.
+- A33. The `relay-auth` app is the REPL of NIP-42 where the script is the app's policy. The
+  policy is built with the session's `Fava`, so the engine gains one hook,
+  `Commands::auth_policy(current, states)`, whose default is A31's policy; `states` is the value
+  `Session::state` reads, which is how the policy and the app's commands share a queue.
+  The app's policy puts every challenge on that queue and waits for a line: `/auth next` takes
+  the next one as `{ prompt, relay, attempt, required_account }`, `/auth allow <prompt>
+  <account>` and `/auth decline <prompt>` answer it, `/auth cancelled <prompt>` waits until the
+  decision is no longer awaited and shows that a late answer is rejected, and `/auth idle` says
+  whether no challenge is waiting. The operations that raise a challenge return at once and are
+  kept under numbers: `/read open|wait|release` (an explicit-relay subscription; `wait` reads
+  until that relay's EOSE and shows the events that relay sent, `release` drops it and waits
+  until the relay disconnects), `/publication publish|publish-signed|wait` (a builder or an
+  already signed event) and `/send start|settled|unsettled` (`Relay::send`; `unsettled --ms`
+  fails if the send settles within the time). `/signed create` signs with any secret key
+  without adding it to Accounts, for an author absent from Accounts and for a send whose signer
+  arrives later; `/account list --account <key>` reads one account's `can_sign`. The expected
+  messages are the fixture relays' own, checked whole. Dropped from the fixed run: the
+  scenario's stdout witness lines, and its check that a stale attempt is numbered above 1
+  exactly (the script checks the first attempt is 1 and the second is not). `--limit 1` and
+  the exact-event check stay: the read shows exactly the one event the relay sent.
 
 ## Design
 
@@ -682,7 +704,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 | `account` | The account vertical's REPL: generating keys; adding, selecting, clearing and removing accounts through `Accounts`; two watches across a burst of transitions, and closure after `/shutdown`; signing as the current or a named account; publishing on a fixture relay and reading it back from the relay with the cache off; a subscription that follows the current account across a switch. Driven by three checked-in scripts (A18, A21). |
 | `publish-as-account` | Publishing as the current or a scoped account, signing without publishing, publishing an already-signed event (including an author absent from Accounts), the refusals with no current account or no signer, and NIP-42 challenges that name the event author. |
 | `reactive-feed` | A REPL (A27) over a feed that stays live as the current account changes: the current account feeds its follow list, whose authors feed their saved groups, and each group's state; relay connections open and close with that demand. |
-| `relay-auth` | NIP-42: one app policy, a pending read decision, author-bound sends, a send waiting for a signer, declines, relay rejections, and stale results after reconnect. |
+| `relay-auth` | A REPL (A33) for NIP-42 where the script is the app's policy: a pending read decision, author-bound publications, a send waiting for a signer, declines, relay rejections, and stale results after reconnect. |
 | `simple-groups` | A REPL (A30) for NIP-29 on two real group relays: group state, metadata and membership changes, one event posted to two groups, saved-group lists, and host keys checked against NIP-11, including a key that appears after the relay was first read. |
 | `publication-progress` | A REPL (A29) over publication outcomes: exact per-relay answers, terminal fixed publications, routed ones that stay open and expand their route, a relay that drops the connection and one that stays silent. |
 | `replaceable-update` | A REPL (A28) for editing a follow list from a chosen current record, and an optimistic race where a later replacement wins without the edit absorbing it. |

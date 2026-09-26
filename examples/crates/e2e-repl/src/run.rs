@@ -24,7 +24,7 @@ use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy,
 };
-use nostr::prelude::ToBech32;
+use nostr::prelude::{PublicKey, ToBech32};
 
 use crate::event::Feed;
 use crate::input::{Reader, Script, Terminal};
@@ -36,15 +36,27 @@ const DEADLINE: Duration = Duration::from_secs(30);
 
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
-/// The NIP-42 policy of every REPL: a relay's challenge is answered as the
-/// account it requires, else as the current account, and declined with neither.
-struct AsCurrentAccount(Arc<OnceLock<Accounts>>);
+/// The session's current account, readable by a policy that is built before
+/// the session's `Fava` exists.
+#[derive(Clone)]
+pub struct CurrentAccount(Arc<OnceLock<Accounts>>);
+
+impl CurrentAccount {
+    /// The current account, or `None` while there is none or the session is
+    /// still being built.
+    pub fn get(&self) -> Option<PublicKey> {
+        self.0.get().and_then(Accounts::current_account)
+    }
+}
+
+/// The NIP-42 policy of a REPL that supplies none of its own: a relay's
+/// challenge is answered as the account it requires, else as the current
+/// account, and declined with neither.
+struct AsCurrentAccount(CurrentAccount);
 
 impl AuthenticationPolicy for AsCurrentAccount {
     fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
-        let account = challenge
-            .required_account
-            .or_else(|| self.0.get().and_then(Accounts::current_account));
+        let account = challenge.required_account.or_else(|| self.0.get());
         Box::pin(async move {
             account.map_or(AuthenticationDecision::Decline, |account| {
                 AuthenticationDecision::Authenticate { account }
@@ -67,6 +79,35 @@ pub trait Commands: Subcommand + Send + 'static {
     fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
         Ok(fava)
     }
+
+    /// The policy that answers relays' NIP-42 challenges, chosen while the
+    /// session's `Fava` is built. The default answers as the account the relay
+    /// requires, else as the current account, and declines with neither. An app
+    /// that decides each challenge itself (a script answers it line by line)
+    /// returns its own and keeps its half in `states`, the same values
+    /// `Session::state` reads.
+    fn auth_policy(current: CurrentAccount, _states: &mut States) -> impl AuthenticationPolicy {
+        AsCurrentAccount(current)
+    }
+}
+
+/// An app's own values that outlive a line: one `Default` value per type.
+#[derive(Default)]
+pub struct States(HashMap<TypeId, Box<dyn AnyValue + Send + Sync>>);
+
+impl States {
+    /// The value of type `T`, made with `Default` the first time it is asked for.
+    pub fn get<T: Default + Send + Sync + 'static>(&mut self) -> &mut T {
+        self.0
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Box::new(T::default()))
+            .downcast_mut()
+            .expect("the entry under a type's id holds that type")
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 /// One REPL session: the app's `Fava`, the account watches kept across lines
@@ -76,7 +117,7 @@ pub struct Session {
     watches: BTreeMap<u64, Live<AccountsSnapshot>>,
     feeds: BTreeMap<u64, Feed>,
     /// One value per type, made on first use.
-    state: HashMap<TypeId, Box<dyn AnyValue + Send + Sync>>,
+    state: States,
     /// Watches and feeds share one numbering.
     last_watch: u64,
     shut_down: bool,
@@ -93,11 +134,15 @@ impl Session {
         ));
         let event_store: SqliteEventStore = SqliteEventStore::create(&store, Default::default())?;
         let accounts = Arc::new(OnceLock::new());
+        let mut state = States::default();
         let fava = Fava::builder(Stores {
             event_cache: event_store,
             unpublished_queue: MemoryPublicationStore::new(),
         })
-        .auth_policy(AsCurrentAccount(Arc::clone(&accounts)))
+        .auth_policy(C::auth_policy(
+            CurrentAccount(Arc::clone(&accounts)),
+            &mut state,
+        ))
         .build()?;
         let fava = C::configure(fava)?;
         let _ = accounts.set(fava.accounts().clone());
@@ -105,7 +150,7 @@ impl Session {
             fava,
             watches: BTreeMap::new(),
             feeds: BTreeMap::new(),
-            state: HashMap::new(),
+            state,
             last_watch: 0,
             shut_down: false,
             store,
@@ -121,11 +166,7 @@ impl Session {
     /// `Default` the first time it is asked for. It is dropped when the
     /// session ends, before `Fava` shuts down.
     pub fn state<T: Default + Send + Sync + 'static>(&mut self) -> &mut T {
-        self.state
-            .entry(TypeId::of::<T>())
-            .or_insert_with(|| Box::new(T::default()))
-            .downcast_mut()
-            .expect("the entry under a type's id holds that type")
+        self.state.get()
     }
 
     /// The terminal prompt: the current account, shortened, or `fava`.

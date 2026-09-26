@@ -29,7 +29,8 @@ $me = /account add-signer $bob.secret_key
   `/shutdown` (shuts the app's `Fava` down; lines keep running so closure can be
   read), `/help`.
 - **Authentication.** The session's `Fava` answers a relay's NIP-42 challenge as the account
-  the relay requires, else as the current account, and declines with neither.
+  the relay requires, else as the current account, and declines with neither, unless the app
+  supplies its own policy with `Commands::auth_policy`.
 - **Deadline.** Every command ends within 30 s or fails naming the deadline.
 - **Watches.** `/account watch` and `/event follow` keep a live view past their
   line and return its number; `/account changed <n>` and `/event changed <n>` wait
@@ -52,15 +53,20 @@ $me = /account add-signer $bob.secret_key
 
 ## Public surface
 
-`run`, `Commands`, `Session` (`fava()`, `state::<T>()`), `Output`, `CommandError`,
+`run`, `Commands`, `CurrentAccount`, `States`, `Session` (`fava()`, `state::<T>()`), `Output`, `CommandError`,
 `KeyCommand`, `AccountCommand`, `EventCommand`, `ScopeCommand`, `PublishArgs`, `ReadArgs`,
 `publish_in`, `sent_by`, `wait_until`, and `event_output` and `tags_output`, which render an event as
 `{ id, author, kind, created_at, content, tags }` and tags as rows of text, as the shared
 commands do. An app defines one clap `Subcommand` enum that mounts the shared commands it
 needs beside its own, implements `Commands::run` and calls `e2e_repl::run::<App>()`. An app
 that routes also overrides `Commands::configure(fava)`, which completes the session's `Fava`
-while it is built (`fava.routers(..)`); the default leaves it as it is. Its
+while it is built (`fava.routers(..)`); the default leaves it as it is. An app that decides
+NIP-42 challenges itself overrides `Commands::auth_policy(current, states)`, which returns the
+policy the `Fava` is built with (the default answers as the required or current account);
+`current` reads the session's current account and `states` is the same `States` that
+`Session::state` reads, so the policy and the app's commands share one value. Its
 own state that outlives a line (a live composition, say) is `Session::state::<T>()`: one
-`Default` value per type, dropped before `Fava` shuts down. See
-`examples/e2e/account/src/main.rs`, `examples/e2e/reactive-feed/src/main.rs` and
-`examples/e2e/simple-groups/src/main.rs`.
+`Default` value per type, dropped before `Fava` shuts down. `/account list --account <key>`
+lists only that account. See
+`examples/e2e/account/src/main.rs`, `examples/e2e/reactive-feed/src/main.rs`,
+`examples/e2e/simple-groups/src/main.rs` and `examples/e2e/relay-auth/src/main.rs`.

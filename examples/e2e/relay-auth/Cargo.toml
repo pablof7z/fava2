@@ -5,12 +5,22 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+autotests = false
+
+[[test]]
+name = "e2e"
+path = "tests/e2e.rs"
+
+[[bin]]
+name = "relay-auth"
+path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
+e2e-repl.workspace = true
 fava.workspace = true
-fava-event-store-sqlite.workspace = true
+fava-live.workspace = true
 fava-publications.workspace = true
 fava-relay.workspace = true
-fava-signer-local.workspace = true
 nostr.workspace = true
 tokio.workspace = true
