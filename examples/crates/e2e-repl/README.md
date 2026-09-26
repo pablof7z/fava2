@@ -45,7 +45,8 @@ $me = /account add-signer $bob.secret_key
 | `input` | the input thread: `Terminal` (reedline, crossterm), `Script`, one request at a time |
 | `run` | modes, prompting, the deadline, `Session`, the built-ins |
 | `account` | `KeyCommand`, `AccountCommand` |
-| `event` | `EventCommand`: `/event publish`, `read`, `follow`, `changed`; the kind is always given |
+| `event` | `EventCommand`: `/event publish`, `publish-signed`, `count`, `read`, `follow`, `changed`; the kind is always given, except to count |
+| `signed` | `SignedCommand`: `/signed create`, signing with a key that is not in Accounts; keeps the events `/account sign` and `/signed create` return by id, and `signed_event` reads one back |
 | `scope` | `ScopeCommand`: `/scope apply --relay`, the relays every operation asks by default |
 | `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share; `--as`, `--tags <name> <value>... ; ...` and `--created-at` shape the published event; `publish_in`, the one publishing door, for a command whose destinations are its protocol's |
 | `sent` | `sent_by`: the events one relay sent, read by a subscription that asks only that relay |
@@ -54,7 +55,7 @@ $me = /account add-signer $bob.secret_key
 ## Public surface
 
 `run`, `Commands`, `CurrentAccount`, `States`, `Session` (`fava()`, `state::<T>()`), `Output`, `CommandError`,
-`KeyCommand`, `AccountCommand`, `EventCommand`, `ScopeCommand`, `PublishArgs`, `ReadArgs`,
+`KeyCommand`, `AccountCommand`, `EventCommand`, `SignedCommand`, `ScopeCommand`, `PublishArgs`, `ReadArgs`,
 `publish_in`, `sent_by`, `wait_until`, and `event_output` and `tags_output`, which render an event as
 `{ id, author, kind, created_at, content, tags }` and tags as rows of text, as the shared
 commands do. An app defines one clap `Subcommand` enum that mounts the shared commands it

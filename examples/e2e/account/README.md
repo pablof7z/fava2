@@ -53,6 +53,25 @@ let handle = fava.scoped(Scope {
 let publication = handle.publish(EventBuilder::new(Kind::from(1), "from bob"))?;
 ```
 
+Signing without publishing, and publishing an event already signed, whoever its
+author is. An author absent from Accounts is signed with a key the app never
+adds, and fava2 sends the event as signed:
+
+```rust
+let signed = handle.sign(EventBuilder::new(Kind::from(7), "bob signed first"))?; // kept nowhere
+let publication = handle.publish(signed)?;  // the same event, the same author
+let outside = EventBuilder::new(Kind::from(7), "outside").finalize(&foreign_keys)?;
+let publication = handle.publish(outside)?; // its author need not be in Accounts
+```
+
+A relay's NIP-42 challenge for a refused write names that event's author, and
+the session's policy answers as that account, so a send by Bob authenticates as
+Bob with Alice current, or with no account current:
+
+```rust
+Fava::builder(stores).auth_policy(policy) // decides each AuthenticationChallenge
+```
+
 A query that follows the current account is a filter whose authors are a live
 set. `Accounts::live()` maps to it in one line:
 
@@ -80,7 +99,10 @@ results.changed().await?; // wakes when the account switches or an event arrives
 /account watch
 /account changed <watch>
 /account sign <content> --kind <n> [--as <public_key>]
+/signed create <secret_key> <content> --kind <n>
 /event publish <content> --kind <n> --relay <url>... [--as <public_key>]
+/event publish-signed <event_id> --relay <url>...
+/event count [--kind <n>] [--author <public_key>]
 /event read --kind <n> [--author <public_key>] [--relay <url>...] [--no-cache]
 /event follow --kind <n> [--relay <url>...] [--no-cache]
 /event changed <watch>
@@ -90,7 +112,9 @@ results.changed().await?; // wakes when the account switches or an event arrives
 A publishing command returns once every destination answered. A reading command
 asks exactly the relays named, and `--no-cache` neither reads nor writes the
 event cache, so `/event read --kind 0 --author <key> --relay <url> --no-cache`
-shows what the relay itself returns. The kind is always given.
+shows what the relay itself returns. The kind is always given, except to count.
+`/account sign` and `/signed create` keep the event by id for `/event publish-signed`;
+`/signed create` signs with a key that is not added to Accounts.
 
 ## Scripts
 
@@ -105,10 +129,16 @@ tools/cargow run -p fava2-account < examples/e2e/account/scripts/accounts.txt
   final state read after `/shutdown`.
 - `scripts/events.txt`: publishing and reading against the ordinary fixture relay
   (`$env.FAVA_E2E_RELAY_URL`), and the followed query across an account switch.
+- `scripts/publish.txt`: publishing as the current or a named account, signing
+  without publishing (the event count stays 0 and the relay has nothing), publishing
+  the signed event, publishing an event by an author absent from Accounts, and the
+  refusals with no current account or no signer.
+- `scripts/auth.txt`: a NIP-42 relay (`$env.FAVA_E2E_AUTH_RELAY_URL`) that accepts a
+  valid AUTH; Bob's event is accepted with no account current, so the challenge named him.
 
 Cargo (`tests/accounts.rs`, `tests/e2e.rs`) and Bazel (`tests/bazel_accounts.rs`,
 `tests/bazel_e2e.rs`) pipe the scripts to the binary and check exit status and
-echo. `e2e` runs `events.txt` through
+echo. `e2e` runs `events.txt`, `publish.txt` and `auth.txt` through
 `examples/crates/e2e-support/live/run-supervised.py` with
-`FAVA_E2E_PROFILE=ordinary`, so it needs the fixture executables of
+`FAVA_E2E_PROFILE=ordinary-auth-accept`, so it needs the fixture executables of
 `docs/testing.md`.

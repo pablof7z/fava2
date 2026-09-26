@@ -13,6 +13,7 @@ mod output;
 mod run;
 mod scope;
 mod sent;
+mod signed;
 mod wait;
 
 pub use account::{AccountCommand, KeyCommand};
@@ -22,4 +23,5 @@ pub use output::{CommandError, Output, event_output, tags_output};
 pub use run::{Commands, CurrentAccount, Session, States, run};
 pub use scope::ScopeCommand;
 pub use sent::sent_by;
+pub use signed::{SignedCommand, signed_event};
 pub use wait::wait_until;

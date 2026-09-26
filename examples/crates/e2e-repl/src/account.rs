@@ -11,6 +11,7 @@ use nostr::prelude::{EventBuilder, Keys, Kind, PublicKey, ToBech32};
 
 use crate::output::{CommandError, Output, event_output};
 use crate::run::Session;
+use crate::signed::Signed;
 
 /// `/key`
 #[derive(Subcommand)]
@@ -81,7 +82,8 @@ pub enum AccountCommand {
         /// The watch number `/account watch` returned.
         watch: u64,
     },
-    /// Signs a new event without publishing it.
+    /// Signs a new event without publishing it and keeps it by id, so
+    /// `/event publish-signed` can publish it later.
     Sign {
         /// The event content.
         content: String,
@@ -163,16 +165,14 @@ impl AccountCommand {
                 let event = handle
                     .sign(builder)
                     .map_err(|error| CommandError::from_error(&error))?;
+                Signed::keep(session, &event);
                 Ok(event_output(&event))
             }
         }
     }
 }
 
-fn level_fields(
-    level: &Level<AccountsSnapshot>,
-    only: Option<PublicKey>,
-) -> Vec<(String, Output)> {
+fn level_fields(level: &Level<AccountsSnapshot>, only: Option<PublicKey>) -> Vec<(String, Output)> {
     let snapshot = level.value();
     vec![
         ("revision".to_owned(), level.revision().into()),

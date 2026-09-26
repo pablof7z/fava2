@@ -1318,7 +1318,7 @@ How to read it:
 
 **Applies to fava2:** yes.
 
-**On master today:** `examples/crates/e2e-repl` (engine), `examples/crates/e2e-support` (live relay fixtures), and `examples/e2e/` apps: `account`, `publication-progress`, `publish-as-account`, `reactive-feed`, `relay-auth`, `relay-query-routing-explorer`, `replaceable-update`, `simple-groups`. Gates and checks: `docs/specs/verification.md`.
+**On master today:** `examples/crates/e2e-repl` (engine), `examples/crates/e2e-support` (live relay fixtures), and `examples/e2e/` apps: `account`, `publication-progress`, `reactive-feed`, `relay-auth`, `relay-query-routing-explorer`, `replaceable-update`, `simple-groups`. Gates and checks: `docs/specs/verification.md`.
 
 ## Tooling and developer experience
 

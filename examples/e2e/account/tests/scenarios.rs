@@ -123,6 +123,24 @@ pub fn failures_end_the_script(binary: &Path) {
     fails_at(binary, "/event read\n", 1, &["kind"]);
     fails_at(
         binary,
+        "/event publish hi --kind 1 --relay ws://127.0.0.1:1\n",
+        1,
+        &["NoCurrentAccount"],
+    );
+    fails_at(
+        binary,
+        "$carol = /key generate\n/account add $carol.public_key\n/event publish hi --kind 1 --as $carol.public_key --relay ws://127.0.0.1:1\n",
+        3,
+        &["NoSigner"],
+    );
+    fails_at(
+        binary,
+        "/event publish-signed 0000000000000000000000000000000000000000000000000000000000000000 --relay ws://127.0.0.1:1\n",
+        1,
+        &["no signed event"],
+    );
+    fails_at(
+        binary,
         "$bob = /key generate\n/account add-signer $bob.secret_key\n/account select $bob.public_key\n/event publish Bob --kind 0\n",
         4,
         &["relay"],
@@ -153,10 +171,13 @@ pub fn environment_values_are_read_by_name(binary: &Path) {
     assert!(unset.stderr.contains("NOT_SET"), "{}", unset.stderr);
 }
 
-/// Runs the script through the shared fixture supervisor against the ordinary relay.
-pub fn against_the_ordinary_relay(
+/// Runs the script through the shared fixture supervisor against the ordinary relay and a
+/// NIP-42 relay that accepts a valid AUTH (`ordinary-auth-accept`), and asserts it exits 0
+/// with every command line echoed.
+pub fn against_the_fixture(
     runner: &Path,
     binary: &Path,
+    name: &str,
     script: &str,
     fixtures: &[(&str, &Path)],
     temporary: Option<&Path>,
@@ -166,7 +187,7 @@ pub fn against_the_ordinary_relay(
         .arg(runner)
         .arg("--")
         .arg(binary)
-        .env("FAVA_E2E_PROFILE", "ordinary")
+        .env("FAVA_E2E_PROFILE", "ordinary-auth-accept")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -194,8 +215,18 @@ pub fn against_the_ordinary_relay(
     assert_eq!(
         run.status,
         Some(0),
-        "the events script failed\nstdout: {}\nstderr: {}",
+        "{name} failed\nstdout: {}\nstderr: {}",
         run.stdout,
         run.stderr
     );
+    for line in script
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        assert!(
+            run.stdout.contains(&format!("> {line}\n")),
+            "{name}: `{line}` is not echoed"
+        );
+    }
 }

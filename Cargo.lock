@@ -955,20 +955,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fava2-publish-as-account"
-version = "0.1.0"
-dependencies = [
- "fava",
- "fava-accounts",
- "fava-event-store-sqlite",
- "fava-publications",
- "fava-relay",
- "fava-signer-local",
- "nostr",
- "tokio",
-]
-
-[[package]]
 name = "fava2-reactive-feed"
 version = "0.1.0"
 dependencies = [

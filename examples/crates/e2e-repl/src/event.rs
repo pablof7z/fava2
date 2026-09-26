@@ -3,13 +3,14 @@
 use std::collections::BTreeSet;
 
 use clap::{Args, Subcommand};
-use fava::{LiveFilter, Request, Results};
+use fava::{LiveFilter, Request, Results, Scope, Sources};
 use fava_live::{Level, Live};
-use nostr::prelude::{EventBuilder, Filter, Kind, PublicKey};
+use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl};
 
-use crate::args::{PublishArgs, ReadArgs};
+use crate::args::{PublishArgs, ReadArgs, publish_in};
 use crate::output::{CommandError, Output, event_output};
 use crate::run::Session;
+use crate::signed::signed_event;
 
 /// A subscription the session keeps across lines, with the relays it waits on.
 pub(crate) struct Feed {
@@ -30,6 +31,27 @@ pub enum EventCommand {
         kind: u16,
         #[command(flatten)]
         publish: PublishArgs,
+    },
+    /// Publishes an event signed earlier (`/account sign`, `/signed create`) exactly as
+    /// signed, whoever its author is, and returns the publication once every destination
+    /// answered.
+    #[command(name = "publish-signed")]
+    PublishSigned {
+        /// The event id `/account sign` or `/signed create` returned.
+        event_id: EventId,
+        /// A relay to publish to. Give one or more.
+        #[arg(long = "relay", required = true)]
+        relays: Vec<RelayUrl>,
+    },
+    /// Counts the events the event level holds, published or not, that match the
+    /// filters given (`Fava::count`). Every filter is optional; none counts all.
+    Count {
+        /// Only this kind.
+        #[arg(long)]
+        kind: Option<u16>,
+        /// Only this author's events.
+        #[arg(long)]
+        author: Option<PublicKey>,
     },
     /// Reads the newest event of a kind: `{ id, author, kind, created_at, content }` or null.
     Read {
@@ -74,6 +96,31 @@ impl EventCommand {
                 publish
                     .publish(session, EventBuilder::new(Kind::from(kind), content))
                     .await
+            }
+            Self::PublishSigned { event_id, relays } => {
+                let event = signed_event(session, event_id)?;
+                let scope = Scope {
+                    sources: Sources {
+                        on_relays: Some(relays.into_iter().collect()),
+                        ..Sources::default()
+                    },
+                    ..Scope::default()
+                };
+                publish_in(session, scope, event).await
+            }
+            Self::Count { kind, author } => {
+                let mut filter = Filter::new();
+                if let Some(kind) = kind {
+                    filter = filter.kind(Kind::from(kind));
+                }
+                if let Some(author) = author {
+                    filter = filter.author(author);
+                }
+                let count = session
+                    .fava()
+                    .count(&[filter])
+                    .map_err(|error| CommandError::from_error(&error))?;
+                Ok(count.into())
             }
             Self::Read { kind, author, read } => {
                 let mut filter = Filter::new().kind(Kind::from(kind));

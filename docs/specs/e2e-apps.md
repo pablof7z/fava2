@@ -479,13 +479,6 @@ exist yet.
 
 The user decided these; master does not do them.
 
-- Every e2e app is a REPL a person uses and a script drives ("the idea is that e2e apps is a repl
-  that allows the user to do real things with it", 2026-08-27 20:24). Firm. Master: only `account`,
-  `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups`, `relay-auth` and
-  `relay-query-routing-explorer` are REPLs (A2).
-- The README shows an external developer how the app uses fava2 (2026-08-27 20:50). Firm. Master:
-  the `account`, `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups`,
-  `relay-auth` and `relay-query-routing-explorer` READMEs do; `publish-as-account` describes its fixture contract and scenarios (A7).
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. Master: no app calls several `Fava` and `FavaHandle` methods ([Public API owed an
   app](#public-api-owed-an-app)).
@@ -496,11 +489,10 @@ The user decided these; master does not do them.
   workspace member with its Bazel tests under `//examples/...`. Example-only shared crates live in
   `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
-- A2. Only `account`, `reactive-feed`, `replaceable-update`, `publication-progress`, `simple-groups`,
-  `relay-auth` and `relay-query-routing-explorer` are REPLs. The other app, `publish-as-account`, is a fixed scenario run: it runs its asserted scenarios once and exits,
-  and none reads commands from its user. That falls short of
-  the user's 2026-08-27 20:24 demand that an e2e app be a REPL a person can use and a script can
-  drive; each moves into its vertical's REPL in its own change (A19).
+- A2. Every app is a REPL: `account`, `reactive-feed`, `replaceable-update`,
+  `publication-progress`, `simple-groups`, `relay-auth` and `relay-query-routing-explorer`. Each
+  reads commands from its user and runs the same lines as a script, as the user demanded on
+  2026-08-27 20:24 (A19).
 - A3. Every app has an automated run in Cargo (`tests/e2e.rs`) and Bazel (`:e2e`) that runs its
   binary through the shared launcher against local relays; `account` also has `:accounts`, which
   pipes its relay-free scripts to the binary. These runs are part of the default suites, not
@@ -519,10 +511,7 @@ The user decided these; master does not do them.
   for a read; it is never a publication destination unless the person names it in a publishing
   command. The fixed explorer's `wss://`-only rule and cap of three relays are gone (A34).
 - A7. Each app's README says what a person can do with it (a short session), then the Rust that
-  does it, taken from the app, and how to run it. The `account`, `reactive-feed`,
-  `replaceable-update`, `publication-progress`, `simple-groups`, `relay-auth` and
-  `relay-query-routing-explorer` READMEs do; `publish-as-account` still describes its fixture contract and scenarios in detail and changes when it folds into `account`
-  (A19). The user asked for a README that shows an app developer how the app uses fava2
+  does it, taken from the app, and how to run it. Every app's README does. The user asked for a README that shows an app developer how the app uses fava2
   (2026-08-27 20:50).
 - A8. Apps reach fava2 only through its public API: no mock, no direct store or transport access,
   no relay socket of their own, no polling; each wait is bounded and ends on a change signal.
@@ -565,12 +554,13 @@ The user decided these; master does not do them.
   `/event changed <number>`).
 - A18. The account app, `examples/e2e/account` (binary `account`), has `/key generate`,
   `/account add-signer|add|select|clear-current|remove|list|watch|changed|sign` named after the
-  `Accounts` methods they call (no `log-in`), and the shared `/event publish|read|follow|changed`,
-  each with a required `--kind`, on named relays. The user's `/login new alice`, `/login switch`
+  `Accounts` methods they call (no `log-in`), the shared `/signed create`, and the shared
+  `/event publish|publish-signed|count|read|follow|changed`, each but `count` with a required
+  `--kind` where it takes one, on named relays. The user's `/login new alice`, `/login switch`
   were illustrations.
-- A19. Each other app moves into its vertical's REPL in its own change, and is deleted there once
-  the REPL exercises every public API its README lists. The account app absorbed the earlier
-  command-driven accounts app this way.
+- A19. Each app moved into its vertical's REPL in its own change, and was deleted there once
+  the REPL exercised every public API its README listed. The account app absorbed the earlier
+  command-driven accounts app and `publish-as-account` this way (A35).
 - A20. A read with no `--relay` asks no relay; a publishing command requires at least one
   `--relay`, because the REPL's `Fava` installs no routers unless the app does (A29).
 - A21. The account app follows the user's 2026-08-30 scope (account and what is immediately
@@ -663,7 +653,8 @@ The user decided these; master does not do them.
   no policy declines every challenge, unless the app supplies its own (A33). Group relays need
   this; the ordinary fixture relays never challenge. Which challenges an app answered or declined
   is not observed by the engine.
-- A32. `e2e_repl::publish_in(session, scope, builder)` is the one publishing door: it waits until
+- A32. `e2e_repl::publish_in(session, scope, event)`, where `event` is a builder or an already
+  signed event, is the one publishing door: it waits until
   the publication is terminal and returns `{ event_id, event, published, destinations,
   answers }`. `PublishArgs::publish` builds its scope from `--relay` and calls it, and `/group`
   calls it with a group's host scope. `e2e_repl::sent_by` reads what one relay sent by a
@@ -681,8 +672,8 @@ The user decided these; master does not do them.
   until that relay's EOSE and shows the events that relay sent, `release` drops it and waits
   until the relay disconnects), `/publication publish|publish-signed|wait` (a builder or an
   already signed event) and `/send start|settled|unsettled` (`Relay::send`; `unsettled --ms`
-  fails if the send settles within the time). `/signed create` signs with any secret key
-  without adding it to Accounts, for an author absent from Accounts and for a send whose signer
+  fails if the send settles within the time). `/signed create`, which the engine owns (A35),
+  signs with any secret key without adding it to Accounts, for an author absent from Accounts and for a send whose signer
   arrives later; `/account list --account <key>` reads one account's `can_sign`. The expected
   messages are the fixture relays' own, checked whole. Dropped from the fixed run: the
   scenario's stdout witness lines, and its check that a stale attempt is numbered above 1
@@ -713,6 +704,33 @@ The user decided these; master does not do them.
   keys from output (A23); the `wss://`-only rule and the three-relay cap on a person's reads (A6).
   The fixed app's `QUERY-MILESTONE.md` and `ROUTING-MILESTONE.md` are gone: the scripts and the
   README state what they stated.
+- A35. The `publish-as-account` app is folded into `account` and deleted. The engine gains
+  `/signed create <secret_key> <content> --kind <n>` (moved out of `relay-auth`, which mounts
+  the engine's; one command for signing outside Accounts), `/event publish-signed <event_id>
+  --relay <url>...` (publishes an already signed event as signed, through `publish_in`, and
+  waits) and `/event count [--kind <n>] [--author <key>]` (`Fava::count`; the only command whose
+  kind may be absent, since a count over every kind gives no kind precedence). `/account sign`
+  keeps the event it signs by id, in the state `/signed create` uses, so `/event publish-signed`
+  publishes either. `scripts/publish.txt` proves publishing as the current and as a named
+  account, signing without publishing (the event count stays 0 and the relay holds nothing),
+  publishing the signed event with its author and id unchanged, publishing an event by an author
+  absent from Accounts, and the refusals with no current account (`NoCurrentAccount`) and with no
+  signer (`NoSigner`), after each of which the event count is still 0; `tests/scenarios.rs`
+  checks both refusals by name without a relay. `scripts/auth.txt` publishes Bob's event to a
+  relay that accepts a valid AUTH with no account current, then as Alice current: the session's
+  policy answers as the challenge's required account (A31), so acceptance with no current
+  account shows the challenge named the event's author. The `e2e` runs use the launcher profile
+  `ordinary-auth-accept` for all three scripts and assert that every command line was echoed.
+  Dropped from the fixed app, none kept by a script line: a publication whose signer is
+  temporarily unavailable (the REPL attaches only local signers; the case depended on parked
+  signer work); a switch of the current account while a publication is in flight (`/event
+  publish` returns once every destination answered); the counts and revision of `Fava`'s
+  publications around a refusal (no engine command reads them; the event count stands in);
+  the three declined AUTH deliveries of the old app's `RecordingDecline` policy (a foreign
+  author is declined by the `relay-auth` script, where the script is the policy, and the account
+  REPL's default policy authenticates as the required account); the loopback check of each
+  fixture URL and the ten-second bounds (the engine's 30 seconds apply); the old app's own event
+  store and stdout scenario lines.
 
 ## Design
 
@@ -728,8 +746,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
-| `account` | The account vertical's REPL: generating keys; adding, selecting, clearing and removing accounts through `Accounts`; two watches across a burst of transitions, and closure after `/shutdown`; signing as the current or a named account; publishing on a fixture relay and reading it back from the relay with the cache off; a subscription that follows the current account across a switch. Driven by three checked-in scripts (A18, A21). |
-| `publish-as-account` | Publishing as the current or a scoped account, signing without publishing, publishing an already-signed event (including an author absent from Accounts), the refusals with no current account or no signer, and NIP-42 challenges that name the event author. |
+| `account` | The account vertical's REPL: generating keys; adding, selecting, clearing and removing accounts through `Accounts`; two watches across a burst of transitions, and closure after `/shutdown`; signing as the current or a named account; publishing as the current or a named account on a fixture relay and reading it back from the relay with the cache off; signing without publishing and publishing an already signed event, including an author absent from Accounts; the refusals with no current account or no signer; a NIP-42 challenge that names the event author; a subscription that follows the current account across a switch. Driven by five checked-in scripts (A18, A21, A35). |
 | `reactive-feed` | A REPL (A27) over a feed that stays live as the current account changes: the current account feeds its follow list, whose authors feed their saved groups, and each group's state; relay connections open and close with that demand. |
 | `relay-auth` | A REPL (A33) for NIP-42 where the script is the app's policy: a pending read decision, author-bound publications, a send waiting for a signer, declines, relay rejections, and stale results after reconnect. |
 | `simple-groups` | A REPL (A30) for NIP-29 on two real group relays: group state, metadata and membership changes, one event posted to two groups, saved-group lists, and host keys checked against NIP-11, including a key that appears after the relay was first read. |
@@ -768,7 +785,7 @@ relays of one profile (`ordinary` and its `ordinary-auth-*` variants, `auth-matr
 `simple-groups`, `simple-groups-qualification`, `publication-progress`, `reactive-feed`,
 `post-handshake-close`, and the single-relay `auth-*` profiles), passes their URLs to the app as
 `FAVA_E2E_*` variables, runs the app, and tears every relay down. An app's `run.sh` (every app
-but `account` and `publish-as-account` has one) and its automated run use the same launcher and
+but `account` has one) and its automated run use the same launcher and
 binary (A3), so what a person runs is what the suite checks; a converted app's `run.sh` opens its
 REPL on a terminal and runs a script given on standard input. `account` runs as
 `tools/cargow run -p fava2-account`, interactively or with a script on standard input. Fixture
@@ -780,8 +797,8 @@ real relays (A6).
 
 Every public fava2 API is exercised by the e2e app of its area; an API no app uses gets an app
 that uses it, and is not deleted for lack of one. Today no app calls `Fava::{accept, query,
-count, watch, log_out, replace_signer}` or `FavaHandle::{count, watch}`; `FavaHandle::query` is
-called by the REPL's reads and `Fava::apply` by `/scope apply` (`git grep -n -E
+watch, log_out, replace_signer}` or `FavaHandle::watch`; `Fava::count` is called by
+`/event count`, `FavaHandle::{query, count}` by the REPL's reads and the explorer, and
+`Fava::apply` by `/scope apply` (`git grep -n -E
 '\.(count|query|watch|accept|apply|log_out|replace_signer)\([^)]' master -- examples/e2e
-examples/crates/e2e-repl` finds those, `Events::watch` in `publish-as-account`, and the
-REPL's own `Session::watch`).
+examples/crates/e2e-repl` finds those and the REPL's own `Session::watch`).

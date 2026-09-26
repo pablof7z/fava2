@@ -28,7 +28,6 @@ members = [
     "examples/crates/e2e-support",
     "examples/e2e/account",
     "examples/e2e/publication-progress",
-    "examples/e2e/publish-as-account",
     "examples/e2e/reactive-feed",
     "examples/e2e/relay-auth",
     "examples/e2e/relay-query-routing-explorer",
