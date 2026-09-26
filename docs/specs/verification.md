@@ -648,6 +648,15 @@ numbers in it are the user's example. A performance result is reported with how 
 - A21. fava2 has no gate against `_compat`, `_legacy` or deprecated code. Open: whether the user's
   2026-07-28 support for such a gate survives the user's 2026-08-15 demands to delete CI checks;
   recommendation: no gate, following the 2026-08-15 demands.
+- A22. Measured 2026-09-26 on a 14-core Apple machine at load average about 6 (other agents ran
+  alongside), corpus `signed-1m.jsonl`, against commit `354de27` and `master` at `17a0a43`. The
+  `fan_out` p99 limits (A9) are marginal here: `master` gave unshared k = 10,000 p99 138.0 ms, 143.4
+  ms, then a pass, against 136 ms; `354de27` failed the shared 10 ms limit at 11.9 ms. Neither is
+  a regression; the limits are agent-set and this machine does not meet them every run. The SQLite
+  store's single-save growth (limit 3x, p50 about 21 to 32 microseconds) read 7.21x in one loaded run
+  and 1.51x in a later one on `master`; its p50 is small enough for load to swing it. Proposal, for
+  the user to decide: keep the limits and read a failure as a rerun request when the machine is not
+  idle, or set the `fan_out` p99 limits from repeated idle runs.
 
 ## Design
 
