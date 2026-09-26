@@ -5,21 +5,13 @@
 //! store speed or single-filter matching, is the headline number. Results
 //! go in `docs/specs/verification.md`; the p99 thresholds are asserted below.
 //!
-//! **Scope note.** The design's table gives `fan_in` 100,000 distinct events
-//! and `fan_out` 1,000 events per `k`. Run at those exact sizes, this benchmark's *shape*
-//! (`k`, `R` and `W` values, which determine the cost curves the design
-//! cares about) is unchanged, but the total wall-clock time to execute all
-//! of `fan_in` x `fan_out` x `observer_latency` at full size, on today's
-//! O(W) matcher and unbounded queues, is many multiples of what a single
-//! interactive session can spend before group 2 (the actual rewrite) even
-//! starts. Every measure here keeps the spec's `R`, `k` and `W` values
-//! exactly; only the *iteration count* per data point (events streamed per
-//! `R`, events accepted per `k`, bursts per `W`) is reduced, each constant
-//! named and overridable by an environment variable so a full-size run is
-//! one export away. This does not change what is measured, only how many
-//! samples are taken of it.
-
-#![allow(dead_code)]
+//! **Sizes.** The spec's table gives `fan_in` 100,000 distinct events and
+//! `fan_out` 1,000 events per `k`. Every measure keeps the spec's `R`, `k`
+//! and `W` values; the iteration count per data point (events streamed per
+//! `R`, events accepted per `k`, bursts per `W`) defaults lower so a run fits
+//! a test session. Each such constant is overridable by a `FAVA_BENCH_*`
+//! environment variable, so a full-size run is one export away. Only the
+//! sample count changes, not what is measured.
 
 #[path = "../../fava-events/tests/support/workload.rs"]
 mod workload;

@@ -716,7 +716,9 @@ The user decided these; master does not do them.
   publishing the signed event with its author and id unchanged, publishing an event by an author
   absent from Accounts, and the refusals with no current account (`NoCurrentAccount`) and with no
   signer (`NoSigner`), after each of which the event count is still 0; `tests/scenarios.rs`
-  checks both refusals by name without a relay. `scripts/auth.txt` publishes Bob's event to a
+  checks both refusals by name without a relay. The script ends with `/event accept-signed
+  <event_id>` (`Fava::accept`, the only e2e use of it): the accepted event counts 1 and the relay
+  holds nothing. `scripts/auth.txt` publishes Bob's event to a
   relay that accepts a valid AUTH with no account current, then as Alice current: the session's
   policy answers as the challenge's required account (A31), so acceptance with no current
   account shows the challenge named the event's author. The `e2e` runs use the launcher profile

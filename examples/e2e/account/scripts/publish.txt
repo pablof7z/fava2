@@ -68,3 +68,12 @@ $fp = /event publish-signed $outside.event_id --relay $env.FAVA_E2E_RELAY_URL
 $fp_read = /event read --kind 7 --author $foreign.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
 /expect $fp_read.id $outside.event_id
 /expect $fp_read.content "signed outside Accounts"
+
+# Accepting a signed event keeps it in the event level as local and sends it nowhere.
+$acc_signed = /signed create $foreign.secret_key "accepted only" --kind 8
+$acc = /event accept-signed $acc_signed.event_id
+/expect $acc.id $acc_signed.event_id
+$acc_count = /event count --kind 8
+/expect $acc_count 1
+$acc_relay = /event read --kind 8 --author $foreign.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
+/expect $acc_relay null
