@@ -2,7 +2,7 @@
 
 How an app publishes an event: admission of one exact event, signing that may wait, destinations
 from explicit relays or routers, each relay's answer, stopping, and restart. `fava-publications`
-owns this; `fava-publications-redb` persists it. Which account, relays and routing one operation
+owns this and persists it through `UnpublishedQueueStore`. Which account, relays and routing one operation
 uses is in [Scope](scope.md); signers and signing are in [Accounts](accounts.md); how a retained
 publication shows in reads is in [Subscriptions](subscriptions.md); how routers choose relays is in
 [Routing](routing.md); how a relay sends, resends and answers `OK` is in [Relays](relays.md), and
@@ -1008,7 +1008,7 @@ Publishing stays durable.
 > redb doesnt NEED to go -- I'm just saying that I dont know if its justified -- it's a research task.
 
 2026-08-19 08:44, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.* Whether
-the durable store is redb is open (A18).
+the durable store is redb was open; closed 2026-09-30 (below, A18).
 
 > all those attempt tracking for publishing, most of that is completely yagni that doesn't need to be tracked either
 
@@ -1085,7 +1085,12 @@ whose check for deleted event-store crates exempted `fava-publications-redb` by 
 message of the user's says `fava-publications-redb` should not exist: a search of every fava2 and
 predecessor message for `publications?-redb` finds two questions (2026-09-06 14:11 and 19:13, the
 second quoted above), this message, and three messages whose mention is inside pasted agent text.
-The crate remains on master (A18, open).
+The crate remained on master until the next message.
+
+> publications has a redb adapter??? I don't want that, I want a fucking very simple little nothing file that keeps this kind of stuff, not some lmdb shit
+
+2026-09-30. This closes the storage question: `FileUnpublishedQueue`, a plain JSON file, replaces the
+redb crate, which is deleted (A18).
 
 ### Editing replaceable events
 
@@ -1240,13 +1245,18 @@ subscriptions): retained delivery intent determines optimistic membership in exc
   (predecessor, 2026-08-18 20:29).
 - A18. `UnpublishedQueueStore` reads and commits the complete owner state as one opaque value.
   `commit` returns `Result<(), StoreFailure>`. `MemoryUnpublishedQueue` is volatile, for tests and
-  examples. `RedbPublicationStore` keeps the value, JSON from `encode_store_state`, under one key of
-  one redb table, committed with immediate durability. The format has no version; a value in any
+  examples. `FileUnpublishedQueue` keeps the value as a plain JSON file (`encode_store_state`) of
+  the whole state: each commit writes a temporary file (the file name plus `.tmp`), syncs it, and
+  renames it over the file. A missing file reads as empty; any other read or decode failure is a
+  `StoreFailure`. There is no lock, retry or directory sync. The codec functions stay public for
+  app-provided stores. The format has no version; a value in any
   other layout fails to decode and is never migrated. No test asserts that an old layout is
   refused, and decoding has no check for a publication with no delivery path
-  ([Verification](verification.md) A16, [Product](product.md) A9). Open: the user wants unpublished items "just
-  in memory" and written "somewhere durable", and called redb "a research task" (predecessor,
-  2026-08-19); on 2026-09-23 the user asked why `fava-publications-redb` is kept. The trait is named
+  ([Verification](verification.md) A16, [Product](product.md) A9). Closed by the user's words of
+  2026-09-30: "publications has a redb adapter??? I don't want that, I want a fucking very simple
+  little nothing file that keeps this kind of stuff, not some lmdb shit"; the redb crate is deleted.
+  Shutdown does not release the store: the file is opened per read and commit, and no spec requires
+  a release. The trait is named
   `UnpublishedQueueStore` and the volatile fixture `MemoryUnpublishedQueue`, after the user's
   "unpublished queue store" (2026-09-07; "PublishQueue" named the queue itself). The trait has no `Clone` bound, Publications holds it as a trait
   object, and the app gives it to `Fava` as `unpublished_queue` ([Fava](fava.md) A1).
@@ -1377,7 +1387,7 @@ never removed and all survive restart, finished or not (A19).
 ### Storage and restart
 
 Publications commits its complete state through an `UnpublishedQueueStore` on every change (A18):
-`RedbPublicationStore` in `fava-publications-redb` for apps, `MemoryUnpublishedQueue` for tests. A
+`FileUnpublishedQueue` for apps, `MemoryUnpublishedQueue` for tests. A
 new `Publications` over the same store resumes signing, acceptance, routing and unanswered sends
 where they stood (A20). A store failure fails only the call that hit it, or loses that write (A17). `shutdown()` ends work without
 changing durable state (A28).
@@ -1395,8 +1405,7 @@ them ([Protocols](protocols.md), [Scope](scope.md)).
 
 Among fava crates, `fava-publications` depends on `fava-accounts`, `fava-events`, `fava-event-model`, `fava-live`,
 `fava-relay`, `fava-relay-pools` and `fava-routing`; `Fava::builder(..).build()` gives it the relay
-pool and the routing engine (A27). `fava-publications-redb` depends only on `fava-publications` and
-`redb`.
+pool and the routing engine (A27).
 
 ### Requested, not met by master
 

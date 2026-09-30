@@ -343,8 +343,8 @@ subscriptions, verification) and delete the pad lines they answer. Delete what n
 
 **Also in the reviews, not ordered above.** Settled or rule-decided items I left out; read the
 review before building: events (`Watch::current`, `WatchOptions.sources`, O(1) LRU, matcher without
-`e`/`p` cases; `resolution-reviews/events.md` steps 1 and 3); publications (owner-failure machinery, redb crate
-replaced by a file adapter, `published()` with a default rule, persist only unpublished;
+`e`/`p` cases; `resolution-reviews/events.md` steps 1 and 3); publications (owner-failure machinery,
+`published()` with a default rule, persist only unpublished;
 `resolution-reviews/publications.md` steps 3-8); relays (NIP-11 cap, backoff cap, `is_same`,
 `with_reply_timeout`, `ReqState` rework; `resolution-reviews/relays.md` steps 2-7); routing deletions S1-S5 and
 the 1000-entry LRU; e2e-apps (`Publications::new` takes the runtime once); misc (AGENTS.md edits,

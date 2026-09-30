@@ -11,7 +11,9 @@ The owner retains stable `PublicationId` values, one Event, selected author, an
 error if signing or the event failed, whether the publication was stopped,
 acquired destination URLs, relay
 answers with their exact messages, and a revisioned complete level. `UnpublishedQueueStore`
-backends persist that level atomically. Explicit destinations are closed;
+persists that level: `FileUnpublishedQueue` keeps it as one JSON file
+(written to a temporary file, synced, renamed over the file; a missing file is
+an empty level), and `MemoryUnpublishedQueue` is the volatile fixture. Explicit destinations are closed;
 routed destinations come from the shared `fava_routing::Routing` engine. Router
 identity and policy reasons are not publication state.
 

@@ -605,7 +605,6 @@ dependencies = [
  "fava-events",
  "fava-live",
  "fava-publications",
- "fava-publications-redb",
  "fava-relay",
  "fava-relay-pools",
  "fava-router-app",
@@ -727,25 +726,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
-]
-
-[[package]]
-name = "fava-publications-redb"
-version = "0.1.0"
-dependencies = [
- "fava-accounts",
- "fava-event-model",
- "fava-event-store-sqlite",
- "fava-events",
- "fava-live",
- "fava-publications",
- "fava-relay",
- "fava-relay-pools",
- "fava-routing",
- "fava-signer-local",
- "nostr",
- "redb",
- "tokio",
 ]
 
 [[package]]
@@ -1902,15 +1882,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f703f4665700daf5512dcca5f43afa6af89f09db47fb56be587f80636bda2d41"
 dependencies = [
  "rand_core 0.9.5",
-]
-
-[[package]]
-name = "redb"
-version = "3.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae323eb086579a3769daa2c753bb96deb95993c534711e0dbe881b5192906a06"
-dependencies = [
- "libc",
 ]
 
 [[package]]

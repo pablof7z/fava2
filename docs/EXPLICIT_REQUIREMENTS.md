@@ -825,7 +825,9 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   Publications writing to redb directly "a massive coupling" (2026-09-04 09:34); the later holds:
   publishing writes through a storage adapter, not to redb directly. On 2026-09-23 the user asked
   why `fava-publications-redb` is still kept, "if I said that ... shouldn't exist or whatever the
-  fuck I said"; no earlier words of the user say so. Open.
+  fuck I said". Decided 2026-09-30: "publications has a redb adapter??? I don't want that, I want a
+  fucking very simple little nothing file that keeps this kind of stuff, not some lmdb shit".
+  The later holds: no redb adapter; publications are kept in a very simple file.
 - Naming the store: "I don't like 'publications store' ... it's more like 'unpublished queue store'"
   (2026-09-07), then "How about 'PublishQueue'?" (2026-09-07). Open.
 - No schema versions: "just flatten it all to 1" and "it's all version 1 until any of this crap is

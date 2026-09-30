@@ -26,7 +26,6 @@ tokio-util.workspace = true
 [dev-dependencies]
 fava-event-model.workspace = true
 fava-event-store-sqlite.workspace = true
-fava-publications-redb.workspace = true
 fava-router-app.workspace = true
 fava-router-fallback.workspace = true
 fava-router-hints.workspace = true

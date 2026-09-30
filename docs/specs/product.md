@@ -1070,7 +1070,6 @@ no domain state of its own ([Fava](fava.md)).
 | `fava-event-store-sqlite` | The SQLite event store |
 | `fava-events` | Verified accepted events and their delivery to watches |
 | `fava-publications` | Durable publishing intentions, destinations and answers |
-| `fava-publications-redb` | The redb store for publications |
 | `fava-relay` | One relay: connection, REQ, COUNT, EVENT, NOTICE, AUTH, NIP-11 |
 | `fava-relay-pools` | One relay per (URL, required account) |
 | `fava-transport-websocket` | The WebSocket and NIP-11 HTTP transport |
@@ -1112,8 +1111,8 @@ Each crate's README says what the crate is for and what it owns, and shows real 
   subscription, and delivery continues when signing, routing and relays allow
   ([Publications](publications.md)).
 - **No compatibility.** No migrations, legacy decoders, compatibility aliases or version suffixes.
-  A store opens what it created; it does not upgrade older files. Master has five tests
-  in `fava-publications-redb` that an older layout is refused; whether they may stay is open (A9).
+  A store opens what it created; it does not upgrade older files. No test asserts that an older
+  layout is refused (A9).
 - **No boilerplate on the app.** When an app, a router or a protocol crate needs extra code to
   follow a change, the primitive is fixed instead. Internal mechanisms do not reach app-facing
   code.

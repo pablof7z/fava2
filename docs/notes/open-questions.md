@@ -123,8 +123,7 @@ delivery path" branch. The synthetic-layout test publications keeps is "testing 
 that will never be seen", so it goes too. The spec's older "not settled" line (verification A16) is wrong.
 
 One residue, for the agent to decide: `#[serde(deny_unknown_fields)]` (`crates/fava-publications/src/lib.rs:2488,2494,2513`)
-is itself "code that ensures that seeing a wrong schema fails". Remove it in the same change as the redb → JSON-file
-store (publications A18b), since that change rewrites the wire structs anyway.
+is itself "code that ensures that seeing a wrong schema fails". The JSON file store (publications A18) reused the wire structs, so it is still there.
 
 ### 6. Other contradictions between reviews
 
