@@ -1340,6 +1340,9 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   "the normalization better not be coded in the simple groups; simple groups should obviously
   know nothing about how to turn the url it received to the relay url -- that belongs wherever
   is curreltny being done". The user asked for an OpenSpec proposal via a subagent.
+- Later the same day the user clarified the constructor's relay input: "so the api would then be
+  simplegroup:new("id", ["relay1"]), right? always an array, right?" (2026-09-30). Always a
+  relay collection, including for one relay; this narrows the earlier "a relay string" wording.
 - An event can be in several groups; a design that cannot do that is broken (2026-08-26). Idea, not
   settled: simple groups extend the event builder (`.simple_group(group1).simple_group(group2)`) so
   publishing reaches the right relays without naming them (2026-08-26). After adding groups it must

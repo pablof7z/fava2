@@ -1,20 +1,21 @@
 ## Why
 
-Constructing a simple group currently makes callers build a `SimpleGroupId` and parse a `RelayUrl` first. The user wants one call taking the group ID string and relay string, with URL conversion left to its existing owner.
+Constructing a simple group currently makes callers build a `SimpleGroupId` and parse a `RelayUrl` first. The user wants one ID string and always a relay-string collection, including for a single relay, with URL conversion left to its existing owner.
 
 ## What Changes
 
-- **BREAKING**: Replace the current constructor with `SimpleGroup::new("group1", "wss://relay2.com/")?`.
+- **BREAKING**: Replace the current constructor with `SimpleGroup::new("group1", ["wss://relay2.com/"])?`; several relay strings use the same constructor.
 - Remove `SimpleGroupId`, `SimpleGroupIdError`, and the caller ceremony they require; use ordinary strings wherever those ID values currently appear.
-- Preserve nonempty IDs at construction and exact ID text. Delegate URL parsing and normalization to the existing relay URL parser, without local URL policy or a new error wrapper.
+- Represent one ID across its selected fixed relay collection. Preserve nonempty IDs and at least one relay at construction. Delegate each URL unchanged to the existing parser without local URL policy, deduplication or a new error wrapper.
 - Update internal readers, builders, saved/reference codecs, example callers and documentation coherently.
-- This narrow constructor change does not change `events_in`, implement multi-host groups, or withdraw the settled requirement that one group context can select multiple relays with separate host states.
+- Reconcile direct consumers of the relay collection: group reads use all selected hosts, state stays separate per host, publication scope includes all selected hosts, and references preserve the host collection.
+- Cross-group filter pairing, live relay mutation, new saved-row wire encodings and automatic merging of unrelated saved entries stay outside this change.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `simple-groups-construction`: String-based construction and ownership of ID handling versus relay URL conversion.
+- `simple-groups-construction`: String ID and fixed relay-string collection, with coherent state, scope and reference use.
 
 ### Modified Capabilities
 
@@ -22,4 +23,4 @@ None. Existing OpenSpec capabilities cover group reads and scope helpers but do 
 
 ## Impact
 
-`fava-simple-groups` constructor, ID-bearing fields and their direct codecs/builders; its package tests and README; the simple-groups e2e app. No relay-owner changes or new dependency are needed: the existing `nostr` dependency already owns `RelayUrl::parse` and its error type. The requirement ledger and `docs/specs/protocols.md` record the correction and preserve the wider multi-host requirement.
+`fava-simple-groups` value, constructor, ID-bearing fields, host iteration, state results, scope and reference codecs; its package tests and README; the simple-groups e2e app. No relay-owner changes or new dependency are needed: `nostr` already owns `RelayUrl::parse` and its error type. The requirement ledger and product specs record the correction. This remains planning only.

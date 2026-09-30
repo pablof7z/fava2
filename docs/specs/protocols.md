@@ -798,6 +798,12 @@ meaning; they do not verify trust, ids, signatures, or generic bounds."
 simplification, with URL conversion kept under its existing owner. This does not withdraw the
 settled requirement for a group context with multiple selected hosts and separate host states.
 
+> so the api would then be simplegroup:new("id", ["relay1"]), right? always an array, right?
+
+2026-09-30 14:33, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Clarifies the earlier
+constructor request: relay strings always come as a collection, for one or several selected hosts.
+The agent's scalar-only proposal is superseded.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -851,15 +857,20 @@ The user decided these; master does not do them.
   direction to use simple-groups terms only. The functions keep their names (`create_group`,
   `delete_group`), which callers write crate-qualified.
 - A11. A group ID is an ordinary non-empty string, retained exactly. The constructor takes
-  an ID string and a relay string; relay conversion delegates unchanged to `RelayUrl::parse`.
-  It returns the existing `nostr::error::Error`, also used for an empty ID under the existing
-  Invalid category (agent design). `SimpleGroupId` and `SimpleGroupIdError` are removed in the
+  an ID string and always a nonempty relay-string collection; each URL delegates unchanged to
+  `RelayUrl::parse`. The group stores String ID and Vec<RelayUrl>, with order and duplicates
+  preserved rather than protocol-owned canonicalization (agent representation choice).
+  It returns the existing `nostr::error::Error`, also used for an empty ID or empty relay
+  collection under the existing Invalid category (agent design); at least one group relay was
+  already requested on 2026-08-24. `SimpleGroupId` and `SimpleGroupIdError` are removed in the
   target API, together with their uses in metadata/edit IDs; master still has both types.
   The user's selection "A2" on 2026-08-25, as recovered from the agent's options, chose refusing an
   empty id at construction.
 - A12. `SimpleGroupReference` encodes as a NIP-19 `naddr` of kind 39000 with the relay key, the group id
-  and the host as its one relay hint, plus an optional `?invite=` suffix, percent-encoded. `decode`
-  accepts an optional `nostr:` prefix. The relay key in a reference is a hint.
+  and all selected hosts as existing relay hints, plus an optional `?invite=` suffix,
+  percent-encoded. `decode` keeps all relay hints and accepts an optional `nostr:` prefix.
+  The relay key is a reference hint, not a shared authority for all selected hosts (agent codec
+  choice preserving NIP-19). Current code encodes one host and keeps only the first hint.
 - A13. Publishing to groups is two separate parts: `builder.tag_value(group)` adds the `h` tag, and
   `scope(groups)` gives a `Scope` the app publishes under. The builder carries no relays. The user's
   2026-08-28 and 2026-09-06 words put relays on the builder; his 2026-09-10 and 2026-09-17 07:59
@@ -877,8 +888,10 @@ The user decided these; master does not do them.
 - A17. Group state counts kinds 39000 to 39005 whose `d` tag is the group id and whose author is the
   `self` key in the host's current NIP-11 document, wherever the event was seen, including a local
   publication not yet signed. The hosts are asked with no author filter, so they are asked before
-  their key is known. A group with no key or no state yet is left out. When the host's key
-  changes, the state follows the new key.
+  their key is known. Each selected host has its own state result, identified by a plain relay
+  URL beside the selected group context (agent representation choice). A host with no key or
+  state is omitted independently; host versions are not merged. When one host's key changes,
+  its state follows that key independently of the other selected hosts.
 - A18. Decoders keep the first `name`, `picture`, `banner`, `about`, `livekit` and `parent` row, read
   flags by presence, and skip rows they cannot read. `members: None` means the members event is
   not there, not an empty list.
@@ -957,11 +970,11 @@ if let Some(list) = lists.live().snapshot().events.values().next() {
 
 NIP-29 simple groups.
 
-**Values.** The constructor takes ordinary ID and relay strings (A11), with ID text kept as
-String and relay conversion owned by the existing RelayUrl parser. The current one-relay value
-represents one host view; the requested group context can select several hosts for the same ID
-and surfaces each host's state (A9), still unmet by master. Constructor simplification does not
-implement or restrict that wider requirement. `SimpleGroupReference` holds a
+**Values.** `SimpleGroup::new("id", ["wss://relay1.com/"])?` always takes a relay collection,
+including for one host (A11). Several URL strings use the same constructor. ID text is kept as
+String; URL conversion belongs to the existing RelayUrl parser. One group context selects fixed
+hosts for that same ID and surfaces each host's state (A9), still unmet by master and part of
+the corrected proposal. `SimpleGroupReference` holds a
 group, the relay's key and an optional invite code, and encodes and decodes the shareable address
 (A12). The kinds 39000 to 39005 are the constants `METADATA`, `ADMINS`, `MEMBERS`, `ROLES`,
 `PARTICIPANTS` and `PINS`.
@@ -969,6 +982,8 @@ group, the relay's key and an optional invite code, and encodes and decodes the 
 **Saved groups.** `saved_by(&fava, authors)` is the live set of groups `authors` saved in their
 kind-10009 lists (A7), without who saved each, and it skips malformed rows (A24). It composes with `fava-follows`: the groups the current account's follows
 saved change when the account, a follow, or a saved list changes.
+Each existing `["group", id, relay]` row remains a singleton host selection; unrelated rows
+are not automatically merged by ID (agent assumption preserving the current row semantics).
 
 **Group content and state.** Both take a plain group set and ask only its hosts, bypassing routing
 (A16). A group operation's relays never change after it starts; to follow a changed group list,
@@ -977,8 +992,9 @@ the app starts new work from a later snapshot.
 - `events_in(&fava, groups, filter)` is a subscription to events matching `filter` with one of the
   groups' ids in `h`. It takes any filter, of any kind and with any limit or none. Matching events
   already cached show at once, wherever they were seen.
-- `state_of(&fava, groups)` is a `Live<Vec<SimpleGroupState>>`: each group's metadata, admins,
-  members, roles, participants and pins, each with the relay-signed event it came from (A17, A18).
+- `state_of(&fava, groups)` is a `Live<Vec<SimpleGroupState>>`: one result per selected host,
+  identifying the group context and host relay, with metadata, admins, members, roles,
+  participants and pins and each underlying relay-signed event (A17, A18).
   Its results and each host's NIP-11 document stay live.
 
 **Publishing to groups.** `builder.tag_value(group)` adds the group's `h` tag to an event of any kind
