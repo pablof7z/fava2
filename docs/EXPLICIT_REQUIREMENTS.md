@@ -1088,7 +1088,8 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   cache. The user's later definition of `cache` as "query the cache?" (2026-09-17) speaks only of
   reading and does not withdraw this.
 - An agent asked whether exclusive scopes also show the app's own events; the user answered "3 y"
-  (2026-09-11). This holds now.
+  (2026-09-11). On 2026-09-30 the user narrowed this: "local events should only qualify if they
+  want to publish in that relay when exclusive_relays is set". This later restriction holds now.
 - In the same answers (2026-09-11) the user agreed ("y") that a publication with relays off is
   accepted locally and sent nowhere (item 4), that one relay set serves reading and writing (item
   5), and that odd scope combinations get meanings instead of errors (item 7). All three were

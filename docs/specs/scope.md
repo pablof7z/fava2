@@ -655,6 +655,12 @@ choose whether `Fava` is one non-cloneable owner with separate views or stays cl
 the non-cloneable-owner shape was an agent's design, not the user's, and recommended keeping master's
 shape (`Fava` cloneable, shutdown explicit); the user agreed ([Fava](fava.md)).
 
+> local events should only qualify if they want to publish in that relay when exclusive_relays is set -- send a subagent to $openspec-propose it
+
+2026-09-30 13:38, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Narrows the 2026-09-11
+agreement that exclusive scopes show local events: destination intent must match the exclusive relay set.
+Planning requested; implementation has not been authorized in this request.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -696,9 +702,12 @@ None. The two scope rules agents' working notes recorded as the user's both come
   `ScopeError::ExclusiveRelaysWithRouting` ("exclusive_relays cannot be set when routing is
   enabled"); a refused `apply` changes no field. It is the only `ScopeError`.
 - A6. `exclusive_relays` limits what reads admit: a record passes when at least one of its
-  sources is a listed relay or is `Source::Local` (the app's own events: a queued publication or
-  `Fava::accept`), so an exclusive scope shows the app's own events at once, per the user's
-  2026-09-11 "3 y". It also limits publication destinations: `FavaHandle::publish` sends to
+  actual sources is a listed relay, or a retained publication of that event has a listed relay
+  among its intended destinations. `Source::Local` alone does not qualify: bare local acceptance
+  or a publication awaiting its first routed destination has no matching intent. This is the
+  target rule from the 2026-09-30 correction; master still admits every local record.
+  Intent does not add relay provenance. The same event's retained publications contribute the
+  union of their destinations (agent assumption). It also limits publication destinations: `FavaHandle::publish` sends to
   `on_relays` intersected with `exclusive_relays`, per the user's 2026-09-17 10:09 definition
   ("from what relays to accept events from or to publish to") confirmed at 10:36. `on_relays` need
   not be inside `exclusive_relays` (the agent's subset rule was withdrawn on 2026-09-17 10:38); an
@@ -711,11 +720,15 @@ None. The two scope rules agents' working notes recorded as the user's both come
   also stops writes: an event is saved unless every watch it matches has the cache off, decided in
   `fava-events` from each watch's cache flag, with no REQ provenance in `fava-relay`
   ([Events](events.md) A26; "10 no", "6 no", 2026-09-11).
-- A8. Retained publications appear in reads whatever `cache` says. Open: on 2026-09-07 the user
+- A8. Retained publications participate in reads whatever `cache` says, subject to A6's
+  exclusive-relay membership. Membership derives from Publications' durable acquired destinations;
+  destination-only changes reevaluate active reads, and signing, acceptance, relay answers,
+  failure and stopping alone do not retract retained intent (agent design, preserving the
+  publication lifecycle). Open: on 2026-09-07 the user
   floated, "if it's easy to implement", that a no-cache query not match queued events because
   the queue "is a store after all", and that a queued event show only when its destinations
-  could satisfy the read's relay limits; master does neither (a queued record's only source is
-  local).
+  could satisfy the read's relay limits. The destination half is settled by the 2026-09-30
+  correction; the cache half remains open. Master still treats Local as a blanket exception.
 - A9. `relays` false means no relay work: reads open no REQ and consult no router, whatever
   `on_relays` or routing say. Otherwise relay work is `on_relays` plus, when routing is on, what
   routers add.
@@ -777,7 +790,7 @@ pub struct Sources {
 - `account`: who signs, publishes, and answers relay AUTH for this operation (A12).
 - `relays`: whether the operation does relay work at all (A9).
 - `on_relays`: relay URLs to ask or publish on.
-- `exclusive_relays`: relays a read's results must come from, besides the app's own events, and the
+- `exclusive_relays`: relays a read's results must come from, or be intended for by retained local publications, and the
   only relays a publish may go to (A6).
 - `cache`: whether reads include stored history (A7).
 - `routing`: whether routers may add relay URLs.

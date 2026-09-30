@@ -1140,6 +1140,11 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
 - A relay's first answer settles a delivery; it is never sent again.
 - Publications never depend on the cache keeping an event.
 
+> local events should only qualify if they want to publish in that relay when exclusive_relays is set -- send a subagent to $openspec-propose it
+
+2026-09-30 13:38, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Adjacent (scope,
+subscriptions): retained delivery intent determines optimistic membership in exclusive reads.
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1256,7 +1261,9 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
   routed one asks Routing again and keeps adding destinations. A destination answered before the
   restart is not sent again; one whose answer was not recorded is sent again.
 - A21. Every retained publication's event, signed or not, is part of the one event level that all
-  reads see, as a record with `Source::Local`, for as long as the publication is retained; signing,
+  reads use, as a record with `Source::Local`, for as long as the publication is retained; an
+  exclusive read admits it only with matching retained destination intent or actual relay
+  provenance ([Scope](scope.md) A6, the 2026-09-30 correction). Signing,
   failure, answers and stop do not remove it. [Subscriptions](subscriptions.md) reads it from
   Publications; Events stores only the verified signed copy. The user described the unsigned
   event being handed to Events' `accept` before its signature (2026-09-15); the one-event-level
@@ -1336,8 +1343,10 @@ admission skips signing (A5). The owner drives signing and acceptance itself on 
 
 ### Visibility
 
-A retained publication's event is visible in every matching read from the moment `publish`
-returns, unsigned or signed, whatever its delivery state (A21). Signing replaces it in place:
+A retained publication's event is visible in every qualifying matching read from the moment
+`publish` returns, unsigned or signed, whatever its delivery state (A21). An exclusive read
+requires a matching intended destination or actual relay source. A routed publication with no
+destination yet does not qualify on local provenance alone. Signing replaces it in place:
 same id, new signature. The event level and how reads combine it with stored events are
 [Subscriptions](subscriptions.md)'.
 

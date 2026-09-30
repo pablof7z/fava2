@@ -756,6 +756,11 @@ one event level: every admitted publication enters it immediately, signing and a
 the same entry, and `query` reads it, `count` counts it, `watch` follows it, and subscriptions
 follow it while adding relay demand; the separate pending machinery goes. The user agreed.
 
+> local events should only qualify if they want to publish in that relay when exclusive_relays is set -- send a subagent to $openspec-propose it
+
+2026-09-30 13:38, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Exclusive reads include
+retained local publications only when destination intent matches; narrows the 2026-09-11 agreement.
+
 ## Assumptions
 
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
@@ -819,7 +824,10 @@ follow it while adding relay demand; the separate pending machinery goes. The us
   mapping (2026-08-12), where an FFI was involved; fava2 has none.
 - A17. A retained publication contributes one `Source::Local` record to every read from
   admission, whatever its signing, acceptance or delivery state, for as long as Publications
-  retains it ([Publications](publications.md)).
+  retains it ([Publications](publications.md)), subject to the scope's admission rule.
+  An exclusive read requires actual matching relay provenance or matching retained publication
+  destinations ([Scope](scope.md) A6). Intent is derived from the Publications snapshot, not
+  encoded as relay provenance; destination-only changes also change membership (agent design).
   Open: an unsigned event carries an all-zero Schnorr signature, because a `nostr` `Event` always
   holds a 64-byte `Signature` and zeros are its nearest empty value. The user asked for an event
   with an empty signature (2026-09-15) and earlier preferred null, "" or "signature-pending" to
@@ -891,9 +899,11 @@ ordering and limits (A18). Each is called on `Fava` or on a `FavaHandle` from `f
 the handle passes its resolved scope as `SubscribeOptions` (`relay_work`, `on_relays`, `routing`,
 `include_history`, `sources`, `account`), and `Fava` does the same with its defaults
 ([Scope](scope.md)). A read with relay work off asks no relay and consults no router, and still
-receives every matching event other operations bring in. Under `exclusive_relays` (`sources`) a read admits
-only records with a listed relay among their sources, so the app's own queued events are hidden;
-the user asked that they be shown ([Requested, not met by master](#requested-not-met-by-master)).
+receives every qualifying matching event other operations bring in. Under `exclusive_relays`
+(`sources`) a read admits actual provenance from a listed relay or retained publication intent
+to a listed relay. Bare Local provenance is insufficient. All four reads use this rule before
+event reduction; actual sources stay unchanged by intended delivery. This target rule is the
+2026-09-30 correction; master still admits every Local contribution.
 
 Every result is an `EventRecord` (A2). A publication is part of the level from admission, as one
 `Source::Local` record with its final id, carrying an all-zero signature until signed (A17). The
@@ -974,7 +984,6 @@ The user decided these; master does not do them.
   code that allows for ANY type of compatibility with prior versions of fava" (2026-09-06 13:16,
   quoted in [Product](product.md), which leaves this item to this spec in its A9). `closed` is not
   a projection and stays.
-- An exclusive scope also shows the app's own events ("3 y", 2026-09-11 18:11). Firm. Master
-  admits a record under `exclusive_relays` only when one of its sources is a listed relay, so a
-  record whose only source is the local publishing queue is hidden until a listed relay accepts it
-  ([Scope](scope.md), Requested, not met by master; its A6).
+- An exclusive scope shows the app's own events only when retained destination intent matches
+  (2026-09-30, narrowing "3 y", 2026-09-11 18:11). Master admits every Local contribution,
+  even a publication intended only for another relay ([Scope](scope.md) A6).
