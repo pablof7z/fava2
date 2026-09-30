@@ -628,8 +628,9 @@ numbers in it are the user's example. A performance result is reported with how 
 - A16. No test asserts that an older or malformed stored layout is refused, and no fixture holds
   one: "a test to explicit ensure we are not able to read an old journal row is still a way of
   backwards compatibility" (2026-07-28 22:53) and tests of a schema "that will never be seen" are
-  "completely pointless code" (2026-08-30 17:54). `crates/fava-publications-redb` keeps its
-  round-trip tests only.
+  "completely pointless code" (2026-08-30 17:54). The `FileUnpublishedQueue` tests in
+  `crates/fava-publications/tests/file_store.rs` are round-trip tests, plus a missing file reading
+  as empty and a corrupt file failing.
 - A17. `tools/bazelw` gives each checkout its own Bazel output root under its own `tmp/` and leaves
   the disk cache to `.bazelrc`, the shared `~/.cache/bazel-fava2-diskcache`, so worktrees share build
   results (the user's demand, 2026-08-17 08:58, 2026-08-25 19:45). The output root stays per checkout

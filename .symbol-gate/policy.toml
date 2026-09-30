@@ -11,7 +11,6 @@ roots = [
     "crates/fava-follows",
     "crates/fava-live",
     "crates/fava-publications",
-    "crates/fava-publications-redb",
     "crates/fava-relay",
     "crates/fava-relay-pools",
     "crates/fava-router-app",

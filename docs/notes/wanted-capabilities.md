@@ -1051,7 +1051,7 @@ How to read it:
 
 **Applies to fava2:** yes for offline-first; negentropy parked and never automatic.
 
-**On master today:** `fava-publications` (with `fava-publications-redb`) keeps durable local publication intent; `fava-follows` shows an unsigned local follow at once. Negentropy: no crate, searched `negentropy|nip77` in `crates/`, no hit; `docs/specs/relays.md` states NIP-77 messages are ignored.
+**On master today:** `fava-publications` (its `FileUnpublishedQueue` JSON file) keeps durable local publication intent; `fava-follows` shows an unsigned local follow at once. Negentropy: no crate, searched `negentropy|nip77` in `crates/`, no hit; `docs/specs/relays.md` states NIP-77 messages are ignored.
 
 ## Storage and cache
 
@@ -1462,7 +1462,7 @@ How to read it:
 | Authentication | yes | `fava-relay` AUTH policy, `fava` wiring | connection state drives waiting |
 | Signing | yes; NIP-46 and encryption parked | `fava-signer-local` | parked on 2026-09-24 |
 | Accounts | yes | `fava-accounts` | create-account that publishes kind 0 and 10002: not met |
-| Offline-first and sync | yes; negentropy parked | `fava-publications`, redb backend; negentropy: none | negentropy never automatic |
+| Offline-first and sync | yes; negentropy parked | `fava-publications`, JSON file store; negentropy: none | negentropy never automatic |
 | Storage and cache | yes | `fava-event-store`, SQLite backend, `fava-events` | verify once at ingest |
 | Publishing | yes | `fava-publications`, `fava-scope`, `fava::publish` | rebase onto a newer replaceable event: not met |
 | Reactive queries | yes | `fava-live`, `fava-subscriptions` | base of the product |

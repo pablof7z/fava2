@@ -12,8 +12,7 @@ use fava_event_model::{EventRecord, ManualClock, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::AcceptError;
-use fava_publications::{MemoryUnpublishedQueue, PublishError};
-use fava_publications_redb::RedbPublicationStore;
+use fava_publications::{FileUnpublishedQueue, MemoryUnpublishedQueue, PublishError};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, InboundFrame, OutboundFrame, channel_transport::ChannelTransport,
@@ -171,7 +170,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         ));
         std::fs::create_dir(&directory).unwrap();
         let event_path = directory.join("events.db");
-        let publication_path = directory.join("publications.redb");
+        let publication_path = directory.join("publications.json");
         let relay: RelayUrl = "wss://accepted.example".parse().unwrap();
         let filter = Filter::new().kind(Kind::TextNote).author(keys.public_key());
 
@@ -182,7 +181,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
                 ManualClock::new(Timestamp::from_secs(10)),
             )
             .unwrap(),
-            unpublished_queue: RedbPublicationStore::create(&publication_path).unwrap(),
+            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -226,7 +225,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
                 ManualClock::new(Timestamp::from_secs(10)),
             )
             .unwrap(),
-            unpublished_queue: RedbPublicationStore::open(&publication_path).unwrap(),
+            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -369,7 +368,7 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         ));
         std::fs::create_dir(&directory).unwrap();
         let event_path = directory.join("events.db");
-        let publication_path = directory.join("publications.redb");
+        let publication_path = directory.join("publications.json");
 
         let accepted = EventBuilder::new(Kind::TextNote, "accepted before restart")
             .custom_created_at(Timestamp::from_secs(20))
@@ -403,7 +402,7 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
                 ManualClock::new(Timestamp::from_secs(30)),
             )
             .unwrap(),
-            unpublished_queue: RedbPublicationStore::create(&publication_path).unwrap(),
+            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -459,7 +458,7 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
                 ManualClock::new(Timestamp::from_secs(30)),
             )
             .unwrap(),
-            unpublished_queue: RedbPublicationStore::open(&publication_path).unwrap(),
+            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -633,7 +632,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
         ));
         std::fs::create_dir(&directory).unwrap();
         let event_path = directory.join("events.db");
-        let publication_path = directory.join("publications.redb");
+        let publication_path = directory.join("publications.json");
         let pause = Arc::new(Mutex::new(None));
         let (transport, mut fixture) = ChannelTransport::new();
         let fava = Fava::builder(Stores {
@@ -645,7 +644,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
                 .unwrap(),
                 next_read: pause.clone(),
             },
-            unpublished_queue: RedbPublicationStore::create(&publication_path).unwrap(),
+            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -681,7 +680,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
             .await
             .unwrap();
         accepting.await.unwrap();
-        let (shutdown_started, mut shutdown_returned) = oneshot::channel();
+        let (shutdown_started, shutdown_returned) = oneshot::channel();
         let shutdown_thread = std::thread::spawn(move || {
             let done = fava.shutdown();
             drop(fava);
@@ -690,15 +689,16 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
         // Relay closure cancels the acceptance wrapper, but cannot stop the
         // already-entered store call. Events' transition gate waits for it.
         connection.closed.await.unwrap();
+        let done = shutdown_returned.await.unwrap();
+        tokio::pin!(done);
         assert!(matches!(
-            shutdown_returned.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
+            done.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
         ));
         release.send(()).unwrap();
-        shutdown_returned.await.unwrap().await;
+        done.await;
         let store: SqliteEventStore =
             SqliteEventStore::create(&event_path, Default::default()).unwrap();
-        let publications = RedbPublicationStore::open(&publication_path).unwrap();
         shutdown_thread.join().unwrap();
         assert!(read.state().is_closed());
         assert!(
@@ -709,9 +709,8 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
                 .any(|record| record.event().id == event.id)
         );
         drop(store);
-        drop(publications);
         remove_sqlite(&event_path);
-        std::fs::remove_file(publication_path).unwrap();
+        let _ = std::fs::remove_file(publication_path);
         std::fs::remove_dir(directory).unwrap();
     })
     .await
@@ -755,7 +754,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         ));
         std::fs::create_dir(&directory).unwrap();
         let event_path = directory.join("events.db");
-        let publication_path = directory.join("publications.redb");
+        let publication_path = directory.join("publications.json");
         let relay: RelayUrl = "wss://auth.example".parse().unwrap();
         let offline: RelayUrl = "wss://offline.example".parse().unwrap();
         let cached = EventBuilder::new(Kind::Metadata, "cached Alice")
@@ -772,7 +771,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         let (transport, mut fixture) = ChannelTransport::new();
         let fava = Fava::builder(Stores {
             event_cache: event_store,
-            unpublished_queue: RedbPublicationStore::create(&publication_path).unwrap(),
+            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
         })
         .transport(transport)
         .auth_policy(Allow(keys.public_key()))
@@ -870,8 +869,6 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         );
         release.send(()).unwrap();
         done.await;
-        // Completion cannot release independent owner handles held by callers.
-        assert!(RedbPublicationStore::open(&publication_path).is_err());
         drop(retained_owner);
 
         // No scheduling gap: reopen directly after the explicit completion and
@@ -883,7 +880,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
                 ManualClock::new(Timestamp::from_secs(100)),
             )
             .unwrap(),
-            unpublished_queue: RedbPublicationStore::open(&publication_path).unwrap(),
+            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
         })
         .transport(reopened_transport)
         .auth_policy(Allow(keys.public_key()))
@@ -933,7 +930,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         drop(reopened_fava);
         reopened_done.await;
         remove_sqlite(&event_path);
-        std::fs::remove_file(publication_path).unwrap();
+        let _ = std::fs::remove_file(publication_path);
         std::fs::remove_dir(directory).unwrap();
     })
     .await
@@ -952,7 +949,7 @@ async fn shutdown_releases_a_real_outbox_routers_held_watch_and_live_lookup() {
         ));
         std::fs::create_dir(&directory).unwrap();
         let event_path = directory.join("events.db");
-        let publication_path = directory.join("publications.redb");
+        let publication_path = directory.join("publications.json");
 
         let (transport, mut fixture) = ChannelTransport::new();
         let fava = Fava::builder(Stores {
@@ -961,7 +958,7 @@ async fn shutdown_releases_a_real_outbox_routers_held_watch_and_live_lookup() {
                 Default::default(),
             )
             .unwrap(),
-            unpublished_queue: RedbPublicationStore::create(&publication_path).unwrap(),
+            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -997,10 +994,6 @@ async fn shutdown_releases_a_real_outbox_routers_held_watch_and_live_lookup() {
             connection.closed.try_recv().is_ok(),
             "the lookup's indexer connection closed"
         );
-        assert!(
-            RedbPublicationStore::open(&publication_path).is_ok(),
-            "shutdown released the publication store for reopening"
-        );
         let reopened = SqliteEventStore::<fava_event_model::SystemClock>::create(
             &event_path,
             Default::default(),
@@ -1011,7 +1004,7 @@ async fn shutdown_releases_a_real_outbox_routers_held_watch_and_live_lookup() {
         );
         drop(reopened);
         remove_sqlite(&event_path);
-        std::fs::remove_file(publication_path).unwrap();
+        let _ = std::fs::remove_file(publication_path);
         std::fs::remove_dir(directory).unwrap();
     })
     .await

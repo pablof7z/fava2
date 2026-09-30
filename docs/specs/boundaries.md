@@ -992,7 +992,6 @@ entries used only in tests.
 | `fava-router-hints`, `-outbox` | relay hints; NIP-65 relay lists | `fava`, live, routing | relay connections |
 | `fava-scope` | `Scope`, `ResolvedScope` ([Scope](scope.md)) | none | any owner |
 | `fava-publications` | durable publication intent, signing wait, destinations ([Publications](publications.md)) | accounts, events, event-model, relay, relay-pools, routing | how a protocol builds its events (see below) |
-| `fava-publications-redb` | one redb table holding the publication state | publications | signing, routing, delivery |
 | `fava-subscriptions` | query, count, watch, subscribe over one event level ([Subscriptions](subscriptions.md)) | events, event-store, event-model, live, publications, relay, relay-pools, routing | signing, accounts |
 | `fava` | assembly and delegation, `FavaHandle` ([Fava](fava.md)) | accounts, events, event-store, publications, relay, relay-pools, routing, scope, subscriptions, transport-websocket | any protocol, any domain state |
 | `fava-follows`, `fava-simple-groups` | one protocol each: kinds, decoders, builders, live values ([Protocols](protocols.md)) | `fava`, live; `fava-simple-groups` also publications | verification, storage, relays, routing, signing, publishing |

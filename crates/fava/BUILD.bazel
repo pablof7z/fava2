@@ -101,7 +101,6 @@ rust_test(
         "//crates/fava-event-store-sqlite:lib",
         "//crates/fava-events:lib",
         "//crates/fava-publications:lib",
-        "//crates/fava-publications-redb:lib",
         "//crates/fava-relay:lib",
         "//crates/fava-relay-pools:lib",
         "//crates/fava-router-app:lib",

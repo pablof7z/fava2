@@ -1,6 +1,6 @@
 //! Durable, local-first publication ownership.
 //!
-//! This crate defines the storage contract.  Backends receive complete opaque
+//! This crate defines the storage contract.  Stores receive complete opaque
 //! owner levels; publication policy never depends on a database API.
 #![doc = include_str!("../README.md")]
 
@@ -32,8 +32,8 @@ pub use construction::{
     ThreadMarker, reply, repost,
 };
 pub use store::{
-    MemoryUnpublishedQueue, PublicationStoreState, StoreFailure, UnpublishedQueueStore,
-    decode_store_state, encode_store_state,
+    FileUnpublishedQueue, MemoryUnpublishedQueue, PublicationStoreState, StoreFailure,
+    UnpublishedQueueStore, decode_store_state, encode_store_state,
 };
 
 /// Stable identity of one accepted app intention.  It is deliberately distinct

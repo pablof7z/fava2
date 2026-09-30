@@ -1,8 +1,13 @@
-//! The unpublished-queue storage boundary: the store trait, its volatile
-//! fixture, and the JSON codec backends use to persist a complete owner state.
+//! The unpublished-queue storage boundary: the store trait, a volatile
+//! fixture, a plain-file store, and the JSON codec that app-provided stores
+//! use to persist a complete owner state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use fava_relay::Sent;
@@ -109,6 +114,66 @@ impl UnpublishedQueueStore for MemoryUnpublishedQueue {
     }
 }
 
+/// Durable UnpublishedQueueStore keeping the whole state in one JSON file.
+///
+/// A commit writes the encoded state to the file name with `.tmp` appended,
+/// syncs it, and renames it over the file. A missing file reads as an empty
+/// state; any other read or decode failure is a [`StoreFailure`].
+///
+/// # Examples
+///
+/// ```
+/// use fava_publications::FileUnpublishedQueue;
+///
+/// let _store = FileUnpublishedQueue::new("publications.json");
+/// ```
+#[derive(Clone)]
+pub struct FileUnpublishedQueue {
+    path: PathBuf,
+}
+
+impl FileUnpublishedQueue {
+    /// Creates a store over `path`. The file is not touched until a read or commit.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The JSON file holding the complete state.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+}
+
+impl UnpublishedQueueStore for FileUnpublishedQueue {
+    /// Reads and decodes the file; a missing file is the empty state.
+    fn read(&self) -> Result<PublicationStoreState, StoreFailure> {
+        match fs::read(&self.path) {
+            Ok(bytes) => decode_store_state(&bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(PublicationStoreState::default())
+            }
+            Err(error) => Err(file_failure(error)),
+        }
+    }
+
+    /// Replaces the file with the encoded state through a synced temporary file.
+    fn commit(&self, next: PublicationStoreState) -> Result<(), StoreFailure> {
+        let bytes = encode_store_state(&next)?;
+        let mut temporary = OsString::from(self.path.as_os_str());
+        temporary.push(".tmp");
+        let write = || -> io::Result<()> {
+            let mut file = File::create(&temporary)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            fs::rename(&temporary, &self.path)
+        };
+        write().map_err(file_failure)
+    }
+}
+
+fn file_failure(error: io::Error) -> StoreFailure {
+    StoreFailure::new(format!("publication file store: {error}"))
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireState {
@@ -146,7 +211,7 @@ enum WireSent {
     Refused(String),
 }
 
-/// Backend support: serializes a complete owner level.
+/// For app-provided stores: serializes a complete owner level.
 pub fn encode_store_state(state: &PublicationStoreState) -> Result<Vec<u8>, StoreFailure> {
     let publications = state
         .publications
@@ -195,7 +260,7 @@ pub fn encode_store_state(state: &PublicationStoreState) -> Result<Vec<u8>, Stor
     .map_err(codec)
 }
 
-/// Backend support: reconstructs only complete durable owner levels.
+/// For app-provided stores: reconstructs only complete durable owner levels.
 pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFailure> {
     let wire: WireState = serde_json::from_slice(bytes).map_err(codec)?;
     let mut publications = BTreeMap::new();
