@@ -925,6 +925,13 @@ and what is immediately related. Both are recorded; the later one governs scope
 
 2026-08-30 11:46, Pi session `01a044cb-c1e4-7be3-86c3-2674ef5df3ea`. The user limited each e2e app to one area and what is immediately related.
 
+> in the mean time; $openspec-propose via a subagent to modify the simple groups new thing to take just a fucking string and a relay string
+>
+> the normalization better not be coded in the simple groups; simple groups should obviously know nothing about how to turn the url it received to the relay url -- that belongs wherever is curreltny being done -- $simplify $cohesive $karpathy-guidelines
+
+2026-09-30 14:14, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Adjacent (protocols):
+simple-groups receives strings and delegates URL conversion to its current owner; it adds no URL policy.
+
 ## Assumptions
 
 - A1. This file gathers the boundary rules that cut across areas. Area specs own behavior; this file links.

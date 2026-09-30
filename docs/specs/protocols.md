@@ -790,6 +790,14 @@ meaning; they do not verify trust, ids, signatures, or generic bounds."
 
 2026-09-03 08:14, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`.
 
+> in the mean time; $openspec-propose via a subagent to modify the simple groups new thing to take just a fucking string and a relay string
+>
+> the normalization better not be coded in the simple groups; simple groups should obviously know nothing about how to turn the url it received to the relay url -- that belongs wherever is curreltny being done -- $simplify $cohesive $karpathy-guidelines
+
+2026-09-30 14:14, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Constructor input
+simplification, with URL conversion kept under its existing owner. This does not withdraw the
+settled requirement for a group context with multiple selected hosts and separate host states.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -834,15 +842,19 @@ The user decided these; master does not do them.
   with an all-zero signature and `Source::Local` ([Subscriptions](subscriptions.md)).
 - A7. `saved_by` reads the `group` rows `["group", id, relay]` of kind 10009 and skips rows with an
   empty id or an unparsable relay. It ignores every other row and the list's content.
-- A9. Open: what defines a group from a user's perspective beyond its relays, which the user
-  asked on 2026-09-03 and never settled. The relay count is decided
-  ([Requested, not met by master](#requested-not-met-by-master)).
-- A10. The NIP-29 types are named `SimpleGroup`, `SimpleGroupState`, `SimpleGroupId`,
+- A9. A group context selects one group ID across a fixed relay array. Each host has its own
+  signed state, and the app surfaces divergence (the requested multi-host behavior). Master
+  still represents one host per value; that narrower representation does not define the product.
+- A10. The NIP-29 types are named `SimpleGroup`, `SimpleGroupState`,
   `SimpleGroupReference`, `SimpleGroupMetadata`, `SimpleGroupUser`, `SimpleGroupRole`,
-  `SimpleGroupPin`, `ReferenceError` and `SimpleGroupIdError`, following the user's 2026-08-24
+  `SimpleGroupPin` and `ReferenceError`, following the user's 2026-08-24
   direction to use simple-groups terms only. The functions keep their names (`create_group`,
   `delete_group`), which callers write crate-qualified.
-- A11. A `SimpleGroupId` is any non-empty string; an empty one is refused with `SimpleGroupIdError::Empty`.
+- A11. A group ID is an ordinary non-empty string, retained exactly. The constructor takes
+  an ID string and a relay string; relay conversion delegates unchanged to `RelayUrl::parse`.
+  It returns the existing `nostr::error::Error`, also used for an empty ID under the existing
+  Invalid category (agent design). `SimpleGroupId` and `SimpleGroupIdError` are removed in the
+  target API, together with their uses in metadata/edit IDs; master still has both types.
   The user's selection "A2" on 2026-08-25, as recovered from the agent's options, chose refusing an
   empty id at construction.
 - A12. `SimpleGroupReference` encodes as a NIP-19 `naddr` of kind 39000 with the relay key, the group id
@@ -945,8 +957,11 @@ if let Some(list) = lists.live().snapshot().events.values().next() {
 
 NIP-29 simple groups.
 
-**Values.** A `SimpleGroup` is a `SimpleGroupId` and its one host relay (A11); equal ids at different relays are
-different groups, each with its own state. `SimpleGroupReference` holds a
+**Values.** The constructor takes ordinary ID and relay strings (A11), with ID text kept as
+String and relay conversion owned by the existing RelayUrl parser. The current one-relay value
+represents one host view; the requested group context can select several hosts for the same ID
+and surfaces each host's state (A9), still unmet by master. Constructor simplification does not
+implement or restrict that wider requirement. `SimpleGroupReference` holds a
 group, the relay's key and an optional invite code, and encodes and decodes the shareable address
 (A12). The kinds 39000 to 39005 are the constants `METADATA`, `ADMINS`, `MEMBERS`, `ROLES`,
 `PARTICIPANTS` and `PINS`.
