@@ -937,6 +937,16 @@ and what is immediately related. Both are recorded; the later one governs scope
 2026-09-30 14:14, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Adjacent (protocols):
 simple-groups receives strings and delegates URL conversion to its current owner; it adds no URL policy.
 
+> err on the side of deleting checks; these checks are too stupid and trying to protect across boundaries they dont own...
+>
+> … i.e. fava-publisher shouldn't set a bunch of things on the event payload when the event builder crate is in charge of that shit, if it has to set the .pubkey fine, but it should do a bunch of bullshit, ... whoever calculates the event id thats it, we don't need to recalculate to check it, nor manipulate tags or shit, or if a signature is requested from a signer fava-publisher or whatever shouldnt be doing a bucnh of extra checks...
+>
+> … how this is designed is completely up for grabs and should be as simple as possible; all complexity should be justified
+
+2026-10-01 08:47, Codex session `01a0f28b-b64c-79b0-99bd-da5d5317a8bd`.
+Publishing-flow correction: construction and signing belong to their owners, not protective
+rechecks in the publisher. The preceding channel suggestion is illustrative, not a chosen API.
+
 ## Assumptions
 
 - A1. This file gathers the boundary rules that cut across areas. Area specs own behavior; this file links.
@@ -971,6 +981,12 @@ simple-groups receives strings and delegates URL conversion to its current owner
 - A10. Fixed caps in crates (for example 4,096 recent ids) are not counted
   as violations. The user called invented limits "made up" and prefers none, and accepted those
   needed by the language or the design (2026-08-26); each cap is undecided.
+- A11. Publication intent owns its lifecycle, destinations and answers. The event builder owns
+  payload finalization and id calculation; Accounts owns signer selection and waiting. Publications
+  does not re-finalize payloads or re-check those owners' outputs. Verification of external input
+  remains with its ingest owner; the exact local/signer source trust boundary is open in
+  [Accounts](accounts.md) A8 and [Publications](publications.md) A8. No speculative validation
+  or bypass surface is selected by this open question.
 
 ## Design
 
