@@ -44,6 +44,9 @@ let results = reactions.live().snapshot(); // events, per-relay filters/status, 
 - A publication contributes `Source::Local` immediately. Its Event may carry
   the all-zero signature while signing is pending; deletion, replacement,
   filtering, limits, and expiry apply through the same Nostr rules.
+- Exclusive-relay reads admit actual provenance from those relays or retained
+  publication intent to them. Intent never adds relay provenance. Destination
+  changes update matching results even when the event itself is unchanged.
 - `ids`, `authors`, `kinds` and single-letter tags can be live sets. When one
   changes, the subscription yields the added matches and the removals. An
   empty live set matches nothing.

@@ -67,7 +67,7 @@ async fn scoped_surface_has_one_snapshot_handle_and_six_operations() {
     assert_eq!(signed.pubkey, bob.public_key());
     assert!(matches!(
         handle.publish(EventBuilder::new(Kind::TextNote, "publish")),
-        Err(PublishError::NoDeliveryPath { .. })
+        Err(PublishError::NoDeliveryPath)
     ));
     assert!(
         handle

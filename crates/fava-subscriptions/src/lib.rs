@@ -270,7 +270,7 @@ impl Subscriptions {
                 caller_watch,
                 support_watch,
                 publications,
-                publications_dirty: true,
+                publication_changes: Vec::new(),
                 level: None,
                 expiration: None,
                 shown: OrdMap::new(),
@@ -413,7 +413,7 @@ struct CoreState {
     caller_watch: Watch,
     support_watch: Watch,
     publications: PublicationLevel,
-    publications_dirty: bool,
+    publication_changes: Vec<Change>,
     level: Option<LevelIndex>,
     expiration: Option<Timestamp>,
     shown: OrdMap<EventId, EventRecord>,
@@ -571,12 +571,9 @@ impl Core {
         for change in &caller.changes {
             if let Change::Added(record) = change
                 && record.event().kind.is_ephemeral()
-                && self.options.sources.as_ref().is_none_or(|allowed| {
-                    record
-                        .sources()
-                        .iter()
-                        .any(|source| allowed.contains(source))
-                })
+                && state
+                    .publications
+                    .admits(record, self.options.sources.as_ref())
             {
                 ephemeral.push(Item::Event(record.clone()));
             }
@@ -585,7 +582,7 @@ impl Core {
         let deadline_elapsed = state.expiration.is_some_and(|deadline| deadline <= now);
         let event_changed = !state.initialized
             || request_applied
-            || state.publications_dirty
+            || !state.publication_changes.is_empty()
             || !caller.changes.is_empty()
             || !support.changes.is_empty()
             || deadline_elapsed;
@@ -599,7 +596,7 @@ impl Core {
             wake_all(wakers);
             return;
         }
-        let rebuild = !state.initialized || request_applied || state.publications_dirty;
+        let rebuild = !state.initialized || request_applied;
         let items = if rebuild {
             let before = state.shown.clone();
             #[cfg(test)]
@@ -612,7 +609,7 @@ impl Core {
             let level = LevelIndex::new(
                 &caller.current,
                 &support.current,
-                &state.publications.records,
+                &state.publications,
                 &state.applied.filters,
                 self.options.sources.as_ref(),
                 now,
@@ -620,7 +617,7 @@ impl Core {
             state.shown = level.shown.clone();
             state.expiration = level.expiration();
             state.level = Some(level);
-            state.publications_dirty = false;
+            state.publication_changes.clear();
             let affected: BTreeSet<_> = before
                 .keys()
                 .chain(state.shown.keys())
@@ -644,6 +641,7 @@ impl Core {
         } else {
             let mut changes = caller.changes;
             changes.extend(support.changes);
+            changes.append(&mut state.publication_changes);
             let mut level = state
                 .level
                 .take()
@@ -651,7 +649,7 @@ impl Core {
             let (items, _changed_count, _record_visits, _expired_count) = level.apply(
                 &caller.current,
                 &support.current,
-                &state.publications.records,
+                &state.publications,
                 &changes,
                 now,
             );
@@ -804,23 +802,42 @@ impl Core {
         if publications.revision <= state.publications.revision {
             return;
         }
-        if publications.records == state.publications.records {
+        if publications.records == state.publications.records
+            && publications.destinations == state.publications.destinations
+        {
             state.publications.revision = publications.revision;
             return;
         }
-        if let Err(reason) = state
-            .support_watch
-            .refilter(support_filters(&publications.records))
-        {
+        let filters = support_filters(&publications.records);
+        let refilter = filters != support_filters(&state.publications.records);
+        if refilter && let Err(reason) = state.support_watch.refilter(filters) {
             state.error = Some(reason);
             return;
         }
         #[cfg(test)]
-        {
+        if refilter {
             state.level_metrics.support_refilters += 1;
         }
+        let ids: BTreeSet<_> = state
+            .publications
+            .records
+            .keys()
+            .chain(publications.records.keys())
+            .copied()
+            .collect();
+        for id in ids {
+            if state.publications.records.get(&id) != publications.records.get(&id)
+                || state.publications.destinations.get(&id) != publications.destinations.get(&id)
+            {
+                state
+                    .publication_changes
+                    .push(match publications.records.get(&id) {
+                        Some(record) => Change::Added(record.clone()),
+                        None => Change::Removed(id),
+                    });
+            }
+        }
         state.publications = publications;
-        state.publications_dirty = true;
         state.error = None;
     }
 
@@ -1524,6 +1541,7 @@ mod tests {
                 level: Mutex::new(PublicationLevel {
                     revision: 0,
                     records: OrdMap::new(),
+                    destinations: OrdMap::new(),
                 }),
                 changes: watch::channel(0).0,
                 reads: AtomicU64::new(0),
@@ -1545,6 +1563,16 @@ mod tests {
             if notify {
                 self.changes.send_replace(revision);
             }
+        }
+
+        fn set_destinations(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
+            let revision = {
+                let mut level = self.level.lock().unwrap();
+                level.destinations.insert(id, relays);
+                level.revision += 1;
+                level.revision
+            };
+            self.changes.send_replace(revision);
         }
     }
 
@@ -2499,6 +2527,141 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn destination_only_edge_reduces_affected_events_without_refilter_or_full_scan() {
+        let owner = test_events();
+        let publications = TestPublicationEvents::new();
+        let keys = Keys::generate();
+        let relay = RelayUrl::parse("wss://selected.example").unwrap();
+        let older = event(&keys, Kind::Metadata, 1, "relay version");
+        let newer = event(&keys, Kind::Metadata, 2, "local version");
+        owner
+            .events
+            .accept([older.clone()], Source::Relay(relay.clone()))[0]
+            .as_ref()
+            .unwrap();
+        publications.replace(
+            [(newer.id, record(newer.clone()))].into_iter().collect(),
+            false,
+        );
+        publications.set_destinations(
+            newer.id,
+            BTreeSet::from([RelayUrl::parse("wss://other.example").unwrap()]),
+        );
+        let subscriptions =
+            subscriptions_with_test_publications(owner.events.clone(), publications.clone());
+        let options = SubscribeOptions {
+            sources: Some(BTreeSet::from([Source::Relay(relay.clone())])),
+            relay_work: false,
+            ..SubscribeOptions::default()
+        };
+        let mut read = subscriptions
+            .watch(Filter::new().kind(Kind::Metadata), options.clone())
+            .unwrap();
+        assert_eq!(
+            read.live()
+                .snapshot()
+                .events
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [older.id]
+        );
+        let before = read.core().level_metrics();
+
+        publications.set_destinations(newer.id, BTreeSet::from([relay]));
+        read.core().sync();
+        let current = read.live().snapshot();
+        assert_eq!(
+            current.events.keys().copied().collect::<Vec<_>>(),
+            [newer.id]
+        );
+        assert_eq!(
+            current.events[&newer.id].sources(),
+            &BTreeSet::from([Source::Local])
+        );
+        let fresh = subscriptions
+            .query(
+                &[Filter::new().kind(Kind::Metadata).author(keys.public_key())],
+                options,
+            )
+            .unwrap();
+        assert_eq!(
+            fresh
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<Vec<_>>(),
+            [newer.id]
+        );
+        let after = read.core().level_metrics();
+        assert_eq!(after.full_builds, before.full_builds);
+        assert_eq!(after.support_refilters, before.support_refilters);
+        assert_eq!(
+            after.incremental_record_visits - before.incremental_record_visits,
+            2
+        );
+        assert!(
+            matches!(read.next().await, Some(Item::Event(record)) if record.event().id == newer.id)
+        );
+    }
+
+    #[tokio::test]
+    async fn publication_projection_unites_destinations_without_inventing_provenance() {
+        let owner = test_events();
+        let publications = test_publications(&owner.events);
+        let note = event(
+            &Keys::generate(),
+            Kind::TextNote,
+            1,
+            "same event, two intents",
+        );
+        let relays = [
+            RelayUrl::parse("wss://one.example").unwrap(),
+            RelayUrl::parse("wss://two.example").unwrap(),
+        ];
+        for relay in &relays {
+            publications
+                .publish(
+                    note.clone(),
+                    PublishOptions {
+                        on_relays: BTreeSet::from([relay.clone()]),
+                        routing: false,
+                        ..PublishOptions::default()
+                    },
+                )
+                .unwrap();
+        }
+        let level = PublicationOwner(publications.clone()).current();
+        assert_eq!(level.records.len(), 1);
+        assert_eq!(level.destinations[&note.id], BTreeSet::from(relays.clone()));
+        assert_eq!(
+            level.records[&note.id].sources(),
+            &BTreeSet::from([Source::Local])
+        );
+        let actual = RelayUrl::parse("wss://three.example").unwrap();
+        owner
+            .events
+            .accept([note.clone()], Source::Relay(actual.clone()))[0]
+            .as_ref()
+            .unwrap();
+        let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
+        for relay in relays.into_iter().chain([actual]) {
+            let records = subscriptions
+                .query(
+                    &[Filter::new().id(note.id)],
+                    SubscribeOptions {
+                        sources: Some(BTreeSet::from([Source::Relay(relay)])),
+                        relay_work: false,
+                        ..SubscribeOptions::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].event().id, note.id);
+        }
+        publications.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn an_older_publication_snapshot_cannot_overwrite_a_newer_revision() {
         let owner = test_events();
         let publications = TestPublicationEvents::new();
@@ -2510,6 +2673,7 @@ mod tests {
 
         watch.core().apply_publications(PublicationLevel {
             revision: 2,
+            destinations: OrdMap::new(),
             records: [(current.id, record(current.clone()))]
                 .into_iter()
                 .collect(),
@@ -2527,6 +2691,7 @@ mod tests {
 
         watch.core().apply_publications(PublicationLevel {
             revision: 1,
+            destinations: OrdMap::new(),
             records: [(stale.id, record(stale))].into_iter().collect(),
         });
         assert_eq!(
@@ -3853,7 +4018,9 @@ mod tests {
             let author = Keys::generate();
             let subscription = subscriptions
                 .subscribe(
-                    Request::new([Filter::new().kind(Kind::TextNote).author(author.public_key())]),
+                    Request::new([Filter::new()
+                        .kind(Kind::TextNote)
+                        .author(author.public_key())]),
                     explicit(&relay),
                 )
                 .unwrap();
@@ -4186,16 +4353,19 @@ mod tests {
         let closed = req(ReqPhase::Closed("restricted".into()), false);
         // Every held REQ Pending -> Pending, not eosed.
         assert_eq!(
-            relay_status(&[pending.clone()]),
+            relay_status(std::slice::from_ref(&pending)),
             (RelayStatus::Pending, false)
         );
         // Every held REQ Active -> Active, not eosed.
         assert_eq!(
-            relay_status(&[active.clone()]),
+            relay_status(std::slice::from_ref(&active)),
             (RelayStatus::Active, false)
         );
         // Every held REQ eosed -> Active and eosed.
-        assert_eq!(relay_status(&[eosed.clone()]), (RelayStatus::Active, true));
+        assert_eq!(
+            relay_status(std::slice::from_ref(&eosed)),
+            (RelayStatus::Active, true)
+        );
         // A mix of non-Closed states -> Active, not eosed.
         assert_eq!(
             relay_status(&[eosed.clone(), pending]),
@@ -4207,7 +4377,7 @@ mod tests {
         );
         // Every held REQ Closed -> Closed with the last message, not eosed.
         assert_eq!(
-            relay_status(&[closed.clone()]),
+            relay_status(std::slice::from_ref(&closed)),
             (RelayStatus::Closed("restricted".into()), false)
         );
         // A Closed REQ beside an open one is ignored for the fold.

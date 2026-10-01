@@ -705,7 +705,7 @@ None. The two scope rules agents' working notes recorded as the user's both come
   actual sources is a listed relay, or a retained publication of that event has a listed relay
   among its intended destinations. `Source::Local` alone does not qualify: bare local acceptance
   or a publication awaiting its first routed destination has no matching intent. This is the
-  target rule from the 2026-09-30 correction; master still admits every local record.
+  rule from the 2026-09-30 correction.
   Intent does not add relay provenance. The same event's retained publications contribute the
   union of their destinations (agent assumption). It also limits publication destinations: `FavaHandle::publish` sends to
   `on_relays` intersected with `exclusive_relays`, per the user's 2026-09-17 10:09 definition
@@ -728,7 +728,7 @@ None. The two scope rules agents' working notes recorded as the user's both come
   floated, "if it's easy to implement", that a no-cache query not match queued events because
   the queue "is a store after all", and that a queued event show only when its destinations
   could satisfy the read's relay limits. The destination half is settled by the 2026-09-30
-  correction; the cache half remains open. Master still treats Local as a blanket exception.
+  correction; the cache half remains open.
 - A9. `relays` false means no relay work: reads open no REQ and consult no router, whatever
   `on_relays` or routing say. Otherwise relay work is `on_relays` plus, when routing is on, what
   routers add.
