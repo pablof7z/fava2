@@ -18,8 +18,8 @@ use fava::{Fava, Subscription};
 use fava_live::Live;
 use fava_publications::EventBuilderExt;
 use fava_simple_groups::{
-    MetadataEdit, SimpleGroup, SimpleGroupId, SimpleGroupState, SimpleGroupUser, create_group,
-    edit_metadata, events_in, put_users, saved_by, scope as group_scope, state_of,
+    MetadataEdit, SimpleGroup, SimpleGroupState, SimpleGroupUser, create_group, edit_metadata,
+    events_in, put_users, saved_by, scope as group_scope, state_of,
 };
 use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl};
 
@@ -59,18 +59,20 @@ struct GroupArg {
     /// The group id.
     id: String,
     /// The group's host relay.
-    relay: RelayUrl,
+    relay: String,
+    /// Further hosts of this same group ID. Repeat for each selected host.
+    #[arg(long = "on-relay")]
+    on_relays: Vec<String>,
 }
 
 impl GroupArg {
     fn group(&self) -> Result<SimpleGroup, CommandError> {
-        group(&self.id, self.relay.clone())
+        SimpleGroup::new(
+            &self.id,
+            std::iter::once(&self.relay).chain(&self.on_relays),
+        )
+        .map_err(|error| CommandError::from_error(&error))
     }
-}
-
-fn group(id: &str, relay: RelayUrl) -> Result<SimpleGroup, CommandError> {
-    let id = SimpleGroupId::new(id).map_err(|error| CommandError::from_error(&error))?;
-    Ok(SimpleGroup::new(id, relay))
 }
 
 /// `--group <id> <relay>` pairs, each a group.
@@ -78,10 +80,7 @@ fn pairs(words: &[String]) -> Result<Vec<SimpleGroup>, CommandError> {
     words
         .chunks(2)
         .map(|pair| {
-            let relay = pair[1]
-                .parse::<RelayUrl>()
-                .map_err(|error| CommandError::from_error(&error))?;
-            group(&pair[0], relay)
+            SimpleGroup::new(&pair[0], [&pair[1]]).map_err(|error| CommandError::from_error(&error))
         })
         .collect()
 }
@@ -129,8 +128,8 @@ enum GroupCommand {
         group: Vec<String>,
     },
     /// Opens `state_of` for a group if the session holds none, then waits until the
-    /// state shown has metadata (with the name and member given, if any):
-    /// `{ shown, metadata_id, metadata_author, name, members, revision }`.
+    /// each selected host has metadata (with the name and member given, if any):
+    /// `{ states: [{ relay, metadata_id, metadata_author, name, members }], revision }`.
     State {
         #[command(flatten)]
         group: GroupArg,
@@ -144,14 +143,14 @@ enum GroupCommand {
         #[arg(long)]
         now: bool,
     },
-    /// Drops the session's `state_of` for a group and waits until its host relay is
-    /// no longer connected, so a new operation connects anew.
+    /// Drops the session's `state_of` for a group and waits until its selected hosts
+    /// are no longer connected, so a new operation connects anew.
     Release {
         #[command(flatten)]
         group: GroupArg,
     },
     /// Opens `events_in` for a group if the session holds none, then waits until the
-    /// host answered the request and, given an event, until it is the one event shown
+    /// selected hosts answered the request and, given an event, until it is the one event shown
     /// and its signature verifies: `{ events }`.
     Content {
         #[command(flatten)]
@@ -227,13 +226,6 @@ async fn post_into(
     publish_in(session, group_scope(groups), builder).await
 }
 
-fn state_shown<'a>(
-    states: &'a [SimpleGroupState],
-    group: &SimpleGroup,
-) -> Option<&'a SimpleGroupState> {
-    states.iter().find(|state| state.group == *group)
-}
-
 impl GroupCommand {
     async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
         let fava = session.fava().clone();
@@ -283,38 +275,53 @@ impl GroupCommand {
                     states.level()
                 } else {
                     wait_until(states, |states| {
-                        Ok(state_shown(states, &group).is_some_and(|state| {
-                            state.metadata.as_ref().is_some_and(|metadata| {
-                                name.as_ref()
-                                    .is_none_or(|name| metadata.value.name.as_ref() == Some(name))
-                            }) && member.is_none_or(|member| {
-                                state
-                                    .members
-                                    .as_ref()
-                                    .is_some_and(|members| members.value.contains(&member))
-                            })
+                        Ok(group.relays.iter().all(|relay| {
+                            states
+                                .iter()
+                                .find(|state| state.group == group && &state.relay == relay)
+                                .is_some_and(|state| {
+                                    state.metadata.as_ref().is_some_and(|metadata| {
+                                        name.as_ref().is_none_or(|name| {
+                                            metadata.value.name.as_ref() == Some(name)
+                                        })
+                                    }) && member.is_none_or(|member| {
+                                        state
+                                            .members
+                                            .as_ref()
+                                            .is_some_and(|members| members.value.contains(&member))
+                                    })
+                                })
                         }))
                     })
                     .await?
                 };
-                let state = state_shown(level.value(), &group);
-                let metadata = state.and_then(|state| state.metadata.as_ref());
-                let members = state
-                    .and_then(|state| state.members.as_ref())
-                    .map(|members| members.value.clone())
-                    .unwrap_or_default();
+                let states = level
+                    .value()
+                    .iter()
+                    .map(|state| {
+                        let metadata = state.metadata.as_ref();
+                        let members = state
+                            .members
+                            .as_ref()
+                            .map(|members| members.value.clone())
+                            .unwrap_or_default();
+                        Output::record([
+                            ("relay", (&state.relay).into()),
+                            ("metadata_id", metadata.map(|state| state.event.id).into()),
+                            (
+                                "metadata_author",
+                                metadata.map(|state| state.event.pubkey).into(),
+                            ),
+                            (
+                                "name",
+                                metadata.and_then(|state| state.value.name.clone()).into(),
+                            ),
+                            ("members", members.into()),
+                        ])
+                    })
+                    .collect();
                 Ok(Output::record([
-                    ("shown", state.is_some().into()),
-                    ("metadata_id", metadata.map(|state| state.event.id).into()),
-                    (
-                        "metadata_author",
-                        metadata.map(|state| state.event.pubkey).into(),
-                    ),
-                    (
-                        "name",
-                        metadata.and_then(|state| state.value.name.clone()).into(),
-                    ),
-                    ("members", members.into()),
+                    ("states", Output::List(states)),
                     ("revision", level.revision().into()),
                 ]))
             }
@@ -328,40 +335,49 @@ impl GroupCommand {
                     )));
                 }
                 drop(held);
-                let mut connected = fava.relays().relay(group.relay.clone(), None).connected();
-                wait_until(&mut connected, |connected| Ok(!*connected)).await?;
+                for relay in &group.relays {
+                    let mut connected = fava.relays().relay(relay.clone(), None).connected();
+                    wait_until(&mut connected, |connected| Ok(!*connected)).await?;
+                }
                 Ok(Output::record([
-                    ("relay", (&group.relay).into()),
+                    (
+                        "relays",
+                        Output::List(group.relays.iter().map(Output::from).collect()),
+                    ),
                     ("connected", false.into()),
                 ]))
             }
             Self::Content { group, kind, event } => {
                 let group = group.group()?;
-                let content = session
-                    .state::<Groups>()
-                    .content_op(&fava, &group, Kind::from(kind))?;
+                let content =
+                    session
+                        .state::<Groups>()
+                        .content_op(&fava, &group, Kind::from(kind))?;
                 let mut live = content.live();
                 let level = wait_until(&mut live, |results| {
                     if let Some(error) = &results.error {
                         return Err(CommandError::new(error.clone()));
                     }
-                    let Some(reply) = results.relays.get(&group.relay) else {
-                        return Ok(false);
-                    };
-                    if let Some(message) = &reply.closed {
-                        return Err(CommandError::new(format!(
-                            "{} closed the REQ: {message:?}",
-                            group.relay
-                        )));
+                    for relay in &group.relays {
+                        let Some(reply) = results.relays.get(relay) else {
+                            return Ok(false);
+                        };
+                        if let Some(message) = &reply.closed {
+                            return Err(CommandError::new(format!(
+                                "{relay} closed the REQ: {message:?}"
+                            )));
+                        }
+                        if !reply.eosed {
+                            return Ok(false);
+                        }
                     }
-                    Ok(reply.eosed
-                        && event.is_none_or(|id| {
-                            results.events.len() == 1
-                                && results
-                                    .events
-                                    .get(&id)
-                                    .is_some_and(|record| record.event().verify_signature())
-                        }))
+                    Ok(event.is_none_or(|id| {
+                        results.events.len() == 1
+                            && results
+                                .events
+                                .get(&id)
+                                .is_some_and(|record| record.event().verify_signature())
+                    }))
                 })
                 .await?;
                 let mut records: Vec<_> = level.value().events.values().collect();
@@ -420,7 +436,10 @@ impl GroupCommand {
                     .map(|group| {
                         Output::record([
                             ("id", group.id.as_str().into()),
-                            ("relay", (&group.relay).into()),
+                            (
+                                "relays",
+                                Output::List(group.relays.iter().map(Output::from).collect()),
+                            ),
                         ])
                     })
                     .collect();
@@ -480,8 +499,12 @@ impl Groups {
         match self.contents.entry(group.clone()) {
             Entry::Occupied(held) => Ok(held.into_mut()),
             Entry::Vacant(slot) => Ok(slot.insert(
-                events_in(fava, BTreeSet::from([group.clone()]), Filter::new().kind(kind))
-                    .map_err(|error| CommandError::from_error(&error))?,
+                events_in(
+                    fava,
+                    BTreeSet::from([group.clone()]),
+                    Filter::new().kind(kind),
+                )
+                .map_err(|error| CommandError::from_error(&error))?,
             )),
         }
     }

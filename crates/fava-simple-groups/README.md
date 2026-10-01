@@ -4,8 +4,8 @@ NIP-29 simple groups for fava: group values and references, live group lists
 and state, and management builders. A builder joins a group with the one
 tagging door, `builder.tag_value(group)`.
 
-A `SimpleGroup` is a non-empty group id paired with its host relay. Equal ids
-at different relays are different groups.
+A `SimpleGroup` is a non-empty string ID and a fixed collection of selected
+hosts. Each host's state remains separate, identified by `SimpleGroupState.relay`.
 
 ## Live group lists and fixed group operations
 
@@ -47,9 +47,9 @@ cached events from anywhere.
 
 ```rust
 # let host_key = nostr::prelude::Keys::generate().public_key();
-use fava_simple_groups::{SimpleGroupId, SimpleGroupReference, SimpleGroup};
+use fava_simple_groups::{SimpleGroupReference, SimpleGroup};
 
-let group = SimpleGroup::new(SimpleGroupId::new("photos").unwrap(), "wss://groups.example".parse()?);
+let group = SimpleGroup::new("photos", ["wss://groups.example", "wss://other.example"])?;
 let reference = SimpleGroupReference {
     group: group.clone(),
     relay_key: host_key,
@@ -69,13 +69,13 @@ current key.
 # use fava::{Fava, Stores};
 # use fava_event_store_sqlite::SqliteEventStore;
 # use fava_publications::MemoryUnpublishedQueue;
-# use fava_simple_groups::{SimpleGroupId, SimpleGroup};
+# use fava_simple_groups::SimpleGroup;
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
 # let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryUnpublishedQueue::new() })
 #     .build()?;
-# let group = SimpleGroup::new(SimpleGroupId::new("photos").unwrap(), "wss://groups.example".parse()?);
+# let group = SimpleGroup::new("photos", ["wss://groups.example"])?;
 use fava_publications::EventBuilderExt;
 use fava_simple_groups::{edit_metadata, scope, MetadataEdit};
 

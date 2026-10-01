@@ -25,7 +25,7 @@ pub fn new<S: AsRef<str>>(
 ) -> Result<Self, nostr::error::Error>
 ```
 
-Use standard collection/string traits, not a new input trait or mixed-input DSL. Literal arrays and ordinary string collections take the same path. Store `id: String` and `relays: Vec<RelayUrl>`. Refuse an empty ID and an empty relay collection using the existing error's Invalid category; the latter preserves the user's already-decided at-least-one-host group value. Parse every string unchanged with `RelayUrl::parse`. Preserve collection order and duplicates; simple-groups neither normalizes nor deduplicates URLs.
+Use standard collection/string traits, not a new input trait or mixed-input DSL. Literal arrays and ordinary string collections take the same path. Store `id: String` and `relays: Vec<RelayUrl>`. Refuse an empty ID and an empty relay collection using the existing error's Invalid category; the latter preserves the user's already-decided at-least-one-host group value. Parse every string unchanged with `RelayUrl::parse`, which owns URL normalization. Retain the first occurrence of each parsed selected host in collection order, honoring the user's August 25 B1 choice. Constructor and reference decoding share this selected-host collection rule; no separate state-projection deduplication is needed.
 
 Returning the URL parser's existing error avoids a new wrapper and preserves URL failure information. Reusing `ReferenceError` for ordinary construction would misname failures. A scalar overload, string-versus-parsed enum, custom input trait or compatibility constructor adds a second path without serving the request.
 
@@ -62,4 +62,4 @@ If always-a-collection and multi-host context had been requirements from day one
 
 ## Migration Plan
 
-Replace the value and constructor, ID-bearing fields, direct host consumers and codecs; update examples and callers; then delete wrapper and scalar-host references from the affected API. No external consumers, aliases, deprecations, migration formats or runtime flags exist. This is planning only; implementation begins on a new apply request.
+Replace the value and constructor, ID-bearing fields, direct host consumers and codecs; update examples and callers; then delete wrapper and scalar-host references from the affected API. No external consumers, aliases, deprecations, migration formats or runtime flags exist.

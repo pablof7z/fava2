@@ -24,7 +24,7 @@ and the socket that makes it name that key as `$env.FAVA_E2E_NIP11_CONTROL_SOCKE
 > /account select $me.public_key
 > /group create photos $env.FAVA_E2E_NIP29_RELAY_A_URL
 > /group state photos $env.FAVA_E2E_NIP29_RELAY_A_URL
-{"shown":true,"metadata_id":"…","metadata_author":"<the relay's own key>","name":"photos",…}
+{"states":[{"relay":"…","metadata_id":"…","metadata_author":"<the relay's own key>","name":"photos",…}],"revision":…}
 > /group metadata photos $env.FAVA_E2E_NIP29_RELAY_A_URL --name "Photography"
 > /group state photos $env.FAVA_E2E_NIP29_RELAY_A_URL --name Photography
 > $post = /group post "hello" --kind 1 --group photos $env.FAVA_E2E_NIP29_RELAY_A_URL --group art $env.FAVA_E2E_NIP29_RELAY_B_URL
@@ -36,16 +36,16 @@ relay requires, or else as the current account.
 
 `/group state` opens the state operation the first time it names a group, and keeps it, so a
 later call reads what the relay has sent since. `--now` reads without waiting, and a group with
-no metadata shown yet reads `"shown":false`. A group's state counts only events signed by the
-key its host's NIP-11 document names.
+no metadata yet reads `"states":[]`. Each host's state counts only events signed by the
+key that host's NIP-11 document names.
 
 ## The Rust behind it
 
-Group state and content are live values over one group's host relay; management events are
-builders published to the host:
+Group state and content are live values over a group's selected host relays; management events are
+builders published to those hosts:
 
 ```rust
-let group = SimpleGroup::new(SimpleGroupId::new("photos")?, host);
+let group = SimpleGroup::new("photos", [host.as_str(), "wss://other.example"])?;
 
 let states = state_of(&fava, BTreeSet::from([group.clone()]))?; // Live<Vec<SimpleGroupState>>
 let notes = events_in(&fava, BTreeSet::from([group.clone()]), Filter::new().kind(Kind::TextNote))?;
@@ -83,7 +83,7 @@ kind-10009 event: `/event publish "" --kind 10009 --relay <url> --tags group <id
 
 ## Automated run
 
-`scripts/groups.txt` runs four scenarios against the `simple-groups` fixture profile:
+`scripts/groups.txt` runs five scenarios against the `simple-groups` fixture profile:
 
 - **Management.** Two groups on two relays are created and read back through their hosts'
   own keys; a metadata edit and a membership change appear in the state shown; each
@@ -94,6 +94,10 @@ kind-10009 event: `/event publish "" --kind 10009 --relay <url> --tags group <id
   each relay sent it.
 - **Saved groups.** A newer kind-10009 list replaces the older one in `saved_by`, and its
   revision grows each time.
+- **One group, two hosts.** One selected ID is created on both relays; its state result lists
+  both relay identities and their distinct metadata names and authors. Use `--on-relay <url>`
+  on a group command to select an additional host. `/group state` returns `states` and `revision`,
+  with one entry per host that has usable state.
 - **Qualification.** A host-signed and a foreign-signed kind-39000 event reach the third relay,
   which sends both, while the group shows nothing: its document has no `self`. The fixture then
   serves `self`; the state operation is released, so the relay's connection closes, and a new

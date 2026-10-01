@@ -175,7 +175,7 @@ impl Level {
             .map(|(id, relay)| {
                 let state = shown
                     .iter()
-                    .find(|state| state.group.id.as_str() == id && &state.group.relay == relay)
+                    .find(|state| state.group.id.as_str() == id && &state.relay == relay)
                     .ok_or_else(|| CommandError::new(format!("{id} vanished from the feed")))?;
                 let metadata = state.metadata.as_ref();
                 Ok(Output::record([
@@ -229,19 +229,19 @@ impl Level {
 fn group_set(states: &[SimpleGroupState]) -> GroupSet {
     states
         .iter()
-        .map(|state| {
-            (
-                state.group.id.as_str().to_owned(),
-                state.group.relay.clone(),
-            )
-        })
+        .map(|state| (state.group.id.as_str().to_owned(), state.relay.clone()))
         .collect()
 }
 
 fn saved_group_set(groups: &BTreeSet<SimpleGroup>) -> GroupSet {
     groups
         .iter()
-        .map(|group| (group.id.as_str().to_owned(), group.relay.clone()))
+        .flat_map(|group| {
+            group
+                .relays
+                .iter()
+                .map(|relay| (group.id.clone(), relay.clone()))
+        })
         .collect()
 }
 
@@ -318,16 +318,11 @@ async fn provenance(
         let metadata = state.metadata.as_ref().ok_or_else(|| {
             CommandError::new(format!("{} has state but no metadata", state.group.id))
         })?;
-        let sent = sent_by(
-            fava,
-            &state.group.relay,
-            Filter::new().id(metadata.event.id),
-        )
-        .await?;
+        let sent = sent_by(fava, &state.relay, Filter::new().id(metadata.event.id)).await?;
         if !sent.iter().any(|event| event.id == metadata.event.id) {
             return Err(CommandError::new(format!(
                 "{} did not send the metadata shown for {}",
-                state.group.relay, state.group.id
+                state.relay, state.group.id
             )));
         }
     }
