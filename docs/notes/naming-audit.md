@@ -1,5 +1,11 @@
 # Naming and simplification audit
 
+> **Keeping this document current.** It must show what is still open, not what was once proposed.
+> An item is settled when it has been done or decided against. Open items stay at the top of the
+> document. A settled item moves to the end as a single checkmark line saying which of the two
+> happened, and its details move to their own file, `docs/notes/naming-audit-<slug>.md`, linked
+> from that line.
+
 2026-10-01. Source revision: `0ab7cce`. **Recommendations, not an approved design or an
 implementation plan.**
 
