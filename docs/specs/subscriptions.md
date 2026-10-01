@@ -761,6 +761,11 @@ follow it while adding relay demand; the separate pending machinery goes. The us
 2026-09-30 13:38, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Exclusive reads include
 retained local publications only when destination intent matches; narrows the 2026-09-11 agreement.
 
+> there are some names that are very obscure like "Core", right? a name like Core is not good because it can mean a million things
+
+2026-10-01 07:48, Codex session `01a0f66e-9ce2-7193-9794-20567169c8a2`. The user objected to
+the private subscription type `Core`; its replacement remains proposed.
+
 ## Assumptions
 
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
@@ -874,6 +879,9 @@ retained local publications only when destination intent matches; narrows the 20
   relay reads `Closed` with the relay's message ([Authentication](authentication.md),
   [Relays](relays.md)). Whether a read should see authentication as a relay status is Open in
   [Authentication](authentication.md) A18.
+- A30. Open: the user objected to the internal name `Core`, also called "core" in A14 and
+  Sharing and readers. No replacement has been chosen; naming recommendations are in the
+  [audit](../notes/naming-audit.md).
 
 ## Design
 

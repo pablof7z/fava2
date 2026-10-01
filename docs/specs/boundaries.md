@@ -589,6 +589,11 @@ to 2026-09-02).
 
 2026-08-29 19:06, Claude Code session `d65dca15-449d-4cab-9ad6-91d637f1120a`. The user asked for a plain name for `materializer`.
 
+> there are some names that are very obscure like "Core", right? a name like Core is not good because it can mean a million things
+
+2026-10-01 07:48, Codex session `01a0f66e-9ce2-7193-9794-20567169c8a2`. The user objected to
+the private subscription type `Core` because the name does not identify its responsibility.
+
 ### Clean break, no exceptions
 
 > "legacy"?

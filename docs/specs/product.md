@@ -957,6 +957,16 @@ subscription code. *Adjacent* (live-values).
 
 2026-09-19 07:26, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. *Adjacent* (subscriptions).
 
+> there are some names that are very obscure like "Core", right? a name like Core is not good because it can mean a million things
+
+2026-10-01 07:48, Codex session `01a0f66e-9ce2-7193-9794-20567169c8a2`. The user was responding
+to an explanation of the private subscription type `Core`.
+
+> identify bad/generic names like this thorughout the entire codebase and recommend imporvements and/or $simplify / and/or $cohesive -- if some code can be simplified,removed,etc that would be a gain, not something to fight.
+
+2026-10-01 07:56, Codex session `01a0f66e-9ce2-7193-9794-20567169c8a2`. The user requested an
+audit and recommendations across the codebase, including simplification and removal.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -1021,9 +1031,9 @@ A3 until the user confirms it.
   (2026-08-25 16:33); the user signs acceptance of names in Symbol Gate (2026-09-06 13:20), and no
   gate makes a merge wait on it (2026-08-26, 2026-09-02).
 - A11. `.symbol-gate/` is the Symbol Gate configuration the user asked to install (2026-09-06
-  13:20). Its roots list paths that no longer exist (`crates/fava-relays`,
-  `examples/e2e/events-lifecycle`), and no tool or build file in the repository refers to it; it
-  belongs to [Verification](verification.md), whose A14 records it.
+  13:20). Its policy roots match all 21 current library crates; the external tool is at
+  `../symbol-gate`. Whether it has been run or names have been signed is unverified. It belongs
+  to [Verification](verification.md), whose A14 records it.
 
 ## Design
 

@@ -130,6 +130,10 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   bikeshedding and we can just go with Routing* names?" (2026-08-23). Bech32 is only for people (see
   Accounts).
 - Name approval: the signing of names, Symbol Gate, and what holds now (see Verification).
+- Naming audit: the user called `Core` obscure because it "can mean a million things", then
+  asked to identify bad or generic names throughout the entire codebase and recommend improvements
+  and simplification; code that can be simplified or removed is "a gain, not something to fight"
+  (2026-10-01). The request is for recommendations.
 - Crate READMEs: the user asked for a README per crate explaining purpose, responsibilities and
   owned state, with code samples (2026-09-06); that samples are real code is in Verification. The
   earlier symbol lists in READMEs were removed (see Verification).
