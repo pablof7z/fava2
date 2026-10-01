@@ -373,6 +373,12 @@ are not live.
 2026-09-17 15:06, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. This holds now: no live relay
 set can be given. *Adjacent* (scope, protocols).
 
+> cant we just have like different tokio channels for whatever of this bullshit is needed? like for example if the app wants to render a list of relays that an event was published to as they are published there it could just "connect" to that broadcast of that publication if it wants to receive an event-driven notification? I have no idea if this makes any sense at all or is rust idiomatic, I'm just pointing at the fact that how this is designed is completely up for grabs and should be as simple as possible; all complexity should be justified
+
+2026-10-01 08:47, Codex session `01a0f28b-b64c-79b0-99bd-da5d5317a8bd`.
+Illustrative channel suggestion during publishing-flow simplification. It selects no channel
+primitive, payload, public method or replacement of readable current values.
+
 ## Assumptions
 
 - A1. The producer is `Value<T>`, the view is `Live<T>`, and the wake-only cursor is `Changes`.
@@ -418,6 +424,11 @@ set can be given. *Adjacent* (scope, protocols).
   reopening it needs the user's say.
 - A13. Each view has its own wake cursor. A new view, a clone and a `Changes` cursor start at the
   current value and do not wake for changes made before they existed.
+- A14. Publication observation must justify its representations and notification steps against
+  the 2026-10-01 simplicity ruling. Open: whether its existing custom handle should use these
+  existing live primitives directly. Separate Tokio broadcasts are not an accepted additional
+  observation path; neither existing machinery nor a new channel earns authority merely by
+  being available.
 
 ## Design
 

@@ -645,6 +645,13 @@ changes the 2026-07-12 and 2026-08-12 local-address and provenance entries: rout
 addresses for now. The second rejects parking the tagged-read gap (A21); the research procedure is
 a one-off instruction.
 
+> 5. yes, that sounds like it should be completely simplified
+
+2026-10-01 08:47, Codex session `01a0f28b-b64c-79b0-99bd-da5d5317a8bd`.
+Answer to removing the publication-specific routing description that copies the retained event,
+and the separately stored author that duplicates its author. Existing event information goes
+through one routing contract; the answer selects no new routing behavior or request type.
+
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
@@ -670,7 +677,9 @@ a one-off instruction.
 - A6. A read request, `RouteRequest::read(filters, event_references)`, carries every filter unsplit
   and the read's NIP-19 event references (`nevent`, from `Request::event_references`). A
   publication request carries the retained event's author, kind, tags and content, so it exists
-  before signing; its recipients are its `p` tags. Carrying only `nevent` references is the agent's
+  before signing; its recipients are its `p` tags. It uses the existing event information rather
+  than a second publication-specific copy; its precise Rust type is a design choice, not a new
+  user requirement (2026-10-01). Carrying only `nevent` references is the agent's
   choice; see Requested, not met by master.
 - A7. The engine runs one pass when a route opens and one each time a router's `changes()` fires.
   Router calls run outside the engine's locks; a pass overtaken by a newer one is discarded. Picks

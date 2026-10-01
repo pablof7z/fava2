@@ -1150,6 +1150,19 @@ unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stan
 2026-09-30 13:38, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Adjacent (scope,
 subscriptions): retained delivery intent determines optimistic membership in exclusive reads.
 
+> 1. yes, the publication should just persist advances in state, but once it becomes terminal in some way we don't keep persisting it
+> 2. ok, not sure what you mean but ok
+> 3. err on the side of deleting checks; these checks are too stupid and trying to protect across boundaries they dont own... i.e. fava-publisher shouldn't set a bunch of things on the event payload when the event builder crate is in charge of that shit, if it has to set the .pubkey fine, but it should do a bunch of bullshit, ... whoever calculates the event id thats it, we don't need to recalculate to check it, nor manipulate tags or shit, or if a signature is requested from a signer fava-publisher or whatever shouldnt be doing a bucnh of extra checks... this is all too stupid. fava-publisher or whatever is called should just say "I need a signature from signer bob for this payload" and whenever the signature comes back it carries on with whatever is next
+> 4. cant we just have like different tokio channels for whatever of this bullshit is needed? like for example if the app wants to render a list of relays that an event was published to as they are published there it could just "connect" to that broadcast of that publication if it wants to receive an event-driven notification? I have no idea if this makes any sense at all or is rust idiomatic, I'm just pointing at the fact that how this is designed is completely up for grabs and should be as simple as possible; all complexity should be justified
+> 5. yes, that sounds like it should be completely simplified
+
+2026-10-01 08:47, Codex session `01a0f28b-b64c-79b0-99bd-da5d5317a8bd`.
+Reply to a publishing-flow review. Item 1 supersedes the 2026-09-07 published cutoff with
+terminal in any way. Item 2 answers per-publication advancement instead of broad coordination,
+with startup enumerating unfinished work once. Item 3 assigns construction and signature work
+to their owners. Item 4 floats channels but selects no API. Item 5 answers deleting the routing
+description copied from the retained event and the separately stored event author.
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1157,28 +1170,34 @@ subscriptions): retained delivery intent determines optimistic membership in exc
   every check has passed, so no `PublishError` names an id.
 - A2. A builder's author is the scope's account, else the current account; with neither, the
   publish returns `PublishError::NoCurrentAccount`. An input `Event` keeps its own author.
-- A3. Admission fixes the event: a builder without `created_at` gets the current time, then its id
-  is computed. Signing may change only the signature, so an event written offline keeps its
-  authoring time and its id.
+- A3. Admission selects the author and asks the event builder to finalize the unsigned payload
+  once, including its time and id. Publications does not independently calculate or check the id,
+  normalize tags, or reconstruct the payload. Signing attaches the signature to that payload,
+  so an event written offline keeps its authoring time and id. The exact builder/signing types
+  are implementation choices, not new consumer requirements.
 - A4. Until it is signed, the retained event carries an all-zero Schnorr signature. Open: the user
   wished the pending signature were null, empty or "signature-pending" (predecessor, 2026-08-12)
   and called the pre-signature value an event with "an empty sig field" (2026-09-15); the `nostr`
   `Event` type has no empty signature, and the user has not ruled on the all-zero form.
 - A5. An input `Event` whose signature is all zeros is signed like a builder. Any other input
   `Event` goes straight to Events acceptance and is never signed again; its signature is not
-  checked at admission (Events checks it).
+  checked at admission; the source trust boundary is open in A8.
 - A6. A builder or all-zero `Event` whose author has no signer attached in Accounts is refused
   before admission with `PublishError::NoSigner`, so publishing as an account that cannot sign fails
   at once. An attached signer that is unavailable is admitted and waits: Publications asks
   `Accounts::wait_and_sign`, which signs once the signer is available. A publication exposes no
   signing state of its own: waiting shows as the all-zero signature, and whether the signer is
   available is read from [Accounts](accounts.md).
-- A7. The signer's result replaces the all-zero signature only when author, id, `created_at`,
-  kind, tags and content are unchanged. A different event, or a signing error, ends the
-  publication with `PublicationError::Signing(message)`.
-- A8. A signed event is given to `Events::accept` with `Source::Local` before any send. A bad id,
-  a bad signature or a store failure there ends the publication with
-  `PublicationError::Event(message)`, and nothing is sent.
+- A7. Publications asks Accounts for the fixed payload's signature and continues when it arrives;
+  it does not compare returned payload fields or verify the signature again. A signing error ends
+  the publication with `PublicationError::Signing(message)`. The old returned-event comparison
+  is superseded by the 2026-10-01 ruling. The signing contract's exact return type remains a
+  design choice in [Accounts](accounts.md), not a requirement to return a second event body.
+- A8. A signed event is given to Events with `Source::Local` before any send. A store failure
+  there ends the publication with `PublicationError::Event(message)`, and nothing is sent.
+  Open: how Events distinguishes trusted locally constructed input from external input without
+  adding a second consumer ingest API or repeating the builder's and signer's work. External
+  input verification remains Events' responsibility ([Events](events.md)).
 - A9. A publication's delivery facts are its destination relay URLs and a map of the answers
   received, each `Sent::Accepted { message }` or `Sent::Refused { message }` with the relay's exact
   message. A destination with no answer is waiting; waiting, attempts, reasons for a destination
@@ -1200,16 +1219,19 @@ subscriptions): retained delivery intent determines optimistic membership in exc
   never answered stays pending rather than stopped (2026-09-10 17:53). Open: when it is given up
   and what the publication then shows; on master an unreachable destination waits until the
   publication is stopped.
-- A13. `is_terminal()` is true when the destination set is closed (routing off, or stopped) and
-  the publication is stopped, has failed, or is accepted with every destination answered. A routed
+- A13. A stopped or failed publication is terminal immediately and releases signing, routing and
+  unanswered sends. Normal completion is terminal when the event is accepted, every destination
+  has answered and the destination set is closed. A routed
   publication's set closes when its route reports `finished()` ([Routing](routing.md), A27): the
   owner then adds the route's last destinations and clears `routing` in one commit, and drops the
-  route, so `Publication::route()` returns `None`, `routed_description()` returns `None` and a
+  route, so `Publication::route()` returns `None` and a
   restart does not route it again. The route stays open, and the publication non-terminal, until
   then. A publication whose finished routers found no relay is terminal over an empty set and never
-  done ("at least one relay"); it stays until the app stops it. There is no
+  done ("at least one relay"); its result stays in memory but is not in the durable queue (A19). There is no
   `all_destinations_accepted()`: it was a second "is it done" predicate and false for every routed
   publication. An app that means "every relay accepted" reads `answers()`.
+  Master's routing-first terminal check does not yet meet immediate terminality on failure;
+  route completion is not a prerequisite for stopping failed work.
 - A13a. `PublicationState::published()` is the app's "done". The app supplies one function,
   `Fn(&PublicationState) -> bool`, when it constructs `Fava` (`FavaBuilder::done_when`, passed to
   `Publications::new`), for every publication, recovered ones included. The default,
@@ -1236,17 +1258,17 @@ subscriptions): retained delivery intent determines optimistic membership in exc
   the scope ([Scope](scope.md)).
 - A17. A publish needs a delivery path, relay work on and either a non-empty `on_relays` or routing
   on; otherwise it returns `PublishError::NoDeliveryPath` before anything is retained. Admission
-  commits the whole new owner state; if the store fails that write, `publish` returns
+  commits the new unfinished queue; if the store fails that write, `publish` returns
   `PublishError::Store(StoreFailure)` and retains nothing. That is the only place a store failure
   reaches a caller. After admission each transition updates memory and notifies observers whatever
   the store's result, and logs nothing: a failed write is lost if the process restarts. There is no
   owner-failure state; the owner is either running or shut down (A28). The user said a persistence
   error may simply lose the data and that the failure-state machinery needs "Complete deletion"
   (predecessor, 2026-08-18 20:29).
-- A18. `UnpublishedQueueStore` reads and commits the complete owner state as one opaque value.
+- A18. `UnpublishedQueueStore` reads and commits the complete unfinished queue as one opaque value.
   `commit` returns `Result<(), StoreFailure>`. `MemoryUnpublishedQueue` is volatile, for tests and
   examples. `FileUnpublishedQueue` keeps the value as a plain JSON file (`encode_store_state`) of
-  the whole state: each commit writes a temporary file (the file name plus `.tmp`), syncs it, and
+  the unfinished queue: each commit writes a temporary file (the file name plus `.tmp`), syncs it, and
   renames it over the file. A missing file reads as empty; any other read or decode failure is a
   `StoreFailure`. There is no lock, retry or directory sync. The codec functions stay public for
   app-provided stores. The format has no version; a value in any
@@ -1260,11 +1282,15 @@ subscriptions): retained delivery intent determines optimistic membership in exc
   `UnpublishedQueueStore` and the volatile fixture `MemoryUnpublishedQueue`, after the user's
   "unpublished queue store" (2026-09-07; "PublishQueue" named the queue itself). The trait has no `Clone` bound, Publications holds it as a trait
   object, and the app gives it to `Fava` as `unpublished_queue` ([Fava](fava.md) A1).
-- A19. Every publication is kept durably, whatever its state, until the store is discarded;
-  there is no call that removes one. This is master's behavior against the user's 2026-09-07 decision
-  ([Requested, not met by master](#requested-not-met-by-master)). Open: only what the user left undecided, such as how an app
-  removes an unpublished item and what "finished" means for dropping a publication from
-  persistence (tied to A12, A13).
+  The queue excludes terminal results (A19); it does not acquire a row-update contract, retry
+  machinery or a journal to avoid rewriting this small file.
+- A19. The durable queue contains unfinished publications only. Progress is persisted while a
+  publication is non-terminal; the transition to terminal removes it from the durable queue,
+  whether it succeeded, failed or stopped. Otherwise restart would resume an older unfinished
+  state. The result remains in memory for the running process (A14, A21), and later changes to
+  that result do not write it again. `published()` is not the persistence cutoff. Terminal uses
+  A13; when to give up an unanswered destination remains open (A12). Master still persists every
+  publication ([Requested, not met by master](#requested-not-met-by-master)).
 - A20. On restart, `Publications::new` reads the store and resumes: a publication still waiting
   for its signature asks Accounts to sign again (no signing request is persisted); a signed one not
   yet accepted is offered to Events again; an accepted one sends to its unanswered destinations; a
@@ -1292,22 +1318,29 @@ subscriptions): retained delivery intent determines optimistic membership in exc
   unsigned event; it does not verify the signature again, since events are verified once, at ingest
   (`ConstructionError::UnsignedTarget`). They are free functions and a trait, not
   methods of a fava builder type. No mention substitution in content exists.
-- A23. For a routed publication, Publications gives [Routing](routing.md) the author, kind, tags
-  and content (`RoutedPublicationDescription`, through `RouteRequest::publication`) and reads back
-  relay URLs only. It stores nothing about which router chose a relay or why.
+- A23. For a routed publication, Publications passes its existing event information through
+  [Routing](routing.md)'s publication request and reads back relay URLs only. There is no second
+  publication-specific description copying that event, and no stored publication author distinct
+  from the event's author. It stores nothing about which router chose a relay or why. The exact
+  routing request type is a design choice; the 2026-10-01 ruling calls for removing duplication,
+  not a new routing feature.
 - A24. An edit of a replaceable event is a complete builder made from the best version known at
   the time (for example `fava_follows::follow`) and published like any event; a newer version
   found later is not merged into it. Merging concurrent edits is out of scope.
 - A25. Publishing an event again, including an already signed event of any author, is a new
   publication with a new id and its own sends. There is no retry call on a publication.
-- A26. `Publications::advance_signing()` and `advance_event_acceptance()` are public and drive
-  pending work once; the owner calls both itself after every change, so an app never needs them.
+- A26. Each completion advances the publication it belongs to: signing completion advances its
+  acceptance; acceptance starts its sends; a route update adds its destinations; an answer updates
+  that destination. Startup enumerates unfinished publications once to resume them. There is no
+  history-wide progress scan on every change, generic scheduler, or app-facing progress-driving
+  operation. The old public `advance_signing()` and `advance_event_acceptance()` design is
+  superseded by the 2026-10-01 answer.
 - A27. `Publications::new` takes the relay pool and the shared routing engine and resumes recovered
   publications there: their waiting sends start and their routes open. There is no install step and
   no state without a pool or routing engine. It also takes the app's `done_when` (A13a).
   `Fava::builder(..).build()` passes all three.
 - A28. `Publications::shutdown()` stops admission, ends signing, routing and send work, and keeps
-  the durable state; the returned future waits for its tasks. Afterwards `publish` returns
+  the unfinished durable queue; the returned future waits for its tasks. Afterwards `publish` returns
   `PublishError::Closed` and progress calls, `Publication::stop` included, return
   `ProgressError::Closed`.
 
@@ -1339,16 +1372,16 @@ while publication.changed().await {
 `PublicationState` is everything a publication is: `id()`, `author()`, `routing()` (whether
 routers may still add relays), `event()`, `error()` (`PublicationError::Signing` or
 `PublicationError::Event`), `destinations()`, `answers()` and `answer(relay)` (A9),
-`routed_description()` (A23), `is_terminal()` and `published()` (A13, A13a). The event
+`is_terminal()` and `published()` (A13, A13a). The event
 exists from admission; before signing it has an all-zero signature (A4). Its progress (signing,
 accepting, accepted, failed) is private.
 
 ### Signing and acceptance
 
 For a builder or all-zero event, Publications asks `Accounts::wait_and_sign` and keeps waiting
-while the signer is unavailable (A6). A matching signed event replaces the placeholder (A7). The
+while the signer is unavailable (A6). Its signature completes the fixed payload (A7). The
 signed event goes to Events; only an accepted event is sent (A8). An event already signed at
-admission skips signing (A5). The owner drives signing and acceptance itself on every change
+admission skips signing (A5). Each completion advances its own publication
 (A26).
 
 ### Visibility
@@ -1382,15 +1415,17 @@ the retained `Route` of a routed publication until it is stopped, and
 `None` for an explicit one (A23). `Fava::publication(id)` returns
 a handle for a retained id; `Fava::publications()` returns the snapshot that lists every
 publication (A16). Retained publications are
-never removed and all survive restart, finished or not (A19).
+kept as results in memory; only unfinished publications survive restart (A19).
 
 ### Storage and restart
 
-Publications commits its complete state through an `UnpublishedQueueStore` on every change (A18):
+Publications commits its unfinished queue through an `UnpublishedQueueStore` on queue changes (A18, A19):
 `FileUnpublishedQueue` for apps, `MemoryUnpublishedQueue` for tests. A
 new `Publications` over the same store resumes signing, acceptance, routing and unanswered sends
 where they stood (A20). A store failure fails only the call that hit it, or loses that write (A17). `shutdown()` ends work without
-changing durable state (A28).
+changing the unfinished durable queue (A28). Becoming terminal removes the queue entry; a
+later in-memory receipt change does not serialize terminal history. The file remains a simple
+whole-queue file, not a row database or a new journal.
 
 ### Building events
 
@@ -1416,11 +1451,8 @@ The user decided these; master does not do them.
   at 2026-08-15 09:35 the user made it "a follow up, not something we'll do in this effort". Firm, with no stated limit. Master
   never gives a destination up (A12). The same item is in
   [Relays](relays.md#requested-not-met-by-master).
-- Only unpublished items persist, until the app removes them; a published one is kept as a result
-  in memory that does not survive restart: "to settle: … we wantt to keep the stuff that is
-  unpublished (until the app explicitly removes it for example), and for stuff that has been
-  published we can just keep a receipt in memory that doesn't surive restarts" (2026-09-07 08:58).
-  Hedged ("for example", "we can just"); no later word reopens it; earlier, a finished write
-  "should be deleted" (2026-08-15, predecessor). Master persists every publication and has no
-  removal (A19). The user's "should probably" signal for a waiting-to-publish button is met by
+- Only unfinished items persist; a terminal result stays in memory and does not survive restart.
+  The 2026-10-01 terminal-any-way ruling supersedes the 2026-09-07 published cutoff. Master
+  persists every publication and has no terminal removal (A19). The user's "should probably"
+  signal for a waiting-to-publish button is met by
   `Publications::current()` and `subscribe_changes()` (A16).

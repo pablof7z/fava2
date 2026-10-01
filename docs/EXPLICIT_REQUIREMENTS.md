@@ -843,8 +843,11 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   final it "collapses into whatever was the result" (2026-08-18, predecessor). For fava2: keep
   unpublished items until the app removes them; for published ones "just keep a receipt in memory
   that doesn't surive restarts"; provide a signal so an app can show a button with events waiting to
-  be published and let the user act on each (2026-09-07; hedged, not reopened later). Decided. How
-  an app removes an item is open.
+  be published and let the user act on each (2026-09-07). On 2026-10-01 the user changed the durable
+  cutoff to terminal in any way: "yes, the publication should just persist advances in state, but
+  once it becomes terminal in some way we don't keep persisting it". This supersedes published as
+  the cutoff; it includes stopped and failed publications. In-memory results remain distinct from
+  the unfinished durable queue. How an app removes an unfinished item is open.
 - The publish queue's store also serves matching events to subscriptions; the unsigned event is not
   in the event cache but stays in the unpublished store (2026-09-07).
 - A DM published offline when no DM relay list is known for the recipient is a failure that cannot
@@ -900,6 +903,23 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 - An agent asked to confirm that publishing fixes `created_at` so an unsigned event keeps its id;
   the user agreed (2026-09-10). An event written offline on Monday keeps Monday's `created_at`
   (2026-08-18, predecessor).
+- On 2026-10-01 the user directed publishing to delegate payload construction and signing:
+  "err on the side of deleting checks"; the event builder owns the payload, selecting `.pubkey`
+  is fine, "whoever calculates the event id thats it, we don't need to recalculate to check it,
+  nor manipulate tags or shit". The publisher asks a signer for the payload's signature and
+  continues when it arrives, without extra checks across boundaries it does not own.
+- An agent proposed that each signing, acceptance, routing or delivery completion advances that
+  publication, with one startup enumeration of unfinished work and no generic scheduler. The user
+  answered "ok, not sure what you mean but ok" (2026-10-01).
+- The user floated separate Tokio channels for publication notifications (2026-10-01), saying
+  "I have no idea if this makes any sense at all or is rust idiomatic". The settled direction is
+  simplicity: "how this is designed is completely up for grabs and should be as simple as possible;
+  all complexity should be justified". Channels, broadcast payloads and API syntax are examples,
+  not selected contracts.
+- An agent proposed removing the publication-specific routing description that copies the event
+  and the separately stored author that duplicates the event's author, passing existing event
+  information through one routing contract. The user answered "yes, that sounds like it should
+  be completely simplified" (2026-10-01).
 - An agent asked whether a publication's wait should end once the owner stops, and whether to merge
   a branch; the user answered "Yes. Merge." (2026-09-11), and the agent took it as approval. The
   next day the user asked what "reports the owner stopping" means (2026-09-12).

@@ -470,6 +470,17 @@ The user decided these; master does not do them.
   Master has two calls, `sign` and `wait_and_sign`. Open, as in A6: no word of the user's says whether
   the two are one way or two, so this is unmet only if the user rules they are two.
 
+> err on the side of deleting checks; these checks are too stupid and trying to protect across boundaries they dont own...
+>
+> … whoever calculates the event id thats it, we don't need to recalculate to check it, nor manipulate tags or shit, or if a signature is requested from a signer fava-publisher or whatever shouldnt be doing a bucnh of extra checks...
+>
+> … fava-publisher or whatever is called should just say "I need a signature from signer bob for this payload" and whenever the signature comes back it carries on with whatever is next
+
+2026-10-01 08:47, Codex session `01a0f28b-b64c-79b0-99bd-da5d5317a8bd`.
+The builder constructs the payload; Accounts selects and waits for its signer. Publications
+continues from the signature without re-checking other owners' work. This does not select a new
+signer return type or settle verification of external input.
+
 ## Assumptions
 
 - A1. An account is a public key. Attaching a signer makes the signer's own public key an account;
@@ -500,8 +511,13 @@ The user decided these; master does not do them.
   changes what an app sees.
 - A7. A signing request lives only in memory. Releasing it, or shutting Accounts down, ends it with
   no result; a publication after a restart asks again.
-- A8. Accounts checks what a signer returns: the author must be the requested account, the event
-  must be the one sent, and its id and signature must verify. Anything else is a signing error.
+- A8. Accounts selects the requested signer, waits for availability and requests the fixed
+  payload's signature. The event builder owns payload construction and the id; Accounts does not
+  independently reconstruct either. The old returned-event comparison and verification design
+  is reopened by the 2026-10-01 instruction to delete checks across boundaries. Open: the smallest
+  signer contract that returns the needed signature without duplicating the event body, and where
+  any necessary verification of an external signer's response belongs. Do not preserve checks
+  just because master has them, or add a second consumer signing path to bypass them.
 - A9. Removing an account also drops its signer and, if it was current, leaves no account current.
   Logging out is removing. Clearing the current account without removing it is a separate call.
 - A10. Selecting an unknown account is refused; selecting the already current account changes
@@ -511,7 +527,8 @@ The user decided these; master does not do them.
   the current key, and each account's signer availability. Signers themselves are never in it.
 - A12. Error kinds: `AccountError::{UnknownAccount, Closed}`, which implements `Display` and
   `std::error::Error` like `SignError`; `SignError::{NoCurrentAccount,
-  UnknownAccount, SignerUnavailable, Signer, WrongAuthor, WrongEvent, InvalidSignature}`;
+  UnknownAccount, SignerUnavailable, Signer}`; the old `WrongAuthor`, `WrongEvent` and
+  `InvalidSignature` checks depend on the open contract in A8 rather than being required errors;
   `SignerError` carries the signer's message.
 - A13. An operation that names no account uses the current one. With neither, signing fails with
   `NoCurrentAccount` and publishing with `PublishError::NoCurrentAccount`.
@@ -589,12 +606,17 @@ Signing goes through Accounts only (A6):
 
 - `sign(builder, account)` signs now, as `account` or else the current account, and fails with
   `SignError` if there is no such account or its signer is unavailable.
-- `wait_and_sign(builder, author)` fixes the unsigned event at once and returns a
+- The existing `wait_and_sign(builder, author)` returns a
   `SigningRequest`. Its `snapshot()` and `live()` give `None` while waiting or signing, then the
   signed event or a `SignError`. A request released with `release()`, dropped, or cut by shutdown
   ends with `None` (A7). There is no timeout.
 
-Every result is checked before it is returned (A8).
+The existing builder-taking signature is implementation evidence, not a requirement to finalize
+the publication's payload twice. The revised contract passes the once-fixed payload through
+signing; its exact parameter and return types remain open (A8).
+
+The payload is fixed once by its builder. Accounts requests its signature and returns the result
+through the same signing path; Publications does not compare or verify it again (A8).
 [Publications](publications.md) waits on a `SigningRequest` for each publication built from an
 `EventBuilder`, and shows the event with a placeholder signature meanwhile (A20); relay authentication
 signs its AUTH event the same way ([Authentication](authentication.md)).
