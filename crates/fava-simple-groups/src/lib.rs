@@ -7,7 +7,6 @@
 #![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -33,68 +32,54 @@ pub const PARTICIPANTS: Kind = Kind::Custom(39004);
 /// NIP-29 replaceable event kind containing pinned references.
 pub const PINS: Kind = Kind::Custom(39005);
 
-/// Non-empty NIP-29 group identifier scoped by a [`SimpleGroup`] relay.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SimpleGroupId(String);
-
-impl SimpleGroupId {
-    /// Validates and stores a non-empty NIP-29 group identifier.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use fava_simple_groups::SimpleGroupId;
-    ///
-    /// let id = SimpleGroupId::new("book-club").expect("non-empty id");
-    /// assert_eq!(id.as_str(), "book-club");
-    /// ```
-    ///
-    /// # Arguments
-    ///
-    /// * `id` - non-empty group identifier assigned by the host relay
-    pub fn new(id: impl Into<String>) -> Result<Self, SimpleGroupIdError> {
-        let id = id.into();
-        if id.is_empty() {
-            return Err(SimpleGroupIdError::Empty);
-        }
-        Ok(Self(id))
-    }
-
-    /// Returns the identifier exactly as used in NIP-29 `h` and `d` tags.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for SimpleGroupId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-/// Failure while validating a [`SimpleGroupId`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SimpleGroupIdError {
-    Empty,
-}
-
-/// NIP-29 identity. Equal ids at different relays are intentionally distinct.
+/// One NIP-29 group ID across its selected fixed hosts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SimpleGroup {
-    pub id: SimpleGroupId,
-    pub relay: RelayUrl,
+    pub id: String,
+    pub relays: Vec<RelayUrl>,
 }
 
 impl SimpleGroup {
-    /// Combines a group identifier with the relay that authoritatively hosts it.
-    ///
-    /// # Arguments
-    ///
-    /// * `id` - host-scoped NIP-29 group identifier
-    /// * `relay` - relay that owns the group's current authoritative state
-    pub fn new(id: SimpleGroupId, relay: RelayUrl) -> Self {
-        Self { id, relay }
+    /// Parses the selected relay strings and retains the supplied group ID.
+    /// Each host remains independently authoritative for its group state.
+    pub fn new<S: AsRef<str>>(
+        id: &str,
+        relays: impl IntoIterator<Item = S>,
+    ) -> Result<Self, nostr::error::Error> {
+        use nostr::error::{Error, ErrorKind};
+        if id.is_empty() {
+            return Err(Error::with_static_message(
+                ErrorKind::Invalid,
+                "empty group id",
+            ));
+        }
+        let hosts = selected_hosts(
+            relays
+                .into_iter()
+                .map(|relay| RelayUrl::parse(relay.as_ref()))
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+        if hosts.is_empty() {
+            return Err(Error::with_static_message(
+                ErrorKind::Invalid,
+                "no group relays",
+            ));
+        }
+        Ok(Self {
+            id: id.to_owned(),
+            relays: hosts,
+        })
     }
+}
+
+fn selected_hosts(relays: Vec<RelayUrl>) -> Vec<RelayUrl> {
+    let mut selected = Vec::new();
+    for relay in relays {
+        if !selected.contains(&relay) {
+            selected.push(relay);
+        }
+    }
+    selected
 }
 
 /// NIP-29's typed group value participates in the same ordinary builder tag
@@ -136,7 +121,7 @@ impl SimpleGroupReference {
             public_key: self.relay_key,
             identifier: self.group.id.to_string(),
         };
-        let address = Nip19Coordinate::new(coordinate, [self.group.relay.clone()])
+        let address = Nip19Coordinate::new(coordinate, self.group.relays.clone())
             .to_bech32()
             .map_err(|_| ReferenceError::InvalidAddress)?;
         Ok(match &self.invite_code {
@@ -169,17 +154,17 @@ impl SimpleGroupReference {
         if address.coordinate.kind != METADATA {
             return Err(ReferenceError::WrongKind);
         }
-        let relay = address
-            .relays
-            .into_iter()
-            .next()
-            .ok_or(ReferenceError::MissingRelayHint)?;
+        if address.relays.is_empty() {
+            return Err(ReferenceError::MissingRelayHint);
+        }
+        if address.coordinate.identifier.is_empty() {
+            return Err(ReferenceError::InvalidGroupId);
+        }
         Ok(Self {
-            group: SimpleGroup::new(
-                SimpleGroupId::new(address.coordinate.identifier)
-                    .map_err(|_| ReferenceError::InvalidGroupId)?,
-                relay,
-            ),
+            group: SimpleGroup {
+                id: address.coordinate.identifier,
+                relays: selected_hosts(address.relays),
+            },
             relay_key: address.coordinate.public_key,
             invite_code,
         })
@@ -239,10 +224,14 @@ pub fn saved_by(
                 if row.first().is_none_or(|name| name != "group") {
                     return None;
                 }
-                Some(SimpleGroup::new(
-                    SimpleGroupId::new(row.get(1)?.clone()).ok()?,
-                    RelayUrl::parse(row.get(2)?).ok()?,
-                ))
+                let id = row.get(1)?;
+                if id.is_empty() {
+                    return None;
+                }
+                Some(SimpleGroup {
+                    id: id.clone(),
+                    relays: vec![RelayUrl::parse(row.get(2)?).ok()?],
+                })
             })
             .collect::<Vec<_>>()
     }))
@@ -257,7 +246,10 @@ fn ids(groups: &BTreeSet<SimpleGroup>) -> BTreeSet<String> {
 }
 
 fn hosts(groups: &BTreeSet<SimpleGroup>) -> BTreeSet<RelayUrl> {
-    groups.iter().map(|group| group.relay.clone()).collect()
+    groups
+        .iter()
+        .flat_map(|group| group.relays.iter().cloned())
+        .collect()
 }
 
 /// Events in the captured `groups` matching `filter`: asked of each group's
@@ -341,15 +333,17 @@ pub fn state_of(
             let results = read_results.snapshot();
             groups
                 .iter()
-                .filter_map(|group| {
-                    let key = keys.get(&group.relay)?;
-                    let authored = results.events.values().filter_map(|record| {
-                        let event = record.event();
-                        (event.pubkey == *key
-                            && event.tags.identifier().as_deref() == Some(group.id.as_str()))
-                        .then(|| record.event_arc())
-                    });
-                    project_state(group.clone(), authored)
+                .flat_map(|group| {
+                    group.relays.iter().filter_map(|relay| {
+                        let key = keys.get(relay)?;
+                        let authored = results.events.values().filter_map(|record| {
+                            let event = record.event();
+                            (event.pubkey == *key
+                                && event.tags.identifier().as_deref() == Some(group.id.as_str()))
+                            .then(|| record.event_arc())
+                        });
+                        project_state(group.clone(), relay.clone(), authored)
+                    })
                 })
                 .collect()
         },
@@ -380,8 +374,8 @@ pub struct SimpleGroupMetadata {
     pub closed: bool,
     pub livekit: Option<String>,
     pub supported_kinds: Option<Vec<Kind>>,
-    pub parent: Option<SimpleGroupId>,
-    pub children: Vec<SimpleGroupId>,
+    pub parent: Option<String>,
+    pub children: Vec<String>,
 }
 
 /// One group public key and the roles assigned to it.
@@ -424,6 +418,8 @@ pub enum SimpleGroupPin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimpleGroupState {
     pub group: SimpleGroup,
+    /// The host whose independently authored state this result contains.
+    pub relay: RelayUrl,
     pub metadata: Option<StateEvent<SimpleGroupMetadata>>,
     pub admins: Option<StateEvent<Vec<SimpleGroupUser>>>,
     /// `None` means unavailable, not an empty or complete membership list.
@@ -435,10 +431,12 @@ pub struct SimpleGroupState {
 
 fn project_state(
     group: SimpleGroup,
+    relay: RelayUrl,
     events: impl IntoIterator<Item = Arc<Event>>,
 ) -> Option<SimpleGroupState> {
     let mut state = SimpleGroupState {
         group,
+        relay,
         metadata: None,
         admins: None,
         members: None,
@@ -519,10 +517,11 @@ fn decode_metadata(event: &Event) -> SimpleGroupMetadata {
                 .map(Kind::from)
                 .collect()
         }),
-        parent: first_tag(event, "parent").and_then(|id| SimpleGroupId::new(id).ok()),
+        parent: first_tag(event, "parent").filter(|id| !id.is_empty()),
         children: tag_values(event, "child")
             .filter_map(|tag| tag.get(1))
-            .filter_map(|id| SimpleGroupId::new(id.clone()).ok())
+            .filter(|id| !id.is_empty())
+            .cloned()
             .collect(),
     }
 }
@@ -700,8 +699,8 @@ pub struct MetadataEdit {
     pub closed: bool,
     pub livekit: Option<String>,
     pub supported_kinds: Option<Vec<Kind>>,
-    pub parent: Option<SimpleGroupId>,
-    pub children: Vec<SimpleGroupId>,
+    pub parent: Option<String>,
+    pub children: Vec<String>,
 }
 
 /// Builds a kind-9002 event that applies a complete metadata edit.
@@ -758,7 +757,7 @@ pub fn scope<'a>(groups: impl IntoIterator<Item = &'a SimpleGroup>) -> Scope {
             on_relays: Some(
                 groups
                     .into_iter()
-                    .map(|group| group.relay.clone())
+                    .flat_map(|group| group.relays.iter().cloned())
                     .collect(),
             ),
             ..Sources::default()

@@ -11,17 +11,18 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_live::{Live, Value};
 use fava_publications::{EventBuilderExt, MemoryUnpublishedQueue, PublishError};
 use fava_relay::{
-    BoxFuture, Decline,InboundFrame, OutboundFrame, Transport, TransportError,
-    TransportSession, TransportWriter,
+    BoxFuture, Decline, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+    TransportWriter,
 };
 use fava_simple_groups::{
-    METADATA, MetadataEdit, SimpleGroup, SimpleGroupId, SimpleGroupPin, SimpleGroupReference,
+    MEMBERS, METADATA, MetadataEdit, SimpleGroup, SimpleGroupPin, SimpleGroupReference,
     SimpleGroupState, SimpleGroupUser, create_group, create_invite, delete_event, delete_group,
-    edit_metadata, join_request, leave_request, put_users, remove_users, saved_by,
+    edit_metadata, events_in, join_request, leave_request, put_users, remove_users, saved_by,
     scope as group_scope, state_of, update_pin_list,
 };
+use nostr::nips::nip19::ToBech32;
 use nostr::prelude::{
-    Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Signature, Tag,
+    Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Signature, Tag,
     UnsignedEvent,
 };
 use serde_json::json;
@@ -37,6 +38,7 @@ static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 struct Hosts {
     keys: Arc<Mutex<BTreeMap<RelayUrl, PublicKey>>>,
     connections: Arc<Mutex<Vec<Incoming>>>,
+    frames: Arc<Mutex<Vec<(RelayUrl, OutboundFrame)>>>,
 }
 
 impl Hosts {
@@ -49,7 +51,10 @@ impl Hosts {
     }
 }
 
-struct Accepting;
+struct Accepting {
+    relay: RelayUrl,
+    frames: Arc<Mutex<Vec<(RelayUrl, OutboundFrame)>>>,
+}
 
 struct Offline(Keys);
 
@@ -68,7 +73,11 @@ impl Signer for Offline {
 }
 
 impl TransportWriter for Accepting {
-    fn write(&self, _: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+    fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+        self.frames
+            .lock()
+            .unwrap()
+            .push((self.relay.clone(), frame));
         Box::pin(async { Ok(()) })
     }
     fn close(&self) -> BoxFuture<()> {
@@ -77,18 +86,25 @@ impl TransportWriter for Accepting {
 }
 
 impl Transport for Hosts {
-    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+    fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
         let (incoming, receiver) = mpsc::channel(16);
         self.connections.lock().unwrap().push(incoming);
+        let writer = Accepting {
+            relay,
+            frames: self.frames.clone(),
+        };
         Box::pin(async move {
             Ok(TransportSession {
-                writer: Arc::new(Accepting),
+                writer: Arc::new(writer),
                 incoming: receiver,
             })
         })
     }
 
-    fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+    fn document(
+        &self,
+        relay: RelayUrl,
+    ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
         let key = self.keys.lock().unwrap().get(&relay).copied();
         Box::pin(async move { Ok(key.map(|key| json!({ "self": key.to_hex() }))) })
     }
@@ -98,7 +114,7 @@ fn relay(value: &str) -> RelayUrl {
     RelayUrl::parse(value).unwrap()
 }
 fn group(id: &str, host: RelayUrl) -> SimpleGroup {
-    SimpleGroup::new(SimpleGroupId::new(id).unwrap(), host)
+    SimpleGroup::new(id, [host.as_str()]).unwrap()
 }
 fn signed(keys: &Keys, builder: EventBuilder) -> Event {
     builder.finalize(keys).unwrap()
@@ -140,7 +156,9 @@ fn save(events: &Cache, me: &Keys, groups: &[SimpleGroup]) {
     let builder = groups.iter().fold(
         EventBuilder::new(Kind::Custom(10009), ""),
         |builder, group| {
-            builder.tag(Tag::parse(["group", group.id.as_str(), group.relay.as_str()]).unwrap())
+            group.relays.iter().fold(builder, |builder, relay| {
+                builder.tag(Tag::parse(["group", group.id.as_str(), relay.as_str()]).unwrap())
+            })
         },
     );
     accept(events, signed(me, builder), Source::Local);
@@ -172,6 +190,285 @@ fn name(state: &SimpleGroupState) -> Option<&str> {
         .and_then(|metadata| metadata.value.name.as_deref())
 }
 
+#[test]
+fn constructor_uses_plain_ids_and_the_existing_url_parser() {
+    let inputs = [
+        "wss://EXAMPLE.com/",
+        "ws://other.example/path",
+        "wss://EXAMPLE.com/",
+    ];
+    let group = SimpleGroup::new(" Mixed: ID ", inputs).unwrap();
+    assert_eq!(group.id, " Mixed: ID ");
+    assert_eq!(
+        group.relays,
+        inputs[..2]
+            .iter()
+            .map(|input| RelayUrl::parse(input).unwrap())
+            .collect::<Vec<_>>()
+    );
+    assert!(SimpleGroup::new("", inputs).is_err());
+    assert!(SimpleGroup::new("id", std::iter::empty::<&str>()).is_err());
+    for input in ["example.com", "https://example.com", "wss://one://two"] {
+        let direct = RelayUrl::parse(input).unwrap_err();
+        let actual = SimpleGroup::new("id", [input]).unwrap_err();
+        assert_eq!(actual.kind(), direct.kind());
+        assert_eq!(actual.to_string(), direct.to_string());
+    }
+}
+
+#[test]
+fn reference_retains_all_host_hints_and_exact_id() {
+    let group = SimpleGroup::new("Case: id", ["wss://one.example/", "wss://two.example/"]).unwrap();
+    let reference = SimpleGroupReference {
+        group,
+        relay_key: Keys::generate().public_key(),
+        invite_code: Some("hello world".into()),
+    };
+    assert_eq!(
+        SimpleGroupReference::decode(&reference.encode().unwrap()).unwrap(),
+        reference
+    );
+    let repeated = nostr::nips::nip19::Nip19Coordinate::new(
+        nostr::nips::nip01::Coordinate {
+            kind: METADATA,
+            public_key: reference.relay_key,
+            identifier: reference.group.id.clone(),
+        },
+        [
+            reference.group.relays[0].clone(),
+            reference.group.relays[1].clone(),
+            reference.group.relays[0].clone(),
+        ],
+    )
+    .to_bech32()
+    .unwrap();
+    assert_eq!(
+        SimpleGroupReference::decode(&repeated).unwrap().group,
+        reference.group
+    );
+}
+
+#[tokio::test]
+async fn saved_rows_stay_singleton_and_metadata_ids_use_plain_strings() {
+    let (fava, cache, hosts, me) = fixture();
+    let host = Keys::generate();
+    let selected =
+        SimpleGroup::new("Case ID", ["wss://one.example/", "wss://two.example/"]).unwrap();
+    let [r1, r2] = selected.relays.as_slice() else {
+        unreachable!()
+    };
+    hosts.set(r1, host.public_key());
+    let list = EventBuilder::new(Kind::Custom(10009), "")
+        .tag(Tag::parse(["group", "Case ID", r1.as_str()]).unwrap())
+        .tag(Tag::parse(["group", "Case ID", r2.as_str()]).unwrap())
+        .tag(Tag::parse(["group", "", r1.as_str()]).unwrap())
+        .tag(Tag::parse(["group", "bad", "https://not-a-relay.example"]).unwrap());
+    accept(&cache, signed(&me, list), Source::Local);
+    let saved = saved_by(&fava, Live::fixed(BTreeSet::from([me.public_key()]))).unwrap();
+    assert_eq!(
+        *saved.snapshot(),
+        BTreeSet::from([group("Case ID", r1.clone()), group("Case ID", r2.clone())])
+    );
+    let metadata = signed(
+        &host,
+        EventBuilder::new(METADATA, "")
+            .tag(Tag::identifier("Case ID"))
+            .tag(Tag::parse(["parent", ""]).unwrap())
+            .tag(Tag::parse(["child", ""]).unwrap())
+            .tag(Tag::parse(["child", "Child ID"]).unwrap()),
+    );
+    accept(&cache, metadata, Source::Relay(r1.clone()));
+    let states = state_of(&fava, BTreeSet::from([selected.clone()])).unwrap();
+    until(&states, |states| states.len() == 1).await;
+    let snapshot = states.snapshot();
+    let decoded = &snapshot[0].metadata.as_ref().unwrap().value;
+    assert_eq!(decoded.parent, None);
+    assert_eq!(decoded.children, ["Child ID"]);
+    let edited = edit_metadata(
+        &selected,
+        MetadataEdit {
+            parent: Some("Parent ID".into()),
+            children: vec!["Child ID".into()],
+            ..Default::default()
+        },
+    );
+    assert!(
+        edited
+            .tags
+            .iter()
+            .any(|tag| tag.as_slice() == ["parent", "Parent ID"])
+    );
+    assert!(
+        edited
+            .tags
+            .iter()
+            .any(|tag| tag.as_slice() == ["child", "Child ID"])
+    );
+    assert!(
+        edited
+            .tags
+            .iter()
+            .any(|tag| tag.as_slice() == ["h", "Case ID"])
+    );
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_group_keeps_divergent_host_state_and_membership_separate() {
+    let (fava, cache, hosts, _) = fixture();
+    let group = SimpleGroup::new(
+        "same",
+        [
+            "wss://one.example/",
+            "wss://two.example/",
+            "wss://one.example",
+        ],
+    )
+    .unwrap();
+    let (first, second, changed) = (Keys::generate(), Keys::generate(), Keys::generate());
+    let (alice, bob) = (Keys::generate().public_key(), Keys::generate().public_key());
+    let [r1, r2] = group.relays.as_slice() else {
+        unreachable!()
+    };
+    hosts.set(r1, first.public_key());
+    for (host, relay, label, member) in [
+        (&first, r1, "first", alice),
+        (&second, r2, "second", bob),
+        (&changed, r1, "changed", bob),
+    ] {
+        accept(
+            &cache,
+            metadata(host, "same", label),
+            Source::Relay(relay.clone()),
+        );
+        accept(
+            &cache,
+            signed(
+                host,
+                EventBuilder::new(MEMBERS, "")
+                    .tag(Tag::identifier("same"))
+                    .tag(Tag::public_key(member)),
+            ),
+            Source::Relay(relay.clone()),
+        );
+    }
+    let states = state_of(&fava, BTreeSet::from([group.clone()])).unwrap();
+    until(&states, |states| {
+        states.len() == 1 && name(&states[0]) == Some("first")
+    })
+    .await;
+    assert_eq!(states.snapshot()[0].relay, *r1);
+    assert_eq!(
+        states.snapshot()[0].members.as_ref().unwrap().value,
+        vec![alice]
+    );
+    hosts.set(r2, second.public_key());
+    hosts.drop_connections();
+    until(&states, |states| states.len() == 2).await;
+    hosts.set(r1, changed.public_key());
+    hosts.drop_connections();
+    until(&states, |states| {
+        states
+            .iter()
+            .any(|state| state.relay == *r1 && name(state) == Some("changed"))
+    })
+    .await;
+    let snapshot = states.snapshot();
+    let untouched = snapshot.iter().find(|state| state.relay == *r2).unwrap();
+    assert_eq!(name(untouched), Some("second"));
+    assert_eq!(untouched.members.as_ref().unwrap().value, vec![bob]);
+    assert!(snapshot.iter().all(|state| state.group == group));
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_group_reads_and_sends_the_same_tagged_event_on_all_selected_hosts() {
+    let (fava, cache, hosts, me) = fixture();
+    let group =
+        SimpleGroup::new("all-hosts", ["wss://one.example/", "wss://two.example/"]).unwrap();
+    let notes: Vec<_> = group
+        .relays
+        .iter()
+        .map(|relay| {
+            let event = signed(
+                &me,
+                EventBuilder::new(Kind::TextNote, relay.as_str())
+                    .tag(Tag::parse(["h", "all-hosts"]).unwrap()),
+            );
+            accept(&cache, event.clone(), Source::Relay(relay.clone()));
+            event
+        })
+        .collect();
+    let subscription = events_in(
+        &fava,
+        BTreeSet::from([group.clone()]),
+        Filter::new().kind(Kind::TextNote),
+    )
+    .unwrap();
+    assert_eq!(subscription.live().snapshot().events.len(), notes.len());
+    let published = signed(
+        &me,
+        EventBuilder::new(Kind::TextNote, "to both")
+            .tag_value(group.clone())
+            .unwrap(),
+    );
+    let publication = fava
+        .scoped(group_scope([&group]))
+        .unwrap()
+        .publish(published.clone())
+        .unwrap();
+    let selected = BTreeSet::from_iter(group.relays.iter().cloned());
+    assert_eq!(
+        publication
+            .current()
+            .unwrap()
+            .destinations()
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        selected
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let complete = {
+                let frames = hosts.frames.lock().unwrap();
+                let sent: BTreeSet<_> = frames
+                    .iter()
+                    .filter_map(|(relay, frame)| match frame {
+                        OutboundFrame::Event { event } if event == &published => {
+                            Some(relay.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let requested: BTreeSet<_> = frames
+                    .iter()
+                    .filter_map(|(relay, frame)| match frame {
+                        OutboundFrame::Req { filters, .. }
+                            if filters.iter().any(|filter| {
+                                filter.match_event(
+                                    &published,
+                                    nostr::filter::MatchEventOptions::new(),
+                                )
+                            }) =>
+                        {
+                            Some(relay.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                sent == selected && requested == selected
+            };
+            if complete {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both hosts must receive the REQ and identical signed EVENT");
+    fava.shutdown().await;
+}
+
 #[tokio::test]
 async fn equal_ids_at_different_relays_remain_two_groups_with_their_own_state() {
     let (fava, events, hosts, me) = fixture();
@@ -200,7 +497,7 @@ async fn equal_ids_at_different_relays_remain_two_groups_with_their_own_state() 
     let by_host: BTreeMap<RelayUrl, Option<String>> = states
         .snapshot()
         .iter()
-        .map(|state| (state.group.relay.clone(), name(state).map(str::to_owned)))
+        .map(|state| (state.relay.clone(), name(state).map(str::to_owned)))
         .collect();
     assert_eq!(
         by_host,
@@ -401,7 +698,7 @@ async fn reference_builders_and_publication_application_remain_authorless() {
     );
 
     let second_host = relay("wss://second-host.example");
-    let second = SimpleGroup::new(SimpleGroupId::new("second").unwrap(), second_host.clone());
+    let second = SimpleGroup::new("second", [second_host.as_str()]).unwrap();
     let mut resolved = ResolvedScope::default();
     resolved.apply(&group_scope([&group, &second])).unwrap();
     assert_eq!(
@@ -427,7 +724,7 @@ async fn reference_builders_and_publication_application_remain_authorless() {
                     .finalize(&me)
                     .unwrap()
             ),
-        Err(PublishError::NoDeliveryPath { .. })
+        Err(PublishError::NoDeliveryPath)
     ));
     assert_eq!(fava.publications().publications().count(), before);
 

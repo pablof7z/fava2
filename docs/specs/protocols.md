@@ -512,7 +512,7 @@ events of any kind. The rest of the message is a paste placeholder.
 
 > yeah, one thing though; I want to be able to provide multiple relays as part of a single group, since a group can, sharing the same h group id, be present in two relays. …
 
-2026-07-29 11:00, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. Not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+2026-07-29 11:00, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. A group context selects several hosts (A9).
 
 > … 2. ideally the app is able to peek into what events came from what relays … nip29 has special mechanics here though because the 39000 metadata event, for example, is "replaceable" but would be signed by different pubkeys, so the app would receive both; I think we can just let it up to apps to navigate divergences here on this stuff; we just surface the different versions each relay provides and let the app navigate it.
 
@@ -570,7 +570,7 @@ simple-groups error that wrapped a query error.
 
 2026-08-24 20:07, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. An agent asked whether a
 group value may have no relay (A) or must have at least one relay by construction, taking a first
-relay and any further ones (B). Not met by master ([Requested, not met by master](#requested-not-met-by-master)).
+relay and any further ones (B). Construction retains at least one selected host (A11).
 
 > … 2. its kinda yagni tbh
 > 3. kind-blind prepare, yeah, I guess so -- if you mean that it's able to "prepare" any event kind to publish in the relay …
@@ -816,10 +816,6 @@ The user decided these; master does not do them.
 - Who saved a group is kept and exposed: an agent's choice the user answered "YES" to (2026-08-12,
   NMP). Firm. Master's `saved_by` returns the groups only. (The diagnostics half of that "YES" is
   met by the raw list events, A24.)
-- A group can have several relays: "I want to be able to provide multiple relays as part of a
-  single group" (2026-07-29), and a group value holds at least one relay, taking further ones
-  ("B is the OBVIOUS answer", 2026-08-24). Firm. Master's `SimpleGroup` holds one host relay, and
-  equal ids at different relays are different groups.
 
 ## Assumptions
 
@@ -849,8 +845,7 @@ The user decided these; master does not do them.
 - A7. `saved_by` reads the `group` rows `["group", id, relay]` of kind 10009 and skips rows with an
   empty id or an unparsable relay. It ignores every other row and the list's content.
 - A9. A group context selects one group ID across a fixed relay array. Each host has its own
-  signed state, and the app surfaces divergence (the requested multi-host behavior). Master
-  still represents one host per value; that narrower representation does not define the product.
+  signed state, and the app surfaces divergence (the requested multi-host behavior).
 - A10. The NIP-29 types are named `SimpleGroup`, `SimpleGroupState`,
   `SimpleGroupReference`, `SimpleGroupMetadata`, `SimpleGroupUser`, `SimpleGroupRole`,
   `SimpleGroupPin` and `ReferenceError`, following the user's 2026-08-24
@@ -858,19 +853,21 @@ The user decided these; master does not do them.
   `delete_group`), which callers write crate-qualified.
 - A11. A group ID is an ordinary non-empty string, retained exactly. The constructor takes
   an ID string and always a nonempty relay-string collection; each URL delegates unchanged to
-  `RelayUrl::parse`. The group stores String ID and Vec<RelayUrl>, with order and duplicates
-  preserved rather than protocol-owned canonicalization (agent representation choice).
+  `RelayUrl::parse`. The group stores String ID and Vec<RelayUrl>; each parsed selected host
+  is retained once in first-occurrence order, following the user's August 25 B1 choice.
+  URL normalization remains with the parser; constructor and reference decoding share only
+  the selected-host collection rule.
   It returns the existing `nostr::error::Error`, also used for an empty ID or empty relay
   collection under the existing Invalid category (agent design); at least one group relay was
-  already requested on 2026-08-24. `SimpleGroupId` and `SimpleGroupIdError` are removed in the
-  target API, together with their uses in metadata/edit IDs; master still has both types.
+  already requested on 2026-08-24. The ID wrapper and its error are removed, together with
+  their uses in metadata/edit IDs.
   The user's selection "A2" on 2026-08-25, as recovered from the agent's options, chose refusing an
   empty id at construction.
 - A12. `SimpleGroupReference` encodes as a NIP-19 `naddr` of kind 39000 with the relay key, the group id
   and all selected hosts as existing relay hints, plus an optional `?invite=` suffix,
   percent-encoded. `decode` keeps all relay hints and accepts an optional `nostr:` prefix.
   The relay key is a reference hint, not a shared authority for all selected hosts (agent codec
-  choice preserving NIP-19). Current code encodes one host and keeps only the first hint.
+  choice preserving NIP-19).
 - A13. Publishing to groups is two separate parts: `builder.tag_value(group)` adds the `h` tag, and
   `scope(groups)` gives a `Scope` the app publishes under. The builder carries no relays. The user's
   2026-08-28 and 2026-09-06 words put relays on the builder; his 2026-09-10 and 2026-09-17 07:59

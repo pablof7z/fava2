@@ -37,12 +37,12 @@ The constructor SHALL accept a group ID string and a collection of relay URL str
 
 ### Requirement: URL conversion stays with its existing owner
 
-Construction SHALL delegate each supplied relay string unchanged to the existing relay URL parser. Acceptance, normalization and rejection SHALL be exactly that parser's behavior, with no simple-groups-specific scheme checks, slash rewriting, host normalization, prevalidation, deduplication or URL policy. Construction SHALL report URL parsing errors through the parser's existing error type without an added group-specific error wrapper.
+Construction SHALL delegate each supplied relay string unchanged to the existing relay URL parser. Acceptance, normalization and rejection SHALL be exactly that parser's behavior, with no simple-groups-specific scheme checks, slash rewriting, host normalization, prevalidation or URL policy. The selected-host collection SHALL retain the first occurrence of each parsed URL using the parser's existing equality, as already requested. Construction SHALL report URL parsing errors through the parser's existing error type without an added group-specific error wrapper.
 
 #### Scenario: Parser-equivalent conversion
 - **WHEN** a nonempty ID is supplied with a nonempty collection of strings accepted by the existing parser
 - **THEN** each stored relay value equals the value obtained by parsing its supplied string directly
-- **AND** the collection's order and repeated entries are preserved by simple-groups
+- **AND** each distinct selected host appears once in first-occurrence order
 
 #### Scenario: Invalid URL
 - **WHEN** a nonempty ID is supplied with a collection containing a relay string rejected by the existing parser
