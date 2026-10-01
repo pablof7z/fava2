@@ -615,11 +615,9 @@ numbers in it are the user's example. A performance result is reported with how 
   scan, and the subscription index against an independent recomputation.
 - A14. Symbol Gate is installed (`.symbol-gate/policy.toml`) to list public symbols and sign them.
   No gate runs it, and unsigned symbols never hold up a merge (2026-08-26, 2026-08-31, 2026-09-02).
-  It does not yet do what the user asked for on 2026-09-06 13:20, a list of public symbols the user can
-  sign: its roots name `crates/fava-relays` and `examples/e2e/events-lifecycle`, which do not exist
-  on master, and miss crates such as `fava-relay`, `fava-live` and `fava-scope`. A missing root is
-  what stopped review when the user tried it on 2026-09-06 (not rerun for this spec). Not met by
-  master ([Requested, not met by master](#requested-not-met-by-master)).
+  Its policy roots match all 21 current library crates, and the external tool is at
+  `../symbol-gate`. Whether extraction and signing work now, or any names have been signed,
+  is unverified; the audit checked configuration and tool presence, not execution.
 - A15. Rustdoc examples and README samples are compiled by one gate. Every crate root carries
   `#![doc = include_str!("../README.md")]`, and every crate has a Bazel `doc` target
   (`rust_doc_test`), so each README sample is a doctest. Setup lines are rustdoc-hidden (`# `), which
@@ -724,18 +722,20 @@ Cargo and Bazel.
 ### Documentation checks
 
 Rustdoc examples and README samples are compiled and run by each crate's Bazel `doc` target (A15). Symbol Gate
-lists and signs public symbols, outside the gates; its policy names roots that do not exist, so
-review does not cover the current crates (A14). No test asserts that an older stored layout is
+lists and signs public symbols outside the gates; its policy covers all 21 current library crates,
+but extraction and signing have not been verified (A14). No test asserts that an older stored layout is
 refused (A16).
+
+### Requested, not yet verified
+
+- A list of fava2's public symbols the user can sign ("I just want to have a list of public symbols and be
+  able to sign acceptance of them", 2026-09-06 13:20). Firm. The policy covers all 21 current
+  library crates; extraction and signing are unverified (A14).
 
 ### Requested, not met by master
 
 The user decided these; master does not do them.
 
-- A list of fava2's public symbols the user can sign ("I just want to have a list of public symbols and be
-  able to sign acceptance of them", 2026-09-06 13:20). Firm. Master's Symbol Gate policy names
-  `crates/fava-relays` and `examples/e2e/events-lifecycle`, which do not exist, and leaves out
-  current crates (A14).
 - The two-worktree proof of the shared Bazel disk cache ("Prove this with an automated test",
   2026-08-17 08:58, said in the predecessor repository). The cache is shared (A17); the proof is not
   built. It is a hand-run script or a `manual` Bazel test, never a gate (2026-08-15).

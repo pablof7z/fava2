@@ -1645,7 +1645,6 @@ open questions are marked in them. OpenSpec change folders remain under `openspe
 file holds the demands no area spec covers.
 
 Names are reviewed and signed by the user through Symbol Gate ([Product](product.md)). The policy
-on `master` (`.symbol-gate/policy.toml`) lists sixteen roots, two of which (`crates/fava-relays`,
-`examples/e2e/events-lifecycle`) no longer exist; no build or test step runs it, and merges do not
+on `master` (`.symbol-gate/policy.toml`) covers all 21 current library crates;
+no build or test step runs it, and merges do not
 wait on it (A7).
-
