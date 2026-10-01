@@ -910,8 +910,8 @@ the handle passes its resolved scope as `SubscribeOptions` (`relay_work`, `on_re
 receives every qualifying matching event other operations bring in. Under `exclusive_relays`
 (`sources`) a read admits actual provenance from a listed relay or retained publication intent
 to a listed relay. Bare Local provenance is insufficient. All four reads use this rule before
-event reduction; actual sources stay unchanged by intended delivery. This target rule is the
-2026-09-30 correction; master still admits every Local contribution.
+event reduction; actual sources stay unchanged by intended delivery, following the
+2026-09-30 correction.
 
 Every result is an `EventRecord` (A2). A publication is part of the level from admission, as one
 `Source::Local` record with its final id, carrying an all-zero signature until signed (A17). The
@@ -992,6 +992,3 @@ The user decided these; master does not do them.
   code that allows for ANY type of compatibility with prior versions of fava" (2026-09-06 13:16,
   quoted in [Product](product.md), which leaves this item to this spec in its A9). `closed` is not
   a projection and stays.
-- An exclusive scope shows the app's own events only when retained destination intent matches
-  (2026-09-30, narrowing "3 y", 2026-09-11 18:11). Master admits every Local contribution,
-  even a publication intended only for another relay ([Scope](scope.md) A6).

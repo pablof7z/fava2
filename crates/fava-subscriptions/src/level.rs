@@ -12,7 +12,7 @@ use fava_event_model::{Clock, deletes};
 use fava_events::{Change, EventRecord, Source};
 use fava_publications::Publications;
 use imbl::OrdMap;
-use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, Timestamp};
+use nostr::prelude::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, Timestamp};
 use tokio::sync::watch;
 
 use crate::results::Item;
@@ -21,6 +21,26 @@ use crate::results::Item;
 pub(crate) struct PublicationLevel {
     pub(crate) revision: u64,
     pub(crate) records: OrdMap<EventId, EventRecord>,
+    pub(crate) destinations: OrdMap<EventId, BTreeSet<RelayUrl>>,
+}
+
+impl PublicationLevel {
+    pub(crate) fn admits(&self, record: &EventRecord, sources: Option<&BTreeSet<Source>>) -> bool {
+        sources.is_none_or(|allowed| {
+            record
+                .sources()
+                .iter()
+                .any(|source| allowed.contains(source))
+                || self
+                    .destinations
+                    .get(&record.event().id)
+                    .is_some_and(|relays| {
+                        relays
+                            .iter()
+                            .any(|relay| allowed.contains(&Source::Relay(relay.clone())))
+                    })
+        })
+    }
 }
 
 pub(crate) trait PublicationEvents: Send + Sync {
@@ -34,15 +54,21 @@ impl PublicationEvents for PublicationOwner {
     fn current(&self) -> PublicationLevel {
         let snapshot = self.0.current();
         let mut records = OrdMap::new();
+        let mut destinations: OrdMap<EventId, BTreeSet<RelayUrl>> = OrdMap::new();
         for publication in snapshot.publications() {
             let event = publication.event();
             records
                 .entry(event.id)
                 .or_insert_with(|| EventRecord::new(Arc::new(event.clone()), [Source::Local]));
+            destinations
+                .entry(event.id)
+                .or_default()
+                .extend(publication.destinations().cloned());
         }
         PublicationLevel {
             revision: snapshot.revision(),
             records,
+            destinations,
         }
     }
 
@@ -221,7 +247,7 @@ impl LevelIndex {
     pub(crate) fn new(
         caller: &OrdMap<EventId, EventRecord>,
         support: &OrdMap<EventId, EventRecord>,
-        publications: &OrdMap<EventId, EventRecord>,
+        publications: &PublicationLevel,
         filters: &[Filter],
         sources: Option<&BTreeSet<Source>>,
         now: Timestamp,
@@ -230,7 +256,11 @@ impl LevelIndex {
             sources: sources.cloned(),
             merged: BTreeMap::new(),
             eligible: BTreeMap::new(),
-            output_ids: caller.keys().chain(publications.keys()).copied().collect(),
+            output_ids: caller
+                .keys()
+                .chain(publications.records.keys())
+                .copied()
+                .collect(),
             coordinate_members: BTreeMap::new(),
             coordinate_winners: BTreeMap::new(),
             deletions_by_id: BTreeMap::new(),
@@ -245,12 +275,12 @@ impl LevelIndex {
         let ids: BTreeSet<_> = caller
             .keys()
             .chain(support.keys())
-            .chain(publications.keys())
+            .chain(publications.records.keys())
             .copied()
             .collect();
         for id in ids {
-            if let Some(record) = merged_record(id, caller, support, publications) {
-                level.install_merged(record, now);
+            if let Some(record) = merged_record(id, caller, support, &publications.records) {
+                level.install_merged(record, publications, now);
             }
         }
         let coordinates: Vec<_> = level.coordinate_members.keys().cloned().collect();
@@ -283,7 +313,7 @@ impl LevelIndex {
         &mut self,
         caller: &OrdMap<EventId, EventRecord>,
         support: &OrdMap<EventId, EventRecord>,
-        publications: &OrdMap<EventId, EventRecord>,
+        publications: &PublicationLevel,
         changes: &[Change],
         now: Timestamp,
     ) -> (Vec<Item>, usize, usize, usize) {
@@ -322,11 +352,11 @@ impl LevelIndex {
         }
         for id in &ids {
             self.output_ids.remove(id);
-            if caller.contains_key(id) || publications.contains_key(id) {
+            if caller.contains_key(id) || publications.records.contains_key(id) {
                 self.output_ids.insert(*id);
             }
-            if let Some(record) = merged_record(*id, caller, support, publications) {
-                self.install_merged(record, now);
+            if let Some(record) = merged_record(*id, caller, support, &publications.records) {
+                self.install_merged(record, publications, now);
             }
         }
 
@@ -423,14 +453,14 @@ impl LevelIndex {
             .collect()
     }
 
-    fn install_merged(&mut self, record: EventRecord, now: Timestamp) {
+    fn install_merged(
+        &mut self,
+        record: EventRecord,
+        publications: &PublicationLevel,
+        now: Timestamp,
+    ) {
         let id = record.event().id;
-        let admitted = self.sources.as_ref().is_none_or(|allowed| {
-            record
-                .sources()
-                .iter()
-                .any(|source| allowed.contains(source))
-        });
+        let admitted = publications.admits(&record, self.sources.as_ref());
         self.merged.insert(id, record.clone());
         if !admitted {
             return;
