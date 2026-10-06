@@ -989,6 +989,17 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   example after the indexer answers) being published to when it arrives (2026-08-11 question;
   2026-08-18 and 2026-09-03 scenarios). Routing results come in stages and are streamed in
   (2026-09-03, 2026-09-09).
+- On 2026-10-06 the user restated this for both reads and writes:
+
+  > routers might sometimes be able to tell immediately the routing, sometimes with a lot of latency; results need to be able to be provided as they arrive without waiting for one set completion -- both for read/writes
+  >
+  > for example, if I publish an event p-tagging alice and bob it would need to be published to a subset of my write relays and alice and bob's read relays, maybe the outbox router has in an in-memory LRU my own write relays, so it can tell that immediately. alice's relay list is not in memory but it's in the cache, so when it queries fava-subscriptions for kinds:[10002], authors:[alice,bob] the 10002 of alice comes immediately served from the cache, so it coems quickly. Bob we don't have so maybe it needs to REQ on the outbox-configured relays, so it will be far slower than the other two.
+  >
+  > Just because receiving the 10002 of bob is slow doesn't mean we need to hold up the publishing to my write relays or the selected alice's read relays
+
+  Current Codex conversation; exact UTC time and session attribution unavailable. The cache
+  arrangement is an example; the requirement is that slower discoveries do not hold up using
+  destinations already found.
 - Not publishing a reply to the relay where the parent event was read is a bug (2026-08-11).
 - Not every relay in a list is used: a publication is never sent to all the relays a recipient's
   kind 10002 lists, so apps are not easily DoSed (2026-08-11, in NMP). Idea, not settled, from the

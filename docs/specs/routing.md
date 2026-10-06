@@ -665,6 +665,17 @@ Authorization to implement and land the publication-to-router simplification abo
 The user rejected Outbox's extra winner selection. The owner of generic event-replacement rules
 remains open in [Boundaries](boundaries.md) A9.
 
+> routers might sometimes be able to tell immediately the routing, sometimes with a lot of latency; results need to be able to be provided as they arrive without waiting for one set completion -- both for read/writes
+>
+> for example, if I publish an event p-tagging alice and bob it would need to be published to a subset of my write relays and alice and bob's read relays, maybe the outbox router has in an in-memory LRU my own write relays, so it can tell that immediately. alice's relay list is not in memory but it's in the cache, so when it queries fava-subscriptions for kinds:[10002], authors:[alice,bob] the 10002 of alice comes immediately served from the cache, so it coems quickly. Bob we don't have so maybe it needs to REQ on the outbox-configured relays, so it will be far slower than the other two.
+>
+> Just because receiving the 10002 of bob is slow doesn't mean we need to hold up the publishing to my write relays or the selected alice's read relays
+
+2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
+Both reads and writes use destinations as they are found, without waiting for discovery to
+finish. The LRU/cache/network arrangement and relay subset are illustrative, not new cache
+mechanisms or a change to relay-selection policy (A4, A7, A27).
+
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
@@ -683,7 +694,8 @@ remains open in [Boundaries](boundaries.md) A9.
   one request's work and may start lookups. `RouterWork::routes(earlier)` answers from memory only,
   given what earlier routers picked in the pass. `RouterWork::changes()` returns `Some(Changes)` to
   ask for another pass, or `None` if the answer never changes. `Router::shutdown` defaults to doing
-  nothing.
+  nothing. An answer gives destinations usable now; it is repeated as discoveries arrive,
+  rather than withheld until the final destination set is known.
 - A5. A pick is `Destination { relay, filters, covers }`: for reads, the filters to send on that
   relay; `covers`, the pubkeys it serves (authors for reads, the author or `p`-tagged recipients for
   publications). Empty `covers` covers no one and is still included.
@@ -700,6 +712,9 @@ remains open in [Boundaries](boundaries.md) A9.
   are added per relay (relay → filters); nothing is removed while the route is held; a pass that
   adds anything bumps the route's revision. The engine has no relay cap, no request splitting, no
   fallback role and no read/write difference.
+  Each pass exposes the destinations found so far even while some router or pubkey is still
+  waiting. Read demands and publication sends use those destinations without a routing-completion
+  barrier; later discoveries add work without delaying earlier work.
 - A8. `Routing::route(RouteRequest)` returns a retained `Route`; dropping its last handle drops every
   router's work for it, which releases the lookups that work opened. `WeakRoute` refers to a route
   without retaining it. `Routing::shutdown` closes every route, drops the routers and awaits their
@@ -765,7 +780,8 @@ remains open in [Boundaries](boundaries.md) A9.
 - A27. `RouterWork::finished()` (default true) says the last `routes` answer is everything the work
   will add; the engine reads it right after `routes`, in the same pass. `RouteState::finished()` is
   true when every router's work says so, and false until routers are installed; an installed empty
-  router list is finished at once. A pass whose `finished` differs from the current state
+  router list is finished at once. This flag describes completion of discovery, not whether the
+  current destinations can be used. A pass whose `finished` differs from the current state
   republishes the state with a new revision even when no destination changed. `AppRelays`,
   `Fallback` and `RelayHints` keep the default. `Outbox` is finished when each pubkey of the
   request has a list or a recorded `NoList`, or no lookup is still asking for it (no indexers, or a
@@ -834,6 +850,14 @@ held; a relay added once stays until the route is dropped. Dropping the last `Ro
 every router's work for it and releases the lookups it opened; a REQ another route or subscription
 still holds stays open.
 
+Every `RouteState` update gives the destinations usable now plus whether discovery has finished.
+An unfinished update is usable. Reads place demands on its relays and
+publications start its sends as soon as their event is accepted; neither waits for every router
+or pubkey to finish. For example, known own write relays can be used first, Alice's selected read
+relays when her cached list arrives, and Bob's when his slower lookup arrives. Bob's lookup holds
+up only the destinations it has yet to supply, not either earlier group. Where those lists are
+cached is not part of this requirement.
+
 Consumers read `Route::snapshot()` or `Route::live()`: a `RouteState` with `revision` and
 `destinations()`, each a `SelectedDestination` with `relay()` and, for reads, `filters()`, and
 `finished()` (A9, A27).
@@ -879,7 +903,8 @@ when Alice's list arrives, and `F` stays.
 
 A router reports "finished" through `RouterWork::finished()` (A27). Once every router has, the route's
 `RouteState::finished()` is true and its destinations are complete; a routed publication then closes
-its destination set and can become terminal ([Publications](publications.md)).
+its destination set and can become terminal ([Publications](publications.md)). This completion
+closes discovery; the destinations of preceding unfinished updates were already usable.
 
 ### Requested, not met by master
 

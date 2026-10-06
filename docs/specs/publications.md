@@ -1168,6 +1168,17 @@ description copied from the retained event and the separately stored event autho
 2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
 Authorization to implement and land the publication-to-router simplification above (A23).
 
+> routers might sometimes be able to tell immediately the routing, sometimes with a lot of latency; results need to be able to be provided as they arrive without waiting for one set completion -- both for read/writes
+>
+> for example, if I publish an event p-tagging alice and bob it would need to be published to a subset of my write relays and alice and bob's read relays, maybe the outbox router has in an in-memory LRU my own write relays, so it can tell that immediately. alice's relay list is not in memory but it's in the cache, so when it queries fava-subscriptions for kinds:[10002], authors:[alice,bob] the 10002 of alice comes immediately served from the cache, so it coems quickly. Bob we don't have so maybe it needs to REQ on the outbox-configured relays, so it will be far slower than the other two.
+>
+> Just because receiving the 10002 of bob is slow doesn't mean we need to hold up the publishing to my write relays or the selected alice's read relays
+
+2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
+Clarifies incremental delivery: slower recipient discovery does not delay sends to destinations
+already found. The cache arrangement and relay subset illustrate the timing, not new storage or
+selection requirements (A10, A13).
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1210,7 +1221,8 @@ Authorization to implement and land the publication-to-router simplification abo
 - A10. Destinations only grow. An explicit publication's destinations are exactly its
   `on_relays`. A routed one starts from `on_relays` and adds every relay of each `Route` level it
   observes, keeping a relay that a later level omits. A destination is sent to as soon as the
-  event is accepted and the destination is committed.
+  event is accepted and the destination is committed, even while routing is unfinished. Discovery
+  of another recipient's relays never gates those sends.
 - A11. A destination's first answer settles it: the event is not sent to that relay again, and a
   later answer changes nothing (see Unsourced).
 - A12. Each unanswered destination of an accepted, unstopped publication holds one `Relay::send`
@@ -1231,7 +1243,8 @@ Authorization to implement and land the publication-to-router simplification abo
   owner then adds the route's last destinations and clears `routing` in one commit, and drops the
   route, so `Publication::route()` returns `None` and a
   restart does not route it again. The route stays open, and the publication non-terminal, until
-  then. A publication whose finished routers found no relay is terminal over an empty set and never
+  then; destinations already found are sent to while it stays open (A10). A publication whose
+  finished routers found no relay is terminal over an empty set and never
   done ("at least one relay"); its result stays in memory but is not in the durable queue (A19). There is no
   `all_destinations_accepted()`: it was a second "is it done" predicate and false for every routed
   publication. An app that means "every relay accepted" reads `answers()`.
@@ -1408,6 +1421,12 @@ shared `Routing` for a `Route` and adds each relay the route names, keeping any 
 unsigned; `author()` reads `event.pubkey`. The acting account does not replace a supplied event's
 author. Publications knows neither how many routers there are nor which chose a relay. When
 the route reports `finished()`, the set closes and the route is dropped (A13).
+
+Routing completion closes the destination set; it does not start delivery. Each destination is
+sent to as soon as it is committed and the event is accepted, including while routing remains
+unfinished. Own write relays found immediately and Alice's selected read relays found next are
+used without waiting for Bob's slower relay-list lookup. His selected relays are added when
+found. Signing and acceptance still precede every send.
 
 For each destination without an answer, Publications holds `relays.relay(url).send(event)`, which
 keeps the relay connected, writes the event again after a lost connection, handles AUTH through

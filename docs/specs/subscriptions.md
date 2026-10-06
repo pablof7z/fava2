@@ -774,6 +774,17 @@ the private subscription type `Core`; its replacement remains proposed.
 An event-level consumer uses its selected events without ranking them again. The generic
 replacement rule's owner remains open in [Boundaries](boundaries.md) A9.
 
+> routers might sometimes be able to tell immediately the routing, sometimes with a lot of latency; results need to be able to be provided as they arrive without waiting for one set completion -- both for read/writes
+>
+> for example, if I publish an event p-tagging alice and bob it would need to be published to a subset of my write relays and alice and bob's read relays, maybe the outbox router has in an in-memory LRU my own write relays, so it can tell that immediately. alice's relay list is not in memory but it's in the cache, so when it queries fava-subscriptions for kinds:[10002], authors:[alice,bob] the 10002 of alice comes immediately served from the cache, so it coems quickly. Bob we don't have so maybe it needs to REQ on the outbox-configured relays, so it will be far slower than the other two.
+>
+> Just because receiving the 10002 of bob is slow doesn't mean we need to hold up the publishing to my write relays or the selected alice's read relays
+
+2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
+Adjacent to [Routing](routing.md) and [Publications](publications.md): read demands also use
+destinations as discovered, without waiting for the route's final set. The cache arrangement is
+an example, not a new subscription cache mechanism (A11).
+
 ## Assumptions
 
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
@@ -819,7 +830,9 @@ replacement rule's owner remains open in [Boundaries](boundaries.md) A9.
 - A11. A subscription's relay work is exactly the demand it holds: one route for its current
   request, and one REQ per (relay, filter) pair that request wants, taken from the scope's
   `on_relays` and, when routing is on, the route's destinations with their narrowed filters. Each
-  REQ is taken from the relay pool with the scope's account. Combining, covering and sharing REQs
+  newly discovered destination starts its REQs without waiting for the route to finish or for
+  another pubkey's lookup. Each REQ is taken from the relay pool with the scope's account.
+  Combining, covering and sharing REQs
   on a relay is [Relays](relays.md)' work.
 - A12. When a request changes it is routed again. Every REQ the new request wants is held before
   any unwanted one is released, with no timer between; a REQ both want is kept. A relay whose
@@ -965,7 +978,10 @@ A subscription with relay work routes its request through [Routing](routing.md),
 per wanted (relay, filter) pair on the relay pool with the scope's account, and has one task that
 keeps that demand equal to the current request (A11, A12). The task wakes only when a live input,
 the route or a held REQ's state changes; nothing polls. Routes stream in: relays are added as
-routers answer. A relay's status and EOSE are read from the held REQs themselves, and the
+routers answer, even when discovery is unfinished. Waiting for another pubkey or router does not
+delay REQs on the relays already found, or delivery of their matching events. Route completion
+describes the final destination set, not permission to start reading. A relay's status and EOSE
+are read from the held REQs themselves, and the
 `RelayAdded`, `RelayRemoved`, `Eose` and `Closed` items are the differences between the relay
 results last reported and the current ones. How REQs are debounced, combined and shared across
 subscriptions on one relay is [Relays](relays.md).
