@@ -527,7 +527,7 @@ impl Router for ExpandingRouter {
         // The named relays reach `routes` from memory, and their changes
         // wake the engine.
         Box::new(ExpandingWork {
-            author: Some(publication.author()),
+            author: Some(publication.pubkey),
             initial: self.initial.to_vec(),
             named: Some(self.named.clone()),
         })
