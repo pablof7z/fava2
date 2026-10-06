@@ -6,7 +6,7 @@ use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
 use fava_routing::{Destination, Route, RouteRequest, Router, RouterWork, Routers, Routing};
 use nostr::prelude::RelayUrl;
-use nostr::prelude::{Filter, Keys, Kind, PublicKey, Tag, Tags};
+use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Tags};
 
 fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
@@ -148,18 +148,23 @@ fn app_relays_cover_no_one_so_fallback_still_covers_authors() {
 
 #[test]
 fn publication_fallback_covers_the_author_and_uncovered_recipients() {
-    let alice = Keys::generate().public_key();
+    let alice_keys = Keys::generate();
+    let alice = alice_keys.public_key();
     let bob = Keys::generate().public_key();
     let carol = Keys::generate().public_key();
     let tags = Tags::from_list(vec![
         Tag::parse(["p", bob.to_hex().as_str()]).unwrap(),
         Tag::parse(["p", carol.to_hex().as_str()]).unwrap(),
     ]);
+    let event = EventBuilder::new(Kind::TextNote, "hi")
+        .tags(tags)
+        .finalize(&alice_keys)
+        .unwrap();
     let covered = route(
         Routers::new()
             .with(Knows(relay("bob-inbox"), BTreeSet::from([bob])))
             .with(Fallback::new([relay("fallback")])),
-        RouteRequest::publication(alice, Kind::TextNote, tags.clone(), "hi"),
+        RouteRequest::publication(event.clone()),
     );
     assert_eq!(
         picks(&covered),
@@ -172,7 +177,7 @@ fn publication_fallback_covers_the_author_and_uncovered_recipients() {
         Routers::new()
             .with(Knows(relay("inbox"), BTreeSet::from([alice, bob, carol])))
             .with(Fallback::new([relay("fallback")])),
-        RouteRequest::publication(alice, Kind::TextNote, tags, "hi"),
+        RouteRequest::publication(event),
     );
     assert_eq!(
         picks(&everyone_known),

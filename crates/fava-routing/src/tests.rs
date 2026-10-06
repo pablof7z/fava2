@@ -1,5 +1,5 @@
 use super::*;
-use nostr::prelude::Keys;
+use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tags, ToBech32};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
@@ -233,14 +233,19 @@ async fn an_included_relay_that_covers_no_one_does_not_stop_the_last_router() {
 
 #[tokio::test]
 async fn reads_and_publications_follow_the_same_rules() {
-    let alice = Keys::generate().public_key();
+    let alice_keys = Keys::generate();
+    let alice = alice_keys.public_key();
     let bob = Keys::generate().public_key();
     let tags = Tags::from_list(vec![
         nostr::prelude::Tag::parse(["p", bob.to_hex().as_str()]).unwrap(),
     ]);
-    let request = RouteRequest::publication(alice, Kind::TextNote, tags, "hi");
+    let event = EventBuilder::new(Kind::TextNote, "hi")
+        .tags(tags)
+        .finalize(&alice_keys)
+        .unwrap();
+    let request = RouteRequest::publication(event);
     assert_eq!(
-        request.as_publication().unwrap().recipients(),
+        recipients(request.as_publication().unwrap()),
         BTreeSet::from([bob])
     );
     let router = Controlled::default();
@@ -270,6 +275,35 @@ async fn routes_opened_before_installation_stay_empty_until_routers_arrive() {
     engine.install(Routers::new().with(CoverRest(relay("fallback"))));
     assert_eq!(relays(&route), vec![relay("fallback")]);
     engine.shutdown().await;
+}
+
+#[test]
+fn publication_recipients_keep_tolerant_public_key_parsing() {
+    let keys = Keys::generate();
+    let recipient = Keys::generate().public_key();
+    let hex_recipient = Keys::generate().public_key();
+    let ignored = Keys::generate().public_key();
+    let event = EventBuilder::new(Kind::TextNote, "recipients")
+        .tags([
+            nostr::prelude::Tag::parse([
+                "p",
+                recipient.to_bech32().unwrap().as_str(),
+                "relay",
+                "extra",
+            ])
+            .unwrap(),
+            nostr::prelude::Tag::parse(["p", hex_recipient.to_hex().as_str()]).unwrap(),
+            nostr::prelude::Tag::parse(["p", hex_recipient.to_hex().as_str()]).unwrap(),
+            nostr::prelude::Tag::parse(["P", ignored.to_hex().as_str()]).unwrap(),
+            nostr::prelude::Tag::parse(["p", "invalid"]).unwrap(),
+            nostr::prelude::Tag::parse(["p"]).unwrap(),
+        ])
+        .finalize(&keys)
+        .unwrap();
+    assert_eq!(
+        recipients(&event),
+        BTreeSet::from([recipient, hex_recipient])
+    );
 }
 
 #[test]

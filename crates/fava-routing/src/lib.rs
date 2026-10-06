@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex, Weak};
 use fava_live::{Changes, Live, Value};
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::RelayUrl;
-use nostr::prelude::{Filter, Kind, PublicKey, Tags};
+use nostr::prelude::{Event, Filter, PublicKey};
 use tokio_util::task::TaskTracker;
 
 /// Immutable input for one retained route, passed to every router untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteRequest {
     Read(ReadRouteRequest),
-    Publication(PublicationRouteRequest),
+    Publication(Arc<Event>),
 }
 
 impl RouteRequest {
@@ -36,18 +36,9 @@ impl RouteRequest {
         })
     }
 
-    pub fn publication(
-        author: PublicKey,
-        kind: Kind,
-        tags: Tags,
-        content: impl Into<String>,
-    ) -> Self {
-        Self::Publication(PublicationRouteRequest {
-            author,
-            kind,
-            tags,
-            content: content.into(),
-        })
+    /// The retained event at route opening, shared unchanged with routers.
+    pub fn publication(event: Event) -> Self {
+        Self::Publication(Arc::new(event))
     }
 
     pub fn as_read(&self) -> Option<&ReadRouteRequest> {
@@ -57,7 +48,7 @@ impl RouteRequest {
         }
     }
 
-    pub fn as_publication(&self) -> Option<&PublicationRouteRequest> {
+    pub fn as_publication(&self) -> Option<&Event> {
         match self {
             Self::Publication(publication) => Some(publication),
             Self::Read(_) => None,
@@ -80,40 +71,19 @@ impl ReadRouteRequest {
     }
 }
 
-/// The event of one routed publication, before or after signing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublicationRouteRequest {
-    author: PublicKey,
-    kind: Kind,
-    tags: Tags,
-    content: String,
-}
-impl PublicationRouteRequest {
-    pub fn author(&self) -> PublicKey {
-        self.author
-    }
-    pub fn kind(&self) -> Kind {
-        self.kind
-    }
-    pub fn tags(&self) -> &Tags {
-        &self.tags
-    }
-    pub fn content(&self) -> &str {
-        &self.content
-    }
-    /// The event's `p`-tagged public keys.
-    pub fn recipients(&self) -> BTreeSet<PublicKey> {
-        self.tags
-            .iter()
-            .filter_map(|tag| {
-                let values = tag.as_slice();
-                (values.first().is_some_and(|name| name == "p"))
-                    .then(|| values.get(1))
-                    .flatten()
-                    .and_then(|value| PublicKey::parse(value).ok())
-            })
-            .collect()
-    }
+/// The event's `p`-tagged public keys used for publication routing.
+pub fn recipients(event: &Event) -> BTreeSet<PublicKey> {
+    event
+        .tags
+        .iter()
+        .filter_map(|tag| {
+            let values = tag.as_slice();
+            (values.first().is_some_and(|name| name == "p"))
+                .then(|| values.get(1))
+                .flatten()
+                .and_then(|value| PublicKey::parse(value).ok())
+        })
+        .collect()
 }
 
 /// One relay a router picked.

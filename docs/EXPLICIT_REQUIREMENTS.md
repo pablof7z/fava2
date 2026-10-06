@@ -920,6 +920,9 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   and the separately stored author that duplicates the event's author, passing existing event
   information through one routing contract. The user answered "yes, that sounds like it should
   be completely simplified" (2026-10-01).
+- Asked to implement that publication-to-router simplification, the user said "send a subagent
+  to do it and land it and tell me which one is next" (2026-10-06, current Codex conversation;
+  exact UTC time and session attribution unavailable).
 - An agent asked whether a publication's wait should end once the owner stops, and whether to merge
   a branch; the user answered "Yes. Merge." (2026-09-11), and the agent took it as approval. The
   next day the user asked what "reports the owner stopping" means (2026-09-12).

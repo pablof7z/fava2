@@ -1,6 +1,6 @@
 //! The last router: fixed relays for whatever the routers before it left uncovered.
 #![doc = include_str!("../README.md")]
-use fava_routing::{Destination, RouteRequest, Router, RouterWork};
+use fava_routing::{Destination, RouteRequest, Router, RouterWork, recipients};
 use nostr::prelude::RelayUrl;
 use std::collections::BTreeSet;
 
@@ -67,8 +67,8 @@ impl RouterWork for FallbackWork {
                 }
             }
             RouteRequest::Publication(publication) => {
-                let mut pubkeys = publication.recipients();
-                pubkeys.insert(publication.author());
+                let mut pubkeys = recipients(publication);
+                pubkeys.insert(publication.pubkey);
                 let rest: BTreeSet<_> = pubkeys.difference(&covered).copied().collect();
                 if !rest.is_empty() {
                     include(Vec::new(), rest);

@@ -66,7 +66,7 @@ impl Router for RelayHints {
             }
             RouteRequest::Publication(publication) => (
                 publication
-                    .tags()
+                    .tags
                     .iter()
                     .filter_map(|tag| {
                         let values = tag.as_slice();

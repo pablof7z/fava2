@@ -267,7 +267,6 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
     for publication in wire.publications {
         let id = PublicationId::parse(&publication.id)?;
         let event = publication.event;
-        let author = event.pubkey;
         let progress = match publication.progress {
             WireProgress::Signing => Progress::Signing,
             WireProgress::Accepting => Progress::Accepting,
@@ -306,7 +305,6 @@ pub fn decode_store_state(bytes: &[u8]) -> Result<PublicationStoreState, StoreFa
             id,
             PublicationState {
                 id,
-                author,
                 routing: publication.routing,
                 stopped: publication.stopped,
                 published: false,

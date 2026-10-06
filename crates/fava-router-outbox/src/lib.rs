@@ -7,7 +7,7 @@ use fava::{
     Subscription, Update,
 };
 use fava_live::{Changes, Value};
-use fava_routing::{Destination, RouteRequest, Router, RouterWork};
+use fava_routing::{Destination, RouteRequest, Router, RouterWork, recipients};
 use lru::LruCache;
 use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
 use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
@@ -404,14 +404,14 @@ impl RouterWork for OutboxWork {
             }
             RouteRequest::Publication(publication) => {
                 let mut covers: BTreeMap<RelayUrl, BTreeSet<PublicKey>> = BTreeMap::new();
-                let author = publication.author();
+                let author = publication.pubkey;
                 if let Some(list) = lists.routes(&author) {
                     for relay in &list.write {
                         covers.entry(relay.clone()).or_default().insert(author);
                     }
                 }
                 let mut candidates: BTreeMap<PublicKey, Vec<RelayUrl>> = BTreeMap::new();
-                for recipient in publication.recipients() {
+                for recipient in recipients(publication) {
                     if let Some(list) = lists.routes(&recipient) {
                         candidates.insert(recipient, list.read.clone());
                     }
@@ -424,7 +424,7 @@ impl RouterWork for OutboxWork {
                         .or_default()
                         .extend(recipients.iter().copied());
                 }
-                if goes_to_indexers(publication.kind()) {
+                if goes_to_indexers(publication.kind) {
                     for indexer in &self.shared.indexers {
                         covers.entry(indexer.clone()).or_default();
                     }
@@ -460,8 +460,8 @@ fn pubkeys(request: &RouteRequest) -> BTreeSet<PublicKey> {
             .flat_map(|filter| basis(filter).1)
             .collect(),
         RouteRequest::Publication(publication) => {
-            let mut pubkeys = publication.recipients();
-            pubkeys.insert(publication.author());
+            let mut pubkeys = recipients(publication);
+            pubkeys.insert(publication.pubkey);
             pubkeys
         }
     }

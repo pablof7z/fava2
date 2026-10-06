@@ -1163,6 +1163,11 @@ with startup enumerating unfinished work once. Item 3 assigns construction and s
 to their owners. Item 4 floats channels but selects no API. Item 5 answers deleting the routing
 description copied from the retained event and the separately stored event author.
 
+> send a subagent to do it and land it and tell me which one is next
+
+2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
+Authorization to implement and land the publication-to-router simplification above (A23).
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1319,7 +1324,9 @@ description copied from the retained event and the separately stored event autho
   (`ConstructionError::UnsignedTarget`). They are free functions and a trait, not
   methods of a fava builder type. No mention substitution in content exists.
 - A23. For a routed publication, Publications passes its existing event information through
-  [Routing](routing.md)'s publication request and reads back relay URLs only. There is no second
+  [Routing](routing.md)'s publication request as a fixed snapshot when the route opens, before
+  signing if needed, and reads back relay URLs only. Signing does not update that snapshot or
+  reopen the route. There is no second
   publication-specific description copying that event, and no stored publication author distinct
   from the event's author. It stores nothing about which router chose a relay or why. The exact
   routing request type is a design choice; the 2026-10-01 ruling calls for removing duplication,
@@ -1397,7 +1404,9 @@ same id, new signature. The event level and how reads combine it with stored eve
 
 With routing off, the destinations are exactly `on_relays`. With routing on, Publications asks the
 shared `Routing` for a `Route` and adds each relay the route names, keeping any relay it has taken
-(A10, A23). Publications knows neither how many routers there are nor which chose a relay. When
+(A10, A23). It passes its retained event as the fixed route-opening snapshot, including while
+unsigned; `author()` reads `event.pubkey`. The acting account does not replace a supplied event's
+author. Publications knows neither how many routers there are nor which chose a relay. When
 the route reports `finished()`, the set closes and the route is dropped (A13).
 
 For each destination without an answer, Publications holds `relays.relay(url).send(event)`, which

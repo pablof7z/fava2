@@ -652,6 +652,11 @@ Answer to removing the publication-specific routing description that copies the 
 and the separately stored author that duplicates its author. Existing event information goes
 through one routing contract; the answer selects no new routing behavior or request type.
 
+> send a subagent to do it and land it and tell me which one is next
+
+2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
+Authorization to implement and land the publication-to-router simplification above (A6).
+
 > let's stay focused on the subscription/outbox thing but track the '**where should generic event-replacement rules live**' questions wherever we're tracking all these things so we don't lose sight of it
 
 > yes, outbox router shouldn't be doing that check; wherever that check belongs, it definitely doesn't belong in a consumer, and outbox router is just consuming that data
@@ -684,10 +689,11 @@ remains open in [Boundaries](boundaries.md) A9.
   publications). Empty `covers` covers no one and is still included.
 - A6. A read request, `RouteRequest::read(filters, event_references)`, carries every filter unsplit
   and the read's NIP-19 event references (`nevent`, from `Request::event_references`). A
-  publication request carries the retained event's author, kind, tags and content, so it exists
-  before signing; its recipients are its `p` tags. It uses the existing event information rather
-  than a second publication-specific copy; its precise Rust type is a design choice, not a new
-  user requirement (2026-10-01). Carrying only `nevent` references is the agent's
+  publication request carries the retained `Event` as a shared, fixed route-opening snapshot,
+  including before signing; its recipients are its `p` tags. Later signing does not replace
+  that snapshot or reopen routing. There is no second publication-specific description; the
+  `Arc<Event>` representation is a design choice, not a new user requirement (2026-10-01).
+  Carrying only `nevent` references is the agent's
   choice; see Requested, not met by master.
 - A7. The engine runs one pass when a route opens and one each time a router's `changes()` fires.
   Router calls run outside the engine's locks; a pass overtaken by a newer one is discarded. Picks
@@ -800,8 +806,10 @@ no router crate outside their tests. A `Fava` without routers routes nothing (A3
 
 A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>` (A4). The request is the
 whole read or publication as made (A6): `RouteRequest::Read` gives every filter and the read's
-`nevent` references; `RouteRequest::Publication` gives the event's author, kind, tags, content and
-`recipients()`. `RouterWork::routes(earlier)` answers at once from what the router holds, given the
+`nevent` references; `RouteRequest::publication(event)` carries the retained event snapshot in
+`RouteRequest::Publication(Arc<Event>)`. `recipients(&Event)` extracts its lowercase `p`-tagged
+public keys with the existing public-key parser. `RouterWork::routes(earlier)` answers at once
+from what the router holds, given the
 destinations earlier routers picked, as `Destination { relay, filters, covers }` (A5).
 `RouterWork::changes()` wakes the engine when the answer may differ. `RouterWork::finished()` says
 the answer is complete (A27).

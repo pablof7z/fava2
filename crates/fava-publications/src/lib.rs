@@ -18,8 +18,8 @@ use fava_relay::Sent;
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, Routing};
 use nostr::prelude::{
-    Event, EventBuilder, EventId, FinalizeUnsignedEvent, Kind, PublicKey, RelayUrl, Signature,
-    Tags, Timestamp, UnsignedEvent,
+    Event, EventBuilder, EventId, FinalizeUnsignedEvent, PublicKey, RelayUrl, Signature, Timestamp,
+    UnsignedEvent,
 };
 use tokio::sync::watch;
 use tokio_util::task::TaskTracker;
@@ -130,38 +130,6 @@ fn signing_builder(event: &Event) -> EventBuilder {
     }
 }
 
-/// The event of one accepted routed publication, fixed for routing. Routers
-/// receive it whole and read recipients from its `p` tags.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoutedPublicationDescription {
-    author: PublicKey,
-    kind: Kind,
-    tags: Tags,
-    content: String,
-}
-
-impl RoutedPublicationDescription {
-    /// Returns the author fixed when this routed publication was accepted.
-    pub fn author(&self) -> PublicKey {
-        self.author
-    }
-
-    /// Returns the event kind fixed for routing.
-    pub fn kind(&self) -> Kind {
-        self.kind
-    }
-
-    /// Returns the complete source tags available to router policies.
-    pub fn tags(&self) -> &Tags {
-        &self.tags
-    }
-
-    /// Returns the event content fixed for routing.
-    pub fn content(&self) -> &str {
-        &self.content
-    }
-}
-
 /// Resolved relay work and account selection for one publication.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PublishOptions {
@@ -219,7 +187,6 @@ enum Progress {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicationState {
     id: PublicationId,
-    author: PublicKey,
     routing: bool,
     stopped: bool,
     /// The app's `done_when` at this state. Set by the owner before every
@@ -254,9 +221,9 @@ impl PublicationState {
     pub fn id(&self) -> PublicationId {
         self.id
     }
-    /// Returns the account selected as the publication author.
+    /// Returns the retained event's author.
     pub fn author(&self) -> PublicKey {
-        self.author
+        self.event.pubkey
     }
     /// Reports whether this publication may acquire routed destinations.
     pub fn routing(&self) -> bool {
@@ -291,17 +258,6 @@ impl PublicationState {
     /// Returns one relay's answer, or `None` while it remains unanswered.
     pub fn answer(&self, relay: &RelayUrl) -> Option<&Sent> {
         self.answers.get(relay)
-    }
-
-    /// The immutable discovery description for implicit delivery. Explicit
-    /// publications do not create a Route and therefore expose no description.
-    pub fn routed_description(&self) -> Option<RoutedPublicationDescription> {
-        (self.routing && !self.stopped).then(|| RoutedPublicationDescription {
-            author: self.author,
-            kind: self.event.kind,
-            tags: self.event.tags.clone(),
-            content: self.event.content.clone(),
-        })
     }
 
     /// True only for a closed destination set whose publication was stopped,
@@ -506,8 +462,8 @@ impl Publications {
         let recovered = publications.current();
         for publication in recovered.publications() {
             publications.ensure_sends(publication.id());
-            if let Some(description) = publication.routed_description() {
-                publications.install_route(publication.id(), &description);
+            if publication.routing && !publication.stopped {
+                publications.install_route(publication.id(), publication.event.clone());
             }
         }
         Ok(publications)
@@ -786,7 +742,6 @@ impl Publications {
             }
         };
         let id = PublicationId::new();
-        let author = event.pubkey;
         let mut next = self
             .inner
             .state
@@ -798,7 +753,6 @@ impl Publications {
         next.revision += 1;
         let mut admitted = PublicationState {
             id,
-            author,
             routing,
             stopped: false,
             published: false,
@@ -809,10 +763,11 @@ impl Publications {
         };
         admitted.published = (self.inner.done_when)(&admitted);
         next.publications.insert(id, admitted);
-        let routed_description = next
+        let routed_event = next
             .publications
             .get(&id)
-            .and_then(PublicationState::routed_description);
+            .filter(|publication| publication.routing && !publication.stopped)
+            .map(|publication| publication.event.clone());
         self.inner
             .store
             .commit(next.clone())
@@ -822,8 +777,8 @@ impl Publications {
         self.publish_publication_revision_locked(id, revision);
         drop(_transition);
         self.notify_changed();
-        if let Some(description) = routed_description {
-            self.install_route(id, &description);
+        if let Some(event) = routed_event {
+            self.install_route(id, event);
         }
         Ok(self.publication(id))
     }
@@ -1035,7 +990,7 @@ impl Publications {
         sends.insert(key, self.inner.runtime.spawn(task).abort_handle());
     }
 
-    fn install_route(&self, id: PublicationId, description: &RoutedPublicationDescription) {
+    fn install_route(&self, id: PublicationId, event: Event) {
         if self.route(id).is_some() {
             return;
         }
@@ -1050,12 +1005,7 @@ impl Publications {
             }
             (self.inner.routing.clone(), self.inner.tasks.token())
         };
-        let route = routing.route(RouteRequest::publication(
-            description.author(),
-            description.kind(),
-            description.tags().clone(),
-            description.content(),
-        ));
+        let route = routing.route(RouteRequest::publication(event));
         let installed = {
             let _transition = self
                 .inner
@@ -1286,7 +1236,10 @@ impl Publications {
             if !has_zero_signature(&publication.event) {
                 return;
             }
-            (signing_builder(&publication.event), publication.author)
+            (
+                signing_builder(&publication.event),
+                publication.event.pubkey,
+            )
         };
         let request = self.inner.accounts.wait_and_sign(builder, author);
         // Establish the wake cursor before the first reread. Accounts may
@@ -1345,7 +1298,7 @@ impl Publications {
             return true;
         };
         if publication.stopped
-            || publication.author != author
+            || publication.event.pubkey != author
             || !has_zero_signature(&publication.event)
             || publication.progress != Progress::Signing
         {
@@ -2224,7 +2177,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn routed_description_is_fixed_from_unsigned_accepted_input_before_signing() {
+    async fn routing_receives_the_fixed_event_before_signing() {
+        struct Capture(Arc<Mutex<Vec<Event>>>);
+        impl Router for Capture {
+            fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(request.as_publication().unwrap().clone());
+                Box::new(TestRoute::new([]))
+            }
+        }
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let routing = Routing::new();
+        routing.install(Routers::new().with(Capture(Arc::clone(&captured))));
         let accounts = Accounts::new();
         let author = Keys::generate();
         let recipient = Keys::generate();
@@ -2235,7 +2201,13 @@ mod tests {
             .unwrap();
         accounts.select_account(author.public_key()).unwrap();
         let events = event_owner();
-        let publications = open(MemoryUnpublishedQueue::new(), accounts, events).unwrap();
+        let publications = open_routed(
+            MemoryUnpublishedQueue::new(),
+            accounts.clone(),
+            events,
+            routing,
+        )
+        .unwrap();
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "offline routed").tag(
@@ -2247,13 +2219,15 @@ mod tests {
             .unwrap();
         let state = publication.current().unwrap();
         assert_eq!(state.progress, Progress::Signing);
-        let description = state
-            .routed_description()
-            .expect("routed unsigned publication retains its route facts");
-        assert_eq!(description.author(), author.public_key());
-        assert_eq!(description.kind(), Kind::TextNote);
-        assert_eq!(description.content(), "offline routed");
-        assert_eq!(description.tags(), &state.event().tags);
+        let unsigned = state.event().clone();
+        assert!(has_zero_signature(&unsigned));
+        assert_eq!(captured.lock().unwrap().as_slice(), &[unsigned.clone()]);
+        accounts
+            .add_signer(Arc::new(LocalSigner::new(author.clone())))
+            .unwrap();
+        wait_for_state(&publication, |state| !has_zero_signature(state.event())).await;
+        assert_eq!(publication.current().unwrap().event().id, unsigned.id);
+        assert_eq!(captured.lock().unwrap().as_slice(), &[unsigned]);
 
         let explicit = publications
             .publish(
@@ -2261,7 +2235,24 @@ mod tests {
                 fixed([relay("wss://explicit.example")]),
             )
             .unwrap();
-        assert!(explicit.current().unwrap().routed_description().is_none());
+        assert!(explicit.route().is_none());
+        assert_eq!(captured.lock().unwrap().len(), 1);
+
+        let actor = Keys::generate().public_key();
+        accounts.add_account(actor).unwrap();
+        let foreign = signed(&author, "another account acts");
+        let publication = publications
+            .publish(
+                foreign.clone(),
+                PublishOptions {
+                    account: Some(actor),
+                    ..PublishOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(publication.current().unwrap().author(), author.public_key());
+        assert_eq!(captured.lock().unwrap()[1], foreign);
+        publications.shutdown().await;
     }
 
     struct CountingSigner {
@@ -3485,7 +3476,6 @@ mod tests {
         route.finish();
         wait_for_state(&routed, |state| !state.routing()).await;
         assert!(routed.route().is_none(), "a finished route is released");
-        assert!(routed.current().unwrap().routed_description().is_none());
         assert!(
             !routed.current().unwrap().is_terminal(),
             "the found relay has not answered"

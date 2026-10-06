@@ -600,12 +600,11 @@ async fn alice_replies_to_bob_before_her_list_is_known() {
     let tags = Tags::from_list(vec![
         Tag::parse(["p", bob.public_key().to_hex().as_str()]).unwrap(),
     ]);
-    let route = routing.route(RouteRequest::publication(
-        alice.public_key(),
-        Kind::TextNote,
-        tags,
-        "hi Bob",
-    ));
+    let event = EventBuilder::new(Kind::TextNote, "hi Bob")
+        .tags(tags)
+        .finalize(&alice)
+        .unwrap();
+    let route = routing.route(RouteRequest::publication(event));
     assert_eq!(
         relays(&route.snapshot()),
         BTreeSet::from([relay("bob-inbox"), relay("fallback")]),
@@ -681,12 +680,11 @@ async fn a_recipient_with_five_read_relays_gets_two_of_them() {
         relay_list(&bob, 100, &[], &["r1", "r2", "r3", "r4", "r5"]),
     );
     let routing = engine(&fava, false);
-    let route = routing.route(RouteRequest::publication(
-        alice.public_key(),
-        Kind::TextNote,
-        mention(&[&bob]),
-        "hi",
-    ));
+    let event = EventBuilder::new(Kind::TextNote, "hi")
+        .tags(mention(&[&bob]))
+        .finalize(&alice)
+        .unwrap();
+    let route = routing.route(RouteRequest::publication(event));
     assert_eq!(
         relays(&route.snapshot()),
         BTreeSet::from([relay("r1"), relay("r2")])
@@ -704,12 +702,11 @@ async fn recipients_sharing_a_read_relay_get_it_once_and_each_is_on_two() {
     accept(&fava, relay_list(&bob, 100, &[], &["a", "b", "c"]));
     accept(&fava, relay_list(&carol, 100, &[], &["a", "d", "e"]));
     let routing = engine(&fava, false);
-    let route = routing.route(RouteRequest::publication(
-        alice.public_key(),
-        Kind::TextNote,
-        mention(&[&bob, &carol]),
-        "hi",
-    ));
+    let event = EventBuilder::new(Kind::TextNote, "hi")
+        .tags(mention(&[&bob, &carol]))
+        .finalize(&alice)
+        .unwrap();
+    let route = routing.route(RouteRequest::publication(event));
     assert_eq!(
         relays(&route.snapshot()),
         BTreeSet::from([relay("a"), relay("b"), relay("d")])
@@ -720,7 +717,7 @@ async fn recipients_sharing_a_read_relay_get_it_once_and_each_is_on_two() {
 
 #[tokio::test]
 async fn profiles_contact_lists_and_replaceable_events_reach_the_indexers_and_notes_do_not() {
-    let alice = Keys::generate().public_key();
+    let alice = Keys::generate();
     let (fava, _transport) = app(event_owner());
     let routing = engine(&fava, false);
     let indexers = BTreeSet::from([relay("indexer")]);
@@ -732,7 +729,8 @@ async fn profiles_contact_lists_and_replaceable_events_reach_the_indexers_and_no
         (Kind::Custom(20_000), BTreeSet::new()),
         (Kind::TextNote, BTreeSet::new()),
     ] {
-        let route = routing.route(RouteRequest::publication(alice, kind, Tags::new(), ""));
+        let event = EventBuilder::new(kind, "").finalize(&alice).unwrap();
+        let route = routing.route(RouteRequest::publication(event));
         assert_eq!(relays(&route.snapshot()), expected, "{kind}");
     }
     routing.shutdown().await;
