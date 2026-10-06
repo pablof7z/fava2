@@ -10,7 +10,7 @@ use fava_live::{Changes, Value};
 use fava_routing::{Destination, RouteRequest, Router, RouterWork};
 use lru::LruCache;
 use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Timestamp};
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -309,8 +309,8 @@ impl Drop for Lookup {
     }
 }
 
-/// One lookup's task: records a relay list as soon as it arrives, and
-/// records "none" for whatever an indexer's EOSE leaves unfound.
+/// One lookup's task: tracks which pubkeys were found and records "none"
+/// for whatever an indexer's EOSE leaves unfound. `held` records the lists.
 async fn run_lookup(
     shared: Arc<Shared>,
     pubkeys: BTreeSet<PublicKey>,
@@ -328,11 +328,6 @@ async fn run_lookup(
                     continue;
                 }
                 found.insert(pubkey);
-                let list = RelayList::parse(&record);
-                let mut lists = shared.lists.lock().expect("outbox lists poisoned");
-                if lists.record_list(pubkey, list) {
-                    shared.commit(lists);
-                }
             }
             Item::Eose(_) => {
                 let mut lists = shared.lists.lock().expect("outbox lists poisoned");
@@ -554,7 +549,6 @@ fn pick_relays(
 /// One pubkey's parsed relay list, kept beside the event it came from.
 struct RelayList {
     id: EventId,
-    created_at: Timestamp,
     read: Vec<RelayUrl>,
     write: Vec<RelayUrl>,
 }
@@ -563,7 +557,6 @@ impl RelayList {
         let event = record.event();
         let mut list = Self {
             id: event.id,
-            created_at: event.created_at,
             read: Vec::new(),
             write: Vec::new(),
         };
@@ -587,7 +580,7 @@ impl RelayList {
 
 /// What the router knows about one pubkey's relay list.
 enum Known {
-    /// Its newest relay list.
+    /// The relay list selected by the event level.
     List(Arc<RelayList>),
     /// Looked up, and no relay list was found.
     NoList,
@@ -627,9 +620,8 @@ impl Lists {
         self.entries.contains(pubkey) || self.lookups.contains_key(pubkey)
     }
 
-    /// Sets a pubkey's entry unconditionally. Used only when the pubkey is
-    /// newly entering the map, so there is nothing to compare against. Over
-    /// capacity, the least recently used entry goes, and its event id with it.
+    /// Sets a pubkey's entry. Over capacity, the least recently used entry
+    /// goes, and its event id with it.
     fn set_known(&mut self, pubkey: PublicKey, known: Known) {
         if let Some(Known::List(old)) = self.entries.peek(&pubkey) {
             self.by_event.remove(&old.id);
@@ -646,17 +638,9 @@ impl Lists {
         }
     }
 
-    /// Records a relay list for an already-tracked pubkey, if it is newer
-    /// than what is held. Returns whether the entry changed.
+    /// Records the event level's selected relay list for a tracked pubkey.
     fn record_list(&mut self, pubkey: PublicKey, list: RelayList) -> bool {
         if !self.tracked(&pubkey) {
-            return false;
-        }
-        let newer = match self.entries.peek(&pubkey) {
-            Some(Known::List(existing)) => list.created_at > existing.created_at,
-            Some(Known::NoList) | None => true,
-        };
-        if !newer {
             return false;
         }
         self.set_known(pubkey, Known::List(Arc::new(list)));
@@ -714,10 +698,9 @@ mod tests {
         Keys::new(SecretKey::from_slice(&bytes).unwrap()).public_key()
     }
 
-    fn list(id: EventId, time: u64, write: &[&str]) -> RelayList {
+    fn list(id: EventId, write: &[&str]) -> RelayList {
         RelayList {
             id,
-            created_at: Timestamp::from_secs(time),
             read: Vec::new(),
             write: write.iter().map(|name| relay(name)).collect(),
         }
@@ -731,34 +714,25 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_list_replaces_a_held_list_and_an_older_one_changes_nothing() {
+    fn the_selected_list_replaces_a_held_list_and_removes_its_old_id() {
         let mut lists = Lists::default();
         let alice = pubkey(1);
-        lists.set_known(
-            alice,
-            Known::List(Arc::new(list(event_id(1), 100, &["old"]))),
-        );
+        lists.set_known(alice, Known::List(Arc::new(list(event_id(1), &["old"]))));
 
-        assert!(
-            !lists.record_list(alice, list(event_id(2), 50, &["older"])),
-            "an older list changes nothing"
-        );
-        assert_eq!(write_relays(&lists, &alice), Some(vec![relay("old")]));
-
-        assert!(
-            lists.record_list(alice, list(event_id(3), 200, &["new"])),
-            "a newer list replaces the held one"
-        );
-        assert_eq!(write_relays(&lists, &alice), Some(vec![relay("new")]));
+        assert!(lists.record_list(alice, list(event_id(2), &["selected"])));
+        assert_eq!(write_relays(&lists, &alice), Some(vec![relay("selected")]));
+        assert!(!lists.by_event.contains_key(&event_id(1)));
+        assert_eq!(lists.by_event.get(&event_id(2)), Some(&alice));
+        assert!(!lists.remove_by_event(event_id(1)));
     }
 
     #[test]
-    fn a_newer_list_replaces_nolist() {
+    fn a_selected_list_replaces_nolist() {
         let mut lists = Lists::default();
         let alice = pubkey(2);
         lists.set_known(alice, Known::NoList);
 
-        assert!(lists.record_list(alice, list(event_id(1), 100, &["new"])));
+        assert!(lists.record_list(alice, list(event_id(1), &["new"])));
         assert_eq!(write_relays(&lists, &alice), Some(vec![relay("new")]));
     }
 
@@ -766,7 +740,7 @@ mod tests {
     fn removing_a_held_lists_id_removes_its_entry_and_an_unknown_id_changes_nothing() {
         let mut lists = Lists::default();
         let alice = pubkey(3);
-        lists.set_known(alice, Known::List(Arc::new(list(event_id(1), 100, &["r"]))));
+        lists.set_known(alice, Known::List(Arc::new(list(event_id(1), &["r"]))));
 
         assert!(
             !lists.remove_by_event(event_id(2)),
@@ -786,7 +760,7 @@ mod tests {
         for (i, key) in pubkeys.iter().enumerate() {
             lists.set_known(
                 *key,
-                Known::List(Arc::new(list(event_id(i as u32), 100, &["r"]))),
+                Known::List(Arc::new(list(event_id(i as u32), &["r"]))),
             );
         }
 
@@ -807,7 +781,6 @@ mod tests {
             bob,
             Known::List(Arc::new(RelayList {
                 id: event_id(1),
-                created_at: Timestamp::from_secs(1),
                 read: vec![relay("inbox")],
                 write: Vec::new(),
             })),

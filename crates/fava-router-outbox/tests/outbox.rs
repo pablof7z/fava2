@@ -496,6 +496,44 @@ async fn a_newer_list_from_anywhere_changes_the_next_picks_without_asking_the_in
 }
 
 #[tokio::test]
+async fn a_selected_equal_time_list_replaces_the_bootstrap_list_before_held_runs() {
+    let alice = Keys::generate();
+    let (fava, mut transport) = app(event_owner());
+    let a = relay_list(&alice, 100, &["a"], &[]);
+    let b = relay_list(&alice, 100, &["b"], &[]);
+    let (initial, initial_relay, selected, selected_relay) = if a.id < b.id {
+        (b, relay("b"), a, relay("a"))
+    } else {
+        (a, relay("a"), b, relay("b"))
+    };
+    accept(&fava, initial);
+    let routing = engine(&fava, false);
+    let route = routing.route(read(&[&alice]));
+    assert_eq!(relays(&route.snapshot()), BTreeSet::from([initial_relay]));
+
+    // No await has let the held task read its first level. Its first event
+    // is the replacement, so it cannot rely on an earlier Removed item.
+    let selected_id = selected.id;
+    accept(&fava, selected);
+    let current = fava
+        .query(&[Filter::new()
+            .kind(Kind::RelayList)
+            .author(alice.public_key())])
+        .unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].event().id, selected_id);
+    wait_route(&route, |state| relays(state).contains(&selected_relay)).await;
+
+    // Existing routes grow, so a fresh route proves only the selected list
+    // is remembered for subsequent reads.
+    let fresh = routing.route(read(&[&alice]));
+    assert_eq!(relays(&fresh.snapshot()), BTreeSet::from([selected_relay]));
+    assert!(transport.connects.try_recv().is_err());
+    routing.shutdown().await;
+    fava.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_queued_relay_list_updates_routing_through_the_fava_event_level() {
     let alice = Keys::generate();
     let (fava, mut transport) = app(event_owner());

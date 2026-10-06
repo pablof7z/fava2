@@ -652,6 +652,14 @@ Answer to removing the publication-specific routing description that copies the 
 and the separately stored author that duplicates its author. Existing event information goes
 through one routing contract; the answer selects no new routing behavior or request type.
 
+> let's stay focused on the subscription/outbox thing but track the '**where should generic event-replacement rules live**' questions wherever we're tracking all these things so we don't lose sight of it
+
+> yes, outbox router shouldn't be doing that check; wherever that check belongs, it definitely doesn't belong in a consumer, and outbox router is just consuming that data
+
+2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
+The user rejected Outbox's extra winner selection. The owner of generic event-replacement rules
+remains open in [Boundaries](boundaries.md) A9.
+
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
@@ -723,9 +731,10 @@ through one routing contract; the answer selects no new routing behavior or requ
   already has, then opens one shared `subscribe` for kind 10002 by exactly the still-unknown
   pubkeys, on the indexers only, routing off. Later routes naming those pubkeys join that lookup;
   the last route to drop it releases its REQs. An indexer's EOSE records `NoList` for pubkeys still
-  unfound. A list from any source replaces `NoList`; a newer list replaces an older one by
-  `created_at`. One long-lived relay-free watch over every tracked pubkey's kind 10002 keeps the map
-  current, and the removal of a held list's event drops that entry. A failed lookup leaves the
+  unfound. The lookup tracks found pubkeys and completion; it does not write selected lists.
+  One long-lived relay-free watch over every tracked pubkey's kind 10002 keeps the map current
+  from the event level's selected lists, replacing `NoList` or the prior list without ranking
+  events again. The removal of a held list's event drops that entry. A failed lookup leaves the
   pubkeys unresolved for a later route to retry.
 - A16. `Outbox`'s two handles clear the account and enable the cache whatever the app's defaults, so
   app defaults cannot hide stored or queued relay lists or attach an account to a lookup.
@@ -835,7 +844,7 @@ through `Publication::route()` when it is routed.
 `Fallback` is the last router, not a role: listed earlier, it covers everyone (A19). `AppRelays` and
 `RelayHints` cover no one, so they never stop `Fallback`.
 
-`Outbox` holds one bounded map from pubkey to its newest relay list or to "looked up, none found"
+`Outbox` holds one bounded map from pubkey to its selected relay list or to "looked up, none found"
 (A14). Once a pubkey has an entry, routing reads only the map for it: no indexer request and no
 cache read. Pubkeys without one are read from the event level and then asked of the indexers
 through one shared, fixed-relay, unrouted subscription (A15, A16, A17). Indexers are asked only
@@ -843,7 +852,10 @@ for relay lists, and they receive a publication only when its kind is 0, 3 or 1x
 holds at most 1,000 pubkeys, in an `lru` crate cache (A14). For a publication `Outbox` adds every
 write relay of the author and, for the `p`-tagged recipients together, the relays the read rule
 picks (two per recipient, shared across recipients). The router keeps the map current from one
-relay-free watch of kind 10002, so a relay list that arrives for any reason updates it without relay work.
+relay-free watch of kind 10002, so a selected relay list that arrives for any reason updates it
+without relay work. It decodes relay-list meaning and consumes the event level's choice; generic
+event replacement is not the router's responsibility. Indexer lookups track whether each pubkey
+was found and when the search completes, without a second writer of selected lists.
 
 Example: Alice replies to Bob, with `Outbox` then `Fallback([F])`, Bob's list cached (read relay
 `B1`) and Alice's not.

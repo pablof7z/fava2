@@ -766,6 +766,14 @@ retained local publications only when destination intent matches; narrows the 20
 2026-10-01 07:48, Codex session `01a0f66e-9ce2-7193-9794-20567169c8a2`. The user objected to
 the private subscription type `Core`; its replacement remains proposed.
 
+> let's stay focused on the subscription/outbox thing but track the '**where should generic event-replacement rules live**' questions wherever we're tracking all these things so we don't lose sight of it
+
+> yes, outbox router shouldn't be doing that check; wherever that check belongs, it definitely doesn't belong in a consumer, and outbox router is just consuming that data
+
+2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
+An event-level consumer uses its selected events without ranking them again. The generic
+replacement rule's owner remains open in [Boundaries](boundaries.md) A9.
+
 ## Assumptions
 
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`

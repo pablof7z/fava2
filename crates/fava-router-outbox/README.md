@@ -38,7 +38,8 @@ let fava = Fava::builder(Stores { event_cache, unpublished_queue })
   subscription authored by every pubkey the map knows about or is looking up.
   It observes the same public `EventRecord` level apps use, so a stored
   accepted list or a queued all-zero-signature kind-10002 publication updates
-  the map immediately, with no relay work. The same handle does one in-hand
+  the map with no relay work. It consumes the event level's selection without
+  comparing event timestamps or choosing a winner. The same handle does one in-hand
   read before any indexer is asked.
 - A fixed-indexer handle, relay work enabled and routing disabled, drives each
   lookup: one shared `subscribe`, kind 10002, authored by exactly the pubkeys
@@ -46,7 +47,8 @@ let fava = Fava::builder(Stores { event_cache, unpublished_queue })
   naming an already-looked-up pubkey join that lookup instead of asking again;
   the last route to drop it releases its REQs. An indexer's EOSE records
   "none" for whichever of its pubkeys are still unfound; a list that arrives
-  from any source always replaces it.
+  from any source replaces it through the held observation. The lookup tracks
+  which pubkeys were found and completion; it does not also write relay lists.
 - For a read it considers all authors (or `#p` pubkeys) together. It keeps
   taking the relay that serves the most of them still short of two relays, and
   sends each relay the filter narrowed to the pubkeys it serves. A filter with

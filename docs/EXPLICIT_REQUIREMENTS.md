@@ -1067,6 +1067,14 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   2026-09-13: the outbox memory is an LRU map of pubkey to relays, recording an empty result for a
   pubkey whose lookup ended with EOSE and nothing, so kind 10002 is not fetched again, "not even
   from the cache". The 2026-09-12 decision, with the 2026-09-13 detail, holds now.
+- Outbox consumes the selected event data; it does not choose the replacement winner:
+  "yes, outbox router shouldn't be doing that check; wherever that check belongs, it definitely
+  doesn't belong in a consumer, and outbox router is just consuming that data" (2026-10-06,
+  current Codex conversation).
+- Keep the generic replacement-owner question tracked while focusing the current work:
+  "let's stay focused on the subscription/outbox thing but track the '**where should generic
+  event-replacement rules live**' questions wherever we're tracking all these things so we don't
+  lose sight of it" (2026-10-06, current Codex conversation).
 - Noticing what a subscription just received, which the outbox router needs, is a normal part of
   every subscription, not bookkeeping in the router (see Subscriptions).
 - An agent asked the user to confirm that a changed request gets a fresh route and REQs it no longer

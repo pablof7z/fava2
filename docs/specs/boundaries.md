@@ -947,6 +947,14 @@ simple-groups receives strings and delegates URL conversion to its current owner
 Publishing-flow correction: construction and signing belong to their owners, not protective
 rechecks in the publisher. The preceding channel suggestion is illustrative, not a chosen API.
 
+> let's stay focused on the subscription/outbox thing but track the '**where should generic event-replacement rules live**' questions wherever we're tracking all these things so we don't lose sight of it
+
+> yes, outbox router shouldn't be doing that check; wherever that check belongs, it definitely doesn't belong in a consumer, and outbox router is just consuming that data
+
+2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
+Outbox consumes selected events; the user ruled out its extra replacement check without choosing
+the owner of generic event-replacement rules.
+
 ## Assumptions
 
 - A1. This file gathers the boundary rules that cut across areas. Area specs own behavior; this file links.
@@ -977,7 +985,9 @@ rechecks in the publisher. The preceding channel suggestion is illustrative, not
   retained publications, including its own replaceable-winner and deletion rules, or whether that
   reduction belongs beside the event store's. The user agreed to one event level (2026-09-19, see
   [Subscriptions](subscriptions.md)) and said "not carrying two sources of truth for one fact"
-  (2026-08-30); the ledger does not say where the one rule lives.
+  (2026-08-30); the ledger does not say where the one rule lives. On 2026-10-06 the user
+  ruled out generic replacement checks in Outbox, a consumer, and asked to keep the generic
+  rule's owner question tracked while focusing the subscription/outbox correction.
 - A10. Fixed caps in crates (for example 4,096 recent ids) are not counted
   as violations. The user called invented limits "made up" and prefers none, and accepted those
   needed by the language or the design (2026-08-26); each cap is undecided.
