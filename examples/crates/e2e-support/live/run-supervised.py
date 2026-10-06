@@ -635,7 +635,6 @@ class Launcher:
             required = ["post-handshake close endpoint"]
             environment.update(
                 FAVA_E2E_FAILURE_URL=endpoint,
-                FAVA_E2E_POST_HANDSHAKE_CLOSE_URL=endpoint,
             )
         elif profile == "publication-progress":
             binary = self.required_executable("FAVA_E2E_ORDINARY_RELAY_BIN")

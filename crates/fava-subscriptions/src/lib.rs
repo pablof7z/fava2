@@ -42,7 +42,7 @@ mod results;
 pub use request::{LiveFilter, Request, SubscribeOptions};
 pub use results::{Item, RelayReply, RelayStatus, Results};
 
-use held::{Held, HeldReq, ReqKey, filter_key, fold_relays, read_held_states, results_eose};
+use held::{Held, HeldReq, ReqKey, fold_relays, read_held_states, results_eose};
 use level::{
     ClockOwner, LevelClock, LevelIndex, PublicationEvents, PublicationLevel, PublicationOwner,
     filters_without_limits, support_filters,
@@ -245,7 +245,6 @@ impl Subscriptions {
         // `run_network` is never spawned for it.
         let relay_work_resolved = self.network.is_some() && options.relay_work;
         let core = Arc::new(Core {
-            store: Mutex::new(Some(self.store.clone())),
             publications: Mutex::new(Some(Arc::clone(&self.publications))),
             publication_changes: Mutex::new(publication_changes.clone()),
             clock: Arc::clone(&self.clock),
@@ -366,17 +365,11 @@ impl Subscriptions {
                 state.caller_watch.close();
                 state.support_watch.close();
             }
-            let store = core
-                .store
-                .lock()
-                .expect("subscription store poisoned")
-                .take();
             let publications = core
                 .publications
                 .lock()
                 .expect("subscription publications poisoned")
                 .take();
-            drop(store);
             drop(publications);
         }
         self.tasks.close();
@@ -441,9 +434,6 @@ struct LevelMetrics {
 }
 
 struct Core {
-    /// Held so the cache can be read again when the request changes, until
-    /// the owner shuts down.
-    store: Mutex<Option<Events>>,
     publications: Mutex<Option<Arc<dyn PublicationEvents>>>,
     publication_changes: Mutex<watch::Receiver<u64>>,
     clock: Arc<dyn LevelClock>,
@@ -1307,10 +1297,9 @@ async fn run_network(
             (state.applied.clone(), state.request_number)
         };
         let filters = applied.filters;
-        let mut wanted: BTreeMap<ReqKey, (RelayUrl, Filter)> = BTreeMap::new();
+        let mut wanted: BTreeSet<ReqKey> = BTreeSet::new();
         let mut want = |relay: &RelayUrl, filter: &Filter| {
-            let key = (relay.clone(), filter_key(filter));
-            wanted.insert(key, (relay.clone(), filter.clone()));
+            wanted.insert((relay.clone(), filter.clone()));
         };
         let routed = core.options.relay_work && core.options.routing;
         let mut previous_route = core.lock().held.route.clone();
@@ -1372,7 +1361,7 @@ async fn run_network(
                 Pass::Stale
             } else {
                 let mut next_reqs: BTreeMap<ReqKey, HeldReq> = BTreeMap::new();
-                for (key, (relay, filter)) in &wanted {
+                for key @ (relay, filter) in &wanted {
                     if let Some(existing) = state.held.reqs.remove(key) {
                         next_reqs.insert(key.clone(), existing);
                     } else {
@@ -3991,7 +3980,7 @@ mod tests {
             );
             state
                 .reported_closed
-                .insert((relay.clone(), "stale".into()));
+                .insert((relay.clone(), Filter::new().kind(Kind::Metadata)));
         }
         assert_eq!(core.results().relays, before.relays);
         assert_eq!(core.results().eose, before.eose);

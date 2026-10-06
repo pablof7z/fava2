@@ -260,17 +260,9 @@ pub fn events_in(
     filter: Filter,
 ) -> Result<Subscription, EventStoreError> {
     let group_ids = ids(&groups);
-    let hosts = hosts(&groups);
-    fava.scoped(Scope {
-        sources: Sources {
-            on_relays: Some(hosts),
-            routing: Some(false),
-            ..Sources::default()
-        },
-        ..Scope::default()
-    })
-    .expect("fixed group hosts with routing disabled form a valid scope")
-    .subscribe(LiveFilter::from(filter).tag(tag('h'), Live::fixed(group_ids)))
+    fava.scoped(scope(&groups))
+        .expect("fixed group hosts with routing disabled form a valid scope")
+        .subscribe(LiveFilter::from(filter).tag(tag('h'), Live::fixed(group_ids)))
 }
 
 /// The relay-authored state of each captured group: its kinds 39000–39005
@@ -303,14 +295,7 @@ pub fn state_of(
     // asked even before its key is known, so its connection exists and a new
     // connection fetches its document again.
     let events = fava
-        .scoped(Scope {
-            sources: Sources {
-                on_relays: Some(hosts),
-                routing: Some(false),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        })
+        .scoped(scope(&groups))
         .expect("fixed group hosts with routing disabled form a valid scope")
         .subscribe(
             LiveFilter::from(Filter::new().kinds([

@@ -9,15 +9,8 @@ use nostr::prelude::{Filter, RelayUrl};
 
 use crate::results::{RelayReply, RelayStatus};
 
-/// A relay and a filter's identity as a map key: the filter's fields are
-/// ordered sets, so equal filters print alike.
-pub(crate) type ReqKey = (RelayUrl, String);
-
-/// A filter's identity as a map key: its fields are ordered sets, so equal
-/// filters print alike.
-pub(crate) fn filter_key(filter: &Filter) -> String {
-    format!("{filter:?}")
-}
+/// A relay and filter identify one held REQ.
+pub(crate) type ReqKey = (RelayUrl, Filter);
 
 /// One relay-and-filter pair's demand: holding `req` is the demand, and its
 /// state is read from it, never mirrored.

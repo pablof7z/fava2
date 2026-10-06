@@ -702,7 +702,6 @@ dependencies = [
 name = "fava-live"
 version = "0.1.0"
 dependencies = [
- "fava-scope",
  "nostr",
  "tokio",
 ]

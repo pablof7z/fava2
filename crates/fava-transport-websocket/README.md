@@ -27,7 +27,7 @@ let inbound = session.incoming.recv().await;
   open. A message that cannot be parsed, a close frame or a socket error ends
   the session.
 - `document(relay)` fetches NIP-11 with `reqwest` over HTTP(S), with
-  `Accept: application/nostr+json`, a deadline and a one-MiB body limit. A 404
+  `Accept: application/nostr+json` and a 20-second deadline. A 404
   means the relay serves no document. Dropping the future cancels the request.
 
 The adapter decides nothing. `fava-relay` decides when to connect, what to

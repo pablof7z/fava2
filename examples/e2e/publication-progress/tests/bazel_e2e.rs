@@ -23,7 +23,6 @@ fn progress_script_runs_against_the_publication_progress_fixture() {
         .arg("--")
         .arg(app)
         .env("TMPDIR", &temporary)
-        .env("FAVA_E2E_FIXTURE_CACHE", &temporary)
         .env("FAVA_E2E_PROFILE", "publication-progress")
         .env("FAVA_E2E_ORDINARY_RELAY_BIN", ordinary_relay)
         .stdin(Stdio::piped())

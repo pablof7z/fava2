@@ -10,5 +10,4 @@ description = "Shared immutable live-value observation for Fava"
 tokio.workspace = true
 
 [dev-dependencies]
-fava-scope.workspace = true
 nostr.workspace = true

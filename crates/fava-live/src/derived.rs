@@ -243,8 +243,6 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use fava_scope::{Scope, Sources};
-
     use crate::{Closed, Live, Value};
 
     #[test]
@@ -387,17 +385,10 @@ mod tests {
 
     #[tokio::test]
     async fn converting_a_value_makes_a_fixed_live_value_that_never_revises() {
-        let mut fixed: Live<Scope> = Scope {
-            sources: Sources {
-                cache: Some(false),
-                ..Sources::default()
-            },
-            ..Scope::default()
-        }
-        .into();
+        let mut fixed: Live<Vec<i32>> = vec![1, 2, 3].into();
         let revision = fixed.revision();
 
-        assert_eq!(fixed.snapshot().sources.cache, Some(false));
+        assert_eq!(*fixed.snapshot(), vec![1, 2, 3]);
         assert_eq!(fixed.changed().await, Err(Closed));
         assert_eq!(fixed.revision(), revision);
     }

@@ -12,8 +12,7 @@ injected `FAVA_E2E_*_URL` values and perform its own scenario through public
 Fava APIs.
 
 `post-handshake-close` starts only the publication-progress transport fault and
-injects `FAVA_E2E_FAILURE_URL` plus its explicit
-`FAVA_E2E_POST_HANDSHAKE_CLOSE_URL` alias. It is intentionally not an ordinary
+injects `FAVA_E2E_FAILURE_URL`. It is intentionally not an ordinary
 profile and does not claim to satisfy that app's other relay or durable-store
 requirements.
 
