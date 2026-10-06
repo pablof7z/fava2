@@ -1014,6 +1014,168 @@ async fn a_route_is_finished_when_the_indexer_answers_with_a_list_or_eose() {
 }
 
 #[tokio::test]
+async fn reads_use_alices_relay_before_bobs_lookup_answers() {
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let (fava, mut transport) = app(event_owner());
+    accept(&fava, relay_list(&alice, 100, &["alice-out"], &[]));
+    let fava =
+        fava.routers(|fava| Routers::new().with(Outbox::new(fava, [relay("indexer")]).unwrap()));
+    let mut subscription = fava
+        .subscribe(
+            Filter::new()
+                .kind(Kind::TextNote)
+                .authors([alice.public_key(), bob.public_key()]),
+        )
+        .unwrap();
+    let mut indexer = None;
+    let mut alice_connection = None;
+    for _ in 0..2 {
+        let attempt = tokio::time::timeout(Duration::from_secs(2), transport.connects.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let url = attempt.relay.clone();
+        let mut connection = attempt.succeed();
+        let (id, filters) = req(&mut connection).await;
+        if url == relay("indexer") {
+            assert_eq!(
+                filters,
+                vec![Filter::new().kind(Kind::RelayList).author(bob.public_key())]
+            );
+            indexer = Some((connection, id));
+        } else {
+            assert_eq!(url, relay("alice-out"));
+            assert_eq!(
+                filters,
+                vec![
+                    Filter::new()
+                        .kind(Kind::TextNote)
+                        .author(alice.public_key())
+                ]
+            );
+            alice_connection = Some((connection, id));
+        }
+    }
+    let (alice_connection, alice_req) = alice_connection.unwrap();
+    let note = EventBuilder::new(Kind::TextNote, "Alice arrives before Bob's relays")
+        .finalize(&alice)
+        .unwrap();
+    send_event(&alice_connection, alice_req, note.clone()).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(fava::Item::Event(record)) = subscription.next().await {
+                if record.event().id == note.id {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("Alice's event must arrive before Bob's lookup is answered");
+
+    let (indexer, lookup) = indexer.unwrap();
+    send_event(&indexer, lookup, relay_list(&bob, 100, &["bob-out"], &[])).await;
+    let attempt = tokio::time::timeout(Duration::from_secs(2), transport.connects.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.relay, relay("bob-out"));
+    let (_, filters) = req(&mut attempt.succeed()).await;
+    assert_eq!(
+        filters,
+        vec![Filter::new().kind(Kind::TextNote).author(bob.public_key())]
+    );
+    fava.shutdown().await;
+}
+
+#[tokio::test]
+async fn publications_send_to_known_relays_before_bobs_lookup_answers() {
+    let author = Keys::generate();
+    let alice = Keys::generate();
+    let bob = Keys::generate();
+    let (fava, mut transport) = app(event_owner());
+    accept(&fava, relay_list(&author, 100, &["own-out"], &[]));
+    accept(&fava, relay_list(&alice, 100, &[], &["alice-in"]));
+    let fava =
+        fava.routers(|fava| Routers::new().with(Outbox::new(fava, [relay("indexer")]).unwrap()));
+    let event = EventBuilder::new(Kind::TextNote, "deliver without waiting for Bob")
+        .tags(mention(&[&alice, &bob]))
+        .finalize(&author)
+        .unwrap();
+    let publication = fava.publish(event.clone()).unwrap();
+    let route = publication.route().unwrap();
+    let mut indexer = None;
+    let mut sent_to = BTreeSet::new();
+    let mut deliveries = Vec::new();
+    for _ in 0..3 {
+        let attempt = tokio::time::timeout(Duration::from_secs(2), transport.connects.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let url = attempt.relay.clone();
+        let mut connection = attempt.succeed();
+        if url == relay("indexer") {
+            let (id, filters) = req(&mut connection).await;
+            assert_eq!(
+                filters,
+                vec![Filter::new().kind(Kind::RelayList).author(bob.public_key())]
+            );
+            indexer = Some((connection, id));
+        } else {
+            let write = tokio::time::timeout(Duration::from_secs(2), connection.writes.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                write.frame,
+                OutboundFrame::Event {
+                    event: event.clone()
+                }
+            );
+            write.complete();
+            sent_to.insert(url);
+            deliveries.push(connection);
+        }
+    }
+    assert_eq!(
+        sent_to,
+        BTreeSet::from([relay("own-out"), relay("alice-in")])
+    );
+    assert!(
+        !route.snapshot().finished(),
+        "Bob's lookup is deliberately unanswered"
+    );
+    assert!(publication.current().unwrap().routing());
+
+    let (indexer, lookup) = indexer.unwrap();
+    send_event(&indexer, lookup, relay_list(&bob, 100, &[], &["bob-in"])).await;
+    let attempt = tokio::time::timeout(Duration::from_secs(2), transport.connects.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.relay, relay("bob-in"));
+    let mut connection = attempt.succeed();
+    let write = tokio::time::timeout(Duration::from_secs(2), connection.writes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(write.frame, OutboundFrame::Event { event });
+    write.complete();
+    let final_route = wait_route(&route, RouteState::finished).await;
+    assert_eq!(
+        relays(&final_route),
+        BTreeSet::from([relay("own-out"), relay("alice-in"), relay("bob-in")])
+    );
+    assert_eq!(
+        publication.current().unwrap().answers().count(),
+        0,
+        "discovery completion is not delivery completion"
+    );
+    fava.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_indexer_closes_the_request_records_nothing() {
     let bob = Keys::generate();
     let (fava, mut transport) = app(event_owner());

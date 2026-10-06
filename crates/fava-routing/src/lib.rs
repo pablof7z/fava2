@@ -110,21 +110,24 @@ pub trait Router: Send + Sync + 'static {
     }
 }
 
+/// Destinations and discovery completion from one router state read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouterObservation {
+    pub destinations: Vec<Destination>,
+    /// Discovery has finished; the current destinations can be used before then.
+    pub finished: bool,
+}
+
 /// A router's work for one request.
 pub trait RouterWork: Send + Sync {
     /// Picks relays given what the routers before it picked in this pass.
     /// Answers from memory only: no network, no disk, no waiting.
-    fn routes(&self, earlier: &[Destination]) -> Vec<Destination>;
+    /// Destinations and discovery completion come from the same state read.
+    fn routes(&self, earlier: &[Destination]) -> RouterObservation;
 
     /// Wakes when `routes` may answer differently. `None` never changes.
     fn changes(&self) -> Option<Changes> {
         None
-    }
-
-    /// Whether the last `routes` answer is everything this work will add.
-    /// The engine reads it right after `routes`, in the same pass.
-    fn finished(&self) -> bool {
-        true
     }
 }
 
@@ -332,11 +335,12 @@ impl Registration {
             return;
         };
         let mut earlier: Vec<Destination> = Vec::new();
+        let mut finished = true;
         for router in &work.works {
-            let picked = router.routes(&earlier);
-            earlier.extend(picked);
+            let observation = router.routes(&earlier);
+            finished &= observation.finished;
+            earlier.extend(observation.destinations);
         }
-        let finished = work.works.iter().all(|work| work.finished());
         let notification = {
             let mut state = self.transition.lock().expect("route transition poisoned");
             if state.closed

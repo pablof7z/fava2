@@ -378,7 +378,7 @@ mod tests {
         InboundFrame, OutboundFrame, Sent,
         channel_transport::{ChannelConnection, ChannelTransport, Control},
     };
-    use fava_routing::{Destination, RouteRequest, Router, RouterWork};
+    use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork};
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{
         EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, Signature, UnsignedEvent,
@@ -2013,8 +2013,11 @@ mod tests {
     struct Fixed(Destination);
 
     impl RouterWork for Fixed {
-        fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-            vec![self.0.clone()]
+        fn routes(&self, _: &[Destination]) -> RouterObservation {
+            RouterObservation {
+                destinations: vec![self.0.clone()],
+                finished: true,
+            }
         }
     }
 

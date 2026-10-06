@@ -1,6 +1,6 @@
 //! Relays the app always wants included.
 #![doc = include_str!("../README.md")]
-use fava_routing::{Destination, RouteRequest, Router, RouterWork};
+use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork};
 use nostr::prelude::RelayUrl;
 use std::collections::BTreeSet;
 
@@ -32,7 +32,10 @@ impl Router for AppRelays {
 }
 struct Include(Vec<Destination>);
 impl RouterWork for Include {
-    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-        self.0.clone()
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
+        RouterObservation {
+            destinations: self.0.clone(),
+            finished: true,
+        }
     }
 }

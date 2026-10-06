@@ -1000,6 +1000,10 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   Current Codex conversation; exact UTC time and session attribution unavailable. The cache
   arrangement is an example; the requirement is that slower discoveries do not hold up using
   destinations already found.
+- The user authorized replacing separate router destinations/completion reads with one
+  observation, removing Outbox's stored completion flag while preserving incremental reads
+  and writes: "do it." (2026-10-06, current Codex conversation; exact UTC time and session
+  attribution unavailable).
 - Not publishing a reply to the relay where the parent event was read is a bug (2026-08-11).
 - Not every relay in a list is used: a publication is never sent to all the relays a recipient's
   kind 10002 lists, so apps are not easily DoSed (2026-08-11, in NMP). Idea, not settled, from the

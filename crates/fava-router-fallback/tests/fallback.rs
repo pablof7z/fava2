@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
-use fava_routing::{Destination, Route, RouteRequest, Router, RouterWork, Routers, Routing};
+use fava_routing::{
+    Destination, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
+};
 use nostr::prelude::RelayUrl;
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, Tag, Tags};
 
@@ -32,8 +34,11 @@ fn read(filter: Filter) -> RouteRequest {
 struct Knows(RelayUrl, BTreeSet<PublicKey>);
 struct KnowsWork(Vec<Destination>);
 impl RouterWork for KnowsWork {
-    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-        self.0.clone()
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
+        RouterObservation {
+            destinations: self.0.clone(),
+            finished: true,
+        }
     }
 }
 impl Router for Knows {

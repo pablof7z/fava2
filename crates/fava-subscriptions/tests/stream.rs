@@ -14,7 +14,9 @@ use fava_publications::{MemoryUnpublishedQueue, Publications};
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{InboundFrame, OutboundFrame, Relay, TransportError};
 use fava_relay_pools::RelayPool;
-use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
+use fava_routing::{
+    Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
+};
 use fava_subscriptions::{
     Item, LiveFilter, RelayStatus, Request, SubscribeOptions, Subscription, Subscriptions,
 };
@@ -448,9 +450,12 @@ impl Router for ByAuthor {
 }
 
 impl RouterWork for ByAuthorWork {
-    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
         let Some(read) = self.request.as_read() else {
-            return Vec::new();
+            return RouterObservation {
+                destinations: Vec::new(),
+                finished: true,
+            };
         };
         let mut by_relay: BTreeMap<RelayUrl, BTreeSet<PublicKey>> = BTreeMap::new();
         for filter in read.filters() {
@@ -460,7 +465,7 @@ impl RouterWork for ByAuthorWork {
                 }
             }
         }
-        by_relay
+        let destinations = by_relay
             .into_iter()
             .map(|(relay, authors)| Destination {
                 relay,
@@ -475,7 +480,11 @@ impl RouterWork for ByAuthorWork {
                     .collect(),
                 covers: authors,
             })
-            .collect()
+            .collect();
+        RouterObservation {
+            destinations,
+            finished: true,
+        }
     }
 }
 
@@ -488,8 +497,11 @@ impl Router for ControlledRouter {
 }
 
 impl RouterWork for ControlledRouterWork {
-    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-        self.destinations.snapshot().as_ref().clone()
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
+        RouterObservation {
+            destinations: self.destinations.snapshot().as_ref().clone(),
+            finished: true,
+        }
     }
 
     fn changes(&self) -> Option<fava_live::Changes> {

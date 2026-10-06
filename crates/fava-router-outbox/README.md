@@ -54,6 +54,9 @@ let fava = Fava::builder(Stores { event_cache, unpublished_queue })
   sends each relay the filter narrowed to the pubkeys it serves. A filter with
   a `limit` stays whole. A publication's recipients go through the same picker.
   Earlier picks for a request stay.
+- Each routing observation returns the destinations available now and discovery
+  completion from one read of the map. There is no separately retained completion
+  flag. Known destinations are usable while other pubkeys' lookups are still pending.
 
 Indexers are asked about relay lists, and receive publications of kinds 0, 3
 and 10000-19999.

@@ -1,6 +1,6 @@
 //! The last router: fixed relays for whatever the routers before it left uncovered.
 #![doc = include_str!("../README.md")]
-use fava_routing::{Destination, RouteRequest, Router, RouterWork, recipients};
+use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 use nostr::prelude::RelayUrl;
 use std::collections::BTreeSet;
 
@@ -24,7 +24,7 @@ struct FallbackWork {
     request: RouteRequest,
 }
 impl RouterWork for FallbackWork {
-    fn routes(&self, earlier: &[Destination]) -> Vec<Destination> {
+    fn routes(&self, earlier: &[Destination]) -> RouterObservation {
         let covered: BTreeSet<_> = earlier
             .iter()
             .flat_map(|destination| destination.covers.iter().copied())
@@ -75,6 +75,9 @@ impl RouterWork for FallbackWork {
                 }
             }
         }
-        picks
+        RouterObservation {
+            destinations: picks,
+            finished: true,
+        }
     }
 }

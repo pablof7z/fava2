@@ -28,7 +28,7 @@ let fava = Fava::builder(Stores { event_cache, unpublished_queue })
 # }
 ```
 
-A read request is `RouteRequest::read(filters, event_references)`; the references are the read's NIP-19 event references. A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>`. `RouterWork::routes(earlier)` answers from memory with `Destination { relay, filters, covers }`; `covers` names the pubkeys served, and an empty set covers no one but is still included. `RouterWork::changes()` returns `Some(Changes)` to ask for another pass, or `None` if the answer never changes. `RouterWork::finished()` (default true) says the last answer is everything the work will add; `RouteState::finished()` is true once every router's work has said so.
+A read request is `RouteRequest::read(filters, event_references)`; the references are the read's NIP-19 event references. A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>`. `RouterWork::routes(earlier)` returns `RouterObservation { destinations, finished }` from one state read in memory. Each `Destination { relay, filters, covers }` names a pick; `covers` names the pubkeys served, and an empty set covers no one but is still included. `finished` says discovery is complete; the destinations are usable before then. `RouterWork::changes()` returns `Some(Changes)` to ask for another observation, or `None` if the answer never changes. `RouteState::finished()` is true once every router's observation says so.
 
 `RouteRequest::publication(event)` carries the retained `Event` in a shared, fixed snapshot when the route opens, including before signing. `as_publication()` returns that event; `recipients(&Event)` extracts its `p`-tagged public keys. Signing later does not update the request or reopen routing.
 

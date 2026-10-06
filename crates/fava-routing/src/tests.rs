@@ -48,9 +48,12 @@ struct ControlledWork {
     seen: Arc<Mutex<Vec<Vec<Destination>>>>,
 }
 impl RouterWork for ControlledWork {
-    fn routes(&self, earlier: &[Destination]) -> Vec<Destination> {
+    fn routes(&self, earlier: &[Destination]) -> RouterObservation {
         self.seen.lock().unwrap().push(earlier.to_vec());
-        self.picks.snapshot().as_ref().clone()
+        RouterObservation {
+            destinations: self.picks.snapshot().as_ref().clone(),
+            finished: true,
+        }
     }
     fn changes(&self) -> Option<Changes> {
         Some(self.picks.live().changes())
@@ -81,15 +84,19 @@ struct CoverRestWork {
     request: RouteRequest,
 }
 impl RouterWork for CoverRestWork {
-    fn routes(&self, earlier: &[Destination]) -> Vec<Destination> {
+    fn routes(&self, earlier: &[Destination]) -> RouterObservation {
         let covered: BTreeSet<_> = earlier
             .iter()
             .flat_map(|d| d.covers.iter().copied())
             .collect();
         let Some(read) = self.request.as_read() else {
-            return Vec::new();
+            return RouterObservation {
+                destinations: Vec::new(),
+                finished: true,
+            };
         };
-        read.filters()
+        let destinations = read
+            .filters()
             .iter()
             .filter_map(|filter| {
                 let rest: BTreeSet<_> = filter
@@ -109,7 +116,11 @@ impl RouterWork for CoverRestWork {
                     }
                 })
             })
-            .collect()
+            .collect();
+        RouterObservation {
+            destinations,
+            finished: true,
+        }
     }
 }
 impl Router for CoverRest {
@@ -125,8 +136,11 @@ impl Router for CoverRest {
 struct Include(RelayUrl);
 struct IncludeWork(Destination);
 impl RouterWork for IncludeWork {
-    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-        vec![self.0.clone()]
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
+        RouterObservation {
+            destinations: vec![self.0.clone()],
+            finished: true,
+        }
     }
 }
 impl Router for Include {
@@ -317,18 +331,14 @@ fn installing_twice_panics() {
 /// Reports finished only when the test says so, and wakes the engine then.
 #[derive(Clone)]
 struct FinishingWork {
-    done: Value<bool>,
-    picks: Arc<Mutex<Vec<Destination>>>,
+    observation: Value<RouterObservation>,
 }
 impl RouterWork for FinishingWork {
-    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-        self.picks.lock().unwrap().clone()
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
+        self.observation.snapshot().as_ref().clone()
     }
     fn changes(&self) -> Option<Changes> {
-        Some(self.done.live().changes())
-    }
-    fn finished(&self) -> bool {
-        *self.done.snapshot()
+        Some(self.observation.live().changes())
     }
 }
 #[derive(Clone, Default)]
@@ -336,8 +346,10 @@ struct Finishing(Arc<Mutex<Vec<FinishingWork>>>);
 impl Router for Finishing {
     fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
         let work = FinishingWork {
-            done: Value::new(false),
-            picks: Arc::default(),
+            observation: Value::new(RouterObservation {
+                destinations: Vec::new(),
+                finished: false,
+            }),
         };
         self.0.lock().unwrap().push(work.clone());
         Box::new(work)
@@ -360,8 +372,12 @@ async fn a_route_is_finished_only_after_routers_are_installed_and_all_say_so() {
     let before = route.snapshot().revision();
 
     let work = finishing.0.lock().unwrap()[0].clone();
-    *work.picks.lock().unwrap() = vec![pick("late", [alice])];
-    work.done.set(true).unwrap();
+    work.observation
+        .set(RouterObservation {
+            destinations: vec![pick("late", [alice])],
+            finished: true,
+        })
+        .unwrap();
     for _ in 0..100 {
         if route.snapshot().finished() {
             break;
@@ -396,7 +412,7 @@ struct RetainingWork {
     _dropped: Dropped,
 }
 impl RouterWork for RetainingWork {
-    fn routes(&self, earlier: &[Destination]) -> Vec<Destination> {
+    fn routes(&self, earlier: &[Destination]) -> RouterObservation {
         self.inner.routes(earlier)
     }
     fn changes(&self) -> Option<Changes> {

@@ -1610,7 +1610,7 @@ mod tests {
     use fava_events::Events;
     use fava_live::Changes;
     use fava_live::Value;
-    use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers};
+    use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers};
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{
         EventBuilder, Filter, FinalizeEvent, Keys, Kind, SignEvent, Tag, Timestamp, UnsignedEvent,
@@ -2065,29 +2065,48 @@ mod tests {
 
     #[derive(Clone)]
     struct TestRoute {
-        value: Value<Vec<RelayUrl>>,
-        done: Arc<AtomicBool>,
+        value: Value<RouterObservation>,
     }
 
     impl TestRoute {
         /// A route that keeps looking until `finish`.
         fn new(destinations: impl IntoIterator<Item = RelayUrl>) -> Self {
             Self {
-                value: Value::new(destinations.into_iter().collect()),
-                done: Arc::new(AtomicBool::new(false)),
+                value: Value::new(RouterObservation {
+                    destinations: destinations
+                        .into_iter()
+                        .map(|relay| Destination {
+                            relay,
+                            filters: Vec::new(),
+                            covers: BTreeSet::new(),
+                        })
+                        .collect(),
+                    finished: false,
+                }),
             }
         }
 
         fn set(&self, destinations: impl IntoIterator<Item = RelayUrl>) {
-            self.value.set(destinations.into_iter().collect()).unwrap();
+            self.value
+                .set(RouterObservation {
+                    destinations: destinations
+                        .into_iter()
+                        .map(|relay| Destination {
+                            relay,
+                            filters: Vec::new(),
+                            covers: BTreeSet::new(),
+                        })
+                        .collect(),
+                    finished: self.value.snapshot().finished,
+                })
+                .unwrap();
         }
 
         /// The router has nothing more to add.
         fn finish(&self) {
-            self.done.store(true, Ordering::SeqCst);
-            self.value
-                .set(self.value.snapshot().as_ref().clone())
-                .unwrap();
+            let mut observation = self.value.snapshot().as_ref().clone();
+            observation.finished = true;
+            self.value.set(observation).unwrap();
         }
 
         fn routing(&self) -> Routing {
@@ -2106,24 +2125,12 @@ mod tests {
     }
 
     impl RouterWork for TestRoute {
-        fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-            self.value
-                .snapshot()
-                .iter()
-                .map(|relay| Destination {
-                    relay: relay.clone(),
-                    filters: Vec::new(),
-                    covers: BTreeSet::new(),
-                })
-                .collect()
+        fn routes(&self, _: &[Destination]) -> RouterObservation {
+            self.value.snapshot().as_ref().clone()
         }
 
         fn changes(&self) -> Option<Changes> {
             Some(self.value.live().changes())
-        }
-
-        fn finished(&self) -> bool {
-            self.done.load(Ordering::SeqCst)
         }
     }
 
@@ -2155,8 +2162,9 @@ mod tests {
     }
 
     impl RouterWork for CountingRouteWork {
-        fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-            self.value
+        fn routes(&self, _: &[Destination]) -> RouterObservation {
+            let destinations = self
+                .value
                 .snapshot()
                 .iter()
                 .map(|relay| Destination {
@@ -2164,15 +2172,15 @@ mod tests {
                     filters: Vec::new(),
                     covers: BTreeSet::new(),
                 })
-                .collect()
+                .collect();
+            RouterObservation {
+                destinations,
+                finished: false,
+            }
         }
 
         fn changes(&self) -> Option<Changes> {
             Some(self.value.live().changes())
-        }
-
-        fn finished(&self) -> bool {
-            false
         }
     }
 

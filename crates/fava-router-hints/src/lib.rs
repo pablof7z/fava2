@@ -2,7 +2,7 @@
 #![doc = include_str!("../README.md")]
 use fava::{Fava, LiveFilter, Request, Scope, Source, Sources, Subscription, Update};
 use fava_live::{Changes, Value};
-use fava_routing::{Destination, RouteRequest, Router, RouterWork};
+use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork};
 use nostr::prelude::{EventId, Filter, RelayUrl, SingleLetterTag};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -163,9 +163,10 @@ struct HintsWork {
     ids: BTreeSet<EventId>,
 }
 impl RouterWork for HintsWork {
-    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
         let current = self.shared.watch.live().snapshot();
-        self.hints
+        let destinations = self
+            .hints
             .iter()
             .cloned()
             .chain(
@@ -185,7 +186,11 @@ impl RouterWork for HintsWork {
                 filters: self.filters.clone(),
                 covers: BTreeSet::new(),
             })
-            .collect()
+            .collect();
+        RouterObservation {
+            destinations,
+            finished: true,
+        }
     }
     fn changes(&self) -> Option<Changes> {
         Some(self.shared.watch.live().changes())
@@ -241,6 +246,7 @@ mod tests {
 
     fn relays(work: &dyn RouterWork) -> BTreeSet<RelayUrl> {
         work.routes(&[])
+            .destinations
             .into_iter()
             .map(|destination| destination.relay)
             .collect()

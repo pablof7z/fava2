@@ -7,7 +7,7 @@ use fava::{
     Subscription, Update,
 };
 use fava_live::{Changes, Value};
-use fava_routing::{Destination, RouteRequest, Router, RouterWork, recipients};
+use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 use lru::LruCache;
 use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
 use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tokio::task::AbortHandle;
 use tokio_util::task::TaskTracker;
@@ -188,7 +187,6 @@ impl Router for Outbox {
             shared: Arc::clone(&self.shared),
             request: request.clone(),
             _retained: retained,
-            finished: AtomicBool::new(false),
             picked: Mutex::new(vec![BTreeMap::new(); slots]),
         })
     }
@@ -352,14 +350,12 @@ struct OutboxWork {
     request: RouteRequest,
     /// Held while the route is open; the last route drops each lookup.
     _retained: Vec<Arc<Lookup>>,
-    /// Set by `routes`, under the `lists` lock, from the same answer it gives.
-    finished: AtomicBool,
     /// For each read filter, or the one publication, the relays already picked
     /// and the pubkeys each serves.
     picked: Mutex<Vec<BTreeMap<RelayUrl, BTreeSet<PublicKey>>>>,
 }
 impl RouterWork for OutboxWork {
-    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
         let mut lists = self.shared.lists.lock().expect("outbox lists poisoned");
         let mut destinations = Vec::new();
         // Finished when every pubkey has a list or a recorded "none", or no
@@ -371,7 +367,6 @@ impl RouterWork for OutboxWork {
                     .get(pubkey)
                     .is_some_and(|lookup| lookup.strong_count() > 0)
         });
-        self.finished.store(done, Ordering::Release);
         match &self.request {
             RouteRequest::Read(read) => {
                 let mut picked = self.picked.lock().expect("outbox picks poisoned");
@@ -436,13 +431,13 @@ impl RouterWork for OutboxWork {
                 }));
             }
         }
-        destinations
+        RouterObservation {
+            destinations,
+            finished: done,
+        }
     }
     fn changes(&self) -> Option<Changes> {
         Some(self.shared.changes.live().changes())
-    }
-    fn finished(&self) -> bool {
-        self.finished.load(Ordering::Acquire)
     }
 }
 

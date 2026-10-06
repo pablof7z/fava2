@@ -4119,17 +4119,20 @@ mod tests {
     }
 
     impl fava_routing::RouterWork for FixedWork {
-        fn routes(&self, _: &[fava_routing::Destination]) -> Vec<fava_routing::Destination> {
+        fn routes(&self, _: &[fava_routing::Destination]) -> fava_routing::RouterObservation {
             let filters = self
                 .1
                 .as_read()
                 .map(|read| read.filters().to_vec())
                 .unwrap_or_default();
-            vec![fava_routing::Destination {
-                relay: self.0.clone(),
-                filters,
-                covers: BTreeSet::new(),
-            }]
+            fava_routing::RouterObservation {
+                destinations: vec![fava_routing::Destination {
+                    relay: self.0.clone(),
+                    filters,
+                    covers: BTreeSet::new(),
+                }],
+                finished: true,
+            }
         }
     }
 

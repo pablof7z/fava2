@@ -11,7 +11,9 @@ use fava_publications::{
 };
 use fava_relay::{InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport};
 use fava_relay_pools::RelayPool;
-use fava_routing::{Destination, RouteRequest, Router, RouterWork, Routers, Routing};
+use fava_routing::{
+    Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
+};
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Signature, Timestamp};
 
@@ -84,20 +86,20 @@ impl Router for TestRouter {
 }
 
 impl RouterWork for TestRouter {
-    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
-        self.destinations
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
+        let destinations = self
+            .destinations
             .iter()
             .map(|relay| Destination {
                 relay: relay.clone(),
                 filters: Vec::new(),
                 covers: Default::default(),
             })
-            .collect()
-    }
-
-    /// Still looking, so the destination set stays open.
-    fn finished(&self) -> bool {
-        false
+            .collect();
+        RouterObservation {
+            destinations,
+            finished: false,
+        }
     }
 }
 

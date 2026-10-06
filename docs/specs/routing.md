@@ -676,6 +676,14 @@ Both reads and writes use destinations as they are found, without waiting for di
 finish. The LRU/cache/network arrangement and relay subset are illustrative, not new cache
 mechanisms or a change to relay-selection policy (A4, A7, A27).
 
+> do it.
+
+2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
+Authorization to return destinations and discovery completion from one router observation,
+removing the separate completion read and Outbox's stored completion flag. The incremental
+read/write requirement above remains; the answer does not authorize a wider routing framework
+(A4, A27).
+
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
@@ -691,8 +699,10 @@ mechanisms or a change to relay-selection policy (A4, A7, A27).
   installed, such as one for a publication recovered from its store while `Fava` is being built,
   stays empty until they are, then fills like any other.
 - A4. The router contract is two traits. `Router::open(&RouteRequest) -> Box<dyn RouterWork>` starts
-  one request's work and may start lookups. `RouterWork::routes(earlier)` answers from memory only,
-  given what earlier routers picked in the pass. `RouterWork::changes()` returns `Some(Changes)` to
+  one request's work and may start lookups. `RouterWork::routes(earlier)` returns
+  `RouterObservation { destinations, finished }`, derived from one state read and from memory
+  only, given what earlier routers picked in the pass. There is no separate completion method.
+  `RouterWork::changes()` returns `Some(Changes)` to
   ask for another pass, or `None` if the answer never changes. `Router::shutdown` defaults to doing
   nothing. An answer gives destinations usable now; it is repeated as discoveries arrive,
   rather than withheld until the final destination set is known.
@@ -777,16 +787,18 @@ mechanisms or a change to relay-selection policy (A4, A7, A27).
 - A25. Relays are not filtered by address: local and private relay URLs route like any other.
 - A26. Only `RelayHints` sends a reply to relays where its parent was seen; `Outbox` reads only `p`
   tags. An app that lists no `RelayHints` does not publish to the parent's relays.
-- A27. `RouterWork::finished()` (default true) says the last `routes` answer is everything the work
-  will add; the engine reads it right after `routes`, in the same pass. `RouteState::finished()` is
-  true when every router's work says so, and false until routers are installed; an installed empty
+- A27. The observation's `finished` field says its destinations are everything
+  the work will add. The engine combines destinations and completion from each returned
+  observation in the same ordered pass. `RouteState::finished()` is true when every observation
+  says so, and false until routers are installed; an installed empty
   router list is finished at once. This flag describes completion of discovery, not whether the
   current destinations can be used. A pass whose `finished` differs from the current state
   republishes the state with a new revision even when no destination changed. `AppRelays`,
-  `Fallback` and `RelayHints` keep the default. `Outbox` is finished when each pubkey of the
+  `Fallback` and `RelayHints` return `finished: true`. `Outbox` is finished when each pubkey of the
   request has a list or a recorded `NoList`, or no lookup is still asking for it (no indexers, or a
   failed subscribe); it decides this inside `routes`, under the lock that guards the map, so the
-  answer and the flag come from one read. An indexer that never sends EOSE keeps the route
+  destinations and completion come from that one read, with no stored completion flag. An
+  indexer that never sends EOSE keeps the route
   unfinished. `RelayHints` reads a watch that re-reads asynchronously after its id set grows, so
   its first pass can miss relays where a referenced event was seen; knowing the watch has read its
   ids needs a Subscriptions surface that does not exist, so it reports finished at once (open, see
@@ -825,10 +837,10 @@ whole read or publication as made (A6): `RouteRequest::Read` gives every filter 
 `nevent` references; `RouteRequest::publication(event)` carries the retained event snapshot in
 `RouteRequest::Publication(Arc<Event>)`. `recipients(&Event)` extracts its lowercase `p`-tagged
 public keys with the existing public-key parser. `RouterWork::routes(earlier)` answers at once
-from what the router holds, given the
-destinations earlier routers picked, as `Destination { relay, filters, covers }` (A5).
-`RouterWork::changes()` wakes the engine when the answer may differ. `RouterWork::finished()` says
-the answer is complete (A27).
+from one read of what the router holds, given the destinations earlier routers picked, as
+`RouterObservation { destinations, finished }` (A4, A27). Each destination is
+`Destination { relay, filters, covers }` (A5). `RouterWork::changes()` wakes the engine when
+the answer may differ.
 
 ### The route
 
@@ -837,10 +849,14 @@ the answer is complete (A27).
 
 ```rust
 let mut earlier = Vec::new();
+let mut finished = true;
 for work in &route.works {
-    earlier.extend(work.routes(&earlier));
+    let observation = work.routes(&earlier);
+    finished &= observation.finished;
+    earlier.extend(observation.destinations);
 }
 route.selected.add(earlier); // relay -> filters; nothing removed
+// Publish accumulated destinations and `finished` together.
 ```
 
 The first pass runs inside `Routing::route`, so a new route already holds every relay the routers
@@ -901,7 +917,7 @@ pass 2:  Outbox -> A1 {alice}, B1 {bob}  Fallback -> nothing             route {
 Pass 1 needs no network, so offline the publication is queued for `B1` and `F` at once; `A1` is added
 when Alice's list arrives, and `F` stays.
 
-A router reports "finished" through `RouterWork::finished()` (A27). Once every router has, the route's
+A router reports "finished" in its `RouterObservation` (A27). Once every router has, the route's
 `RouteState::finished()` is true and its destinations are complete; a routed publication then closes
 its destination set and can become terminal ([Publications](publications.md)). This completion
 closes discovery; the destinations of preceding unfinished updates were already usable.

@@ -13,7 +13,9 @@ use e2e_repl::{AccountCommand, CommandError, Commands, KeyCommand, Output, Sessi
 use fava::{Fava, LiveFilter, Request, Scope, Sent, Sources, Update};
 use fava_live::Live;
 use fava_publications::{Publication, PublicationState};
-use fava_routing::{Destination, Route, RouteRequest, Router, RouterWork, Routers};
+use fava_routing::{
+    Destination, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
+};
 use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -541,33 +543,35 @@ struct ExpandingWork {
 }
 
 impl RouterWork for ExpandingWork {
-    fn routes(&self, _: &[Destination]) -> Vec<Destination> {
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
         let Some(author) = self.author else {
-            return Vec::new();
+            return RouterObservation {
+                destinations: Vec::new(),
+                finished: true,
+            };
         };
         let mut relays = self.initial.iter().cloned().collect::<BTreeSet<_>>();
-        if let Some(named) = &self.named {
-            relays.extend(named.snapshot().iter().cloned());
+        let named = self.named.as_ref().map(Live::snapshot);
+        let finished = named.as_ref().is_none_or(|named| !named.is_empty());
+        if let Some(named) = named {
+            relays.extend(named.iter().cloned());
         }
-        relays
+        let destinations = relays
             .into_iter()
             .map(|relay| Destination {
                 relay,
                 filters: Vec::new(),
                 covers: BTreeSet::from([author]),
             })
-            .collect()
+            .collect();
+        RouterObservation {
+            destinations,
+            finished,
+        }
     }
 
     fn changes(&self) -> Option<fava_live::Changes> {
         self.named.as_ref().map(Live::changes)
-    }
-
-    /// Looking until a control event has named a relay.
-    fn finished(&self) -> bool {
-        self.named
-            .as_ref()
-            .is_none_or(|named| !named.snapshot().is_empty())
     }
 }
 
