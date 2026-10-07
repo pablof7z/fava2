@@ -144,10 +144,10 @@ impl Transport for WebSocketTransport {
                     let item = tokio::select! {
                         _ = wait_signal(&mut reader_cancelled) => break,
                         message = stream.next() => match message {
-                            // A message type fava does not handle is skipped.
+                            // Unhandled or unreadable text is one discarded message.
                             Some(Ok(Message::Text(text))) => match decode(text.as_str()) {
                                 Ok(frame) => frame.map(Ok),
-                                Err(error) => Some(Err(TransportError::new(error.to_string()))),
+                                Err(_) => None,
                             },
                             Some(Ok(Message::Close(frame))) => {
                                 let reason = frame
@@ -283,7 +283,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_messages_are_skipped_and_notices_delivered() {
+    async fn unreadable_and_unknown_messages_are_skipped_without_losing_notices() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -291,12 +291,14 @@ mod tests {
             let mut socket = accept_async(stream).await.unwrap();
             for text in [
                 "[\"NEG-MSG\",\"n1\",\"abcd\"]",
+                "not json",
                 "[\"NOTICE\",\"rate limited\"]",
+                "[\"EVENT\",\"r1\",{}]",
                 "[\"EOSE\",\"r1\"]",
             ] {
                 socket.send(Message::Text(text.into())).await.unwrap();
             }
-            socket.next().await;
+            socket.send(Message::Close(None)).await.unwrap();
         });
         let transport = WebSocketTransport::new();
         let mut session = transport
@@ -304,18 +306,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            session.incoming.recv().await.unwrap().unwrap(),
+            tokio::time::timeout(Duration::from_secs(2), session.incoming.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
             InboundFrame::Notice {
                 message: "rate limited".into()
             }
         );
         assert_eq!(
-            session.incoming.recv().await.unwrap().unwrap(),
+            tokio::time::timeout(Duration::from_secs(2), session.incoming.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
             InboundFrame::Eose {
                 subscription_id: "r1".into()
             }
         );
-        session.writer.close().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), session.incoming.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err(),
+            "a WebSocket close remains terminal"
+        );
         server.await.unwrap();
     }
 

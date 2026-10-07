@@ -23,9 +23,9 @@ let inbound = session.incoming.recv().await;
 - `TransportWriter::write` resolves only after the socket write completes, not
   when the frame is queued.
 - Incoming text is decoded with `fava_relay::decode`. A message of a type fava
-  does not handle, such as `NEG-MSG`, is skipped and the connection stays
-  open. A message that cannot be parsed, a close frame or a socket error ends
-  the session.
+  does not handle, such as `NEG-MSG`, or text that cannot be parsed is skipped;
+  the connection stays open for later messages. A close frame or socket error
+  ends the session.
 - `document(relay)` fetches NIP-11 with `reqwest` over HTTP(S), with
   `Accept: application/nostr+json` and a 20-second deadline. A 404
   means the relay serves no document. Dropping the future cancels the request.

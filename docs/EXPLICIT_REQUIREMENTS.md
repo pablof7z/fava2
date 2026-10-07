@@ -534,6 +534,18 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   unbounded inbox is "not a bug" (2026-08-17), and asked why boundedness is needed at all
   (2026-08-26).
 
+An agent proposed removing the NOTICE stream and correcting the transport's handling of unreadable
+text. The user rejected removing NOTICE, authorized the transport work, and asked for fuller
+explanations of the other three proposals:
+
+> "remove the unused notice stream" means that apps wouldn't be able to see NOTICE that relays send? that shouldn't be done, this is something we need to provide as a feature.
+>
+> do send a subagent to work on the transport issue.
+>
+> for the othre three proposed ones give me a more in depth explanation, a few paragraphs and/or code samples would suffice, but a single one-liner is not enough to understand what youre proposing.
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+
 ## Event store
 
 - The event cache is its own area, with efficient indexing so it can serve a REQ such as `"#t":

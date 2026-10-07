@@ -835,6 +835,18 @@ Pasted agent text inside a message is not quoted as the user's.
 
 2026-09-24 08:17, Claude Code session `7ec41cf4-7041-455e-a0e3-c30728765bf5`. This changes the 2026-08-12 20:34 idea: fava2 does not filter local relay addresses (A26).
 
+> "remove the unused notice stream" means that apps wouldn't be able to see NOTICE that relays send? that shouldn't be done, this is something we need to provide as a feature.
+>
+> do send a subagent to work on the transport issue.
+>
+> for the othre three proposed ones give me a more in depth explanation, a few paragraphs and/or code samples would suffice, but a single one-liner is not enough to understand what youre proposing.
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+An agent proposed deleting the NOTICE stream and correcting unreadable-text handling in the
+WebSocket transport. The user rejected the deletion and authorized the transport correction:
+unreadable text is skipped while the same socket session continues. The remaining proposals are
+not authorized for implementation by this message.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -951,10 +963,9 @@ The user decided these; master does not do them.
   first time anyone asks, without connecting, and again on every later new connection; there is
   no timer. A later fetch that fails keeps the document already fetched. The transport answers a
   fetch with `Option<JsonValue>`; `None` means the relay serves no document.
-- A18. `Relay::notices()` streams the text of each `NOTICE` from then on. The agent added it next
-  to count and search; the user's answer was about REQs waiting, not about notices. A `NOTICE`, or
-  a message of a type fava does not handle, leaves the connection open; a message that does not
-  parse ends the connection, which then reconnects.
+- A18. Apps can observe relay `NOTICE` messages, as the user required on 2026-10-07.
+  `Relay::notices()` streams their text from then on. A `NOTICE`, an unhandled message type or
+  unreadable text leaves the connection open.
 - A19. `Relay::connected()` is a live `bool`, true while the connection is open: it is how
   anything learns the connection was reset. There is no public connection number or
   authentication state on a `Relay`.
@@ -968,8 +979,9 @@ The user decided these; master does not do them.
   [Authentication](authentication.md)'s.
 - A21. Each text message from a relay is decoded once, by the transport, with `fava_relay::decode`;
   an `EVENT`'s event is parsed straight from its raw JSON. A message of a type fava does not
-  handle decodes to nothing and is skipped. The relay routes each frame to what it answers: by
-  subscription id, by event id for `OK`, and by type for `AUTH` and `NOTICE`. A `CLOSED` or `OK`
+  handle decodes to nothing and is skipped. Text that fails decoding is also skipped; it does not
+  end the socket session or become a transport error. The relay routes each frame to what it
+  answers: by subscription id, by event id for `OK`, and by type for `AUTH` and `NOTICE`. A `CLOSED` or `OK`
   message asks for authentication when the text before its first `:` is exactly
   `auth-required`.
 - A22. A relay's own queues (frames to write, each subscription's pipeline, notices) are
@@ -980,7 +992,8 @@ The user decided these; master does not do them.
   `document(url)`. `WebSocketTransport` fetches NIP-11 over HTTP(S) with `Accept:
   application/nostr+json` and a 20 s deadline, with no body size limit (the user: "Don’t
   over-validate and artificially limit shit"); a 404 means no document.
-  `channel_transport` is the test transport.
+  A WebSocket close, socket read error or ended stream ends the session with a transport error;
+  a text decoding error does not (A21). `channel_transport` is the test transport.
 - A24. `Relay::shutdown`, `RelayPool::shutdown` and `fava.shutdown()` close every REQ's state,
   end open counts with `Err("fava shut down")` and sends with `None`, and resolve once every relay
   task has finished. After pool shutdown `RelayPool::relay` panics;
@@ -1106,7 +1119,9 @@ ends when AUTH fails are [Authentication](authentication.md)'s.
 `fava-relay` owns `OutboundFrame`, `InboundFrame`, `encode`, `decode` and the `Transport`
 contract (A23). Each relay message is decoded once and handed to what it answers (A21). Callers
 use the relay's verbs; nothing outside `fava-relay` builds a frame. `WebSocketTransport` is the
-production transport; it decides nothing.
+production transport. It skips unreadable text and unhandled message types within the same
+session, delivers decoded `NOTICE` messages, and reports actual socket termination as a
+transport error (A18, A21, A23). The relay owns reconnection and protocol execution.
 
 ### Shutdown
 

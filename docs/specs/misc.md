@@ -1534,6 +1534,15 @@ complained on 2026-09-14 that the changes grew and nothing was built, and still 
 with openspec" on 2026-09-23. DigDig keeps no OpenSpec. Whether "do exactly the same" retires it is
 not stated; see A6.
 
+> do send a subagent to work on the transport issue.
+>
+> for the othre three proposed ones give me a more in depth explanation, a few paragraphs and/or code samples would suffice, but a single one-liner is not enough to understand what youre proposing.
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+The user authorized delegated transport work and asked for explanations of the other three
+proposals, rather than authorizing their implementation. [Relays](relays.md) records the whole
+message and its NOTICE requirement.
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message
