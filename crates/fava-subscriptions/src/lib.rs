@@ -1491,11 +1491,12 @@ mod tests {
     use std::sync::{Barrier, Condvar, mpsc as std_mpsc};
     use std::time::Duration;
 
+    use e2e_support::MemoryPublicationStore;
     use fava_accounts::Accounts;
     use fava_event_model::{ManualClock, VerifiedEvent};
     use fava_event_store::{EventStore, EventStoreError};
     use fava_event_store_sqlite::SqliteEventStore;
-    use fava_publications::{MemoryUnpublishedQueue, Publications, PublishOptions};
+    use fava_publications::{Publications, PublishOptions};
     use fava_relay::{Relay, channel_transport::ChannelTransport};
     use nostr::nips::nip19::Nip19Event;
     use nostr::prelude::{
@@ -1696,7 +1697,7 @@ mod tests {
         let pool =
             RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
         Publications::new(
-            MemoryUnpublishedQueue::new(),
+            MemoryPublicationStore::new(),
             Accounts::new(),
             events.clone(),
             pool,

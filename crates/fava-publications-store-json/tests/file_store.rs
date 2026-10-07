@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7,8 +8,10 @@ use fava_event_model::SystemClock;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_publications::{
-    FileUnpublishedQueue, Publications, PublishOptions, StoreFailure, UnpublishedQueueStore,
+    PublicationId, PublicationProgress, PublicationRecord, PublicationStore, Publications,
+    PublishOptions, StoreFailure,
 };
+use fava_publications_store_json::JsonPublicationStore;
 use fava_relay::{InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport};
 use fava_relay_pools::RelayPool;
 use fava_routing::{
@@ -46,7 +49,7 @@ fn pool(transport: Arc<ChannelTransport>, events: Events) -> RelayPool {
 }
 
 fn open_routed(
-    store: FileUnpublishedQueue,
+    store: JsonPublicationStore,
     accounts: Accounts,
     events: Events,
     routing: Routing,
@@ -67,7 +70,7 @@ fn open_routed(
 
 /// Opens Publications with a Routing that has no routers installed.
 fn open(
-    store: FileUnpublishedQueue,
+    store: JsonPublicationStore,
     accounts: Accounts,
     events: Events,
 ) -> Result<Publications, StoreFailure> {
@@ -111,23 +114,65 @@ fn routing(destinations: impl IntoIterator<Item = RelayUrl>) -> Routing {
     routing
 }
 
+#[test]
+fn updating_one_record_does_not_rewrite_another_and_terminal_removes_only_its_file() {
+    let directory = temp_path("per-record", "dir");
+    let store = JsonPublicationStore::new(&directory);
+    let event = EventBuilder::new(Kind::TextNote, "independent")
+        .finalize(&Keys::generate())
+        .unwrap();
+    let record = |id| PublicationRecord {
+        id,
+        routing: true,
+        stopped: false,
+        event: event.clone(),
+        progress: PublicationProgress::Accepting,
+        destinations: BTreeSet::new(),
+        answers: BTreeMap::new(),
+    };
+    let first = PublicationId::new();
+    let second = PublicationId::new();
+    store.save(record(first)).unwrap();
+    store.save(record(second)).unwrap();
+    let second_path = directory.join(format!("{second}.json"));
+    let second_bytes = std::fs::read(&second_path).unwrap();
+
+    let mut changed = record(first);
+    changed.progress = PublicationProgress::Accepted;
+    store.save(changed.clone()).unwrap();
+    assert_eq!(std::fs::read(&second_path).unwrap(), second_bytes);
+    assert_eq!(store.load().unwrap().len(), 2);
+
+    changed.stopped = true;
+    store.save(changed).unwrap();
+    assert!(!directory.join(format!("{first}.json")).exists());
+    assert_eq!(std::fs::read(&second_path).unwrap(), second_bytes);
+    assert_eq!(store.load().unwrap(), vec![record(second)]);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 #[tokio::test]
-async fn a_missing_file_reads_as_empty_and_a_corrupt_file_fails() {
-    let path = temp_path("corrupt", "json");
-    let store = FileUnpublishedQueue::new(&path);
-    assert!(store.read().is_ok());
+async fn a_missing_directory_reads_as_empty_and_a_corrupt_record_fails() {
+    let path = temp_path("corrupt", "dir");
+    let store = JsonPublicationStore::new(&path);
+    assert!(store.load().unwrap().is_empty());
     drop(open(store.clone(), Accounts::new(), event_owner()).unwrap());
 
-    std::fs::write(&path, b"not json").unwrap();
-    assert!(store.read().is_err());
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(
+        path.join(format!("{}.json", fava_publications::PublicationId::new())),
+        b"not json",
+    )
+    .unwrap();
+    assert!(store.load().is_err());
     assert!(open(store, Accounts::new(), event_owner()).is_err());
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[tokio::test]
 async fn committed_acceptance_reopens_with_the_same_publication_and_signed_bytes() {
-    let path = temp_path("durable", "json");
-    let store = FileUnpublishedQueue::new(&path);
+    let path = temp_path("durable", "dir");
+    let store = JsonPublicationStore::new(&path);
     let events = event_owner();
     let keys = Keys::generate();
     let event = EventBuilder::new(Kind::TextNote, "durable")
@@ -143,7 +188,7 @@ async fn committed_acceptance_reopens_with_the_same_publication_and_signed_bytes
     drop(publication);
     drop(publications);
 
-    let reopened = FileUnpublishedQueue::new(&path);
+    let reopened = JsonPublicationStore::new(&path);
     let events = event_owner();
     let recovered = open(reopened, Accounts::new(), events).unwrap();
     let snapshot = recovered.current();
@@ -153,12 +198,12 @@ async fn committed_acceptance_reopens_with_the_same_publication_and_signed_bytes
     assert!(!state.routing());
     assert_eq!(state.destinations().next(), Some(&relay));
     drop(recovered);
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[tokio::test]
 async fn reopen_preserves_placeholder_event_and_later_signed_identity() {
-    let path = temp_path("matrix", "json");
+    let path = temp_path("matrix", "dir");
     let keys = Keys::generate();
     let initial_path = path.clone();
     let initial_keys = keys.clone();
@@ -171,7 +216,7 @@ async fn reopen_preserves_placeholder_event_and_later_signed_identity() {
             .unwrap();
         accounts.select_account(initial_keys.public_key()).unwrap();
         let owner = open(
-            FileUnpublishedQueue::new(&initial_path),
+            JsonPublicationStore::new(&initial_path),
             accounts,
             event_owner(),
         )
@@ -197,7 +242,7 @@ async fn reopen_preserves_placeholder_event_and_later_signed_identity() {
     accounts.select_account(keys.public_key()).unwrap();
     let events = event_owner();
     let owner = open(
-        FileUnpublishedQueue::new(&path),
+        JsonPublicationStore::new(&path),
         accounts.clone(),
         events.clone(),
     )
@@ -235,7 +280,7 @@ async fn reopen_preserves_placeholder_event_and_later_signed_identity() {
     drop(owner);
 
     let final_owner = open(
-        FileUnpublishedQueue::new(&path),
+        JsonPublicationStore::new(&path),
         Accounts::new(),
         event_owner(),
     )
@@ -244,12 +289,12 @@ async fn reopen_preserves_placeholder_event_and_later_signed_identity() {
     assert_eq!(recovered.event().id, event_id);
     assert_eq!(recovered.event(), &signed_event);
     drop(final_owner);
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[tokio::test]
 async fn signed_input_restarts_after_events_acceptance_without_an_account() {
-    let path = temp_path("signed-overlap", "json");
+    let path = temp_path("signed-overlap", "dir");
     let keys = Keys::generate();
     let event = EventBuilder::new(Kind::TextNote, "signed overlap")
         .custom_created_at(Timestamp::from_secs(1))
@@ -257,7 +302,7 @@ async fn signed_input_restarts_after_events_acceptance_without_an_account() {
         .unwrap();
     let events = event_owner();
     let owner = open(
-        FileUnpublishedQueue::new(&path),
+        JsonPublicationStore::new(&path),
         Accounts::new(),
         events.clone(),
     )
@@ -277,7 +322,7 @@ async fn signed_input_restarts_after_events_acceptance_without_an_account() {
     drop(publication);
     drop(owner);
 
-    let recovered = open(FileUnpublishedQueue::new(&path), Accounts::new(), events).unwrap();
+    let recovered = open(JsonPublicationStore::new(&path), Accounts::new(), events).unwrap();
     recovered.advance_signing();
     recovered.advance_event_acceptance();
     let snapshot = recovered.current();
@@ -285,18 +330,18 @@ async fn signed_input_restarts_after_events_acceptance_without_an_account() {
     assert_eq!(state.author(), event.pubkey);
     assert_eq!(state.event(), &event);
     drop(recovered);
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[tokio::test]
 async fn routed_destination_acquisition_reopens_without_router_metadata() {
-    let path = temp_path("routed", "json");
+    let path = temp_path("routed", "dir");
     let event = EventBuilder::new(Kind::TextNote, "routed")
         .custom_created_at(Timestamp::from_secs(1))
         .finalize(&Keys::generate())
         .unwrap();
     let relay = RelayUrl::parse("wss://later.example").unwrap();
-    let store = FileUnpublishedQueue::new(&path);
+    let store = JsonPublicationStore::new(&path);
     let owner = open_routed(
         store.clone(),
         Accounts::new(),
@@ -314,7 +359,7 @@ async fn routed_destination_acquisition_reopens_without_router_metadata() {
     drop(store);
 
     let recovered = open(
-        FileUnpublishedQueue::new(&path),
+        JsonPublicationStore::new(&path),
         Accounts::new(),
         event_owner(),
     )
@@ -327,18 +372,18 @@ async fn routed_destination_acquisition_reopens_without_router_metadata() {
     assert!(state.answers().next().is_none());
     assert!(!state.is_terminal());
     drop(recovered);
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[tokio::test]
-async fn stopped_publication_reopens_terminal_with_its_event_and_destinations() {
-    let path = temp_path("stopped", "json");
+async fn stopped_publication_is_removed_from_disk_immediately() {
+    let path = temp_path("stopped", "dir");
     let relay = RelayUrl::parse("wss://stopped.example").unwrap();
-    let event = EventBuilder::new(Kind::TextNote, "stopped and retained")
+    let event = EventBuilder::new(Kind::TextNote, "stopped")
         .finalize(&Keys::generate())
         .unwrap();
     let owner = open(
-        FileUnpublishedQueue::new(&path),
+        JsonPublicationStore::new(&path),
         Accounts::new(),
         event_owner(),
     )
@@ -350,32 +395,26 @@ async fn stopped_publication_reopens_terminal_with_its_event_and_destinations() 
     owner.advance_event_acceptance();
     publication.stop().unwrap();
     assert!(publication.current().unwrap().is_terminal());
+    assert!(!path.join(format!("{id}.json")).exists());
     drop(publication);
     owner.shutdown().await;
     drop(owner);
 
     let recovered = open(
-        FileUnpublishedQueue::new(&path),
+        JsonPublicationStore::new(&path),
         Accounts::new(),
         event_owner(),
     )
     .unwrap();
-    let snapshot = recovered.current();
-    let state = snapshot.publication(id).unwrap();
-    assert!(state.is_terminal());
-    assert!(!state.published());
-    assert_eq!(state.event(), &event);
-    assert_eq!(state.destinations().collect::<Vec<_>>(), vec![&relay]);
-    assert!(state.answers().next().is_none());
-    drop(snapshot);
+    assert!(recovered.current().publication(id).is_none());
     recovered.shutdown().await;
     drop(recovered);
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[tokio::test]
-async fn a_relay_refusal_and_its_message_survive_a_reopen() {
-    let path = temp_path("refusal", "json");
+async fn a_relay_refusal_is_observable_then_removed_from_disk() {
+    let path = temp_path("refusal", "dir");
     let event = EventBuilder::new(Kind::TextNote, "spam")
         .finalize(&Keys::generate())
         .unwrap();
@@ -383,7 +422,7 @@ async fn a_relay_refusal_and_its_message_survive_a_reopen() {
     let (transport, mut control) = ChannelTransport::new();
     let events = event_owner();
     let relays = pool(transport, events.clone());
-    let store = FileUnpublishedQueue::new(&path);
+    let store = JsonPublicationStore::new(&path);
     let owner = Publications::new(
         store,
         Accounts::new(),
@@ -442,23 +481,19 @@ async fn a_relay_refusal_and_its_message_survive_a_reopen() {
     })
     .await
     .expect("the relay's refusal was not recorded");
+    assert!(!path.join(format!("{id}.json")).exists());
     drop(publication);
     owner.shutdown().await;
     relays.shutdown().await;
     drop(owner);
 
     let recovered = open(
-        FileUnpublishedQueue::new(&path),
+        JsonPublicationStore::new(&path),
         Accounts::new(),
         event_owner(),
     )
     .unwrap();
-    assert_eq!(delivery(&recovered), Some(refused));
-    let snapshot = recovered.current();
-    let state = snapshot.publication(id).unwrap();
-    assert!(!state.routing());
-    assert_eq!(state.destinations().collect::<Vec<_>>(), vec![&relay]);
-    assert!(state.is_terminal());
+    assert!(recovered.current().publication(id).is_none());
     drop(recovered);
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(path).unwrap();
 }

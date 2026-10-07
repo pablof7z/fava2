@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use e2e_support::MemoryPublicationStore;
 use fava::{Fava, LiveFilter, Stores, Subscription};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_publications::MemoryUnpublishedQueue;
 use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
@@ -31,7 +31,7 @@ fn app(name: &str) -> Fava {
             Default::default(),
         )
         .unwrap(),
-        unpublished_queue: MemoryUnpublishedQueue::new(),
+        publication_store: MemoryPublicationStore::new(),
     })
     .build()
     .unwrap()

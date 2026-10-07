@@ -5,15 +5,15 @@
 ```rust,no_run
 # use fava::{Fava, Stores};
 # use fava_event_store_sqlite::SqliteEventStore;
-# use fava_publications::MemoryUnpublishedQueue;
+# use fava_publications_store_json::JsonPublicationStore;
 # use nostr::prelude::RelayUrl;
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
-# let unpublished_queue = MemoryUnpublishedQueue::new();
+# let publication_store = JsonPublicationStore::new("publications");
 # let primary: RelayUrl = "wss://app.example".parse()?;
 # let fallback: RelayUrl = "wss://fallback.example".parse()?;
-let fava = Fava::builder(Stores { event_cache, unpublished_queue })
+let fava = Fava::builder(Stores { event_cache, publication_store })
     .build()?
     .routers(|_| {
         fava_routing::Routers::new()

@@ -3,13 +3,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use e2e_support::MemoryPublicationStore;
 use fava::{Fava, ResolvedScope, Stores};
 use fava_accounts::{Signer, SignerAvailability, SignerError};
 use fava_event_model::{Source, SystemClock, VerifiedEvent};
 use fava_event_store::EventStore;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_live::{Live, Value};
-use fava_publications::{EventBuilderExt, MemoryUnpublishedQueue, PublishError};
+use fava_publications::{EventBuilderExt, PublishError};
 use fava_relay::{
     BoxFuture, Decline, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
     TransportWriter,
@@ -133,7 +134,7 @@ fn fixture() -> (App, Cache, Hosts, Keys) {
     let hosts = Hosts::default();
     let fava = Fava::builder(Stores {
         event_cache: cache.clone(),
-        unpublished_queue: MemoryUnpublishedQueue::new(),
+        publication_store: MemoryPublicationStore::new(),
     })
     .transport(Arc::new(hosts.clone()))
     .auth_policy(Decline)

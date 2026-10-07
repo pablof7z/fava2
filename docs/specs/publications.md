@@ -2,7 +2,8 @@
 
 How an app publishes an event: admission of one exact event, signing that may wait, destinations
 from explicit relays or routers, each relay's answer, stopping, and restart. `fava-publications`
-owns this and persists it through `UnpublishedQueueStore`. Which account, relays and routing one operation
+owns this and hands its state to an app-provided publication store. Encoding, files and retention
+belong to that adapter. Which account, relays and routing one operation
 uses is in [Scope](scope.md); signers and signing are in [Accounts](accounts.md); how a retained
 publication shows in reads is in [Subscriptions](subscriptions.md); how routers choose relays is in
 [Routing](routing.md); how a relay sends, resends and answers `OK` is in [Relays](relays.md), and
@@ -1061,7 +1062,7 @@ deleting the account persistence crate at the user's request. It was kept.
 
 2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, reviewing an agent's API
 exploration. At 08:58 (below) the user proposed "PublishQueue" instead. Master still says
-`PublicationStore`; the trait is now `UnpublishedQueueStore` (A18). How stores are passed to `Fava` is
+`PublicationStore`; that remains the domain contract's name (A18). How stores are passed to `Fava` is
 [Fava](fava.md)'s.
 
 > 1. `outbox` doesn't work because it conflicts with the outbox router. Outbox is a well-known term in nostr. How about "PublishQueue"?
@@ -1089,8 +1090,8 @@ The crate remained on master until the next message.
 
 > publications has a redb adapter??? I don't want that, I want a fucking very simple little nothing file that keeps this kind of stuff, not some lmdb shit
 
-2026-09-30. This closes the storage question: `FileUnpublishedQueue`, a plain JSON file, replaces the
-redb crate, which is deleted (A18).
+2026-09-30. This closed the redb question in favor of JSON. The 2026-10-07 correction moves JSON
+encoding and files into the separate per-publication adapter (A18).
 
 ### Editing replaceable events
 
@@ -1179,6 +1180,35 @@ Clarifies incremental delivery: slower recipient discovery does not delay sends 
 already found. The cache arrangement and relay subset illustrate the timing, not new storage or
 selection requirements (A10, A13).
 
+> > Persist unfinished publications only
+>
+> this should be up to the adapter that's used to persist this kind of stuff. fava-publications shouldn't know/care about what's the algorithm/storage that keeps this information. We should, initially, have a simple fava-publications-store-json that saves a $app-provided-path/<publication-id>.json with the status -- when something is terminated we can either delete or do some type of period GC on those files or something -- KISS, we dont need something super complex, we just need to ensure that a storage concern/details doesn't muddy the waters of the fava-publications crate (or whatever that existing crate is called)
+>
+> > Let Scope compute publication relay selection
+>
+> Yes, good catch; exceptions/leakage or almost always signs that something wasn't properly done.
+>
+> That said, the example for on_relays/exclusive_relays for the publication flow doesn't make sense: if I do something like `fava.scope( on_relays = { A, B }, exclusive_relays = { B, C }).publish(event)` we should just ignore on_relays and publish to what's on exclusive_relays. Meaning, if the publish has on_relays and no exclusive_relays, we publish to  on_relays and to wherever the routers say. If we have exclusive_relays we dont ask for any routes from the routers and exclusively publish to wherever exclusive_relays says, regardless of what on_relays says.
+>
+> makes sense? lets make sure this is $cohesive -- if I'm getting something wrong let me know, don't just blindly comply.
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+Storage representation and terminal file retention belong to the adapter. Deletion and periodic
+GC are alternatives the user offered. The initial adapter is `fava-publications-store-json`, with
+an app-provided directory and one `<publication-id>.json` per publication. The publication Scope
+correction replaces the prior intersection design: an exclusive set is the complete destination
+set and disables router requests; otherwise explicit relays supplement incremental routing.
+
+> Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
+
+> Exclusive relays win; remove the rejection (Recommended)
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+Publication work uses Scope's resolved destination policy. Discovery still has its own pending
+state for incremental delivery and restart; that fact is not a routing configuration flag.
+The shared Scope API migration is pending ([Scope](scope.md) A18); the storage extraction does
+not claim that its new relay-selection policy is already implemented.
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1248,8 +1278,8 @@ selection requirements (A10, A13).
   done ("at least one relay"); its result stays in memory but is not in the durable queue (A19). There is no
   `all_destinations_accepted()`: it was a second "is it done" predicate and false for every routed
   publication. An app that means "every relay accepted" reads `answers()`.
-  Master's routing-first terminal check does not yet meet immediate terminality on failure;
-  route completion is not a prerequisite for stopping failed work.
+  A stop or failure is terminal immediately, independent of discovery completion. Publications
+  releases its owned route, signing and send handles; an app-retained route clone has its own lifetime.
 - A13a. `PublicationState::published()` is the app's "done". The app supplies one function,
   `Fn(&PublicationState) -> bool`, when it constructs `Fava` (`FavaBuilder::done_when`, passed to
   `Publications::new`), for every publication, recovered ones included. The default,
@@ -1276,39 +1306,36 @@ selection requirements (A10, A13).
   the scope ([Scope](scope.md)).
 - A17. A publish needs a delivery path, relay work on and either a non-empty `on_relays` or routing
   on; otherwise it returns `PublishError::NoDeliveryPath` before anything is retained. Admission
-  commits the new unfinished queue; if the store fails that write, `publish` returns
+  saves the newly admitted publication record; if the store fails that write, `publish` returns
   `PublishError::Store(StoreFailure)` and retains nothing. That is the only place a store failure
   reaches a caller. After admission each transition updates memory and notifies observers whatever
   the store's result, and logs nothing: a failed write is lost if the process restarts. There is no
   owner-failure state; the owner is either running or shut down (A28). The user said a persistence
   error may simply lose the data and that the failure-state machinery needs "Complete deletion"
   (predecessor, 2026-08-18 20:29).
-- A18. `UnpublishedQueueStore` reads and commits the complete unfinished queue as one opaque value.
-  `commit` returns `Result<(), StoreFailure>`. `MemoryUnpublishedQueue` is volatile, for tests and
-  examples. `FileUnpublishedQueue` keeps the value as a plain JSON file (`encode_store_state`) of
-  the unfinished queue: each commit writes a temporary file (the file name plus `.tmp`), syncs it, and
-  renames it over the file. A missing file reads as empty; any other read or decode failure is a
-  `StoreFailure`. There is no lock, retry or directory sync. The codec functions stay public for
-  app-provided stores. The format has no version; a value in any
-  other layout fails to decode and is never migrated. No test asserts that an old layout is
-  refused, and decoding has no check for a publication with no delivery path
-  ([Verification](verification.md) A16, [Product](product.md) A9). Closed by the user's words of
-  2026-09-30: "publications has a redb adapter??? I don't want that, I want a fucking very simple
-  little nothing file that keeps this kind of stuff, not some lmdb shit"; the redb crate is deleted.
-  Shutdown does not release the store: the file is opened per read and commit, and no spec requires
-  a release. The trait is named
-  `UnpublishedQueueStore` and the volatile fixture `MemoryUnpublishedQueue`, after the user's
-  "unpublished queue store" (2026-09-07; "PublishQueue" named the queue itself). The trait has no `Clone` bound, Publications holds it as a trait
-  object, and the app gives it to `Fava` as `unpublished_queue` ([Fava](fava.md) A1).
-  The queue excludes terminal results (A19); it does not acquire a row-update contract, retry
-  machinery or a journal to avoid rewriting this small file.
-- A19. The durable queue contains unfinished publications only. Progress is persisted while a
-  publication is non-terminal; the transition to terminal removes it from the durable queue,
-  whether it succeeded, failed or stopped. Otherwise restart would resume an older unfinished
-  state. The result remains in memory for the running process (A14, A21), and later changes to
-  that result do not write it again. `published()` is not the persistence cutoff. Terminal uses
-  A13; when to give up an unanswered destination remains open (A12). Master still persists every
-  publication ([Requested, not met by master](#requested-not-met-by-master)).
+- A18. Publications owns the publication facts and transitions; the app-provided store owns
+  encoding, storage and terminal-record retention. The initial adapter is
+  `fava-publications-store-json`, storing each publication at an app-provided directory's
+  `<publication-id>.json`, as requested on 2026-10-07. Core Publications contains no filesystem
+  implementation or JSON codec. No old layout is migrated or tested for refusal
+  ([Verification](verification.md) A16, [Product](product.md) A9).
+  The synchronous `PublicationStore` boundary loads records with `load()` and saves the one
+  publication that changed with `save(PublicationRecord)`, including its terminal state. The canonical
+  `PublicationRecord` carries the event, public `PublicationProgress`, routing state, destinations and
+  relay answers; app-defined `published()` is derived alongside it. The record exposes the
+  Publications-owned terminal classification, so the adapter does not recreate that rule.
+  Status alone cannot resume signing or delivery. A whole-store persisted revision, opaque
+  owner-map envelope, public core codec and embedded file store are removed.
+  Runtime snapshots and revision signals still serve observation. The current caller contracts
+  are synchronous; an asynchronous coordinator is not proposed.
+- A19. Publications reports terminal transitions to the adapter; it does not choose an on-disk
+  retention algorithm or filter a durable queue itself. Only unfinished work resumes. Terminal
+  results remain in memory for the running process (A14, A21), and `published()` is not the
+  persistence cutoff. Terminal uses A13; when to give up an unanswered destination remains open
+  (A12). The user offered immediate deletion or periodic GC of terminal files. Immediate
+  deletion is the chosen initial JSON-adapter policy because it needs no timer; this is an agent
+  implementation decision within the alternatives the user authorized.
+  If an adapter retains terminal records, they must not resurrect unfinished work on restart.
 - A20. On restart, `Publications::new` reads the store and resumes: a publication still waiting
   for its signature asks Accounts to sign again (no signing request is persisted); a signed one not
   yet accepted is offered to Events again; an accepted one sends to its unanswered destinations; a
@@ -1393,8 +1420,9 @@ while publication.changed().await {
 routers may still add relays), `event()`, `error()` (`PublicationError::Signing` or
 `PublicationError::Event`), `destinations()`, `answers()` and `answer(relay)` (A9),
 `is_terminal()` and `published()` (A13, A13a). The event
-exists from admission; before signing it has an all-zero signature (A4). Its progress (signing,
-accepting, accepted, failed) is private.
+exists from admission; before signing it has an all-zero signature (A4). The adapter's
+`PublicationRecord` carries `PublicationProgress` (signing, accepting, accepted, failed);
+the runtime observation exposes the deliberate getters above rather than mutable record access.
 
 ### Signing and acceptance
 
@@ -1447,13 +1475,14 @@ kept as results in memory; only unfinished publications survive restart (A19).
 
 ### Storage and restart
 
-Publications commits its unfinished queue through an `UnpublishedQueueStore` on queue changes (A18, A19):
-`FileUnpublishedQueue` for apps, `MemoryUnpublishedQueue` for tests. A
-new `Publications` over the same store resumes signing, acceptance, routing and unanswered sends
-where they stood (A20). A store failure fails only the call that hit it, or loses that write (A17). `shutdown()` ends work without
-changing the unfinished durable queue (A28). Becoming terminal removes the queue entry; a
-later in-memory receipt change does not serialize terminal history. The file remains a simple
-whole-queue file, not a row database or a new journal.
+Publications owns the current state and tells the app-provided adapter when it changes (A18,
+A19). The adapter owns its encoding, files and retention. The initial JSON adapter uses one file
+per publication in the directory the app supplies; it is separate from `fava-publications`.
+`PublicationStore::save` receives one canonical record, including terminal transitions; the JSON
+adapter deletes terminal files (A18, A19). Restart restores the event and progress needed to resume signing, acceptance, routing
+and unanswered sends (A20), rather than reconstructing intent from a status label. A store
+failure fails admission or loses a later write (A17). `shutdown()` ends work while preserving
+unfinished intent (A28). Runtime terminal results stay readable regardless of adapter deletion.
 
 ### Building events
 
@@ -1479,8 +1508,3 @@ The user decided these; master does not do them.
   at 2026-08-15 09:35 the user made it "a follow up, not something we'll do in this effort". Firm, with no stated limit. Master
   never gives a destination up (A12). The same item is in
   [Relays](relays.md#requested-not-met-by-master).
-- Only unfinished items persist; a terminal result stays in memory and does not survive restart.
-  The 2026-10-01 terminal-any-way ruling supersedes the 2026-09-07 published cutoff. Master
-  persists every publication and has no terminal removal (A19). The user's "should probably"
-  signal for a waiting-to-publish button is met by
-  `Publications::current()` and `subscribe_changes()` (A16).

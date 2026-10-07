@@ -15,11 +15,11 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{Command, FromArgMatches, Subcommand};
+use e2e_support::MemoryPublicationStore;
 use fava::{Fava, Stores};
 use fava_accounts::{Accounts, AccountsSnapshot};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_live::Live;
-use fava_publications::MemoryUnpublishedQueue;
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy,
@@ -137,7 +137,7 @@ impl Session {
         let mut state = States::default();
         let fava = Fava::builder(Stores {
             event_cache: event_store,
-            unpublished_queue: MemoryUnpublishedQueue::new(),
+            publication_store: MemoryPublicationStore::new(),
         })
         .auth_policy(C::auth_policy(
             CurrentAccount(Arc::clone(&accounts)),

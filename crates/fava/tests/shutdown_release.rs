@@ -6,13 +6,15 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use e2e_support::MemoryPublicationStore;
 use fava::{Fava, Item, Scope, Stores, Subscription, Update};
 use fava_accounts::{Signer, SignerAvailability, SignerError};
 use fava_event_model::{EventRecord, ManualClock, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::AcceptError;
-use fava_publications::{FileUnpublishedQueue, MemoryUnpublishedQueue, PublishError};
+use fava_publications::PublishError;
+use fava_publications_store_json::JsonPublicationStore;
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, InboundFrame, OutboundFrame, channel_transport::ChannelTransport,
@@ -170,7 +172,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         ));
         std::fs::create_dir(&directory).unwrap();
         let event_path = directory.join("events.db");
-        let publication_path = directory.join("publications.json");
+        let publication_path = directory.join("publications");
         let relay: RelayUrl = "wss://accepted.example".parse().unwrap();
         let filter = Filter::new().kind(Kind::TextNote).author(keys.public_key());
 
@@ -181,7 +183,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
                 ManualClock::new(Timestamp::from_secs(10)),
             )
             .unwrap(),
-            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
+            publication_store: JsonPublicationStore::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -225,7 +227,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
                 ManualClock::new(Timestamp::from_secs(10)),
             )
             .unwrap(),
-            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
+            publication_store: JsonPublicationStore::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -284,7 +286,10 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         }
 
         // The relay sends the signed event on a REQ, so Events accepts it from that relay.
-        let read = reopened.relays().relay(relay.clone(), None).req([filter.clone()]);
+        let read = reopened
+            .relays()
+            .relay(relay.clone(), None)
+            .req([filter.clone()]);
         let mut connection = fixture.connects.recv().await.unwrap().succeed();
         let req = connection.writes.recv().await.unwrap();
         let OutboundFrame::Req {
@@ -350,7 +355,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
         drop(reopened);
         done.await;
         remove_sqlite(&event_path);
-        std::fs::remove_file(publication_path).unwrap();
+        std::fs::remove_dir_all(publication_path).unwrap();
         std::fs::remove_dir(directory).unwrap();
     })
     .await
@@ -358,7 +363,7 @@ async fn zero_signature_publication_restarts_and_completes_on_one_event_level() 
 }
 
 #[tokio::test]
-async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level() {
+async fn restart_keeps_unfinished_publication_and_event_view_after_terminal_records_are_deleted() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let keys = Keys::generate();
         let directory = std::env::temp_dir().join(format!(
@@ -368,7 +373,7 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         ));
         std::fs::create_dir(&directory).unwrap();
         let event_path = directory.join("events.db");
-        let publication_path = directory.join("publications.json");
+        let publication_path = directory.join("publications");
 
         let accepted = EventBuilder::new(Kind::TextNote, "accepted before restart")
             .custom_created_at(Timestamp::from_secs(20))
@@ -392,7 +397,7 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
             Signature::from_byte_array([1; 64]),
         );
         assert!(!failed.verify_signature());
-        let retained_ids = BTreeSet::from([failed.id, accepted.id, stopped.id]);
+        let retained_ids = BTreeSet::from([accepted.id, stopped.id]);
         let filter = Filter::new().kind(Kind::TextNote).author(keys.public_key());
 
         let (transport, _fixture) = ChannelTransport::new();
@@ -402,7 +407,7 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
                 ManualClock::new(Timestamp::from_secs(30)),
             )
             .unwrap(),
-            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
+            publication_store: JsonPublicationStore::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -458,23 +463,19 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
                 ManualClock::new(Timestamp::from_secs(30)),
             )
             .unwrap(),
-            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
+            publication_store: JsonPublicationStore::new(&publication_path),
         })
         .transport(transport)
         .build()
         .unwrap();
 
-        let failed_publication = reopened.publication(failed_id).unwrap();
+        assert!(reopened.publication(failed_id).is_none());
         let accepted_publication = reopened.publication(accepted_id).unwrap();
-        let stopped_publication = reopened.publication(stopped_id).unwrap();
-        assert_eq!(failed_publication.current().unwrap().event(), &failed);
-        assert!(failed_publication.current().unwrap().error().is_some());
+        assert!(reopened.publication(stopped_id).is_none());
         assert_eq!(accepted_publication.current().unwrap().event(), &accepted);
         assert!(accepted_publication.current().unwrap().error().is_none());
         assert!(!accepted_publication.current().unwrap().is_terminal());
-        assert_eq!(stopped_publication.current().unwrap().event(), &stopped);
-        assert!(stopped_publication.current().unwrap().is_terminal());
-        assert_eq!(reopened.count(std::slice::from_ref(&filter)).unwrap(), 3);
+        assert_eq!(reopened.count(std::slice::from_ref(&filter)).unwrap(), 2);
         assert_eq!(
             reopened
                 .query(std::slice::from_ref(&filter))
@@ -506,13 +507,11 @@ async fn restart_preserves_failed_accepted_and_stopped_publications_on_one_level
         let done = reopened.shutdown();
         drop(watch);
         drop(subscription);
-        drop(failed_publication);
         drop(accepted_publication);
-        drop(stopped_publication);
         drop(reopened);
         done.await;
         remove_sqlite(&event_path);
-        std::fs::remove_file(publication_path).unwrap();
+        std::fs::remove_dir_all(publication_path).unwrap();
         std::fs::remove_dir(directory).unwrap();
     })
     .await
@@ -528,7 +527,7 @@ async fn publications_shutdown_tracks_started_signing() {
         let (signer_lifetime, mut signer_dropped) = oneshot::channel();
         let fava = Fava::builder(Stores {
             event_cache: event_store(),
-            unpublished_queue: MemoryUnpublishedQueue::new(),
+            publication_store: MemoryPublicationStore::new(),
         })
         .build()
         .unwrap();
@@ -632,7 +631,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
         ));
         std::fs::create_dir(&directory).unwrap();
         let event_path = directory.join("events.db");
-        let publication_path = directory.join("publications.json");
+        let publication_path = directory.join("publications");
         let pause = Arc::new(Mutex::new(None));
         let (transport, mut fixture) = ChannelTransport::new();
         let fava = Fava::builder(Stores {
@@ -644,7 +643,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
                 .unwrap(),
                 next_read: pause.clone(),
             },
-            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
+            publication_store: JsonPublicationStore::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -710,7 +709,7 @@ async fn cancelled_acceptance_wrapper_does_not_hide_a_running_sqlite_job() {
         );
         drop(store);
         remove_sqlite(&event_path);
-        let _ = std::fs::remove_file(publication_path);
+        let _ = std::fs::remove_dir_all(publication_path);
         std::fs::remove_dir(directory).unwrap();
     })
     .await
@@ -754,7 +753,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         ));
         std::fs::create_dir(&directory).unwrap();
         let event_path = directory.join("events.db");
-        let publication_path = directory.join("publications.json");
+        let publication_path = directory.join("publications");
         let relay: RelayUrl = "wss://auth.example".parse().unwrap();
         let offline: RelayUrl = "wss://offline.example".parse().unwrap();
         let cached = EventBuilder::new(Kind::Metadata, "cached Alice")
@@ -771,7 +770,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         let (transport, mut fixture) = ChannelTransport::new();
         let fava = Fava::builder(Stores {
             event_cache: event_store,
-            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
+            publication_store: JsonPublicationStore::new(&publication_path),
         })
         .transport(transport)
         .auth_policy(Allow(keys.public_key()))
@@ -880,7 +879,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
                 ManualClock::new(Timestamp::from_secs(100)),
             )
             .unwrap(),
-            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
+            publication_store: JsonPublicationStore::new(&publication_path),
         })
         .transport(reopened_transport)
         .auth_policy(Allow(keys.public_key()))
@@ -930,7 +929,7 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
         drop(reopened_fava);
         reopened_done.await;
         remove_sqlite(&event_path);
-        let _ = std::fs::remove_file(publication_path);
+        let _ = std::fs::remove_dir_all(publication_path);
         std::fs::remove_dir(directory).unwrap();
     })
     .await
@@ -949,7 +948,7 @@ async fn shutdown_releases_a_real_outbox_routers_held_watch_and_live_lookup() {
         ));
         std::fs::create_dir(&directory).unwrap();
         let event_path = directory.join("events.db");
-        let publication_path = directory.join("publications.json");
+        let publication_path = directory.join("publications");
 
         let (transport, mut fixture) = ChannelTransport::new();
         let fava = Fava::builder(Stores {
@@ -958,7 +957,7 @@ async fn shutdown_releases_a_real_outbox_routers_held_watch_and_live_lookup() {
                 Default::default(),
             )
             .unwrap(),
-            unpublished_queue: FileUnpublishedQueue::new(&publication_path),
+            publication_store: JsonPublicationStore::new(&publication_path),
         })
         .transport(transport)
         .build()
@@ -1004,7 +1003,7 @@ async fn shutdown_releases_a_real_outbox_routers_held_watch_and_live_lookup() {
         );
         drop(reopened);
         remove_sqlite(&event_path);
-        let _ = std::fs::remove_file(publication_path);
+        let _ = std::fs::remove_dir_all(publication_path);
         std::fs::remove_dir(directory).unwrap();
     })
     .await

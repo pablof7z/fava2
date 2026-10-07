@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use e2e_support::MemoryPublicationStore;
 use fava::{Fava, Scope, Sources, Stores};
 use fava_event_model::{Source, SystemClock, VerifiedEvent};
 use fava_event_store::EventStore;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_publications::MemoryUnpublishedQueue;
 use fava_relay::{
     Decline, InboundFrame, OutboundFrame,
     channel_transport::{ChannelConnection, ChannelTransport, Control},
@@ -44,7 +44,7 @@ fn app(store: SqliteEventStore) -> (App, Control) {
     let (transport, control) = ChannelTransport::new();
     let fava = Fava::builder(Stores {
         event_cache: store,
-        unpublished_queue: MemoryUnpublishedQueue::new(),
+        publication_store: MemoryPublicationStore::new(),
     })
     .transport(transport)
     .auth_policy(Decline)

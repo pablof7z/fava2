@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use e2e_support::MemoryPublicationStore;
 use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_live::Value;
-use fava_publications::{MemoryUnpublishedQueue, Publications};
+use fava_publications::Publications;
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{InboundFrame, OutboundFrame, Relay, TransportError};
 use fava_relay_pools::RelayPool;
@@ -67,7 +68,7 @@ fn subscriptions(events: Events) -> Subscriptions {
     let relay_events = events.clone();
     let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
     let publications = Publications::new(
-        MemoryUnpublishedQueue::new(),
+        MemoryPublicationStore::new(),
         Accounts::new(),
         events.clone(),
         pool,
@@ -656,7 +657,11 @@ async fn invalid_event_count_reaches_the_relay_reply() {
     let mut net = network([(alice.public_key(), relay.clone())].into());
     let mut notes = net
         .subscriptions
-        .subscribe_default(Filter::new().kind(Kind::TextNote).author(alice.public_key()))
+        .subscribe_default(
+            Filter::new()
+                .kind(Kind::TextNote)
+                .author(alice.public_key()),
+        )
         .unwrap();
     let (_, mut connection) = connect(&mut net.control).await;
     let (subscription_id, filters) = req(written(&mut connection).await);

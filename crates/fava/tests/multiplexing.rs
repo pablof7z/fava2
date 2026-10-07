@@ -26,11 +26,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use e2e_support::MemoryPublicationStore;
 use fava::{Fava, Scope, Sources, Stores};
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_live::{Live, Value};
-use fava_publications::MemoryUnpublishedQueue;
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{InboundFrame, OutboundFrame};
 use fava_subscriptions::{Item, LiveFilter, Request, Results, Subscription};
@@ -504,7 +504,7 @@ impl Bench {
         let fava = Fava::builder(Stores {
             event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default())
                 .expect("SQLite store opens"),
-            unpublished_queue: MemoryUnpublishedQueue::new(),
+            publication_store: MemoryPublicationStore::new(),
         })
         .transport(transport)
         .build()
@@ -672,7 +672,7 @@ async fn one_event_from_five_relays() {
     let fava = Fava::builder(Stores {
         event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default())
             .expect("SQLite store opens"),
-        unpublished_queue: MemoryUnpublishedQueue::new(),
+        publication_store: MemoryPublicationStore::new(),
     })
     .transport(transport)
     .build()
@@ -2312,7 +2312,7 @@ fn accept_baseline() {
     let fava = Fava::builder(Stores {
         event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default())
             .expect("SQLite store opens"),
-        unpublished_queue: MemoryUnpublishedQueue::new(),
+        publication_store: MemoryPublicationStore::new(),
     })
     .build()
     .expect("infallible publication store");

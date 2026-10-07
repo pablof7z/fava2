@@ -116,12 +116,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use e2e_support::MemoryPublicationStore;
     use fava::{Item, Source, Stores};
     use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
     use fava_event_model::{EventRecord, SystemClock};
     use fava_event_store_sqlite::SqliteEventStore;
     use fava_live::Value;
-    use fava_publications::{MemoryUnpublishedQueue, Publication, PublicationState};
+    use fava_publications::{Publication, PublicationState};
     use nostr::prelude::{EventId, FinalizeEvent, Keys, SignEvent, Timestamp, UnsignedEvent};
 
     use super::*;
@@ -181,7 +182,7 @@ mod tests {
         ));
         let fava = Fava::builder(Stores {
             event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap(),
-            unpublished_queue: MemoryUnpublishedQueue::new(),
+            publication_store: MemoryPublicationStore::new(),
         })
         .build()
         .unwrap();

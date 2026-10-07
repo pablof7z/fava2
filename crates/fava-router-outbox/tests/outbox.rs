@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use e2e_support::MemoryPublicationStore;
 use fava::{Fava, Scope, Sources, Stores, Update};
 use fava_accounts::{Signer, SignerAvailability, SignerError};
 use fava_event_model::{EventRecord, Source, SystemClock, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_publications::MemoryUnpublishedQueue;
 use fava_relay::channel_transport::{ChannelConnection, ChannelTransport, Control};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -271,7 +271,7 @@ fn app_with_policy(cache: impl EventStore, policy: impl AuthenticationPolicy) ->
     let (transport, control) = ChannelTransport::new();
     let fava = Fava::builder(Stores {
         event_cache: cache,
-        unpublished_queue: MemoryUnpublishedQueue::new(),
+        publication_store: MemoryPublicationStore::new(),
     })
     .transport(transport)
     .auth_policy(policy)

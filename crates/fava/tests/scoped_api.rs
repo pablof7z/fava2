@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use e2e_support::MemoryPublicationStore;
 use fava::{Fava, FavaHandle, Scope, Sources, Stores, Update};
 use fava_event_model::SystemClock;
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_publications::{MemoryUnpublishedQueue, PublishError};
+use fava_publications::PublishError;
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, Filter, Keys, Kind, RelayUrl};
 
@@ -19,7 +20,7 @@ fn app() -> Fava {
     ));
     Fava::builder(Stores {
         event_cache: SqliteEventStore::<SystemClock>::create(path, Default::default()).unwrap(),
-        unpublished_queue: MemoryUnpublishedQueue::new(),
+        publication_store: MemoryPublicationStore::new(),
     })
     .build()
     .unwrap()

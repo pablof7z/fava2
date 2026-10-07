@@ -10,10 +10,11 @@ Publication progress never removes the retained Event.
 The owner retains stable `PublicationId` values, one Event, an
 error if signing or the event failed, whether the publication was stopped,
 acquired destination URLs, relay
-answers with their exact messages, and a revisioned complete level. `UnpublishedQueueStore`
-persists that level: `FileUnpublishedQueue` keeps it as one JSON file
-(written to a temporary file, synced, renamed over the file; a missing file is
-an empty level), and `MemoryUnpublishedQueue` is the volatile fixture. Explicit destinations are closed;
+answers with their exact messages, and a revisioned complete level. `PublicationStore`
+receives the changed `PublicationRecord`, including terminal transitions. The configured
+adapter owns its encoding, storage and retention. `fava-publications-store-json` stores one file
+per publication in the app's directory and deletes terminal records. Final results stay readable
+in memory. Explicit destinations are closed;
 routed destinations come from the shared `fava_routing::Routing` engine. Router
 identity and policy reasons are not publication state. The routed request carries
 the retained Event as a fixed snapshot when the route opens, including before signing.
@@ -33,8 +34,9 @@ use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_publications::{
-    MemoryUnpublishedQueue, Publications, PublishOptions, default_done_when,
+    Publications, PublishOptions, default_done_when,
 };
+use fava_publications_store_json::JsonPublicationStore;
 use fava_relay::Relay;
 use fava_relay_pools::RelayPool;
 use fava_routing::Routing;
@@ -47,7 +49,7 @@ let relays = RelayPool::new({
     move |url| Relay::new(url, transport.clone(), events.clone())
 });
 let publications = Publications::new(
-    MemoryUnpublishedQueue::new(),
+    JsonPublicationStore::new(dir.join("publications")),
     Accounts::new(),
     events,
     relays,
@@ -108,8 +110,9 @@ least one", and only once the routers have finished. To ask whether every
 relay accepted, read `answers()`.
 
 A routed publication's destination set closes when its route reports
-`finished()`. Until then `routing()` is true and the publication is not
-terminal.
+`finished()`. Until then `routing()` is true and ordinary completion is not
+terminal. Stop or failure is terminal immediately and releases Publications' owned
+signing, route and send handles.
 
 `Publication::changed()` is the publication-local wait. Each cloned handle
 reports retained revisions independently, changes to sibling publications do

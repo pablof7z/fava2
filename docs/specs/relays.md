@@ -847,6 +847,14 @@ WebSocket transport. The user rejected the deletion and authorized the transport
 unreadable text is skipped while the same socket session continues. The remaining proposals are
 not authorized for implementation by this message.
 
+> > Observe forged-event totals through Relay
+>
+> yes, $simplify this -- makes sense. Dont' say it as "forged", the term should be invalid_events()
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+The user approved moving the relay-wide observation from Req to Relay, and named it
+`invalid_events()`. Events still verifies each incoming event; Relay counts its rejection results.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -1034,9 +1042,11 @@ The user decided these; master does not do them.
   `Relay`, with a pool that keeps membership only.
 - A36. A relay that sends an event whose id or signature fails verification is counted, not
   dropped: `Events::accept` returns `BadId` or `BadSignature` for it, the relay adds each to one
-  per-relay total, and `Req::forged()` is that total as a `Live<u64>`. The subscription folds it
-  into `RelayReply::forged` ([Subscriptions](subscriptions.md) A7). The relay stays connected and
-  no relay policy is added; what a forging relay costs is the app's call (the user's "flag this to
+  per-Relay total, and `Relay::invalid_events()` is that total as a `Live<u64>`. The subscription
+  observes it once for that Relay and reports it as `RelayReply::invalid_events`
+  ([Subscriptions](subscriptions.md) A7). The total stays with that Relay identity across its
+  REQs and reconnects; separate required-account Relay instances have separate totals. The relay
+  stays connected and no relay policy is added; what an invalid event costs is the app's call (the user's "flag this to
   the app in some way, perhaps disconnect", 2026-07-11 08:00, is met by the flag).
 
 ## Design

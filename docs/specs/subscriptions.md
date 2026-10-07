@@ -785,6 +785,22 @@ Adjacent to [Routing](routing.md) and [Publications](publications.md): read dema
 destinations as discovered, without waiting for the route's final set. The cache arrangement is
 an example, not a new subscription cache mechanism (A11).
 
+> > Observe forged-event totals through Relay
+>
+> yes, $simplify this -- makes sense. Dont' say it as "forged", the term should be invalid_events()
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+Adjacent to [Relays](relays.md): subscriptions observe each Relay's total once and report it as
+`RelayReply::invalid_events`, replacing the observation through each held Req.
+
+> Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
+
+> Exclusive relays win; remove the rejection (Recommended)
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+Adjacent to [Scope](scope.md): the exclusive set determines read relay demand and suppresses
+router requests, while attribution from either set qualifies. No routing parameter remains.
+
 ## Assumptions
 
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
@@ -808,8 +824,8 @@ an example, not a new subscription cache mechanism (A11).
   is unwritten on the current connection, Active otherwise. EOSE is a flag beside it
   (`RelayReply::eosed`, A7), true when every open REQ has eosed; a Closed relay is not eosed. It
   is a flag, not a status value ([Relays](relays.md) A29).
-- A7. `RelayReply` carries `filters`, `status`, `eosed`, `closed` and `forged`. `closed` is the last CLOSED message from
-  the relay even while another REQ is open there, which `status` does not carry. `forged` is the
+- A7. `RelayReply` carries `filters`, `status`, `eosed`, `closed` and `invalid_events`. `closed` is the last CLOSED message from
+  the relay even while another REQ is open there, which `status` does not carry. `invalid_events` is the
   relay's lifetime count of events that failed id or signature verification ([Relays](relays.md) A36).
 - A8. The aggregate `eose` is true when the subscription asks no relay, false while its held
   relay demand has not caught up with the current request, and otherwise true when every routed

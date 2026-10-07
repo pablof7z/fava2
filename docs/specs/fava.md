@@ -292,18 +292,25 @@ The user decided these; master does not do them.
   Perfect" (08:58) after the agent said "nested directories are fine". Firm; the user asked it as "I
   don't know if it's idiomatic". Master keeps them flat under `crates/` (A13).
 
+> this should be up to the adapter that's used to persist this kind of stuff. fava-publications shouldn't know/care about what's the algorithm/storage that keeps this information. We should, initially, have a simple fava-publications-store-json that saves a $app-provided-path/<publication-id>.json with the status -- when something is terminated we can either delete or do some type of period GC on those files or something -- KISS, we dont need something super complex, we just need to ensure that a storage concern/details doesn't muddy the waters of the fava-publications crate (or whatever that existing crate is called)
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+Adjacent (Publications): Fava injects the domain store contract; the separate adapter owns
+encoding, the app-provided path and file retention. `publication_store` names that boundary
+without imposing an unfinished-queue retention policy.
+
 ## Assumptions
 
-- A1. The app passes its two stores as one value, `Stores { event_cache, unpublished_queue }`
-  (an `EventStore` and an `UnpublishedQueueStore`). `fava` builds Accounts, Events over the event cache,
-  the relay pool, Routing, Publications over the unpublished queue, and Subscriptions. The user
+- A1. The app passes its two stores as one value, `Stores { event_cache, publication_store }`
+  (an `EventStore` and a `PublicationStore`). `fava` builds Accounts, Events over the event cache,
+  the relay pool, Routing, Publications over the publication store, and Subscriptions. The user
   settled `.stores({ event_cache: ...., unpublished_queue: .... })` on 2026-09-07 08:58, and
   hedged the syntax ("just wild ideas", 08:34); `Stores { .. }` is an agent's spelling of that
   shape.
 - A2. One constructor: `Fava::builder(stores)`, then optional `.auth_policy(policy)`,
   `.transport(transport)` and `.done_when(f)` (what `PublicationState::published()` means for every
   publication; default `fava_publications::default_done_when`,
-  [Publications](publications.md) A13a), then `.build()`, which reads the unpublished queue and returns
+  [Publications](publications.md) A13a), then `.build()`, which reads the publication store and returns
   `Result<Fava, StoreFailure>`. A builder because the relay pool needs the transport and policy
   before any relay exists. The user sketched a list of policies (`.auth_policies([..])`, executed
   one by one until one decides); master takes one policy, and `auth_policy` replaces the previous
@@ -370,7 +377,7 @@ router crate and no protocol crate; `fava-router-outbox`, `fava-router-hints`, `
 // Illustrative, after the crate README; `indexer` and `fallback` are relay URLs.
 let fava = Fava::builder(Stores {
     event_cache: SqliteEventStore::create("events.sqlite", Default::default())?,
-    unpublished_queue: MemoryUnpublishedQueue::new(),
+    publication_store: JsonPublicationStore::new(app_path.join("publications")),
 })
 .build()?
 .routers(|fava| {

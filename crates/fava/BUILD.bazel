@@ -6,6 +6,7 @@ rust_doc_test(
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + [
         "//crates/fava-event-store-sqlite:lib",
+        "//crates/fava-publications-store-json:lib",
         "//crates/fava-router-fallback:lib",
         "//crates/fava-router-hints:lib",
         "//crates/fava-router-outbox:lib",
@@ -43,6 +44,7 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//examples/crates/e2e-support:lib",
         "//crates/fava-accounts:lib",
         "//crates/fava-event-model:lib",
         "//crates/fava-event-store:lib",
@@ -69,6 +71,7 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//examples/crates/e2e-support:lib",
         ":lib",
         "//crates/fava-live:lib",
         "//crates/fava-accounts:lib",
@@ -93,6 +96,8 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//examples/crates/e2e-support:lib",
+        "//crates/fava-publications-store-json:lib",
         ":lib",
         "//crates/fava-live:lib",
         "//crates/fava-accounts:lib",
@@ -118,6 +123,7 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//examples/crates/e2e-support:lib",
         ":lib",
         "//crates/fava-accounts:lib",
         "//crates/fava-event-model:lib",
@@ -143,6 +149,7 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//examples/crates/e2e-support:lib",
         ":lib",
         "//crates/fava-accounts:lib",
         "//crates/fava-event-model:lib",
@@ -166,6 +173,7 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//examples/crates/e2e-support:lib",
         ":lib",
         "//crates/fava-accounts:lib",
         "//crates/fava-event-model:lib",

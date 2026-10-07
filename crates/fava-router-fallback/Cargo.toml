@@ -13,7 +13,7 @@ nostr.workspace = true
 [dev-dependencies]
 fava.workspace = true
 fava-event-store-sqlite.workspace = true
-fava-publications.workspace = true
+fava-publications-store-json.workspace = true
 fava-router-app.workspace = true
 fava-router-outbox.workspace = true
 tokio.workspace = true

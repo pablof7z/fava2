@@ -12,6 +12,8 @@ fava-routing.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]
+e2e-support.workspace = true
+fava-publications-store-json.workspace = true
 fava-publications.workspace = true
 fava-event-store.workspace = true
 fava-event-store-sqlite.workspace = true

@@ -968,6 +968,38 @@ explanations of the other three proposals:
   event change on top of the best-known version at the time of publishing and hope for the best"
   (2026-09-04). The last holds. Lossless list-edit conflicts are out of scope (2026-09-07).
 
+The user corrected the publication-storage and Scope proposals, and approved observing invalid
+events through Relay. The adapter owns persistence details; deletion and periodic GC are candidate
+mechanisms, not a selected algorithm. For publication, an exclusive set replaces explicit and
+routed destinations. The exact message follows:
+
+> > Persist unfinished publications only
+>
+> this should be up to the adapter that's used to persist this kind of stuff. fava-publications shouldn't know/care about what's the algorithm/storage that keeps this information. We should, initially, have a simple fava-publications-store-json that saves a $app-provided-path/<publication-id>.json with the status -- when something is terminated we can either delete or do some type of period GC on those files or something -- KISS, we dont need something super complex, we just need to ensure that a storage concern/details doesn't muddy the waters of the fava-publications crate (or whatever that existing crate is called)
+>
+> > Let Scope compute publication relay selection
+>
+> Yes, good catch; exceptions/leakage or almost always signs that something wasn't properly done.
+>
+> That said, the example for on_relays/exclusive_relays for the publication flow doesn't make sense: if I do something like `fava.scope( on_relays = { A, B }, exclusive_relays = { B, C }).publish(event)` we should just ignore on_relays and publish to what's on exclusive_relays. Meaning, if the publish has on_relays and no exclusive_relays, we publish to  on_relays and to wherever the routers say. If we have exclusive_relays we dont ask for any routes from the routers and exclusively publish to wherever exclusive_relays says, regardless of what on_relays says.
+>
+> makes sense? lets make sure this is $cohesive -- if I'm getting something wrong let me know, don't just blindly comply.
+>
+> > Observe forged-event totals through Relay
+>
+> yes, $simplify this -- makes sense. Dont' say it as "forged", the term should be invalid_events()
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+
+The user then replaced the earlier routing flag and relay-set normalization rules for reads and
+writes:
+
+> Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
+
+> Exclusive relays win; remove the rejection (Recommended)
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+
 ## Routing
 
 - The library, not the app, deals with relay hints in NIP-19 references (`nevent1`, `naddr1`,

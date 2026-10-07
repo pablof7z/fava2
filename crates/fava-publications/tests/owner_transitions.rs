@@ -10,12 +10,13 @@ use std::{
     time::Duration,
 };
 
+use e2e_support::MemoryPublicationStore;
 use fava_accounts::Accounts;
 use fava_event_model::{EventRecord, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_publications::{MemoryUnpublishedQueue, Publications, PublishOptions, default_done_when};
+use fava_publications::{Publications, PublishOptions, default_done_when};
 use fava_relay::{InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport};
 use fava_relay_pools::RelayPool;
 use fava_routing::Routing;
@@ -112,7 +113,7 @@ fn open(accounts: Accounts, events: Events) -> Publications {
     let (transport, control) = ChannelTransport::new();
     Box::leak(Box::new(control));
     Publications::new(
-        MemoryUnpublishedQueue::new(),
+        MemoryPublicationStore::new(),
         accounts,
         events.clone(),
         pool(transport, events),
@@ -251,7 +252,7 @@ async fn a_delivery_stays_waiting_through_a_dropped_connection_until_the_relay_a
     let events = event_owner();
     let relays = pool(transport, events.clone());
     let publications = Publications::new(
-        MemoryUnpublishedQueue::new(),
+        MemoryPublicationStore::new(),
         Accounts::new(),
         events,
         relays.clone(),

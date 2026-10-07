@@ -6,6 +6,7 @@ rust-version = "1.90"
 publish = false
 
 [dependencies]
+fava-publications.workspace = true
 nostr = { version = "=0.45.3", default-features = false, features = ["os-rng", "std"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"

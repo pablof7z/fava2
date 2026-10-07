@@ -11,11 +11,11 @@ use e2e_repl::{
     AccountCommand, CommandError, Commands, EventCommand, KeyCommand, Output, Session, sent_by,
     wait_until,
 };
+use e2e_support::MemoryPublicationStore;
 use fava::{Fava, LiveFilter, RelayReply, RelayStatus, Request, Results, Scope, Sources, Stores};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_follows::follows;
 use fava_live::{Live, Value};
-use fava_publications::MemoryUnpublishedQueue;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_routing::Routers;
@@ -314,7 +314,7 @@ impl Seed {
             SqliteEventStore::create(&path, Default::default()).map_err(|error| fail(&error))?;
         let seeder = Fava::builder(Stores {
             event_cache,
-            unpublished_queue: MemoryUnpublishedQueue::new(),
+            publication_store: MemoryPublicationStore::new(),
         })
         .build()
         .map_err(|error| fail(&error))?;

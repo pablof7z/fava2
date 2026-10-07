@@ -17,7 +17,7 @@ state.
 # let fallback: nostr::prelude::RelayUrl = "wss://fallback.example".parse()?;
 use fava::{Fava, Stores};
 use fava_event_store_sqlite::SqliteEventStore;
-use fava_publications::MemoryUnpublishedQueue;
+use fava_publications_store_json::JsonPublicationStore;
 use fava_router_fallback::Fallback;
 use fava_router_hints::RelayHints;
 use fava_router_outbox::Outbox;
@@ -27,7 +27,7 @@ let event_cache: SqliteEventStore =
     SqliteEventStore::create("events.sqlite", Default::default())?;
 let fava = Fava::builder(Stores {
     event_cache,
-    unpublished_queue: MemoryUnpublishedQueue::new(),
+    publication_store: JsonPublicationStore::new("publications"),
 })
 .build()?
 .routers(|fava| {
@@ -52,12 +52,12 @@ explicit relays and destinations still work.
 # use std::collections::BTreeSet;
 # use fava::{Fava, Scope, Sources, Stores, Update};
 # use fava_event_store_sqlite::SqliteEventStore;
-# use fava_publications::MemoryUnpublishedQueue;
+# use fava_publications_store_json::JsonPublicationStore;
 # use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind};
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
-# let fava = Fava::builder(Stores { event_cache, unpublished_queue: MemoryUnpublishedQueue::new() })
+# let fava = Fava::builder(Stores { event_cache, publication_store: JsonPublicationStore::new("publications") })
 #     .build()?;
 # let bob = Keys::generate().public_key();
 # let relay: nostr::prelude::RelayUrl = "wss://relay.example".parse()?;

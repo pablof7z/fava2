@@ -1,4 +1,13 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "lib",
+    crate_name = "e2e_support",
+    srcs = ["src/lib.rs"],
+    edition = "2024",
+    deps = ["//crates/fava-publications:lib"],
+    visibility = ["//visibility:public"],
+)
 
 rust_binary(
     name = "nip01-wire",

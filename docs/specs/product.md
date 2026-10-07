@@ -1079,7 +1079,8 @@ connect, send and close ([Relays](relays.md)).
 |---|---|---|
 | `Accounts` | `fava-accounts` | Known accounts, the current account, their signers ([Accounts](accounts.md)) |
 | `Events` | `fava-events` over an `EventStore` | Verified accepted events ([Events](events.md), [Event store](event-store.md)) |
-| `Publications` | `fava-publications` over an `UnpublishedQueueStore` | Durable publishing intentions and each relay's answer ([Publications](publications.md)) |
+| `Publications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([Publications](publications.md)) |
+| Publication JSON storage | `fava-publications-store-json` | App-directory files, JSON encoding and terminal-file deletion ([Publications](publications.md) A18, A19) |
 | `RelayPool`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay connections, REQs, sends, counts, AUTH, NIP-11 ([Relays](relays.md), [Authentication](authentication.md)) |
 | `Routing` | `fava-routing` | The installed routers and each request's route ([Routing](routing.md)) |
 | `Subscriptions` | `fava-subscriptions` | What an app observes: each request, its results and its relays' replies ([Subscriptions](subscriptions.md)) |
@@ -1101,6 +1102,7 @@ no domain state of its own ([Fava](fava.md)).
 | `fava-event-store-sqlite` | The SQLite event store |
 | `fava-events` | Verified accepted events and their delivery to watches |
 | `fava-publications` | Durable publishing intentions, destinations and answers |
+| `fava-publications-store-json` | JSON publication storage in an app-provided directory |
 | `fava-relay` | One relay: connection, REQ, COUNT, EVENT, NOTICE, AUTH, NIP-11 |
 | `fava-relay-pools` | One relay per (URL, required account) |
 | `fava-transport-websocket` | The WebSocket and NIP-11 HTTP transport |

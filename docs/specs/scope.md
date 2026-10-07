@@ -661,6 +661,29 @@ shape (`Fava` cloneable, shutdown explicit); the user agreed ([Fava](fava.md)).
 agreement that exclusive scopes show local events: destination intent must match the exclusive relay set.
 Planning requested; implementation has not been authorized in this request.
 
+> > Let Scope compute publication relay selection
+>
+> Yes, good catch; exceptions/leakage or almost always signs that something wasn't properly done.
+>
+> That said, the example for on_relays/exclusive_relays for the publication flow doesn't make sense: if I do something like `fava.scope( on_relays = { A, B }, exclusive_relays = { B, C }).publish(event)` we should just ignore on_relays and publish to what's on exclusive_relays. Meaning, if the publish has on_relays and no exclusive_relays, we publish to  on_relays and to wherever the routers say. If we have exclusive_relays we dont ask for any routes from the routers and exclusively publish to wherever exclusive_relays says, regardless of what on_relays says.
+>
+> makes sense? lets make sure this is $cohesive -- if I'm getting something wrong let me know, don't just blindly comply.
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+For publication this supersedes the intersection design: exclusive destinations override
+`on_relays` and routers. Without an exclusive set, explicit destinations supplement incremental
+router destinations. The message does not change read admission or read relay demand.
+
+> Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
+
+> Exclusive relays win; remove the rejection (Recommended)
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+This supersedes the prior routing parameter, default-off normalization, and exclusive/routing
+rejection. Reads request the exclusive set and admit the union of both sets when both are
+present; publications use only the exclusive set. Otherwise explicit relays add to incremental
+router destinations. The `relays` switch still controls whether work asks the network.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -684,35 +707,34 @@ None. The two scope rules agents' working notes recorded as the user's both come
 
 - A1. `Scope` has two fields: `account`, an account key (`PublicKey`), and `sources` with
   `relays` (yes/no), `on_relays` and `exclusive_relays` (sets of `RelayUrl`), `cache` and
-  `routing` (yes/no). There is no relay type, policy type, session, signer or recent-check field
+  no routing parameter. There is no relay type, policy type, session, signer or recent-check field
   in it.
 - A2. Every field is partial: `Option` means "not supplied, inherit". `account` and
   `exclusive_relays` also need "clear", so they are `Update<Option<_>>`
   (`Update::Inherit` or `Update::Set(value)`, where `Set(None)` clears).
 - A3. The root defaults are: no account override, `relays` true, empty `on_relays`, no
-  `exclusive_relays`, `cache` true, `routing` true. With no account override an operation uses the
+  `exclusive_relays`, `cache` true. With no account override an operation uses the
   current account.
-- A4. Normalization looks only at the Scope being applied: `exclusive_relays` supplied without
-  `on_relays` also supplies `on_relays`; supplying either relay set without `routing` supplies
-  routing false; a `routing` value in the same Scope wins. The result is applied as plain values
-  (the user's "just normalize"). Clearing `exclusive_relays` later leaves `on_relays` and
-  routing as they were.
-- A5. A resolved scope with `exclusive_relays` set (even to an empty set) and routing on is
-  invalid whatever `relays` says. `Fava::scoped` and `Fava::apply` both return
-  `ScopeError::ExclusiveRelaysWithRouting` ("exclusive_relays cannot be set when routing is
-  enabled"); a refused `apply` changes no field. It is the only `ScopeError`.
+- A4. Scope applies supplied values without rewriting either relay set. `on_relays` is
+  additive for reads and writes. `exclusive_relays` suppresses routers, including when empty;
+  clearing it restores router participation whenever relay work is enabled. The 2026-10-07
+  answers supersede the previous default-off normalization.
+- A5. Exclusive relays win. There is no routing flag to contradict them and no Scope rejection
+  for that combination. The previous `ScopeError::ExclusiveRelaysWithRouting` is superseded.
 - A6. `exclusive_relays` limits what reads admit: a record passes when at least one of its
   actual sources is a listed relay, or a retained publication of that event has a listed relay
   among its intended destinations. `Source::Local` alone does not qualify: bare local acceptance
   or a publication awaiting its first routed destination has no matching intent. This is the
   rule from the 2026-09-30 correction.
   Intent does not add relay provenance. The same event's retained publications contribute the
-  union of their destinations (agent assumption). It also limits publication destinations: `FavaHandle::publish` sends to
-  `on_relays` intersected with `exclusive_relays`, per the user's 2026-09-17 10:09 definition
-  ("from what relays to accept events from or to publish to") confirmed at 10:36. `on_relays` need
-  not be inside `exclusive_relays` (the agent's subset rule was withdrawn on 2026-09-17 10:38); an
-  empty intersection is `PublishError::NoDeliveryPath` (A10). Routing is already off under an
-  exclusive scope (A5).
+  union of their destinations (agent assumption). For publication, `exclusive_relays` is the
+  complete destination set: it overrides `on_relays` and consults no routers, per the user's
+  2026-10-07 correction. With no exclusive set, `on_relays` supplements destinations routers
+  discover incrementally. `on_relays` need not be inside
+  `exclusive_relays`; an empty exclusive publication set is `PublishError::NoDeliveryPath` (A10).
+  Scope owns this selection policy; the facade delegates the resolved publication options.
+  Read demand and read admission retain their distinct sets: with an exclusive set, reads query
+  that set but admit matching provenance or retained intent in its union with `on_relays`.
 - A7. `cache` false omits stored history that the caller's filters select, for `query`, `count`,
   `watch` and `subscribe`; matches accepted after the call opens still arrive. Stored records a
   retained publication needs to be reduced correctly (its accepted copy, the current version of
@@ -730,12 +752,14 @@ None. The two scope rules agents' working notes recorded as the user's both come
   could satisfy the read's relay limits. The destination half is settled by the 2026-09-30
   correction; the cache half remains open.
 - A9. `relays` false means no relay work: reads open no REQ and consult no router, whatever
-  `on_relays` or routing say. Otherwise relay work is `on_relays` plus, when routing is on, what
-  routers add.
-- A10. A publish needs a delivery path: `relays` true and either a non-empty `on_relays` or
-  routing on. Otherwise it is refused with `PublishError::NoDeliveryPath` before anything else
+  the relay sets say. Otherwise an exclusive set is the entire network demand; without one,
+  network demand is `on_relays` plus destinations routers discover incrementally.
+- A10. A publish needs relay work enabled and either a non-empty exclusive set or no exclusive
+  set (so routers may discover destinations, whether or not `on_relays` is non-empty).
+  Otherwise it is refused with
+  `PublishError::NoDeliveryPath` before anything else
   happens. The scope itself stays valid; the refusal belongs to publishing
-  ([Publications](publications.md)). Protocol helpers never add a relay or turn routing on to
+  ([Publications](publications.md)). Protocol helpers never add a relay or remove exclusivity to
   avoid it. The user's 2026-09-18 "there is "local-only" publication" is read as "there is no
   local-only publication", from the rest of that sentence.
 - A11. `Fava` is cloneable; its clones share one set of defaults behind a mutex. `apply` merges
@@ -752,19 +776,23 @@ None. The two scope rules agents' working notes recorded as the user's both come
 - A13. How a scope reaches a request's inner inputs (for example, whether protocol helpers take a
   `FavaHandle` instead of `&Fava`) is not chosen; the user's requirement is only that the outer
   scope applies to them ([Requested, not met by master](#requested-not-met-by-master)).
-- A14. `watch` is `subscribe` with relay work and routing forced off, through the same code path.
+- A14. `watch` is `subscribe` with relay work disabled, through the same code path.
   `query` and `count` read the current event level once and never open relay work.
 - A15. A protocol crate that needs relays expresses them as a `Scope` and its event content as a
   transform of the unsigned event; the app publishes with both. A helper covering several groups
-  returns one `Scope` whose `on_relays` is their union, since merging two Scopes replaces
-  `on_relays`. The user's 2026-08-17 sketch had the group crate publish itself; how protocol
+  returns one `Scope` whose `exclusive_relays` is their host union, so fixed-host work does not
+  consult routers. Merging two Scopes replaces the supplied set. The user's 2026-08-17 sketch had the group crate publish itself; how protocol
   crates look is [Protocols](protocols.md)'.
 - A16. Relay sets in a scope are fixed values, never `Live`. A read over relays that change is
   reopened by the app with a new scope.
-- A17. A read with `relays` true, empty `on_relays` and routing off is valid: it opens no REQ and
-  still observes. Open: on 2026-09-07 the user asked that "empty relay set and a use_relays: true
-  or .publish() is a failure, right?"; the user's 2026-09-18 words make only the publish case an error,
-  and none settle the read case.
+- A17. A read with an empty exclusive set opens no REQ and no router, and still observes
+  matching events admitted under A6. An empty exclusive publication set has no delivery path.
+
+- A18. The 2026-10-07 answers settle the shared policy for reads and writes: remove the
+  routing parameter, make explicit relays additive, and let exclusive relays suppress routers.
+  Implementation is pending: the current Rust API still contains the superseded routing flag,
+  normalization and rejection. The Design examples below describe that current API until the
+  coordinated Scope/Subscriptions/Publications caller migration lands.
 
 ## Design
 
