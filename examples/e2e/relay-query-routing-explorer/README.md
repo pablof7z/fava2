@@ -64,7 +64,7 @@ let authors = Live::fixed(BTreeSet::from([direct]))
     .zip(&author.live())
     .zip(&followed)
     .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
-let subscription = fava.scoped(Scope { sources: Sources { on_relays: Some(relays), ..Sources::default() }, ..Scope::default() })?
+let subscription = fava.scoped(Scope { sources: Sources { exclusive_relays: Update::set(Some(relays)), ..Sources::default() }, ..Scope::default() })
     .subscribe(Request::new([LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors)]))?;
 let mut live = subscription.live();      // Live<Results>
 ```

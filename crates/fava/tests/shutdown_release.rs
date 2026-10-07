@@ -544,7 +544,6 @@ async fn publications_shutdown_tracks_started_signing() {
                 account: Update::set(Some(keys.public_key())),
                 ..Scope::default()
             })
-            .unwrap()
             .publish(EventBuilder::new(Kind::TextNote, "held publication signer"))
             .unwrap();
         signing.recv().await.unwrap();
@@ -834,7 +833,6 @@ async fn shutdown_waits_for_real_auth_job_and_reopens_sqlite_with_closed_views_r
                 },
                 ..fava::Scope::default()
             })
-            .unwrap()
             .publish(cached.clone())
             .unwrap();
         // Acceptance runs on the publication's own progress: wait for its change.

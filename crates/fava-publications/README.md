@@ -34,12 +34,13 @@ use fava_accounts::Accounts;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
 use fava_publications::{
-    Publications, PublishOptions, default_done_when,
+    Publications, default_done_when,
 };
 use fava_publications_store_json::JsonPublicationStore;
 use fava_relay::Relay;
 use fava_relay_pools::RelayPool;
 use fava_routing::Routing;
+use fava_scope::{ResolvedScope, Scope, Sources, Update};
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 
 let store: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
@@ -61,11 +62,13 @@ let event = EventBuilder::new(Kind::TextNote, "durable intent")
     .finalize(&Keys::generate())?;
 
 let publication = publications
-    .publish(event, PublishOptions {
-        on_relays: BTreeSet::from([relay]),
-        routing: false,
-        ..PublishOptions::default()
-    })
+    .publish(event, ResolvedScope::from(Scope {
+        sources: Sources {
+            exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+            ..Default::default()
+        },
+        ..Default::default()
+    }))
     .expect("a signed publication is durably accepted");
 publications.advance_event_acceptance();
 
@@ -78,8 +81,10 @@ assert!(state.event().verify_signature() && state.error().is_none());
 # }
 ```
 
-The event input carries no relay selection; `PublishOptions` contains the
-resolved relay work and account. For an `EventBuilder`, attach and select an
+The event input carries no relay selection; the owner receives the fixed
+`ResolvedScope` directly. Its explicit destinations come from Scope: exclusive
+relays when supplied, otherwise `on_relays` plus incremental router destinations.
+For an `EventBuilder`, attach and select an
 Accounts signer. Publications retains `Accounts::wait_and_sign` and progresses
 as the signer becomes available. A builder or all-zero Event for
 an account with no attached signer returns `PublishError::NoSigner` before any

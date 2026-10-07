@@ -76,7 +76,7 @@ fava.scoped(Scope {
         on_relays: Some(BTreeSet::from([relay.clone()])),
         ..Default::default()
     },
-})?.publish(signed_event)?;
+}).publish(signed_event)?;
 
 // One relay, for what only that relay says.
 let relay = fava.relays().relay(relay, None);
@@ -87,51 +87,38 @@ let document = relay.nip11();
 # }
 ```
 
-`Fava::apply(scope)?` atomically changes the shared defaults seen by later
-ordinary calls. `Fava::scoped(scope)?` snapshots those defaults, applies the
-partial scope, and returns a cloneable `FavaHandle`. Its `sign`, `publish`,
-`query`, `count`, `watch`, and `subscribe` methods all use that immutable
-snapshot; later `apply` calls cannot change admitted work. `watch` still forces
-both relay work and routing off: it consults no router and opens no relay
-request, regardless of that snapshot.
+`Fava::apply(scope)` atomically changes shared defaults. `Fava::scoped(scope)`
+snapshots those defaults, applies the partial scope, and returns a cloneable
+`FavaHandle`. Both are infallible. Its six operations use that fixed snapshot;
+later `apply` calls cannot change admitted work. Query, count and watch disable
+relay work internally and preserve read admission.
 
-`sources.on_relays` names relay URLs to ask or publish on. Routers may add URLs
-when `routing` is true. `exclusive_relays` limits admitted event sources to
-those relays or retained publications intended for those relays; a bare local
-event does not qualify. On its own it also supplies `on_relays`,
-and it limits publication destinations to those relays. Supplying either URL set defaults `routing` to false unless that
-same scope explicitly sets it true. `relays: false` opens no REQ, and a publish
-under it returns `PublishError::NoDeliveryPath`.
-`cache: false` omits accepted history selected by the caller's filters. Query
-and count still include matching retained publication records; watch and
-subscribe open with those same records, retain the accepted support needed for
-replacement and deletion, and observe future level changes. A scoped account
-selects signing and required read AUTH without changing the current account.
+`on_relays` adds explicit targets to destinations discovered by routers.
+`exclusive_relays` supplies the complete network work set and suppresses routers.
+With both sets, reads ask only the exclusive set but admit provenance or retained
+publication intent from either set; publications use only exclusive relays.
+Bare local provenance is insufficient for an exclusive read. An empty exclusive
+set creates no demand, while its reads can still admit on-relay records.
+Publishing with an empty exclusive set or `relays: false` returns
+`PublishError::NoDeliveryPath` before admission.
 
-A resolved scope with `exclusive_relays` set and routing enabled is rejected at
-`scoped` or `apply`. `scoped` returns no handle, and `apply` leaves all shared
-defaults unchanged. Exclusivity with omitted routing is valid because it
-normalizes routing to false; `on_relays` without exclusivity remains valid with
-routing enabled.
-
-Scope normalization produces ordinary patch values; Fava retains no record of
-whether a value was explicit or derived. Clearing `exclusive_relays` later does
-not undo a previously derived `on_relays` value or restore an earlier routing
-value, and the clear writes routing false when that Scope omits routing. Order
-matters: an `on_relays`-only Scope after `routing: true` writes routing false
-again. Callers that want a particular reset explicitly supply the desired
-`on_relays` and `routing` values, together in one Scope when needed atomically.
+Scope applies supplied values without rewriting either relay set. Clearing
+exclusivity restores router participation when relay work is enabled.
+`cache: false` omits accepted history selected by the caller's filters. Retained
+publication records still participate, and future matching events still arrive.
+A scoped account selects signing and required read AUTH without changing the
+current account.
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`,
-`ResolvedScope`, `ScopeError`), the subscription types (`Subscription`, `Request`,
+`ResolvedScope`), the subscription types (`Subscription`, `Request`,
 `LiveFilter`, `EventRecord`, `Item`, `Results`, `RelayReply`, `RelayStatus`), `EventStoreError` (the one error of `query`, `count`, `watch` and
 `subscribe`), the relay types (`Relay`, `Req`, `ReqPhase`, `ReqState`, `Count`, `Sent`,
 `RelayDocument`) and `RelayPool`.
 
 The builder declines every AUTH challenge and uses the WebSocket transport.
 `.transport(..)` takes another transport and `.auth_policy(..)` an AUTH
-policy; AUTH events are signed through Accounts. A publish needs relay work
-and either an explicit relay or routing; otherwise it returns
+policy; AUTH events are signed through Accounts. A publish needs relay work enabled and either
+a non-empty exclusive set or no exclusive set, so routers may discover destinations; otherwise it returns
 `PublishError::NoDeliveryPath` before admission. A routed publication may start
 with no destination. Dropping a `Publication` handle does not cancel the
 publication.

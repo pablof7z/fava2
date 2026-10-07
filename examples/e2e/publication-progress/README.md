@@ -51,10 +51,10 @@ Publishing is one call on a scope; the state is a snapshot with one answer per r
 
 ```rust
 let scope = Scope {
-    sources: Sources { on_relays: Some(relays), ..Sources::default() },
+    sources: Sources { exclusive_relays: Update::set(Some(relays)), ..Sources::default() },
     ..Scope::default()
 };
-let publication = fava.scoped(scope)?.publish(EventBuilder::new(Kind::TextNote, "hello"))?;
+let publication = fava.scoped(scope).publish(EventBuilder::new(Kind::TextNote, "hello"))?;
 let state = publication.current().expect("retained");
 state.answer(&relay);       // None (unanswered), Some(Sent::Accepted { .. }) or Some(Sent::Refused { .. })
 state.is_terminal();        // every destination answered and no router is still looking
@@ -77,7 +77,7 @@ expands without the app doing anything:
 
 ```rust
 let named = fava
-    .scoped(Scope { sources: Sources { on_relays: Some(indexer_only), ..Sources::default() }, ..Scope::default() })?
+    .scoped(Scope { sources: Sources { exclusive_relays: Update::set(Some(indexer_only)), ..Sources::default() }, ..Scope::default() })
     .subscribe(Request::new([control_events]))?
     .flat_map(|control| control.event().content.parse::<RelayUrl>().ok());
 

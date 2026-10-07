@@ -12,7 +12,9 @@ use e2e_repl::{
     wait_until,
 };
 use e2e_support::MemoryPublicationStore;
-use fava::{Fava, LiveFilter, RelayReply, RelayStatus, Request, Results, Scope, Sources, Stores};
+use fava::{
+    Fava, LiveFilter, RelayReply, RelayStatus, Request, Results, Scope, Sources, Stores, Update,
+};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_follows::follows;
 use fava_live::{Live, Value};
@@ -88,11 +90,12 @@ fn occurrences(
         .scoped(Scope {
             sources: Sources {
                 relays: Some(false),
+                on_relays: Some(BTreeSet::new()),
+                exclusive_relays: Update::set(None),
                 ..Sources::default()
             },
             ..Scope::default()
         })
-        .map_err(|error| fail(&error))?
         .query(&[Filter::new().ids(ids)])
         .map_err(|error| fail(&error))?;
     Ok(records
@@ -322,12 +325,12 @@ impl Seed {
             let publication = seeder
                 .scoped(Scope {
                     sources: Sources {
-                        on_relays: Some(BTreeSet::from([self.relay.clone()])),
+                        on_relays: Some(BTreeSet::new()),
+                        exclusive_relays: Update::set(Some(BTreeSet::from([self.relay.clone()]))),
                         ..Sources::default()
                     },
                     ..Scope::default()
                 })
-                .map_err(|error| fail(&error))?
                 .publish(event.clone())
                 .map_err(|error| fail(&error))?;
             loop {
@@ -446,12 +449,12 @@ impl QueryCommand {
                 let subscription = fava
                     .scoped(Scope {
                         sources: Sources {
-                            on_relays: Some(BTreeSet::from([relay.clone()])),
+                            on_relays: Some(BTreeSet::new()),
+                            exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
                             ..Sources::default()
                         },
                         ..Scope::default()
                     })
-                    .map_err(|error| fail(&error))?
                     .subscribe(Request::new([LiveFilter::from(
                         Filter::new().kind(Kind::TextNote),
                     )
@@ -583,11 +586,12 @@ impl RouteCommand {
                     .scoped(Scope {
                         sources: Sources {
                             relays: Some(false),
+                            on_relays: Some(BTreeSet::new()),
+                            exclusive_relays: Update::set(None),
                             ..Sources::default()
                         },
                         ..Scope::default()
                     })
-                    .map_err(|error| fail(&error))?
                     .count(&[Filter::new().kind(Kind::TextNote)])
                     .map_err(|error| fail(&error))?;
                 Ok(Output::record([

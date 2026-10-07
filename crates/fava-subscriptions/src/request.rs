@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fava_events::Source;
 use fava_live::{Input, Live};
+use fava_scope::ResolvedScope;
 use nostr::nips::nip19::Nip19Event;
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, SingleLetterTag};
 
 /// A filter whose set fields may follow live sets.
 ///
@@ -98,30 +98,6 @@ pub(crate) struct AppliedRequest {
     pub(crate) filters: Vec<Filter>,
 }
 
-/// Fixed execution context supplied when a subscription is admitted.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct SubscribeOptions {
-    pub relay_work: bool,
-    pub on_relays: BTreeSet<RelayUrl>,
-    pub routing: bool,
-    pub include_history: bool,
-    pub sources: Option<BTreeSet<Source>>,
-    pub account: Option<PublicKey>,
-}
-
-impl Default for SubscribeOptions {
-    fn default() -> Self {
-        Self {
-            relay_work: true,
-            on_relays: BTreeSet::new(),
-            routing: true,
-            include_history: true,
-            sources: None,
-            account: None,
-        }
-    }
-}
-
 /// What to subscribe to: filters (any of them matches), and where to ask.
 #[derive(Clone)]
 pub struct Request {
@@ -164,11 +140,11 @@ impl Request {
         AppliedRequest { filters }
     }
 
-    pub(crate) fn key(&self, options: &SubscribeOptions) -> RequestKey {
+    pub(crate) fn key(&self, scope: &ResolvedScope) -> RequestKey {
         RequestKey {
             filters: self.filters.iter().map(LiveFilter::key).collect(),
             event_references: self.event_references.clone(),
-            options: options.clone(),
+            scope: scope.clone(),
         }
     }
 
@@ -252,7 +228,7 @@ struct LiveFilterKey {
 pub(crate) struct RequestKey {
     filters: Vec<LiveFilterKey>,
     event_references: BTreeSet<Nip19Event>,
-    options: SubscribeOptions,
+    scope: ResolvedScope,
 }
 
 impl From<Filter> for Request {

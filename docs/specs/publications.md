@@ -1206,8 +1206,8 @@ set and disables router requests; otherwise explicit relays supplement increment
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
 Publication work uses Scope's resolved destination policy. Discovery still has its own pending
 state for incremental delivery and restart; that fact is not a routing configuration flag.
-The shared Scope API migration is pending ([Scope](scope.md) A18); the storage extraction does
-not claim that its new relay-selection policy is already implemented.
+Scope derives relay selection for Publications directly; its routing configuration parameter
+and the copied owner options are removed ([Scope](scope.md) A18, A19).
 
 ## Assumptions
 
@@ -1248,8 +1248,8 @@ not claim that its new relay-selection policy is already implemented.
   received, each `Sent::Accepted { message }` or `Sent::Refused { message }` with the relay's exact
   message. A destination with no answer is waiting; waiting, attempts, reasons for a destination
   and answer times are not stored.
-- A10. Destinations only grow. An explicit publication's destinations are exactly its
-  `on_relays`. A routed one starts from `on_relays` and adds every relay of each `Route` level it
+- A10. Destinations only grow. An exclusive publication's destinations are exactly its
+  exclusive set, ignoring `on_relays`. Without exclusivity it starts from `on_relays` and adds every relay of each `Route` level it
   observes, keeping a relay that a later level omits. A destination is sent to as soon as the
   event is accepted and the destination is committed, even while routing is unfinished. Discovery
   of another recipient's relays never gates those sends.
@@ -1304,8 +1304,9 @@ not claim that its new relay-selection policy is already implemented.
   `Publications::subscribe_changes()` wakes on any change but `Fava` does not hand out the owner.
   There is no separate pending list. The event input (`EventInput`) carries only the event; relays and account come from
   the scope ([Scope](scope.md)).
-- A17. A publish needs a delivery path, relay work on and either a non-empty `on_relays` or routing
-  on; otherwise it returns `PublishError::NoDeliveryPath` before anything is retained. Admission
+- A17. A publish needs relay work enabled and either a non-empty exclusive set or no exclusive
+  set (so routers may discover destinations). Otherwise it returns `PublishError::NoDeliveryPath`
+  before anything is retained. Admission
   saves the newly admitted publication record; if the store fails that write, `publish` returns
   `PublishError::Store(StoreFailure)` and retains nothing. That is the only place a store failure
   reaches a caller. After admission each transition updates memory and notifies observers whatever
@@ -1397,7 +1398,7 @@ not claim that its new relay-selection policy is already implemented.
 
 An app publishes with `Fava::publish` or `FavaHandle::publish`, giving an `EventInput`: an
 `EventBuilder` (the usual case) or a complete `Event`. The handle's resolved scope becomes
-`PublishOptions { relay_work, on_relays, routing, account }` ([Scope](scope.md)), and the call goes
+the canonical `ResolvedScope` ([Scope](scope.md)), and the call goes
 to `Publications::publish` in `fava-publications`. Publishing checks the delivery path (A17) and
 the author's signer (A2, A6), fixes the event (A3, A4, A5), commits it (A17), and returns a
 `Publication` handle at once. Nothing on the network is needed for that: publishing works offline.
@@ -1443,7 +1444,7 @@ same id, new signature. The event level and how reads combine it with stored eve
 
 ### Destinations and answers
 
-With routing off, the destinations are exactly `on_relays`. With routing on, Publications asks the
+With exclusivity, destinations are exactly the exclusive set. Otherwise Publications asks the
 shared `Routing` for a `Route` and adds each relay the route names, keeping any relay it has taken
 (A10, A23). It passes its retained event as the fixed route-opening snapshot, including while
 unsigned; `author()` reads `event.pubkey`. The acting account does not replace a supplied event's

@@ -845,7 +845,7 @@ router requests, while attribution from either set qualifies. No routing paramet
   `Request`.
 - A11. A subscription's relay work is exactly the demand it holds: one route for its current
   request, and one REQ per (relay, filter) pair that request wants, taken from the scope's
-  `on_relays` and, when routing is on, the route's destinations with their narrowed filters. Each
+  Scope's explicit work set and, without exclusivity, the route's destinations with their narrowed filters. Each
   newly discovered destination starts its REQs without waiting for the route to finish or for
   another pubkey's lookup. Each REQ is taken from the relay pool with the scope's account.
   Combining, covering and sharing REQs
@@ -893,8 +893,8 @@ router requests, while attribution from either set qualifies. No routing paramet
   task; results stay readable.
 - A22. All four reads (`subscribe`, `watch`, `query`, `count`) fail only with `EventStoreError`;
   there is no `SubscribeError`. `Subscriptions::subscribe` and `watch` always take
-  `SubscribeOptions` (no default-options doors), and the crate exports no timing probe.
-- A23. `watch` is `subscribe` with relay work and routing forced off, whatever the scope; `query`
+  the canonical `ResolvedScope` (no copied options), and the crate exports no timing probe.
+- A23. `watch` is `subscribe` with relay work disabled, whatever the scope; `query`
   and `count` open the same level without relay work and drop it. All four run through one
   `Subscriptions::open` path.
 - A24. The scope's account is used only to take relay connections that answer AUTH as that
@@ -941,12 +941,12 @@ Four operations read the level, with one code path (A23):
 
 All four apply the same source admission, NIP-01 matching, replacement, deletion, expiry,
 ordering and limits (A18). Each is called on `Fava` or on a `FavaHandle` from `fava.scoped(..)`;
-the handle passes its resolved scope as `SubscribeOptions` (`relay_work`, `on_relays`, `routing`,
-`include_history`, `sources`, `account`), and `Fava` does the same with its defaults
+the handle passes its canonical `ResolvedScope` directly, and `Fava` does the same with its defaults
 ([Scope](scope.md)). A read with relay work off asks no relay and consults no router, and still
 receives every qualifying matching event other operations bring in. Under `exclusive_relays`
-(`sources`) a read admits actual provenance from a listed relay or retained publication intent
-to a listed relay. Bare Local provenance is insufficient. All four reads use this rule before
+a read admits actual provenance or retained publication intent in the union of exclusive and
+on-relay sets. Network demand uses only the exclusive set and opens no router. Bare Local
+provenance is insufficient. All four reads use this rule before
 event reduction; actual sources stay unchanged by intended delivery, following the
 2026-09-30 correction.
 

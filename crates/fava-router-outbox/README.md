@@ -41,7 +41,7 @@ let fava = Fava::builder(Stores { event_cache, publication_store })
   the map with no relay work. It consumes the event level's selection without
   comparing event timestamps or choosing a winner. The same handle does one in-hand
   read before any indexer is asked.
-- A fixed-indexer handle, relay work enabled and routing disabled, drives each
+- A fixed-indexer handle, relay work limited to the indexers, drives each
   lookup: one shared `subscribe`, kind 10002, authored by exactly the pubkeys
   it still has no entry for, asked only of the configured indexers. Routes
   naming an already-looked-up pubkey join that lookup instead of asking again;

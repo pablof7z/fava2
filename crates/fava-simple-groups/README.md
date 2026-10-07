@@ -85,16 +85,16 @@ let builder = edit_metadata(&group, MetadataEdit {
     ..Default::default()
 });
 let event = builder.tag_value(group.clone())?;
-fava.scoped(scope([&group]))?.publish(event)?;
+fava.scoped(scope([&group])).publish(event)?;
 # Ok(())
 # }
 ```
 
 `tag_value` adds the group's `h` tag to the unsigned event; adding the same
 group twice adds two tags, as the app asked. `scope` supplies the
-union of the groups' host relays as fixed publication destinations, so routing
+union of the groups' host relays as exclusive publication destinations, so routing
 is bypassed. Calling `scope` with
-no groups returns an empty scope, and publishing under it is refused with
+no groups returns an empty exclusive relay set, and publishing under it is refused with
 `PublishError::NoDeliveryPath`.
 
 This crate keeps no state of its own. It opens subscriptions through `fava`

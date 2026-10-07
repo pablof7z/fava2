@@ -43,11 +43,11 @@ fn stored(fava: &App, id: EventId) -> u64 {
         sources: Sources {
             relays: Some(false),
             cache: Some(true),
+            exclusive_relays: Update::set(None),
             ..Sources::default()
         },
         ..Scope::default()
     })
-    .unwrap()
     .count(&[Filter::new().id(id)])
     .unwrap()
 }
@@ -478,8 +478,7 @@ async fn a_newer_list_from_anywhere_changes_the_next_picks_without_asking_the_in
             cache: Some(false),
             ..Sources::default()
         },
-    })
-    .unwrap();
+    });
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&alice]));
     assert_eq!(relays(&route.snapshot()), BTreeSet::from([relay("old")]));
@@ -549,8 +548,7 @@ async fn a_queued_relay_list_updates_routing_through_the_fava_event_level() {
             cache: Some(false),
             ..Sources::default()
         },
-    })
-    .unwrap();
+    });
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&alice]));
     assert!(relays(&route.snapshot()).is_empty());
@@ -1201,8 +1199,7 @@ async fn an_indexer_asks_for_authentication_with_no_route_account() {
     fava.apply(Scope {
         account: Update::set(Some(alice.public_key())),
         ..Scope::default()
-    })
-    .unwrap();
+    });
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&bob]));
     let mut indexer = transport.connects.recv().await.unwrap().succeed();
@@ -1361,12 +1358,10 @@ async fn hostile_defaults_do_not_redirect_indexer_lookups() {
         sources: Sources {
             on_relays: Some(BTreeSet::from([relay("hostile")])),
             exclusive_relays: Update::set(Some(BTreeSet::from([relay("hostile")]))),
-            routing: Some(false),
             ..Sources::default()
         },
         ..Scope::default()
-    })
-    .unwrap();
+    });
     let routing = engine(&fava, false);
     let route = routing.route(read(&[&bob]));
     let attempt = transport.connects.recv().await.unwrap();
@@ -1656,7 +1651,7 @@ async fn dropping_a_cloned_fava_handle_releases_no_application_owner() {
     let bob = Keys::generate();
     let (fava, mut transport) = app(event_owner());
     accept(&fava, relay_list(&bob, 100, &["r1"], &[]));
-    let handle = fava.scoped(Scope::default()).unwrap();
+    let handle = fava.scoped(Scope::default());
     drop(handle.clone());
     drop(handle);
 

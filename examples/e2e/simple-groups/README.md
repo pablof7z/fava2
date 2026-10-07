@@ -51,9 +51,9 @@ let states = state_of(&fava, BTreeSet::from([group.clone()]))?; // Live<Vec<Simp
 let notes = events_in(&fava, BTreeSet::from([group.clone()]), Filter::new().kind(Kind::TextNote))?;
 
 // A management builder carries its group's `h` tag; a post gets one per group, added by `tag_value`.
-fava.scoped(scope([&group]))?.publish(edit_metadata(&group, MetadataEdit { name: Some(name), ..Default::default() }))?;
+fava.scoped(scope([&group])).publish(edit_metadata(&group, MetadataEdit { name: Some(name), ..Default::default() }))?;
 let post = EventBuilder::new(Kind::TextNote, "hello").tag_value(a.clone())?.tag_value(b.clone())?;
-fava.scoped(scope([&a, &b]))?.publish(post)?;
+fava.scoped(scope([&a, &b])).publish(post)?;
 
 let saved = saved_by(&fava, Live::fixed(BTreeSet::from([author])))?; // Live<BTreeSet<SimpleGroup>>
 ```

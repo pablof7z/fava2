@@ -7,11 +7,12 @@ use fava_accounts::Accounts;
 use fava_event_model::{Source, SystemClock};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_publications::{Publications, PublishOptions};
+use fava_publications::Publications;
 use fava_relay::Relay;
 use fava_relay::channel_transport::ChannelTransport;
 use fava_relay_pools::RelayPool;
 use fava_routing::Routing;
+use fava_scope::ResolvedScope;
 use fava_subscriptions::Subscriptions;
 use nostr::prelude::*;
 
@@ -75,13 +76,10 @@ async fn sync_bench() {
         Signature::from_byte_array([1; 64]),
     );
     let _retained = publications
-        .publish(malformed, PublishOptions::default())
+        .publish(malformed, ResolvedScope::default())
         .unwrap();
     let subscription = Subscriptions::new(events.clone(), publications)
-        .subscribe(
-            Filter::new().kind(Kind::TextNote),
-            fava_subscriptions::SubscribeOptions::default(),
-        )
+        .subscribe(Filter::new().kind(Kind::TextNote), ResolvedScope::default())
         .unwrap();
     assert_eq!(subscription.live().snapshot().events.len(), 10_000);
 

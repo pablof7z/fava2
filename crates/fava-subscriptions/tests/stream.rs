@@ -18,9 +18,8 @@ use fava_relay_pools::RelayPool;
 use fava_routing::{
     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
 };
-use fava_subscriptions::{
-    Item, LiveFilter, RelayStatus, Request, SubscribeOptions, Subscription, Subscriptions,
-};
+use fava_scope::{ResolvedScope, Scope, Sources, Update};
+use fava_subscriptions::{Item, LiveFilter, RelayStatus, Request, Subscription, Subscriptions};
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
     Timestamp,
@@ -39,7 +38,7 @@ impl DefaultOptions for Subscriptions {
         &self,
         request: impl Into<Request>,
     ) -> Result<Subscription, fava_event_store::EventStoreError> {
-        self.subscribe(request, SubscribeOptions::default())
+        self.subscribe(request, ResolvedScope::default())
     }
 }
 
@@ -117,12 +116,14 @@ fn added(item: Item) -> EventId {
     }
 }
 
-fn on_relays(relays: BTreeSet<RelayUrl>) -> SubscribeOptions {
-    SubscribeOptions {
-        on_relays: relays,
-        routing: false,
-        ..SubscribeOptions::default()
-    }
+fn on_relays(relays: BTreeSet<RelayUrl>) -> ResolvedScope {
+    ResolvedScope::from(Scope {
+        sources: Sources {
+            exclusive_relays: Update::set(Some(relays)),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
 }
 
 fn relay_added(item: Item, expected: &RelayUrl) -> Vec<Filter> {
@@ -1199,10 +1200,13 @@ async fn explicit_relays_ask_no_router_and_dropping_closes_the_reqs() {
 async fn equal_fixed_options_share_and_different_explicit_relays_do_not() {
     let net = network(BTreeMap::new());
     let request = Request::new([Filter::new().kind(Kind::TextNote)]);
-    let options = SubscribeOptions {
-        on_relays: set([relay_of("h")]),
-        ..SubscribeOptions::default()
-    };
+    let options = ResolvedScope::from(Scope {
+        sources: Sources {
+            on_relays: Some(set([relay_of("h")])),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
     let _first = net
         .subscriptions
         .subscribe(request.clone(), options.clone())
@@ -1217,10 +1221,13 @@ async fn equal_fixed_options_share_and_different_explicit_relays_do_not() {
         .subscriptions
         .subscribe(
             request,
-            SubscribeOptions {
-                on_relays: set([relay_of("i")]),
-                ..SubscribeOptions::default()
-            },
+            ResolvedScope::from(Scope {
+                sources: Sources {
+                    on_relays: Some(set([relay_of("i")])),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
         )
         .unwrap();
     wait_for(|| net.router.opened.load(Ordering::SeqCst) == 2).await;
@@ -1236,24 +1243,28 @@ async fn different_required_accounts_open_separate_connections() {
         .subscriptions
         .subscribe(
             request.clone(),
-            SubscribeOptions {
-                on_relays: set([relay.clone()]),
-                account: Some(alice.public_key()),
-                routing: false,
-                ..SubscribeOptions::default()
-            },
+            ResolvedScope::from(Scope {
+                account: Update::set(Some(alice.public_key())),
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(set([relay.clone()]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
         )
         .unwrap();
     let _bob = net
         .subscriptions
         .subscribe(
             request,
-            SubscribeOptions {
-                on_relays: set([relay.clone()]),
-                account: Some(bob.public_key()),
-                routing: false,
-                ..SubscribeOptions::default()
-            },
+            ResolvedScope::from(Scope {
+                account: Update::set(Some(bob.public_key())),
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(set([relay.clone()]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
         )
         .unwrap();
 
@@ -1275,24 +1286,28 @@ async fn no_required_account_and_required_account_open_separate_connections() {
         .subscriptions
         .subscribe(
             request.clone(),
-            SubscribeOptions {
-                on_relays: set([relay.clone()]),
-                account: None,
-                routing: false,
-                ..SubscribeOptions::default()
-            },
+            ResolvedScope::from(Scope {
+                account: Update::set(None),
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(set([relay.clone()]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
         )
         .unwrap();
     let _alice = net
         .subscriptions
         .subscribe(
             request,
-            SubscribeOptions {
-                on_relays: set([relay.clone()]),
-                account: Some(alice.public_key()),
-                routing: false,
-                ..SubscribeOptions::default()
-            },
+            ResolvedScope::from(Scope {
+                account: Update::set(Some(alice.public_key())),
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(set([relay.clone()]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
         )
         .unwrap();
 
@@ -1313,12 +1328,14 @@ async fn same_required_account_shares_one_connection_with_distinct_reqs() {
         .kind(Kind::TextNote)
         .author(alice.public_key());
     let metadata = Filter::new().kind(Kind::Metadata).author(bob.public_key());
-    let options = SubscribeOptions {
-        on_relays: set([relay.clone()]),
-        account: Some(alice.public_key()),
-        routing: false,
-        ..SubscribeOptions::default()
-    };
+    let options = ResolvedScope::from(Scope {
+        account: Update::set(Some(alice.public_key())),
+        sources: Sources {
+            exclusive_relays: Update::set(Some(set([relay.clone()]))),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
     let _notes = net
         .subscriptions
         .subscribe(Request::new([text_notes.clone()]), options.clone())
@@ -1352,10 +1369,13 @@ async fn router_route_changes_add_beside_retained_router_and_explicit_relays() {
         .subscriptions
         .subscribe(
             Request::new([filter.clone()]),
-            SubscribeOptions {
-                on_relays: set([relay_of("h")]),
-                ..SubscribeOptions::default()
-            },
+            ResolvedScope::from(Scope {
+                sources: Sources {
+                    on_relays: Some(set([relay_of("h")])),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
         )
         .unwrap();
     let results = notes.live();
@@ -1409,10 +1429,13 @@ async fn an_empty_live_set_opens_no_req() {
         .subscriptions
         .subscribe(
             Request::new([LiveFilter::from(Filter::new()).ids(liked.live())]),
-            SubscribeOptions {
-                on_relays: set([relay_of("f")]),
-                ..SubscribeOptions::default()
-            },
+            ResolvedScope::from(Scope {
+                sources: Sources {
+                    on_relays: Some(set([relay_of("f")])),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
         )
         .unwrap();
     assert!(

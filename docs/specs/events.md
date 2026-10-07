@@ -618,8 +618,9 @@ for it to be simplified.
 - A12. A watch opens with `WatchOptions { include_history }`, the scope's cache flag.
   `include_history: false` skips the stored history at opening and at refiltering, and takes part
   in the save decision (A26). A watch has no source restriction: the scope's
-  exclusive relays restrict what an app observes one level up, once: `fava` sets
-  `SubscribeOptions.sources` from `Scope::exclusive_relays` and Subscriptions applies it
+  exclusive relays restrict what an app observes one level up, once: `fava` passes the canonical
+  `ResolvedScope`, Scope derives the optional exclusive/on-relay admission union, and
+  Subscriptions applies it
   ([Subscriptions](subscriptions.md)). Deleted `WatchOptions.sources` by the user's 2026-09-15 07:36
   objection to source-restricted reads besides the scope and his 2026-09-11 rule that no API is
   kept because of a test. Folding `watch` and `watch_with_options` into one `watch(filters,

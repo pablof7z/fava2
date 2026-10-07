@@ -1,7 +1,6 @@
 //! Thin production assembly for autonomous Fava domain owners.
 #![doc = include_str!("../README.md")]
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
@@ -11,19 +10,21 @@ pub use fava_event_store::EventStoreError;
 use fava_events::Events;
 use fava_publications::{
     Publication, PublicationId, PublicationState, PublicationStore, Publications,
-    PublicationsSnapshot, PublishError, PublishOptions, StoreFailure, default_done_when,
+    PublicationsSnapshot, PublishError, StoreFailure, default_done_when,
 };
 use fava_relay::{AuthenticationPolicy, AuthenticationSigner, BoxFuture, Decline, Transport};
 use fava_routing::{Routers, Routing};
-use fava_subscriptions::{SubscribeOptions, Subscriptions};
+use fava_subscriptions::Subscriptions;
 use fava_transport_websocket::WebSocketTransport;
-use nostr::prelude::{Event, EventBuilder, Filter, PublicKey, RelayUrl};
+#[cfg(test)]
+use nostr::prelude::RelayUrl;
+use nostr::prelude::{Event, EventBuilder, Filter, PublicKey};
 
 pub use fava_events::{AcceptError, EventRecord, Source};
 pub use fava_publications::EventInput;
 pub use fava_relay::{Count, Relay, RelayDocument, Req, ReqPhase, ReqState, Sent};
 pub use fava_relay_pools::RelayPool;
-pub use fava_scope::{ResolvedScope, Scope, ScopeError, Sources, Update};
+pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
 pub use fava_subscriptions::{
     Item, LiveFilter, RelayReply, RelayStatus, Request, Results, Subscription,
 };
@@ -92,7 +93,7 @@ impl Fava {
     }
 
     /// Atomically merges a partial operation context into the shared defaults.
-    pub fn apply(&self, scope: Scope) -> Result<(), ScopeError> {
+    pub fn apply(&self, scope: Scope) {
         self.defaults
             .lock()
             .expect("Fava defaults lock poisoned")
@@ -100,15 +101,15 @@ impl Fava {
     }
 
     /// Snapshots the shared defaults and applies one independent local scope.
-    pub fn scoped(&self, scope: Scope) -> Result<FavaHandle, ScopeError> {
+    pub fn scoped(&self, scope: Scope) -> FavaHandle {
         let mut resolved = {
             self.defaults
                 .lock()
                 .expect("Fava defaults lock poisoned")
                 .clone()
         };
-        resolved.apply(&scope)?;
-        Ok(self.handle(resolved))
+        resolved.apply(&scope);
+        self.handle(resolved)
     }
 
     fn default_handle(&self) -> FavaHandle {
@@ -307,62 +308,24 @@ impl FavaHandle {
     }
 
     pub fn publish(&self, event: impl Into<EventInput>) -> Result<Publication, PublishError> {
-        let on_relays = match self.scope.exclusive_relays() {
-            Some(exclusive) => self
-                .scope
-                .on_relays()
-                .intersection(exclusive)
-                .cloned()
-                .collect(),
-            None => self.scope.on_relays().clone(),
-        };
-        self.publications.publish(
-            event,
-            PublishOptions {
-                relay_work: self.scope.relays(),
-                on_relays,
-                routing: self.scope.routing(),
-                account: self.scope.account(),
-            },
-        )
+        self.publications.publish(event, self.scope.clone())
     }
 
     pub fn query(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, EventStoreError> {
-        self.subscriptions
-            .query(filters, self.subscription_options())
+        self.subscriptions.query(filters, self.scope.clone())
     }
 
     pub fn count(&self, filters: &[Filter]) -> Result<u64, EventStoreError> {
-        self.subscriptions
-            .count(filters, self.subscription_options())
+        self.subscriptions.count(filters, self.scope.clone())
     }
 
     pub fn watch(&self, request: impl Into<Request>) -> Result<Subscription, EventStoreError> {
-        self.subscriptions
-            .watch(request, self.subscription_options())
+        self.subscriptions.watch(request, self.scope.clone())
     }
 
     pub fn subscribe(&self, request: impl Into<Request>) -> Result<Subscription, EventStoreError> {
-        self.subscriptions
-            .subscribe(request, self.subscription_options())
+        self.subscriptions.subscribe(request, self.scope.clone())
     }
-
-    fn subscription_options(&self) -> SubscribeOptions {
-        SubscribeOptions {
-            relay_work: self.scope.relays(),
-            on_relays: self.scope.on_relays().clone(),
-            routing: self.scope.routing(),
-            include_history: self.scope.cache(),
-            sources: relay_sources(self.scope.exclusive_relays()),
-            account: self.scope.account(),
-        }
-    }
-}
-
-/// Actual relay sources admitted by an exclusive scope. Subscriptions also
-/// admits retained publications intended for those relays.
-fn relay_sources(relays: Option<&BTreeSet<RelayUrl>>) -> Option<BTreeSet<Source>> {
-    relays.map(|relays| relays.iter().cloned().map(Source::Relay).collect())
 }
 
 #[cfg(test)]
@@ -558,7 +521,6 @@ mod tests {
                     ..Sources::default()
                 },
             })
-            .unwrap()
         };
 
         let _bob_subscription = scoped(bob.public_key())
@@ -606,7 +568,6 @@ mod tests {
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .subscribe(filter.clone())
             .unwrap();
         assert!(
@@ -624,7 +585,6 @@ mod tests {
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .subscribe(filter)
             .unwrap();
         let mut connection = connect(&mut control).await;
@@ -704,18 +664,16 @@ mod tests {
         ));
 
         let filter = Filter::new().kind(Kind::TextNote);
-        let restricted = fava
-            .scoped(Scope {
-                sources: Sources {
-                    relays: Some(false),
-                    on_relays: Some(BTreeSet::from([relay()])),
-                    exclusive_relays: Update::set(Some(BTreeSet::from([allowed.clone()]))),
-                    cache: Some(true),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
+        let restricted = fava.scoped(Scope {
+            sources: Sources {
+                relays: Some(false),
+                on_relays: Some(BTreeSet::from([relay()])),
+                exclusive_relays: Update::set(Some(BTreeSet::from([allowed.clone()]))),
+                cache: Some(true),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         let records = restricted.query(std::slice::from_ref(&filter)).unwrap();
         let expected = BTreeSet::from([from_allowed.id]);
         assert_eq!(
@@ -739,17 +697,15 @@ mod tests {
             expected
         );
 
-        let future_only = fava
-            .scoped(Scope {
-                sources: Sources {
-                    relays: Some(false),
-                    exclusive_relays: Update::set(Some(BTreeSet::from([allowed.clone()]))),
-                    cache: Some(false),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
+        let future_only = fava.scoped(Scope {
+            sources: Sources {
+                relays: Some(false),
+                exclusive_relays: Update::set(Some(BTreeSet::from([allowed.clone()]))),
+                cache: Some(false),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         assert!(
             future_only
                 .query(std::slice::from_ref(&filter))
@@ -788,7 +744,6 @@ mod tests {
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(EventBuilder::new(Kind::TextNote, content))
             .unwrap()
         };
@@ -805,17 +760,15 @@ mod tests {
             Signature::from_byte_array([0; 64])
         );
         for cache in [false, true] {
-            let handle = fava
-                .scoped(Scope {
-                    sources: Sources {
-                        relays: Some(false),
-                        cache: Some(cache),
-                        exclusive_relays: Update::set(Some(BTreeSet::from([selected.clone()]))),
-                        ..Sources::default()
-                    },
-                    ..Scope::default()
-                })
-                .unwrap();
+            let handle = fava.scoped(Scope {
+                sources: Sources {
+                    relays: Some(false),
+                    cache: Some(cache),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([selected.clone()]))),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            });
             let records = handle.query(std::slice::from_ref(&filter)).unwrap();
             assert_eq!(
                 records
@@ -843,32 +796,28 @@ mod tests {
         }
         intended.stop().unwrap();
         outside.stop().unwrap();
-        let handle = fava
-            .scoped(Scope {
-                sources: Sources {
-                    relays: Some(false),
-                    exclusive_relays: Update::set(Some(BTreeSet::from([selected]))),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
+        let handle = fava.scoped(Scope {
+            sources: Sources {
+                relays: Some(false),
+                exclusive_relays: Update::set(Some(BTreeSet::from([selected]))),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         assert_eq!(
             handle.query(std::slice::from_ref(&filter)).unwrap()[0]
                 .event()
                 .id,
             expected
         );
-        let empty = fava
-            .scoped(Scope {
-                sources: Sources {
-                    relays: Some(false),
-                    exclusive_relays: Update::set(Some(BTreeSet::new())),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
+        let empty = fava.scoped(Scope {
+            sources: Sources {
+                relays: Some(false),
+                exclusive_relays: Update::set(Some(BTreeSet::new())),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         assert_eq!(empty.count(&[filter]).unwrap(), 0);
         assert_eq!(fava.count(&[Filter::new().id(bare.id)]).unwrap(), 1);
         fava.shutdown().await;
@@ -905,10 +854,9 @@ mod tests {
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(event.clone())
             .unwrap();
-        let handle = fava.scoped(scope.clone()).unwrap();
+        let handle = fava.scoped(scope.clone());
         let read = handle.watch(Filter::new().id(event.id)).unwrap();
         let mut connection = connect(&mut control).await;
         assert!(matches!(written(&mut connection).await,
@@ -946,7 +894,6 @@ mod tests {
         .unwrap();
         let records = reopened
             .scoped(scope)
-            .unwrap()
             .query(&[Filter::new().id(event.id)])
             .unwrap();
         assert!(records.is_empty());
@@ -954,54 +901,213 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn subscription_demand_relays_and_admitted_relays_are_independent() {
-        let (fava, _control) = app();
-        let asked: RelayUrl = "wss://asked.example".parse().unwrap();
-        let admitted: RelayUrl = "wss://admitted.example".parse().unwrap();
-        let filter = Filter::new().kind(Kind::TextNote);
-        let subscription = fava
-            .scoped(Scope {
-                sources: Sources {
-                    on_relays: Some(BTreeSet::from([asked.clone()])),
-                    exclusive_relays: Update::set(Some(BTreeSet::from([admitted.clone()]))),
-                    ..Sources::default()
-                },
-                ..Scope::default()
+    async fn mixed_scope_queries_exclusive_relays_and_admits_on_relay_cache_and_other_subscription()
+    {
+        let (fava, mut control) = app();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let fava = fava.routers(|_| {
+            Routers::new().with(CountingRouter {
+                calls: Arc::clone(&calls),
+                relay: "wss://router-ignored.example".parse().unwrap(),
             })
-            .unwrap()
-            .subscribe(filter)
-            .unwrap();
-        tokio::task::yield_now().await;
+        });
+        let a: RelayUrl = "wss://a.example".parse().unwrap();
+        let b: RelayUrl = "wss://b.example".parse().unwrap();
+        let c: RelayUrl = "wss://c.example".parse().unwrap();
+        let d: RelayUrl = "wss://d.example".parse().unwrap();
+        let note = |content| {
+            EventBuilder::new(Kind::TextNote, content)
+                .finalize(&Keys::generate())
+                .unwrap()
+        };
+        let cached_a = note("cached on A");
+        let rejected_d = note("not in either set");
+        let local = note("local without relay attribution or destination intent");
+        assert!(matches!(
+            fava.events
+                .accept([cached_a.clone()], Source::Relay(a.clone()))[..],
+            [Ok(())]
+        ));
+        assert!(matches!(
+            fava.events.accept([rejected_d.clone()], Source::Relay(d))[..],
+            [Ok(())]
+        ));
+        fava.accept(local.clone()).unwrap();
+        let context = fava.scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([a.clone(), b.clone()])),
+                exclusive_relays: Update::set(Some(BTreeSet::from([b.clone(), c.clone()]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let filter = Filter::new().kind(Kind::TextNote);
+        let mut mixed = context.subscribe(filter.clone()).unwrap();
         assert_eq!(
-            subscription
+            mixed
                 .live()
                 .snapshot()
-                .relays
+                .events
                 .keys()
-                .cloned()
+                .copied()
                 .collect::<BTreeSet<_>>(),
-            BTreeSet::from([asked.clone()])
+            BTreeSet::from([cached_a.id])
         );
+        let mut demanded = BTreeSet::new();
+        let mut connections = Vec::new();
+        for _ in 0..2 {
+            let request = tokio::time::timeout(BOUND, control.connects.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            demanded.insert(request.relay.clone());
+            let mut connection = request.succeed();
+            assert!(matches!(
+                written(&mut connection).await,
+                OutboundFrame::Req { .. }
+            ));
+            connections.push(connection);
+        }
+        assert_eq!(demanded, BTreeSet::from([b, c]));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let _other = fava
+            .scoped(Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(BTreeSet::from([a.clone()]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .subscribe(filter.clone())
+            .unwrap();
+        let request = tokio::time::timeout(BOUND, control.connects.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.relay, a);
+        let mut connection = request.succeed();
+        let OutboundFrame::Req {
+            subscription_id, ..
+        } = written(&mut connection).await
+        else {
+            panic!("expected other subscription REQ");
+        };
+        let future_a = note("future A from another subscription");
+        connection
+            .incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id,
+                event: future_a.clone(),
+            }))
+            .await
+            .unwrap();
+        let record = next_level_event(&mut mixed, future_a.id, future_a.id).await;
+        assert_eq!(record.sources(), &BTreeSet::from([Source::Relay(a)]));
+        let expected = BTreeSet::from([cached_a.id, future_a.id]);
+        assert_eq!(
+            context
+                .query(std::slice::from_ref(&filter))
+                .unwrap()
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert_eq!(context.count(std::slice::from_ref(&filter)).unwrap(), 2);
+        assert_eq!(
+            context
+                .watch(filter)
+                .unwrap()
+                .live()
+                .snapshot()
+                .events
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        fava.shutdown().await;
+    }
 
-        let rejected = EventBuilder::new(Kind::TextNote, "asked but not admitted")
+    #[tokio::test]
+    async fn empty_exclusive_reads_admit_on_provenance_and_retained_intent_without_network_work() {
+        let (fava, mut control) = app();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let fava = fava.routers(|_| {
+            Routers::new().with(CountingRouter {
+                calls: Arc::clone(&calls),
+                relay: "wss://router-ignored.example".parse().unwrap(),
+            })
+        });
+        let a: RelayUrl = "wss://on.example".parse().unwrap();
+        let keys = Keys::generate();
+        fava.accounts()
+            .add_signer(Arc::new(UnavailableSigner(keys.clone())))
+            .unwrap();
+        fava.accounts().select_account(keys.public_key()).unwrap();
+        let retained = fava
+            .scoped(Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(BTreeSet::from([a.clone()]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .publish(EventBuilder::new(Kind::TextNote, "retained intent for A"))
+            .unwrap();
+        let retained_id = retained.current().unwrap().event().id;
+        let cached = EventBuilder::new(Kind::TextNote, "cached A")
             .finalize(&Keys::generate())
             .unwrap();
-        let accepted = EventBuilder::new(Kind::TextNote, "admitted but not asked")
+        assert!(matches!(
+            fava.events
+                .accept([cached.clone()], Source::Relay(a.clone()))[..],
+            [Ok(())]
+        ));
+        let local = EventBuilder::new(Kind::TextNote, "bare local")
             .finalize(&Keys::generate())
             .unwrap();
-        fava.events.accept([rejected.clone()], Source::Relay(asked));
-        fava.events
-            .accept([accepted.clone()], Source::Relay(admitted));
-        let results = subscription.live().snapshot();
-        assert!(!results.events.contains_key(&rejected.id));
-        assert!(results.events.contains_key(&accepted.id));
+        fava.accept(local.clone()).unwrap();
+        let context = fava.scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([a])),
+                exclusive_relays: Update::set(Some(BTreeSet::new())),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let filter = Filter::new().kind(Kind::TextNote);
+        let observation = context.subscribe(filter.clone()).unwrap();
+        tokio::time::timeout(BOUND, async {
+            while !observation.live().snapshot().eose {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("empty exclusive network pass did not finish");
+        let state = observation.live().snapshot();
+        assert!(state.relays.is_empty());
+        assert_eq!(
+            state.events.keys().copied().collect::<BTreeSet<_>>(),
+            BTreeSet::from([cached.id, retained_id])
+        );
+        assert_eq!(context.count(std::slice::from_ref(&filter)).unwrap(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(control.connects.try_recv().is_err());
+        assert!(matches!(
+            context.publish(local),
+            Err(PublishError::NoDeliveryPath)
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        fava.shutdown().await;
     }
 
     #[tokio::test]
     async fn defaults_are_shared_while_handles_keep_independent_snapshots() {
         let (fava, _control) = app();
         let clone = fava.clone();
-        let before = fava.scoped(Scope::default()).unwrap();
+        let before = fava.scoped(Scope::default());
         let first = relay();
         let second: RelayUrl = "wss://second.example".parse().unwrap();
 
@@ -1014,111 +1120,92 @@ mod tests {
                         ..Sources::default()
                     },
                     ..Scope::default()
-                })
-                .unwrap();
+                });
             })
         };
         let right = std::thread::spawn(move || {
-            clone
-                .apply(Scope {
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::from([first, second])),
-                        routing: Some(true),
-                        ..Sources::default()
-                    },
-                    ..Scope::default()
-                })
-                .unwrap();
+            clone.apply(Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::from([first, second])),
+                    ..Sources::default()
+                },
+                ..Scope::default()
+            });
         });
         left.join().unwrap();
         right.join().unwrap();
 
-        let after = fava.scoped(Scope::default()).unwrap();
+        let after = fava.scoped(Scope::default());
         assert!(before.scope.cache());
         assert!(before.scope.on_relays().is_empty());
         assert!(!after.scope.cache());
         assert_eq!(after.scope.on_relays().len(), 2);
-        assert!(after.scope.routing());
+        assert!(after.scope.uses_routers());
     }
 
     #[tokio::test]
-    async fn scoped_rejects_direct_and_inherited_exclusive_routing_conflicts() {
+    async fn exclusive_scope_wins_directly_and_through_shared_defaults() {
         let (fava, _control) = app();
-        let exclusive = BTreeSet::from([relay()]);
-
-        assert!(matches!(
-            fava.scoped(Scope {
-                sources: Sources {
-                    exclusive_relays: Update::set(Some(exclusive.clone())),
-                    routing: Some(true),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            }),
-            Err(ScopeError::ExclusiveRelaysWithRouting)
-        ));
-
+        let on = BTreeSet::from([relay()]);
+        let exclusive = BTreeSet::from(["wss://exclusive.example".parse().unwrap()]);
         fava.apply(Scope {
             sources: Sources {
-                exclusive_relays: Update::set(Some(exclusive)),
-                ..Sources::default()
+                on_relays: Some(on.clone()),
+                ..Default::default()
             },
-            ..Scope::default()
-        })
-        .unwrap();
-        assert!(matches!(
-            fava.scoped(Scope {
-                sources: Sources {
-                    routing: Some(true),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            }),
-            Err(ScopeError::ExclusiveRelaysWithRouting)
-        ));
+            ..Default::default()
+        });
+        let direct = fava.scoped(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(exclusive.clone())),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(direct.scope.work_relays(), &exclusive);
+        assert_eq!(direct.scope.on_relays(), &on);
+        assert!(!direct.scope.uses_routers());
+        fava.apply(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(exclusive.clone())),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(fava.scoped(Scope::default()).scope, direct.scope);
     }
 
     #[tokio::test]
-    async fn rejected_apply_preserves_complete_shared_defaults_across_clones() {
+    async fn applying_defaults_through_a_clone_keeps_exclusive_and_updates_other_fields() {
         let (fava, _control) = app();
         let clone = fava.clone();
-        let alice = Keys::generate().public_key();
-        let bob = Keys::generate().public_key();
+        let account = Keys::generate().public_key();
         let exclusive = BTreeSet::from([relay()]);
-
         fava.apply(Scope {
-            account: Update::set(Some(alice)),
             sources: Sources {
-                on_relays: Some(exclusive.clone()),
-                exclusive_relays: Update::set(Some(exclusive)),
-                ..Sources::default()
+                exclusive_relays: Update::set(Some(exclusive.clone())),
+                ..Default::default()
             },
-        })
-        .unwrap();
-        let before = fava.scoped(Scope::default()).unwrap().scope;
-
-        assert_eq!(
-            clone.apply(Scope {
-                account: Update::set(Some(bob)),
-                sources: Sources {
-                    relays: Some(false),
-                    on_relays: Some(BTreeSet::from(
-                        ["wss://different.example".parse().unwrap(),]
-                    )),
-                    cache: Some(false),
-                    routing: Some(true),
-                    ..Sources::default()
-                },
-            }),
-            Err(ScopeError::ExclusiveRelaysWithRouting)
-        );
-
-        assert_eq!(fava.scoped(Scope::default()).unwrap().scope, before);
-        assert_eq!(clone.scoped(Scope::default()).unwrap().scope, before);
+            ..Default::default()
+        });
+        clone.apply(Scope {
+            account: Update::set(Some(account)),
+            sources: Sources {
+                cache: Some(false),
+                relays: Some(false),
+                ..Default::default()
+            },
+        });
+        let updated = fava.scoped(Scope::default()).scope;
+        assert_eq!(updated, clone.scoped(Scope::default()).scope);
+        assert_eq!(updated.account(), Some(account));
+        assert_eq!(updated.exclusive_relays(), Some(&exclusive));
+        assert!(!updated.cache());
+        assert!(!updated.relays());
     }
 
     #[tokio::test]
-    async fn applied_exclusive_clear_retains_normalized_default_values() {
+    async fn applied_exclusive_clear_restores_discovery_without_changing_on_relays() {
         let (fava, _control) = app();
         let relays = BTreeSet::from([relay()]);
 
@@ -1128,21 +1215,19 @@ mod tests {
                 ..Sources::default()
             },
             ..Scope::default()
-        })
-        .unwrap();
+        });
         fava.apply(Scope {
             sources: Sources {
                 exclusive_relays: Update::set(None),
                 ..Sources::default()
             },
             ..Scope::default()
-        })
-        .unwrap();
+        });
 
-        let snapshot = fava.scoped(Scope::default()).unwrap();
+        let snapshot = fava.scoped(Scope::default());
         assert_eq!(snapshot.scope.exclusive_relays(), None);
-        assert_eq!(snapshot.scope.on_relays(), &relays);
-        assert!(!snapshot.scope.routing());
+        assert!(snapshot.scope.on_relays().is_empty());
+        assert!(snapshot.scope.uses_routers());
     }
 
     #[tokio::test]
@@ -1155,43 +1240,37 @@ mod tests {
                 ..Sources::default()
             },
             ..Scope::default()
-        })
-        .unwrap();
-        let before = fava.scoped(Scope::default()).unwrap();
+        });
+        let before = fava.scoped(Scope::default());
 
-        let cleared = fava
-            .scoped(Scope {
-                sources: Sources {
-                    exclusive_relays: Update::set(None),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
+        let cleared = fava.scoped(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(None),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         assert_eq!(cleared.scope.exclusive_relays(), None);
-        assert_eq!(cleared.scope.on_relays(), &relays);
-        assert!(!cleared.scope.routing());
+        assert!(cleared.scope.on_relays().is_empty());
+        assert!(cleared.scope.uses_routers());
 
-        let reset = fava
-            .scoped(Scope {
-                sources: Sources {
-                    on_relays: Some(BTreeSet::new()),
-                    exclusive_relays: Update::set(None),
-                    routing: Some(true),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
+        let reset = fava.scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::new()),
+                exclusive_relays: Update::set(None),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         assert_eq!(reset.scope.exclusive_relays(), None);
         assert!(reset.scope.on_relays().is_empty());
-        assert!(reset.scope.routing());
+        assert!(reset.scope.uses_routers());
 
-        let shared = fava.scoped(Scope::default()).unwrap();
+        let shared = fava.scoped(Scope::default());
         for snapshot in [&before, &shared] {
             assert_eq!(snapshot.scope.exclusive_relays(), Some(&relays));
-            assert_eq!(snapshot.scope.on_relays(), &relays);
-            assert!(!snapshot.scope.routing());
+            assert!(snapshot.scope.on_relays().is_empty());
+            assert!(!snapshot.scope.uses_routers());
         }
     }
 
@@ -1209,12 +1288,10 @@ mod tests {
             .unwrap();
         accounts.select_account(alice.public_key()).unwrap();
 
-        let bob_handle = fava
-            .scoped(Scope {
-                account: Update::set(Some(bob.public_key())),
-                ..Scope::default()
-            })
-            .unwrap();
+        let bob_handle = fava.scoped(Scope {
+            account: Update::set(Some(bob.public_key())),
+            ..Scope::default()
+        });
         let signed = bob_handle
             .sign(EventBuilder::new(Kind::TextNote, "as bob"))
             .unwrap();
@@ -1362,12 +1439,10 @@ mod tests {
                 sources: Sources {
                     relays: Some(false),
                     on_relays: Some(BTreeSet::from([relay()])),
-                    routing: Some(true),
                     ..Sources::default()
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(relay_disabled.clone()),
             Err(PublishError::NoDeliveryPath)
         ));
@@ -1377,13 +1452,11 @@ mod tests {
         assert!(matches!(
             fava.scoped(Scope {
                 sources: Sources {
-                    on_relays: Some(BTreeSet::new()),
-                    routing: Some(false),
+                    exclusive_relays: Update::set(Some(BTreeSet::new())),
                     ..Sources::default()
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(unrouted_empty.clone()),
             Err(PublishError::NoDeliveryPath)
         ));
@@ -1500,15 +1573,13 @@ mod tests {
         let relay = fava.relays().relay(relay(), None);
         let _connection_demand = relay.connect();
         let mut connection = connect(&mut control).await;
-        let handle = fava
-            .scoped(Scope {
-                sources: Sources {
-                    on_relays: Some(BTreeSet::from([relay.url().clone()])),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
+        let handle = fava.scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.url().clone()])),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         let publication = handle
             .publish(EventBuilder::new(Kind::TextNote, "queued builder"))
             .unwrap();
@@ -1640,7 +1711,6 @@ mod tests {
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(EventBuilder::new(Kind::TextNote, "signing fails"))
             .unwrap();
         let failed = tokio::time::timeout(BOUND, async {
@@ -1656,17 +1726,15 @@ mod tests {
         .expect("publication did not report its signing failure");
         let retained = failed.event().clone();
         assert_eq!(retained.sig, Signature::from_byte_array([0; 64]));
-        let restricted = fava
-            .scoped(Scope {
-                sources: Sources {
-                    relays: Some(false),
-                    cache: Some(false),
-                    exclusive_relays: Update::set(Some(BTreeSet::from([relay()]))),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
+        let restricted = fava.scoped(Scope {
+            sources: Sources {
+                relays: Some(false),
+                cache: Some(false),
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay()]))),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         assert_eq!(
             restricted.query(&[Filter::new().id(retained.id)]).unwrap()[0].event(),
             &retained
@@ -1716,12 +1784,11 @@ mod tests {
         let publication = fava
             .scoped(Scope {
                 sources: Sources {
-                    on_relays: Some(BTreeSet::from([relay()])),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([relay()]))),
                     ..Sources::default()
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(event.clone())
             .unwrap();
         let mut connection = connect(&mut control).await;
@@ -1807,15 +1874,13 @@ mod tests {
         let sibling_event = EventBuilder::new(Kind::TextNote, "keep one publication")
             .finalize(&Keys::generate())
             .unwrap();
-        let publisher = fava
-            .scoped(Scope {
-                sources: Sources {
-                    on_relays: Some(BTreeSet::from([relay.clone()])),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
+        let publisher = fava.scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         let publication = publisher.publish(event.clone()).unwrap();
         let sibling = publisher.publish(sibling_event.clone()).unwrap();
         let mut connection = connect(&mut control).await;
@@ -1924,7 +1989,6 @@ mod tests {
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .subscribe(Request::new([Filter::new().kind(Kind::TextNote)]))
             .unwrap();
         let mut connection = connect(&mut control).await;
@@ -1964,7 +2028,6 @@ mod tests {
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(event.clone())
             .unwrap();
         assert!(matches!(
@@ -2033,12 +2096,10 @@ mod tests {
             sources: Sources {
                 relays: Some(true),
                 on_relays: Some(BTreeSet::from([explicit])),
-                routing: Some(true),
                 ..Sources::default()
             },
             ..Scope::default()
-        })
-        .unwrap();
+        });
 
         let note = EventBuilder::new(Kind::TextNote, "local watch")
             .finalize(&Keys::generate())
@@ -2075,7 +2136,7 @@ mod tests {
             let event = EventBuilder::new(Kind::TextNote, content)
                 .finalize(&Keys::generate())
                 .unwrap();
-            fava.scoped(scope).unwrap().publish(event).unwrap()
+            fava.scoped(scope).publish(event).unwrap()
         };
         let destinations = |publication: &Publication| {
             publication
@@ -2089,7 +2150,7 @@ mod tests {
         let explicit_only = publish(
             Scope {
                 sources: Sources {
-                    on_relays: Some(BTreeSet::from([explicit.clone()])),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([explicit.clone()]))),
                     ..Sources::default()
                 },
                 ..Scope::default()
@@ -2106,7 +2167,6 @@ mod tests {
             Scope {
                 sources: Sources {
                     on_relays: Some(BTreeSet::from([explicit.clone()])),
-                    routing: Some(true),
                     ..Sources::default()
                 },
                 ..Scope::default()
@@ -2120,7 +2180,6 @@ mod tests {
             Scope {
                 sources: Sources {
                     on_relays: Some(BTreeSet::new()),
-                    routing: Some(true),
                     ..Sources::default()
                 },
                 ..Scope::default()
@@ -2130,17 +2189,15 @@ mod tests {
         assert!(destinations(&routed_empty).is_empty());
         assert!(routed_empty.current().unwrap().routing());
         let routed_event = routed_empty.current().unwrap().event().clone();
-        let routed_reader = fava
-            .scoped(Scope {
-                sources: Sources {
-                    cache: Some(false),
-                    relays: Some(false),
-                    exclusive_relays: Update::set(Some(BTreeSet::from([routed.clone()]))),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap();
+        let routed_reader = fava.scoped(Scope {
+            sources: Sources {
+                cache: Some(false),
+                relays: Some(false),
+                exclusive_relays: Update::set(Some(BTreeSet::from([routed.clone()]))),
+                ..Sources::default()
+            },
+            ..Scope::default()
+        });
         let mut waiting = routed_reader
             .watch(Filter::new().id(routed_event.id))
             .unwrap();
@@ -2179,19 +2236,6 @@ mod tests {
         assert_eq!(fresh.len(), 1);
         assert_eq!(fresh[0], record);
 
-        assert!(matches!(
-            fava.scoped(Scope {
-                sources: Sources {
-                    on_relays: Some(BTreeSet::from([explicit.clone(), routed.clone()])),
-                    exclusive_relays: Update::set(Some(BTreeSet::from([explicit.clone()]))),
-                    routing: Some(true),
-                    ..Sources::default()
-                },
-                ..Scope::default()
-            }),
-            Err(ScopeError::ExclusiveRelaysWithRouting)
-        ));
-
         let exclusive_only = fava
             .scoped(Scope {
                 sources: Sources {
@@ -2200,38 +2244,40 @@ mod tests {
                         explicit.clone(),
                         exclusive.clone(),
                     ]))),
-                    routing: Some(false),
                     ..Sources::default()
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(
                 EventBuilder::new(Kind::TextNote, "exclusive")
                     .finalize(&Keys::generate())
                     .unwrap(),
             )
             .unwrap();
-        assert_eq!(destinations(&exclusive_only), BTreeSet::from([explicit]));
+        assert_eq!(
+            destinations(&exclusive_only),
+            BTreeSet::from([explicit, exclusive.clone()])
+        );
         assert!(!exclusive_only.current().unwrap().routing());
 
         let no_overlap = fava
             .scoped(Scope {
                 sources: Sources {
                     on_relays: Some(BTreeSet::from([outside])),
-                    exclusive_relays: Update::set(Some(BTreeSet::from([exclusive]))),
-                    routing: Some(false),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([exclusive.clone()]))),
                     ..Sources::default()
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(
                 EventBuilder::new(Kind::TextNote, "no overlap")
                     .finalize(&Keys::generate())
                     .unwrap(),
             );
-        assert!(matches!(no_overlap, Err(PublishError::NoDeliveryPath)));
+        assert_eq!(
+            destinations(&no_overlap.unwrap()),
+            BTreeSet::from([exclusive])
+        );
 
         let disabled_calls = Arc::new(AtomicUsize::new(0));
         let (disabled_fava, _disabled_control) = app();
@@ -2246,12 +2292,10 @@ mod tests {
                 sources: Sources {
                     relays: Some(false),
                     on_relays: Some(BTreeSet::from(["wss://ignored.example".parse().unwrap()])),
-                    routing: Some(true),
                     ..Sources::default()
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(
                 EventBuilder::new(Kind::TextNote, "disabled")
                     .finalize(&Keys::generate())
@@ -2261,6 +2305,113 @@ mod tests {
         assert_eq!(disabled_calls.load(Ordering::SeqCst), 0);
         assert_eq!(disabled_fava.publications().publications().count(), 0);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn on_relays_sends_before_and_alongside_incremental_router_destinations() {
+        use fava_live::{Changes, Value};
+        struct GrowingRouter(Value<RouterObservation>);
+        struct GrowingWork(Value<RouterObservation>);
+        impl Router for GrowingRouter {
+            fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
+                Box::new(GrowingWork(self.0.clone()))
+            }
+        }
+        impl RouterWork for GrowingWork {
+            fn changes(&self) -> Option<Changes> {
+                Some(self.0.live().changes())
+            }
+            fn routes(&self, _: &[Destination]) -> RouterObservation {
+                self.0.snapshot().as_ref().clone()
+            }
+        }
+        let (fava, mut control) = app();
+        let discovery = Value::new(RouterObservation {
+            destinations: Vec::new(),
+            finished: false,
+        });
+        let fava = fava.routers(|_| Routers::new().with(GrowingRouter(discovery.clone())));
+        let a: RelayUrl = "wss://explicit-first.example".parse().unwrap();
+        let b: RelayUrl = "wss://discovered-later.example".parse().unwrap();
+        let event = EventBuilder::new(Kind::TextNote, "incremental explicit plus router")
+            .finalize(&Keys::generate())
+            .unwrap();
+        let publication = fava
+            .scoped(Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::from([a.clone()])),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .publish(event.clone())
+            .unwrap();
+        let first = tokio::time::timeout(BOUND, control.connects.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.relay, a);
+        let mut first = first.succeed();
+        assert!(
+            matches!(written(&mut first).await, OutboundFrame::Event { event: written } if written == event)
+        );
+        assert!(publication.current().unwrap().routing());
+        assert_eq!(
+            publication
+                .current()
+                .unwrap()
+                .destinations()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([a.clone()])
+        );
+        discovery
+            .set(RouterObservation {
+                destinations: vec![Destination {
+                    relay: b.clone(),
+                    filters: Vec::new(),
+                    covers: BTreeSet::new(),
+                }],
+                finished: false,
+            })
+            .unwrap();
+        let later = tokio::time::timeout(BOUND, control.connects.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(later.relay, b);
+        let mut later = later.succeed();
+        assert!(
+            matches!(written(&mut later).await, OutboundFrame::Event { event: written } if written == event)
+        );
+        let state = publication.current().unwrap();
+        assert!(state.routing());
+        assert_eq!(
+            state.destinations().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([a, b.clone()])
+        );
+        discovery
+            .set(RouterObservation {
+                destinations: vec![Destination {
+                    relay: b,
+                    filters: Vec::new(),
+                    covers: BTreeSet::new(),
+                }],
+                finished: true,
+            })
+            .unwrap();
+        tokio::time::timeout(BOUND, async {
+            while publication.current().unwrap().routing() {
+                assert!(publication.changed().await);
+            }
+        })
+        .await
+        .expect("discovery did not close");
+        assert!(
+            !publication.current().unwrap().is_terminal(),
+            "discovery completion is not unanswered delivery completion"
+        );
+        fava.shutdown().await;
     }
 
     #[tokio::test]
@@ -2281,12 +2432,11 @@ mod tests {
         let publication = fava
             .scoped(Scope {
                 sources: Sources {
-                    on_relays: Some(BTreeSet::from([explicit.clone()])),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([explicit.clone()]))),
                     ..Sources::default()
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(event.clone())
             .unwrap();
         assert!(publication.route().is_none());
@@ -2303,12 +2453,11 @@ mod tests {
         let empty = fava
             .scoped(Scope {
                 sources: Sources {
-                    on_relays: Some(BTreeSet::new()),
+                    exclusive_relays: Update::set(Some(BTreeSet::new())),
                     ..Sources::default()
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .publish(event);
         assert!(matches!(empty, Err(PublishError::NoDeliveryPath)));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -2334,12 +2483,10 @@ mod tests {
             sources: Sources {
                 relays: Some(false),
                 on_relays: Some(BTreeSet::from(["wss://ignored.example".parse().unwrap()])),
-                routing: Some(true),
                 ..Sources::default()
             },
             ..Scope::default()
-        })
-        .unwrap();
+        });
         let before = fava.publications().publications().count();
         assert!(matches!(
             fava.publish(event()),
@@ -2351,13 +2498,11 @@ mod tests {
         fava.apply(Scope {
             sources: Sources {
                 relays: Some(true),
-                on_relays: Some(BTreeSet::new()),
-                routing: Some(false),
+                exclusive_relays: Update::set(Some(BTreeSet::new())),
                 ..Sources::default()
             },
             ..Scope::default()
-        })
-        .unwrap();
+        });
         assert!(matches!(
             fava.publish(event()),
             Err(PublishError::NoDeliveryPath)
@@ -2369,12 +2514,11 @@ mod tests {
             sources: Sources {
                 relays: Some(true),
                 on_relays: Some(BTreeSet::new()),
-                routing: Some(true),
+                exclusive_relays: Update::set(None),
                 ..Sources::default()
             },
             ..Scope::default()
-        })
-        .unwrap();
+        });
         let publication = fava.publish(event()).unwrap();
         // The counting router finishes at once, so the destination set is closed.
         let state = publication.current().unwrap();
@@ -2402,7 +2546,6 @@ mod tests {
                     },
                     ..Scope::default()
                 })
-                .unwrap()
                 .publish(event.clone())
                 .unwrap();
             let mut connection = connect(&mut control).await;

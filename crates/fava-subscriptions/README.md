@@ -3,7 +3,7 @@
 Query, count, watch, and subscribe read one event level and return one
 `EventRecord` shape. A retained observation gives the current matching records,
 then each record that enters, changes, or leaves. Only subscribe asks relays;
-watch retains the same observation with relay work and routing disabled.
+watch retains the same observation with relay work disabled.
 
 ```rust,no_run
 # use std::collections::BTreeSet;
@@ -44,14 +44,16 @@ let results = reactions.live().snapshot(); // events, per-relay filters/status, 
 - A publication contributes `Source::Local` immediately. Its Event may carry
   the all-zero signature while signing is pending; deletion, replacement,
   filtering, limits, and expiry apply through the same Nostr rules.
-- Exclusive-relay reads admit actual provenance from those relays or retained
-  publication intent to them. Intent never adds relay provenance. Destination
+- Exclusive-relay reads ask only the exclusive set and consult no routers.
+  They admit actual provenance or retained publication intent in the union of
+  exclusive and on-relay sets. Bare local provenance does not qualify.
+  Intent never adds relay provenance. Destination
   changes update matching results even when the event itself is unchanged.
 - `ids`, `authors`, `kinds` and single-letter tags can be live sets. When one
   changes, the subscription yields the added matches and the removals. An
   empty live set matches nothing.
 - `Request` describes only filters and event references. Fava's `Scope`
-  supplies relay demand, routing, accepted relay provenance, cache history,
+  supplies relay demand, router participation, accepted relay provenance, cache history,
   and required read-authentication account.
 - Query and count read the current level without relay demand and then drop it.
   Watch consults no router and opens no relay request. Only subscribe retains
@@ -66,5 +68,6 @@ let results = reactions.live().snapshot(); // events, per-relay filters/status, 
   and drops its route.
 
 `Subscriptions::new(events, publications).with_relays(routing, pool)`
-builds the owner; `Fava` does this. See
+builds the owner; `Fava` does this. All four owner operations take the canonical
+`ResolvedScope`; Scope derives demand and admission without copied option fields. See
 [subscriptions](../../docs/specs/subscriptions.md).

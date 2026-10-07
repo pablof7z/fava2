@@ -47,9 +47,9 @@ names nothing else:
 ```rust
 let handle = fava.scoped(Scope {
     account: Update::set(Some(bob)),          // `--as`
-    sources: Sources { on_relays: Some(relays), ..Sources::default() },
+    sources: Sources { exclusive_relays: Update::set(Some(relays)), ..Sources::default() },
     ..Scope::default()
-})?;
+});
 let publication = handle.publish(EventBuilder::new(Kind::from(1), "from bob"))?;
 ```
 

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fava::{Fava, Request, Scope, Source, Sources};
+use fava::{Fava, Request, Scope, Source, Sources, Update};
 use nostr::prelude::{Event, Filter, RelayUrl};
 
 use crate::output::CommandError;
@@ -19,12 +19,12 @@ pub async fn sent_by(
     let subscription = fava
         .scoped(Scope {
             sources: Sources {
-                on_relays: Some(BTreeSet::from([relay.clone()])),
+                on_relays: Some(BTreeSet::new()),
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
                 ..Sources::default()
             },
             ..Scope::default()
         })
-        .map_err(|error| CommandError::from_error(&error))?
         .subscribe(Request::new([filter]))
         .map_err(|error| CommandError::from_error(&error))?;
     let mut live = subscription.live();

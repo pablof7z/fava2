@@ -16,21 +16,24 @@ use fava_event_model::{EventRecord, Source, VerifiedEvent};
 use fava_event_store::{EventStore, EventStoreError};
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::Events;
-use fava_publications::{Publications, PublishOptions, default_done_when};
+use fava_publications::{Publications, default_done_when};
 use fava_relay::{InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport};
 use fava_relay_pools::RelayPool;
 use fava_routing::Routing;
+use fava_scope::{ResolvedScope, Scope, Sources, Update};
 use nostr::prelude::{Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl};
 
 const BOUND: Duration = Duration::from_secs(2);
 static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
 
-fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
-    PublishOptions {
-        on_relays: relays.into_iter().collect(),
-        routing: false,
-        ..PublishOptions::default()
-    }
+fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> ResolvedScope {
+    ResolvedScope::from(Scope {
+        sources: Sources {
+            exclusive_relays: Update::set(Some(relays.into_iter().collect())),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
 }
 
 fn event_store() -> SqliteEventStore {
@@ -140,12 +143,12 @@ fn publications_observer_can_reenter_publications() {
         let mut changed = std::pin::pin!(changes.changed());
         arm(changed.as_mut(), progress.clone(), move || {
             reentrant
-                .publish(signed("reentrant admission"), PublishOptions::default())
+                .publish(signed("reentrant admission"), ResolvedScope::default())
                 .unwrap();
         });
 
         publications
-            .publish(signed("outer admission"), PublishOptions::default())
+            .publish(signed("outer admission"), ResolvedScope::default())
             .unwrap();
         progress.send("outer transition returned").unwrap();
     });
@@ -205,7 +208,7 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     let events = Events::new(store);
     let publications = open(Accounts::new(), events);
     publications
-        .publish(signed("delayed handoff"), PublishOptions::default())
+        .publish(signed("delayed handoff"), ResolvedScope::default())
         .unwrap();
 
     let advancing = publications.clone();
@@ -217,7 +220,7 @@ fn delayed_events_handoff_does_not_delay_independent_publication_admission() {
     let admitting = publications.clone();
     let (admitted_tx, admitted_rx) = mpsc::channel();
     let admission = std::thread::spawn(move || {
-        let result = admitting.publish(signed("independent admission"), PublishOptions::default());
+        let result = admitting.publish(signed("independent admission"), ResolvedScope::default());
         admitted_tx.send(result.is_ok()).unwrap();
     });
     let returned_while_events_was_delayed = admitted_rx.recv_timeout(BOUND);

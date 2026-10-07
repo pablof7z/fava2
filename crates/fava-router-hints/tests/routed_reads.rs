@@ -183,12 +183,11 @@ async fn releasing_a_route_keeps_the_req_it_shared_with_the_app() {
         let lists = fava
             .scoped(Scope {
                 sources: Sources {
-                    on_relays: Some(BTreeSet::from([relay("indexer")])),
+                    exclusive_relays: fava::Update::set(Some(BTreeSet::from([relay("indexer")]))),
                     ..Sources::default()
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .subscribe(Request::new([Filter::new()
                 .kind(Kind::RelayList)
                 .author(bob.public_key())]))

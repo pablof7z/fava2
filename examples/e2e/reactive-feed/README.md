@@ -63,9 +63,9 @@ call, which `/scope apply` makes:
 
 ```rust
 fava.apply(Scope {
-    sources: Sources { on_relays: Some(relays), ..Sources::default() },
+    sources: Sources { exclusive_relays: Update::set(Some(relays)), ..Sources::default() },
     ..Scope::default()
-})?;
+});
 ```
 
 Which relays `Fava` holds is read without keeping them connected:

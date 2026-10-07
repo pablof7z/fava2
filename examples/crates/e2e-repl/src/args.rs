@@ -41,7 +41,8 @@ impl PublishArgs {
                 .account
                 .map_or(Update::Inherit, |account| Update::set(Some(account))),
             sources: Sources {
-                on_relays: Some(self.relays.iter().cloned().collect()),
+                on_relays: Some(Default::default()),
+                exclusive_relays: Update::set(Some(self.relays.iter().cloned().collect())),
                 ..Sources::default()
             },
         };
@@ -68,10 +69,7 @@ pub async fn publish_in(
     scope: Scope,
     event: impl Into<EventInput>,
 ) -> Result<Output, CommandError> {
-    let handle = session
-        .fava()
-        .scoped(scope)
-        .map_err(|error| CommandError::from_error(&error))?;
+    let handle = session.fava().scoped(scope);
     let publication = handle
         .publish(event)
         .map_err(|error| CommandError::from_error(&error))?;
@@ -128,12 +126,14 @@ pub struct ReadArgs {
 
 impl ReadArgs {
     /// A handle whose reads ask exactly the named relays and honour `--no-cache`.
-    fn handle(&self, session: &Session) -> Result<FavaHandle, CommandError> {
+    fn handle(&self, session: &Session) -> FavaHandle {
         let scope = Scope {
             sources: Sources {
+                relays: Some(!self.relays.is_empty()),
+                on_relays: Some(Default::default()),
                 cache: self.no_cache.then_some(false),
                 exclusive_relays: if self.relays.is_empty() {
-                    Update::Inherit
+                    Update::set(None)
                 } else {
                     Update::set(Some(self.relays.iter().cloned().collect()))
                 },
@@ -141,10 +141,7 @@ impl ReadArgs {
             },
             ..Scope::default()
         };
-        session
-            .fava()
-            .scoped(scope)
-            .map_err(|error| CommandError::from_error(&error))
+        session.fava().scoped(scope)
     }
 
     /// Whether every named relay has sent EOSE or closed the request.
@@ -167,7 +164,7 @@ impl ReadArgs {
         session: &Session,
         filter: Filter,
     ) -> Result<Option<Event>, CommandError> {
-        let handle = self.handle(session)?;
+        let handle = self.handle(session);
         let events: Vec<Event> = if self.relays.is_empty() {
             let records = handle
                 .query(&[filter])
@@ -199,7 +196,7 @@ impl ReadArgs {
         request: Request,
     ) -> Result<Live<Results>, CommandError> {
         let subscription = self
-            .handle(session)?
+            .handle(session)
             .subscribe(request)
             .map_err(|error| CommandError::from_error(&error))?;
         Ok(subscription.live())

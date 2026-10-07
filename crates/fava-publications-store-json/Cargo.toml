@@ -20,5 +20,6 @@ fava-event-store-sqlite.workspace = true
 fava-events.workspace = true
 fava-relay-pools.workspace = true
 fava-routing.workspace = true
+fava-scope.workspace = true
 fava-signer-local.workspace = true
 tokio.workspace = true

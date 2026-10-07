@@ -299,6 +299,14 @@ Adjacent (Publications): Fava injects the domain store contract; the separate ad
 encoding, the app-provided path and file retention. `publication_store` names that boundary
 without imposing an unfinished-queue retention policy.
 
+> Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
+
+> Exclusive relays win; remove the rejection (Recommended)
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+Adjacent ([Scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
+exclusive work consults no routers. Scope owns selection and read admission projections.
+
 ## Assumptions
 
 - A1. The app passes its two stores as one value, `Stores { event_cache, publication_store }`
@@ -322,8 +330,8 @@ without imposing an unfinished-queue retention policy.
 - A4. The builder's defaults are the WebSocket transport and a policy that declines every AUTH
   challenge; `transport` and `auth_policy` replace them. `fava-relay` builds the AUTH event; an adapter inside
   `fava` signs that builder as the required account through Accounts and waits for the
-  account's signer. That adapter is the only adapter `fava` keeps; `FavaHandle` also maps its
-  scope onto the owners' options (`PublishOptions`, subscription options).
+  account's signer. That adapter is the only adapter `fava` keeps; `FavaHandle` passes its
+  fixed `ResolvedScope` directly to Publications and Subscriptions, without relay-selection logic.
 - A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `shutdown()`
   stops admission at once and returns a future that finishes when Subscriptions, Publications,
   the relay pool, Routing and Accounts have shut down; Events shuts down synchronously. `Fava` has
@@ -351,7 +359,7 @@ without imposing an unfinished-queue retention policy.
   Publications with Routing and the relay pool. After that the owners use each other directly;
   `fava` runs no loop between them.
 - A11. `fava` re-exports the owner types an app names in ordinary calls, so an app can import
-  them from `fava`. It does not re-export `PublishOptions`: apps publish through `scoped`.
+  them from `fava`. Apps publish through `scoped`; the owner takes the canonical `ResolvedScope`.
 - A12. `Fava` and `FavaHandle` are not generic. Publications holds its store as a trait object,
   as Events does.
 - A13. Router and store crates sit flat under `crates/` (`crates/fava-router-outbox`,
@@ -414,7 +422,7 @@ same `watch` and `subscribe` an app uses ([Routing](routing.md)). It is called o
   `Relay` it hands out ([Relays](relays.md)).
 - Accounts: `accounts()` only (A6, A7; [Accounts](accounts.md)).
 
-`fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`, `ScopeError`),
+`fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`),
 the subscription types (`Subscription`, `Request`, `LiveFilter`, `Item`, `Results`,
 `RelayReply`, `RelayStatus`), `EventStoreError`, the relay types (`Relay`, `Req`, `ReqPhase`,
 `ReqState`, `Count`, `Sent`, `RelayDocument`), `RelayPool`, `EventRecord`, `Source`, `AcceptError`,

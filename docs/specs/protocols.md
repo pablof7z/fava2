@@ -817,6 +817,14 @@ The user decided these; master does not do them.
   NMP). Firm. Master's `saved_by` returns the groups only. (The diagnostics half of that "YES" is
   met by the raw list events, A24.)
 
+> Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
+
+> Exclusive relays win; remove the rejection (Recommended)
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+Adjacent ([Scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
+exclusive work consults no routers. Scope owns selection and read admission projections.
+
 ## Assumptions
 
 - A1. A protocol crate keeps no state of its own and is not a dependency of `fava` or of any
@@ -828,7 +836,8 @@ The user decided these; master does not do them.
   "should return the event builder", "likely the norm", 2026-08-28).
 - A2. The current account reaches a protocol crate as an ordinary live set of keys that the app
   derives from accounts. No crate offers its own "current account" input.
-- A3. `events_in` and `state_of` add the fixed group hosts, with routing off, to the defaults they
+- A3. `events_in` and `state_of` supply the fixed group hosts as an exclusive set, with no routers,
+  to the defaults they
   run under. How protocol reads meet the user's scope requirement is in
   [Requested, not met by master](#requested-not-met-by-master).
 - A4. `followed_keys` decodes kind 3 only. Any other kind gives no keys, so a `p` mention in a note
@@ -874,8 +883,10 @@ The user decided these; master does not do them.
   words ("for now I want .scoped() to be the only way of doing this kind of thing") make `scoped` the
   one way to name relays for publishing and reading, so relays on the builder would be a second
   door. The 2026-08-28 goal holds: the app does not name the relays, the crate supplies them.
-- A14. `scope(groups)` sets `on_relays` to the union of the groups' hosts, which resolves with
-  routing off. With no groups it is empty, and publishing under it is refused with
+- A14. `scope(groups)` sets `exclusive_relays` to the union of the groups' hosts, so network
+  work and publication destinations use only those hosts and consult no routers. Inherited
+  `on_relays` still qualifies for read admission under Scope's shared union rule. With no groups
+  the exclusive set is empty, and publishing under it is refused with
   `PublishError::NoDeliveryPath`.
 - A15. `tag_value(group)` works on any kind and adds one `h` tag per call. Adding the same group
   twice adds two tags: the app's call, sent as made. There is no `apply` (A20).

@@ -24,4 +24,4 @@ let fava = Fava::builder(Stores { event_cache, publication_store })
 # }
 ```
 
-Explicit read or publication destinations bypass routing.
+An exclusive relay set bypasses routing; `on_relays` adds its relays to routed picks.

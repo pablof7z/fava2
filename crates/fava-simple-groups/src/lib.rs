@@ -261,7 +261,6 @@ pub fn events_in(
 ) -> Result<Subscription, EventStoreError> {
     let group_ids = ids(&groups);
     fava.scoped(scope(&groups))
-        .expect("fixed group hosts with routing disabled form a valid scope")
         .subscribe(LiveFilter::from(filter).tag(tag('h'), Live::fixed(group_ids)))
 }
 
@@ -294,20 +293,17 @@ pub fn state_of(
     // Every author is asked for and authorship is checked here: the host is
     // asked even before its key is known, so its connection exists and a new
     // connection fetches its document again.
-    let events = fava
-        .scoped(scope(&groups))
-        .expect("fixed group hosts with routing disabled form a valid scope")
-        .subscribe(
-            LiveFilter::from(Filter::new().kinds([
-                METADATA,
-                ADMINS,
-                MEMBERS,
-                ROLES,
-                PARTICIPANTS,
-                PINS,
-            ]))
-            .tag(tag('d'), Live::fixed(group_ids)),
-        )?;
+    let events = fava.scoped(scope(&groups)).subscribe(
+        LiveFilter::from(Filter::new().kinds([
+            METADATA,
+            ADMINS,
+            MEMBERS,
+            ROLES,
+            PARTICIPANTS,
+            PINS,
+        ]))
+        .tag(tag('d'), Live::fixed(group_ids)),
+    )?;
     let results = events.live();
     let (read_keys, read_results) = (keys.clone(), results.clone());
     Ok(Live::derived(
@@ -734,17 +730,17 @@ pub fn edit_metadata(group: &SimpleGroup, edit: MetadataEdit) -> EventBuilder {
 
 /// Returns the fixed host-relay scope required by all supplied groups.
 ///
-/// An empty group set yields empty `on_relays` with routing off. Publishing
+/// An empty group set yields empty `exclusive_relays`. Publishing
 /// under that scope returns `PublishError::NoDeliveryPath`.
 pub fn scope<'a>(groups: impl IntoIterator<Item = &'a SimpleGroup>) -> Scope {
     Scope {
         sources: Sources {
-            on_relays: Some(
+            exclusive_relays: fava::Update::set(Some(
                 groups
                     .into_iter()
                     .flat_map(|group| group.relays.iter().cloned())
                     .collect(),
-            ),
+            )),
             ..Sources::default()
         },
         ..Scope::default()

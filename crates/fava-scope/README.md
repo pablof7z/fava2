@@ -6,30 +6,23 @@ orchestration owners.
 `Scope` carries an optional account update and nested source updates:
 
 - `relays` enables or disables relay REQs and publication deliveries.
-- `on_relays` is the explicit set of relay URLs on which to do that work.
-- `exclusive_relays` limits admitted event sources to those relays and the app's
-  own events, and limits publication destinations to those relays.
+- `on_relays` adds explicit relay URLs to destinations discovered by routers.
+- `exclusive_relays` is the complete relay work set and suppresses routers.
+  Reads admit provenance or retained publication intent in the union of
+  `exclusive_relays` and `on_relays`; publications ignore `on_relays` when
+  an exclusive set is supplied.
 - `cache` controls historical store reads.
-- `routing` lets routers add relay URLs.
 
-Supplying `exclusive_relays` without `on_relays` uses the same URLs for both.
-Supplying either URL field defaults routing to false unless the same Scope
-explicitly enables it. A resolved scope cannot combine `exclusive_relays` with
-enabled routing: `ResolvedScope::apply` returns
-`ScopeError::ExclusiveRelaysWithRouting`, and a failed apply leaves the resolved
-value unchanged. `on_relays` without exclusivity remains compatible with
-routing. Relay URLs are ordinary snapshot values, never connected relay handles
-or live values.
+`ResolvedScope::from(scope)` applies a partial scope over root defaults.
+`apply` and `merge` replace supplied fields, preserve omitted fields, and never
+rewrite either relay set. Clearing exclusivity restores router participation
+when relay work is enabled. There is no routing parameter or conflict error.
 
-Normalization writes ordinary patch values. Once applied, an `on_relays` or
-`routing` value derived from exclusivity is indistinguishable from the same
-explicit value. A later Scope that clears `exclusive_relays` does not undo the
-earlier `on_relays` write or restore an earlier routing value; because that
-Scope supplies a relay-field update, it writes routing false when routing is
-omitted. Ordering remains significant: an `on_relays`-only Scope after
-`routing: true` writes routing false again. Callers reset these fields by
-explicitly supplying the desired `on_relays` and `routing` values, together in
-one Scope when the final combination must be atomic.
+Scope derives `work_relays()` for network targets, `uses_routers()` for discovery,
+and `admitted_relays()` for read admission. An empty exclusive set has no relay
+or router demand; a read can still admit `on_relays` attribution and retained
+intent. A publication with that empty exclusive set has no delivery path.
+Relay URLs are fixed values, never connected relay handles or live values.
 
 The crate is a leaf: it depends only on `nostr` and owns no runtime, stores, or
 application resources.

@@ -220,7 +220,8 @@ impl AuthCommand {
 fn only(relay: RelayUrl) -> Scope {
     Scope {
         sources: Sources {
-            on_relays: Some(BTreeSet::from([relay])),
+            on_relays: Some(BTreeSet::new()),
+            exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
             ..Sources::default()
         },
         ..Scope::default()
@@ -338,7 +339,6 @@ fn keep(
     let publication = session
         .fava()
         .scoped(scope)
-        .map_err(|error| CommandError::from_error(&error))?
         .publish(event)
         .map_err(|error| CommandError::from_error(&error))?;
     let event_id = publication
@@ -523,7 +523,6 @@ impl ReadCommand {
                 let subscription = session
                     .fava()
                     .scoped(only(relay.clone()))
-                    .map_err(|error| CommandError::from_error(&error))?
                     .subscribe(Request::new([filter]))
                     .map_err(|error| CommandError::from_error(&error))?;
                 let live = subscription.live();

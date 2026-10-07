@@ -566,7 +566,6 @@ impl Bench {
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .subscribe(request)
             .expect("subscribe never fails on the benchmark SQLite store");
         let live = keep_live.then(|| subscription.live());
@@ -691,7 +690,6 @@ async fn one_event_from_five_relays() {
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .subscribe(Request::new([filter.clone()]))
             .expect("the subscription opens")
         })
@@ -1985,7 +1983,6 @@ async fn run_slow_observer(
                 },
                 ..Scope::default()
             })
-            .unwrap()
             .subscribe(request)
             .expect("slow observer opens");
         stalled_live = Some(slow.live());
@@ -2012,7 +2009,6 @@ async fn run_slow_observer(
                         },
                         ..Scope::default()
                     })
-                    .unwrap()
                     .subscribe(Request::new([Filter::new().kind(Kind::TextNote)]))
                     .expect("flat-map observer opens")
                     .flat_map(|matched| [matched.event().id]),
@@ -2203,8 +2199,7 @@ async fn memory_queue_run(readers: usize, churn: usize, keep_up: bool) -> Memory
                 ..Sources::default()
             },
             ..Scope::default()
-        })
-        .unwrap();
+        });
     // Deterministic retention check: bytes live before any reader exists.
     // After every reader has caught up and been dropped, the process must be
     // back at this level; one run, no subtraction of a second ~1 GB run.

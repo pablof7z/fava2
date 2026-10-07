@@ -9,7 +9,7 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_events::{Events, Source};
 use fava_publications::{
     PublicationId, PublicationProgress, PublicationRecord, PublicationStore, Publications,
-    PublishOptions, StoreFailure,
+    StoreFailure,
 };
 use fava_publications_store_json::JsonPublicationStore;
 use fava_relay::{InboundFrame, OutboundFrame, Relay, Sent, channel_transport::ChannelTransport};
@@ -17,6 +17,7 @@ use fava_relay_pools::RelayPool;
 use fava_routing::{
     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
 };
+use fava_scope::{ResolvedScope, Scope, Sources, Update};
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Signature, Timestamp};
 
@@ -31,12 +32,14 @@ fn temp_path(name: &str, extension: &str) -> PathBuf {
     ))
 }
 
-fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
-    PublishOptions {
-        on_relays: relays.into_iter().collect(),
-        routing: false,
-        ..PublishOptions::default()
-    }
+fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> ResolvedScope {
+    ResolvedScope::from(Scope {
+        sources: Sources {
+            exclusive_relays: Update::set(Some(relays.into_iter().collect())),
+            ..Sources::default()
+        },
+        ..Scope::default()
+    })
 }
 
 fn event_owner() -> Events {
@@ -226,7 +229,7 @@ async fn reopen_preserves_placeholder_event_and_later_signed_identity() {
                 EventBuilder::new(Kind::TextNote, "restart")
                     .tag(nostr::prelude::Tag::parse(["t", "durable"]).unwrap())
                     .custom_created_at(Timestamp::from_secs(7)),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         (
@@ -308,7 +311,7 @@ async fn signed_input_restarts_after_events_acceptance_without_an_account() {
     )
     .unwrap();
     let publication = owner
-        .publish(event.clone(), PublishOptions::default())
+        .publish(event.clone(), ResolvedScope::default())
         .unwrap();
     let id = publication.id();
 
@@ -349,7 +352,7 @@ async fn routed_destination_acquisition_reopens_without_router_metadata() {
         routing([relay.clone()]),
     )
     .unwrap();
-    let publication = owner.publish(event, PublishOptions::default()).unwrap();
+    let publication = owner.publish(event, ResolvedScope::default()).unwrap();
     let id = publication.id();
     owner.advance_event_acceptance();
     assert!(publication.current().unwrap().routing());

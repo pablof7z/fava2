@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use clap::Subcommand;
-use fava::{Scope, Sources};
+use fava::{Scope, Sources, Update};
 use nostr::prelude::RelayUrl;
 
 use crate::output::{CommandError, Output};
@@ -27,16 +27,14 @@ impl ScopeCommand {
         match self {
             Self::Apply { relays } => {
                 let named: BTreeSet<RelayUrl> = relays.into_iter().collect();
-                session
-                    .fava()
-                    .apply(Scope {
-                        sources: Sources {
-                            on_relays: Some(named.clone()),
-                            ..Sources::default()
-                        },
-                        ..Scope::default()
-                    })
-                    .map_err(|error| CommandError::from_error(&error))?;
+                session.fava().apply(Scope {
+                    sources: Sources {
+                        on_relays: Some(BTreeSet::new()),
+                        exclusive_relays: Update::set(Some(named.clone())),
+                        ..Sources::default()
+                    },
+                    ..Scope::default()
+                });
                 Ok(Output::record([(
                     "relays",
                     Output::List(named.iter().map(Into::into).collect()),

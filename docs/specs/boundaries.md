@@ -967,6 +967,14 @@ This selects no new boundary; [Product](product.md) A12 records the unresolved r
 Publications owns typed lifecycle and recovery facts. The publication store adapter owns their
 encoding and file retention; the JSON implementation is a separate crate.
 
+> Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
+
+> Exclusive relays win; remove the rejection (Recommended)
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+Adjacent ([Scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
+exclusive work consults no routers. Scope owns selection and read admission projections.
+
 ## Assumptions
 
 - A1. This file gathers the boundary rules that cut across areas. Area specs own behavior; this file links.
@@ -1037,9 +1045,9 @@ entries used only in tests.
 | `fava-router-app`, `-fallback` | fixed relay sets | routing | discovery |
 | `fava-router-hints`, `-outbox` | relay hints; NIP-65 relay lists | `fava`, live, routing | relay connections |
 | `fava-scope` | `Scope`, `ResolvedScope` ([Scope](scope.md)) | none | any owner |
-| `fava-publications` | durable publication intent, signing wait, destinations ([Publications](publications.md)) | accounts, events, event-model, relay, relay-pools, routing | how a protocol builds its events (see below) |
+| `fava-publications` | durable publication intent, signing wait, destinations ([Publications](publications.md)) | accounts, events, event-model, relay, relay-pools, routing, scope | how a protocol builds its events (see below) |
 | `fava-publications-store-json` | per-publication JSON files and terminal-file deletion | publications, relay | publication transitions, signer availability, routing |
-| `fava-subscriptions` | query, count, watch, subscribe over one event level ([Subscriptions](subscriptions.md)) | events, event-store, event-model, live, publications, relay, relay-pools, routing | signing, accounts |
+| `fava-subscriptions` | query, count, watch, subscribe over one event level ([Subscriptions](subscriptions.md)) | events, event-store, event-model, live, publications, relay, relay-pools, routing, scope | signing, accounts |
 | `fava` | assembly and delegation, `FavaHandle` ([Fava](fava.md)) | accounts, events, event-store, publications, relay, relay-pools, routing, scope, subscriptions, transport-websocket | any protocol, any domain state |
 | `fava-follows`, `fava-simple-groups` | one protocol each: kinds, decoders, builders, live values ([Protocols](protocols.md)) | `fava`, live; `fava-simple-groups` also publications | verification, storage, relays, routing, signing, publishing |
 

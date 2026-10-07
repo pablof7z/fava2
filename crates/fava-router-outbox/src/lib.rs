@@ -41,28 +41,25 @@ impl Outbox {
         indexers: impl IntoIterator<Item = RelayUrl>,
     ) -> Result<Self, EventStoreError> {
         let indexers: BTreeSet<RelayUrl> = indexers.into_iter().collect();
-        let local = fava
-            .scoped(Scope {
-                account: Update::set(None),
-                sources: Sources {
-                    exclusive_relays: Update::set(None),
-                    cache: Some(true),
-                    ..Sources::default()
-                },
-            })
-            .expect("the outbox local metadata scope is valid");
-        let on_indexers = fava
-            .scoped(Scope {
-                account: Update::set(None),
-                sources: Sources {
-                    relays: Some(true),
-                    on_relays: Some(indexers.clone()),
-                    exclusive_relays: Update::set(None),
-                    cache: Some(true),
-                    routing: Some(false),
-                },
-            })
-            .expect("the outbox fixed-indexer scope is valid");
+        let local = fava.scoped(Scope {
+            account: Update::set(None),
+            sources: Sources {
+                on_relays: Some(BTreeSet::new()),
+                exclusive_relays: Update::set(None),
+                cache: Some(true),
+                ..Sources::default()
+            },
+        });
+        let on_indexers = fava.scoped(Scope {
+            account: Update::set(None),
+            sources: Sources {
+                relays: Some(true),
+                on_relays: Some(BTreeSet::new()),
+                exclusive_relays: Update::set(Some(indexers.clone())),
+                cache: Some(true),
+                ..Sources::default()
+            },
+        });
 
         let held_authors = Value::new(BTreeSet::<PublicKey>::new());
         let held = local.watch(Request::new([LiveFilter::from(
@@ -213,8 +210,8 @@ struct Shared {
     /// Relay-free, account-free, cache-enabled: observes the neutral public
     /// event level for held lists and in-hand reads.
     local: FavaHandle,
-    /// Account-free, cache-enabled, relay work fixed to the indexers, not
-    /// routed: the only handle that ever creates relay demand.
+    /// Account-free, cache-enabled, relay work fixed to the indexers: the
+    /// only handle that ever creates relay demand.
     on_indexers: FavaHandle,
     /// Every pubkey in the map or currently being looked up.
     held_authors: Value<BTreeSet<PublicKey>>,

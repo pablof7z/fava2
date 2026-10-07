@@ -43,16 +43,16 @@ The list is a subscription; the edit is a pure function of the record it shows:
 let lists = follow_lists(&fava, Live::fixed(BTreeSet::from([author])))?;
 let selected: EventRecord = /* the one record lists.live().snapshot().events shows */;
 let edit = follow(Some(&selected), [kept, added]);   // or unfollow(&selected, [removed])
-let publication = fava.scoped(scope)?.publish(edit)?; // the complete event, later
+let publication = fava.scoped(scope).publish(edit)?; // the complete event, later
 ```
 
 The relay every list is read from is one call, which `/scope apply` makes:
 
 ```rust
 fava.apply(Scope {
-    sources: Sources { on_relays: Some(relays), ..Sources::default() },
+    sources: Sources { exclusive_relays: Update::set(Some(relays)), ..Sources::default() },
     ..Scope::default()
-})?;
+});
 ```
 
 Waiting for a winner is `e2e_repl::wait_until(&mut live, |results| ...)` over the

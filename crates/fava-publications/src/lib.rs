@@ -17,6 +17,9 @@ use fava_events::{AcceptError, Events};
 use fava_relay::Sent;
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, Routing};
+use fava_scope::ResolvedScope;
+#[cfg(test)]
+use fava_scope::{Scope, Sources, Update};
 use nostr::prelude::{
     Event, EventBuilder, EventId, FinalizeUnsignedEvent, PublicKey, RelayUrl, Signature, Timestamp,
     UnsignedEvent,
@@ -126,26 +129,6 @@ fn signing_builder(event: &Event) -> EventBuilder {
         tags: event.tags.clone(),
         content: event.content.clone(),
         created_at: Some(event.created_at),
-    }
-}
-
-/// Resolved relay work and account selection for one publication.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct PublishOptions {
-    pub relay_work: bool,
-    pub on_relays: BTreeSet<RelayUrl>,
-    pub routing: bool,
-    pub account: Option<PublicKey>,
-}
-
-impl Default for PublishOptions {
-    fn default() -> Self {
-        Self {
-            relay_work: true,
-            on_relays: BTreeSet::new(),
-            routing: true,
-            account: None,
-        }
     }
 }
 
@@ -717,19 +700,19 @@ impl Publications {
     /// Accepts a new publication using resolved relay work and account selection.
     ///
     /// Returns [`PublishError::NoDeliveryPath`] when relay work is disabled or
-    /// when no relay is set and routing is off. A failed store write returns
+    /// when the exclusive relay set is empty. A failed store write returns
     /// [`PublishError::Store`] and retains nothing.
     ///
     /// # Arguments
     ///
     /// * `event` - The event or builder to normalize and retain.
-    /// * `options` - The already resolved relay work and account.
+    /// * `scope` - The already resolved operation context.
     pub fn publish(
         &self,
         event: impl Into<EventInput>,
-        options: PublishOptions,
+        scope: ResolvedScope,
     ) -> Result<Publication, PublishError> {
-        if !options.relay_work || (options.on_relays.is_empty() && !options.routing) {
+        if !scope.relays() || (scope.work_relays().is_empty() && !scope.uses_routers()) {
             return Err(PublishError::NoDeliveryPath);
         }
         let _transition = self
@@ -761,8 +744,8 @@ impl Publications {
                 (event, progress)
             }
             EventInput::Builder(mut builder) => {
-                let author = options
-                    .account
+                let author = scope
+                    .account()
                     .or(accounts.current())
                     .ok_or(PublishError::NoCurrentAccount)?;
                 if accounts
@@ -790,8 +773,8 @@ impl Publications {
             .lock()
             .expect("Publications lock poisoned")
             .clone();
-        let destinations = options.on_relays;
-        let routing = options.routing;
+        let destinations = scope.work_relays().clone();
+        let routing = scope.uses_routers();
         next.revision += 1;
         let mut admitted = PublicationState {
             record: PublicationRecord {
@@ -1727,12 +1710,14 @@ mod tests {
         RelayUrl::parse(value).unwrap()
     }
 
-    fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> PublishOptions {
-        PublishOptions {
-            on_relays: relays.into_iter().collect(),
-            routing: false,
-            ..PublishOptions::default()
-        }
+    fn fixed(relays: impl IntoIterator<Item = RelayUrl>) -> ResolvedScope {
+        ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(relays.into_iter().collect())),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
     }
 
     #[derive(Clone, Default)]
@@ -2102,7 +2087,7 @@ mod tests {
             .tag_value(mentioned.public_key())
             .unwrap();
         let publication = publications
-            .publish(builder.clone(), PublishOptions::default())
+            .publish(builder.clone(), ResolvedScope::default())
             .unwrap();
         drop(publication);
         drop(publications);
@@ -2325,7 +2310,7 @@ mod tests {
                     nostr::prelude::Tag::parse(["p", recipient.public_key().to_hex().as_str()])
                         .unwrap(),
                 ),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         let state = publication.current().unwrap();
@@ -2355,10 +2340,10 @@ mod tests {
         let publication = publications
             .publish(
                 foreign.clone(),
-                PublishOptions {
-                    account: Some(actor),
-                    ..PublishOptions::default()
-                },
+                ResolvedScope::from(Scope {
+                    account: Update::set(Some(actor)),
+                    ..Default::default()
+                }),
             )
             .unwrap();
         assert_eq!(publication.current().unwrap().author(), author.public_key());
@@ -2392,7 +2377,7 @@ mod tests {
         events: &Events,
         signer_calls: &AtomicUsize,
         input: EventInput,
-        options: PublishOptions,
+        options: ResolvedScope,
     ) {
         let before = publications.current();
         let persisted_before = store.load().unwrap();
@@ -2470,16 +2455,21 @@ mod tests {
             TestRoute::new([relay("wss://routed.example")]).routing(),
         )
         .unwrap();
-        let disabled = PublishOptions {
-            relay_work: false,
-            on_relays: BTreeSet::from([relay("wss://explicit.example")]),
-            routing: true,
-            ..PublishOptions::default()
-        };
-        let empty_unrouted = PublishOptions {
-            routing: false,
-            ..PublishOptions::default()
-        };
+        let disabled = ResolvedScope::from(Scope {
+            sources: Sources {
+                relays: Some(false),
+                on_relays: Some(BTreeSet::from([relay("wss://explicit.example")])),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let empty_unrouted = ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::new())),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
 
         for options in [disabled, empty_unrouted] {
             assert_no_delivery_path_has_no_effect(
@@ -2506,10 +2496,13 @@ mod tests {
 
     #[tokio::test]
     async fn no_delivery_path_precedes_account_signer_and_closed_errors() {
-        let no_path = PublishOptions {
-            routing: false,
-            ..PublishOptions::default()
-        };
+        let no_path = ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::new())),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
 
         let store = RecordingStore::default();
         let events = event_owner();
@@ -2570,7 +2563,7 @@ mod tests {
         let publication = publications
             .publish(
                 signed(&Keys::generate(), "routed empty"),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         let state = publication.current().unwrap();
@@ -2789,7 +2782,7 @@ mod tests {
         let store = MemoryPublicationStore::new();
         let publications = owner_routed(store.clone(), routing);
         let publication = publications
-            .publish(invalid.clone(), PublishOptions::default())
+            .publish(invalid.clone(), ResolvedScope::default())
             .unwrap();
         assert_eq!(active.load(Ordering::SeqCst), 1);
         assert!(!publication.current().unwrap().is_terminal());
@@ -2877,19 +2870,18 @@ mod tests {
         let publications = open(store.clone(), Accounts::new(), event_owner()).unwrap();
         store.failing.store(true, Ordering::SeqCst);
 
-        let error = match publications
-            .publish(signed(&Keys::generate(), "no"), PublishOptions::default())
-        {
-            Err(error) => error,
-            Ok(_) => panic!("admission unexpectedly committed"),
-        };
+        let error =
+            match publications.publish(signed(&Keys::generate(), "no"), ResolvedScope::default()) {
+                Err(error) => error,
+                Ok(_) => panic!("admission unexpectedly committed"),
+            };
         assert!(matches!(error, PublishError::Store(_)));
         assert_eq!(publications.current().publications().count(), 0);
         assert_eq!(publications.current().revision(), 0);
 
         store.failing.store(false, Ordering::SeqCst);
         publications
-            .publish(signed(&Keys::generate(), "yes"), PublishOptions::default())
+            .publish(signed(&Keys::generate(), "yes"), ResolvedScope::default())
             .unwrap();
     }
 
@@ -2910,10 +2902,7 @@ mod tests {
         assert_eq!(publications.current().test_pending_sends().len(), 1);
         store.failing.store(false, Ordering::SeqCst);
         publications
-            .publish(
-                signed(&Keys::generate(), "later"),
-                PublishOptions::default(),
-            )
+            .publish(signed(&Keys::generate(), "later"), ResolvedScope::default())
             .unwrap();
         assert!(publications.current().revision() > 1);
     }
@@ -3287,7 +3276,7 @@ mod tests {
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "draft"),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         publications.advance_signing();
@@ -3363,7 +3352,7 @@ mod tests {
                 EventBuilder::new(Kind::TextNote, "survives a restart")
                     .tag(Tag::parse(["t", "durable"]).unwrap())
                     .custom_created_at(Timestamp::from_secs(7)),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap()
             .id();
@@ -3429,7 +3418,7 @@ mod tests {
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "refused"),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         let retained = publication.current().unwrap().event().clone();
@@ -3466,7 +3455,7 @@ mod tests {
 
         let error = match publications.publish(
             EventBuilder::new(Kind::TextNote, "unsigned without signer"),
-            PublishOptions::default(),
+            ResolvedScope::default(),
         ) {
             Ok(_) => panic!("unsigned publication without a signer was admitted"),
             Err(error) => error,
@@ -3486,7 +3475,7 @@ mod tests {
             signed.content,
             Signature::from_byte_array([0; 64]),
         );
-        let error = match publications.publish(zero, PublishOptions::default()) {
+        let error = match publications.publish(zero, ResolvedScope::default()) {
             Ok(_) => panic!("all-zero Event without a signer was admitted"),
             Err(error) => error,
         };
@@ -3512,7 +3501,7 @@ mod tests {
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "unsigned while unavailable"),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         publications.advance_signing();
@@ -3538,7 +3527,7 @@ mod tests {
         let id = initial
             .publish(
                 EventBuilder::new(Kind::TextNote, "recovered draft"),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap()
             .id();
@@ -3587,10 +3576,10 @@ mod tests {
         let alice_publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "alice waits"),
-                PublishOptions {
-                    account: Some(alice.public_key()),
-                    ..PublishOptions::default()
-                },
+                ResolvedScope::from(Scope {
+                    account: Update::set(Some(alice.public_key())),
+                    ..Default::default()
+                }),
             )
             .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
@@ -3604,10 +3593,10 @@ mod tests {
         let bob_publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "bob proceeds"),
-                PublishOptions {
-                    account: Some(bob.public_key()),
-                    ..PublishOptions::default()
-                },
+                ResolvedScope::from(Scope {
+                    account: Update::set(Some(bob.public_key())),
+                    ..Default::default()
+                }),
             )
             .unwrap();
         wait_for_state(&bob_publication, |state| {
@@ -3647,7 +3636,7 @@ mod tests {
         let route = TestRoute::new([relay.clone()]);
         let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
         let routed = publications
-            .publish(event.clone(), PublishOptions::default())
+            .publish(event.clone(), ResolvedScope::default())
             .unwrap();
         publications.advance_event_acceptance();
         assert!(routed.current().unwrap().routing());
@@ -3727,7 +3716,7 @@ mod tests {
         let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
         let event = signed(&Keys::generate(), "routed");
         let routed = publications
-            .publish(event.clone(), PublishOptions::default())
+            .publish(event.clone(), ResolvedScope::default())
             .unwrap();
         publications.advance_event_acceptance();
         accept(&publications, routed.id(), &relays[0], &event);
@@ -3748,7 +3737,7 @@ mod tests {
         let routed = publications
             .publish(
                 signed(&Keys::generate(), "nowhere"),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         publications.advance_event_acceptance();
@@ -3831,7 +3820,7 @@ mod tests {
         let route = TestRoute::new([relay.clone()]);
         let publications = owner_routed(MemoryPublicationStore::new(), route.routing());
         let publication = publications
-            .publish(event.clone(), PublishOptions::default())
+            .publish(event.clone(), ResolvedScope::default())
             .unwrap();
         publications.advance_event_acceptance();
         let state = publication.current().unwrap();
@@ -3879,7 +3868,7 @@ mod tests {
         let publication = publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "route before signing"),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         assert!(publication.route().is_some());
@@ -3927,13 +3916,13 @@ mod tests {
         let first = publications
             .publish(
                 signed(&Keys::generate(), "first routed"),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         let second = publications
             .publish(
                 signed(&Keys::generate(), "second routed"),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         assert_eq!(active.load(Ordering::SeqCst), 2);
@@ -3995,7 +3984,7 @@ mod tests {
         let first = owner_routed(store.clone(), fallback_route.routing());
         let event = signed(&Keys::generate(), "rebuild discovery");
         let id = first
-            .publish(event.clone(), PublishOptions::default())
+            .publish(event.clone(), ResolvedScope::default())
             .unwrap()
             .id();
         first.advance_event_acceptance();
@@ -4227,7 +4216,7 @@ mod tests {
         publications
             .publish(
                 EventBuilder::new(Kind::TextNote, "encoding"),
-                PublishOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
 

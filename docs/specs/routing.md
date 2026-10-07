@@ -3,7 +3,7 @@
 Which relays a read or a publication goes to when the app does not name them: the app's ordered
 routers and the route they build. How a subscription turns its route into relay work is in
 [Subscriptions](subscriptions.md); how a publication sends to its route is in
-[Publications](publications.md); the `routing`, `on_relays` and `exclusive_relays` switches are in
+[Publications](publications.md); `on_relays`, `exclusive_relays` and relay-work selection are in
 [Scope](scope.md); REQ sharing and connections are in [Relays](relays.md); building `Fava` is in
 [Fava](fava.md).
 
@@ -684,6 +684,14 @@ removing the separate completion read and Outbox's stored completion flag. The i
 read/write requirement above remains; the answer does not authorize a wider routing framework
 (A4, A27).
 
+> Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
+
+> Exclusive relays win; remove the rejection (Recommended)
+
+2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+Adjacent ([Scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
+exclusive work consults no routers. Scope owns selection and read admission projections.
+
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
@@ -760,7 +768,7 @@ read/write requirement above remains; the answer does not authorize a wider rout
   read by `routes`, and an evicted pubkey is looked up again by the next route that names it.
 - A15. `Outbox` fills the map this way. For pubkeys with no entry it first reads what the event level
   already has, then opens one shared `subscribe` for kind 10002 by exactly the still-unknown
-  pubkeys, on the indexers only, routing off. Later routes naming those pubkeys join that lookup;
+  pubkeys, with the indexers as the exclusive work set and no inherited on-relay admission. Later routes naming those pubkeys join that lookup;
   the last route to drop it releases its REQs. An indexer's EOSE records `NoList` for pubkeys still
   unfound. The lookup tracks found pubkeys and completion; it does not write selected lists.
   One long-lived relay-free watch over every tracked pubkey's kind 10002 keeps the map current
@@ -806,10 +814,10 @@ read/write requirement above remains; the answer does not authorize a wider rout
 
 ## Design
 
-A read or publication is routed when its resolved scope has relay work and `routing` on, which is
-the default ([Scope](scope.md)). Explicit `on_relays` turn routing off unless the scope turns it back
-on, in which case the route's relays are added to them; `exclusive_relays` with routing on is
-rejected. Subscriptions ask `Routing` for a route per request and send each routed relay its
+A read or publication is routed when relay work is enabled and no exclusive set is supplied
+([Scope](scope.md)). Explicit `on_relays` supplement incremental router destinations.
+An exclusive set is the entire work set and consults no routers. Subscriptions ask `Routing`
+for a route per request and send each routed relay its
 filters ([Subscriptions](subscriptions.md)); Publications ask for a route per implicit publication
 and send to each relay it holds ([Publications](publications.md)). Neither knows which routers
 exist. Local and private relay URLs are routed like any other (A25).

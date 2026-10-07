@@ -25,16 +25,15 @@ struct References {
 impl RelayHints {
     pub fn new(fava: &Fava) -> Self {
         let ids = Value::new(BTreeSet::new());
-        let local = fava
-            .scoped(Scope {
-                account: Update::set(None),
-                sources: Sources {
-                    exclusive_relays: Update::set(None),
-                    cache: Some(true),
-                    ..Sources::default()
-                },
-            })
-            .expect("the metadata router's local scope is valid");
+        let local = fava.scoped(Scope {
+            account: Update::set(None),
+            sources: Sources {
+                on_relays: Some(BTreeSet::new()),
+                exclusive_relays: Update::set(None),
+                cache: Some(true),
+                ..Sources::default()
+            },
+        });
         let watch = local
             .watch(Request::new([
                 LiveFilter::from(Filter::new()).ids(ids.live())
@@ -349,8 +348,7 @@ mod tests {
                 cache: Some(false),
                 ..Sources::default()
             },
-        })
-        .unwrap();
+        });
         let router = RelayHints::new(&fava);
 
         let work = router.open(&read([event.id]));

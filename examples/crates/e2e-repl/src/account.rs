@@ -157,10 +157,7 @@ impl AccountCommand {
                     account: account.map_or(Update::Inherit, |account| Update::set(Some(account))),
                     ..Scope::default()
                 };
-                let handle = session
-                    .fava()
-                    .scoped(scope)
-                    .map_err(|error| CommandError::from_error(&error))?;
+                let handle = session.fava().scoped(scope);
                 let builder = EventBuilder::new(Kind::from(kind), content);
                 let event = handle
                     .sign(builder)

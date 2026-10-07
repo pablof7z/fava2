@@ -415,7 +415,6 @@ async fn one_group_reads_and_sends_the_same_tagged_event_on_all_selected_hosts()
     );
     let publication = fava
         .scoped(group_scope([&group]))
-        .unwrap()
         .publish(published.clone())
         .unwrap();
     let selected = BTreeSet::from_iter(group.relays.iter().cloned());
@@ -587,7 +586,6 @@ async fn queued_local_state_is_authoritative_without_an_accepted_origin() {
 
     let publication = fava
         .scoped(group_scope([&group]))
-        .unwrap()
         .publish(
             EventBuilder::new(METADATA, "")
                 .tag(Tag::parse(["d", group.id.as_str()]).unwrap())
@@ -700,26 +698,21 @@ async fn reference_builders_and_publication_application_remain_authorless() {
 
     let second_host = relay("wss://second-host.example");
     let second = SimpleGroup::new("second", [second_host.as_str()]).unwrap();
-    let mut resolved = ResolvedScope::default();
-    resolved.apply(&group_scope([&group, &second])).unwrap();
+    let resolved = ResolvedScope::from(group_scope([&group, &second]));
     assert_eq!(
-        resolved.on_relays(),
-        &BTreeSet::from([host.clone(), second_host])
+        resolved.exclusive_relays(),
+        Some(&BTreeSet::from([host.clone(), second_host]))
     );
-    assert!(!resolved.routing());
+    assert!(!resolved.uses_routers());
 
-    let mut empty = ResolvedScope::default();
-    empty
-        .apply(&group_scope(std::iter::empty::<&SimpleGroup>()))
-        .unwrap();
-    assert!(empty.on_relays().is_empty());
-    assert!(!empty.routing());
+    let empty = ResolvedScope::from(group_scope(std::iter::empty::<&SimpleGroup>()));
+    assert_eq!(empty.exclusive_relays(), Some(&BTreeSet::new()));
+    assert!(!empty.uses_routers());
 
     let (fava, _events, _hosts, me) = fixture();
     let before = fava.publications().publications().count();
     assert!(matches!(
         fava.scoped(group_scope(std::iter::empty::<&SimpleGroup>()))
-            .unwrap()
             .publish(
                 EventBuilder::new(Kind::TextNote, "no group")
                     .finalize(&me)
@@ -731,7 +724,6 @@ async fn reference_builders_and_publication_application_remain_authorless() {
 
     let publication = fava
         .scoped(group_scope([&group]))
-        .unwrap()
         .publish(builder.finalize(&me).unwrap())
         .unwrap();
     assert_eq!(

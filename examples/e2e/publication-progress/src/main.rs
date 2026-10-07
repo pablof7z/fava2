@@ -241,14 +241,17 @@ impl PublicationCommand {
                 let scope = Scope {
                     account: account.map_or(Update::Inherit, |account| Update::set(Some(account))),
                     sources: Sources {
-                        on_relays: fixed.then(|| relays.into_iter().collect()),
+                        exclusive_relays: if fixed {
+                            Update::set(Some(relays.into_iter().collect()))
+                        } else {
+                            Update::Inherit
+                        },
                         ..Sources::default()
                     },
                 };
                 let publication = session
                     .fava()
                     .scoped(scope)
-                    .map_err(|error| CommandError::from_error(&error))?
                     .publish(EventBuilder::new(Kind::from(kind), content))
                     .map_err(|error| CommandError::from_error(&error))?;
                 let event_id = publication
@@ -503,11 +506,12 @@ impl ExpandingRouter {
         let named = app
             .scoped(Scope {
                 sources: Sources {
-                    on_relays: Some(BTreeSet::from([indexer])),
+                    on_relays: Some(BTreeSet::new()),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([indexer]))),
                     ..Sources::default()
                 },
                 ..Scope::default()
-            })?
+            })
             .subscribe(Request::new([LiveFilter::from(
                 Filter::new().kind(ROUTE_CONTROL_KIND),
             )

@@ -14,6 +14,7 @@ fava-live.workspace = true
 fava-relay.workspace = true
 fava-relay-pools.workspace = true
 fava-routing.workspace = true
+fava-scope.workspace = true
 nostr.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

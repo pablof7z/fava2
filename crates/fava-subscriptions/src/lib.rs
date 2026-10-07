@@ -18,7 +18,6 @@ use std::task::{Context, Poll, Waker};
 use fava_event_model::deletes;
 use fava_event_model::{Clock, SystemClock};
 use fava_event_store::EventStoreError;
-#[cfg(test)]
 use fava_events::Source;
 use fava_events::{Change, EventRecord, Events, Watch, WatchOptions};
 use fava_live::{Input, Live, Value};
@@ -26,6 +25,9 @@ use fava_publications::Publications;
 use fava_relay::{ReqPhase, ReqState};
 use fava_relay_pools::RelayPool;
 use fava_routing::{Route, RouteRequest, Routing};
+#[cfg(test)]
+use fava_scope::Update;
+use fava_scope::{ResolvedScope, Scope, Sources};
 use imbl::OrdMap;
 use nostr::prelude::{EventId, Filter, RelayUrl, Timestamp};
 #[cfg(test)]
@@ -39,7 +41,7 @@ mod reader;
 mod request;
 mod results;
 
-pub use request::{LiveFilter, Request, SubscribeOptions};
+pub use request::{LiveFilter, Request};
 pub use results::{Item, RelayReply, RelayStatus, Results};
 
 use held::{Held, HeldReq, ReqKey, fold_relays, read_held_states, results_eose};
@@ -120,11 +122,16 @@ impl Subscriptions {
     pub fn query(
         &self,
         filters: &[Filter],
-        mut options: SubscribeOptions,
+        mut scope: ResolvedScope,
     ) -> Result<Vec<EventRecord>, EventStoreError> {
-        options.relay_work = false;
-        options.routing = false;
-        let subscription = self.open(Request::new(filters.iter().cloned()), options, false)?;
+        scope.apply(&Scope {
+            sources: Sources {
+                relays: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let subscription = self.open(Request::new(filters.iter().cloned()), scope, false)?;
         let mut records: Vec<_> = subscription
             .core()
             .results()
@@ -137,44 +144,45 @@ impl Subscriptions {
     }
 
     /// Counts distinct current records without applying filter limits.
-    pub fn count(
-        &self,
-        filters: &[Filter],
-        options: SubscribeOptions,
-    ) -> Result<u64, EventStoreError> {
+    pub fn count(&self, filters: &[Filter], scope: ResolvedScope) -> Result<u64, EventStoreError> {
         let filters = filters_without_limits(filters);
-        Ok(self.query(&filters, options)?.len() as u64)
+        Ok(self.query(&filters, scope)?.len() as u64)
     }
 
     /// Retains a relay-free observation of the same event level as subscribe.
     pub fn watch(
         &self,
         request: impl Into<Request>,
-        mut options: SubscribeOptions,
+        mut scope: ResolvedScope,
     ) -> Result<Subscription, EventStoreError> {
-        options.relay_work = false;
-        options.routing = false;
-        self.open(request.into(), options, true)
+        scope.apply(&Scope {
+            sources: Sources {
+                relays: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        self.open(request.into(), scope, true)
     }
 
     pub fn subscribe(
         &self,
         request: impl Into<Request>,
-        options: SubscribeOptions,
+        scope: ResolvedScope,
     ) -> Result<Subscription, EventStoreError> {
-        self.open(request.into(), options, true)
+        self.open(request.into(), scope, true)
     }
 
     fn open(
         &self,
         mut request: Request,
-        options: SubscribeOptions,
+        scope: ResolvedScope,
         retained: bool,
     ) -> Result<Subscription, EventStoreError> {
         for live_filter in &mut request.filters {
             live_filter.filter.search = None;
         }
-        let key = request.key(&options);
+        let key = request.key(&scope);
         {
             let mut holders = self.holders.lock().expect("subscription holders poisoned");
             if let Some(bucket) = holders.get_mut(&key) {
@@ -201,7 +209,7 @@ impl Subscriptions {
         let (caller_watch, caller_opening) = self.store.watch_with_options(
             filters_without_limits(&applied.filters),
             WatchOptions {
-                include_history: options.include_history,
+                include_history: scope.cache(),
             },
         )?;
         let (support_watch, support_opening) = self.store.watch_with_options(
@@ -243,13 +251,13 @@ impl Subscriptions {
         // `Held::request_number` starts equal to `CoreState::request_number`
         // (below), so results read `eose == true` from the first read and
         // `run_network` is never spawned for it.
-        let relay_work_resolved = self.network.is_some() && options.relay_work;
+        let relay_work_resolved = self.network.is_some() && scope.relays();
         let core = Arc::new(Core {
             publications: Mutex::new(Some(Arc::clone(&self.publications))),
             publication_changes: Mutex::new(publication_changes.clone()),
             clock: Arc::clone(&self.clock),
             request: request.clone(),
-            options,
+            scope,
             inputs,
             relay_view,
             watch_changes,
@@ -438,7 +446,7 @@ struct Core {
     publication_changes: Mutex<watch::Receiver<u64>>,
     clock: Arc<dyn LevelClock>,
     request: Request,
-    options: SubscribeOptions,
+    scope: ResolvedScope,
     /// Everything results depend on: live fields, owner watches, and the relay view.
     inputs: Vec<Input>,
     /// Bumped by `sync` whenever the relay view changed, waking `Live<Results>` holders.
@@ -504,6 +512,10 @@ impl Core {
     /// Brings results up to date with the current inputs, queueing an item
     /// for each change to every reader.
     fn sync(&self) {
+        let admitted_sources = self
+            .scope
+            .admitted_relays()
+            .map(|relays| relays.into_iter().map(Source::Relay).collect());
         self.refresh_publications_on_edge();
         // Read live inputs before taking the lock: a derived input may compute
         // from another subscription. Applying their materialized request is
@@ -561,9 +573,7 @@ impl Core {
         for change in &caller.changes {
             if let Change::Added(record) = change
                 && record.event().kind.is_ephemeral()
-                && state
-                    .publications
-                    .admits(record, self.options.sources.as_ref())
+                && state.publications.admits(record, admitted_sources.as_ref())
             {
                 ephemeral.push(Item::Event(record.clone()));
             }
@@ -601,7 +611,7 @@ impl Core {
                 &support.current,
                 &state.publications,
                 &state.applied.filters,
-                self.options.sources.as_ref(),
+                admitted_sources.as_ref(),
                 now,
             );
             state.shown = level.shown.clone();
@@ -1301,7 +1311,7 @@ async fn run_network(
         let mut want = |relay: &RelayUrl, filter: &Filter| {
             wanted.insert((relay.clone(), filter.clone()));
         };
-        let routed = core.options.relay_work && core.options.routing;
+        let routed = core.scope.uses_routers();
         let mut previous_route = core.lock().held.route.clone();
         let route: Option<Route> = if routed && !filters.is_empty() {
             network.routing.as_ref().map(|routing| {
@@ -1337,8 +1347,8 @@ async fn run_network(
                 }
             }
         }
-        if core.options.relay_work {
-            for relay in &core.options.on_relays {
+        if core.scope.relays() {
+            for relay in core.scope.work_relays() {
                 for filter in &filters {
                     want(relay, filter);
                 }
@@ -1366,7 +1376,7 @@ async fn run_network(
                         next_reqs.insert(key.clone(), existing);
                     } else {
                         let relay_handle =
-                            network.relays.relay(relay.clone(), core.options.account);
+                            network.relays.relay(relay.clone(), core.scope.account());
                         let req = relay_handle.req([filter.clone()]);
                         #[cfg(test)]
                         core.test_owner_metrics
@@ -1475,13 +1485,13 @@ mod tests {
             &self,
             request: impl Into<Request>,
         ) -> Result<Subscription, EventStoreError> {
-            self.subscribe(request, SubscribeOptions::default())
+            self.subscribe(request, ResolvedScope::default())
         }
         fn watch_default(
             &self,
             request: impl Into<Request>,
         ) -> Result<Subscription, EventStoreError> {
-            self.watch(request, SubscribeOptions::default())
+            self.watch(request, ResolvedScope::default())
         }
     }
 
@@ -1496,7 +1506,7 @@ mod tests {
     use fava_event_model::{ManualClock, VerifiedEvent};
     use fava_event_store::{EventStore, EventStoreError};
     use fava_event_store_sqlite::SqliteEventStore;
-    use fava_publications::{Publications, PublishOptions};
+    use fava_publications::Publications;
     use fava_relay::{Relay, channel_transport::ChannelTransport};
     use nostr::nips::nip19::Nip19Event;
     use nostr::prelude::{
@@ -1901,7 +1911,7 @@ mod tests {
             subscriptions
                 .query(
                     &[Filter::new().kind(Kind::Metadata)],
-                    SubscribeOptions::default(),
+                    ResolvedScope::default(),
                 )
                 .unwrap()
                 .iter()
@@ -1926,7 +1936,7 @@ mod tests {
             subscriptions
                 .query(
                     &[Filter::new().kind(Kind::TextNote).limit(1)],
-                    SubscribeOptions::default(),
+                    ResolvedScope::default(),
                 )
                 .unwrap()
                 .iter()
@@ -1944,13 +1954,13 @@ mod tests {
         let publications = test_publications(&owner.events);
         let queued = event(&Keys::generate(), Kind::TextNote, 2, "queued");
         let _queued = publications
-            .publish(invalid_signature(&queued), PublishOptions::default())
+            .publish(invalid_signature(&queued), ResolvedScope::default())
             .unwrap();
         let subscriptions = Subscriptions::new(owner.events.clone(), publications);
         let filters = [Filter::new().kind(Kind::TextNote)];
 
         let query = subscriptions
-            .query(&filters, SubscribeOptions::default())
+            .query(&filters, ResolvedScope::default())
             .unwrap();
         assert_eq!(
             query
@@ -1961,7 +1971,7 @@ mod tests {
         );
         assert_eq!(
             subscriptions
-                .count(&filters, SubscribeOptions::default())
+                .count(&filters, ResolvedScope::default())
                 .unwrap(),
             2
         );
@@ -2003,7 +2013,7 @@ mod tests {
         let bob_new = event(&bob, Kind::RelayList, 3, "accepted new");
         accept(&owner.events, alice_old.clone());
         let bob_old_handle = publications
-            .publish(invalid_signature(&bob_old), PublishOptions::default())
+            .publish(invalid_signature(&bob_old), ResolvedScope::default())
             .unwrap();
         let subscriptions = Subscriptions::new(owner.events.clone(), publications.clone());
         let filters = [Filter::new().kind(Kind::RelayList)];
@@ -2019,7 +2029,7 @@ mod tests {
         assert_eq!(initial, BTreeSet::from([alice_old.id, bob_old.id]));
 
         let alice_new_handle = publications
-            .publish(invalid_signature(&alice_new), PublishOptions::default())
+            .publish(invalid_signature(&alice_new), ResolvedScope::default())
             .unwrap();
         let Some(Item::Event(alice_current)) = subscribe.next().await else {
             panic!("new queued relay list must enter the stream");
@@ -2040,7 +2050,7 @@ mod tests {
         let assert_level = |expected: &BTreeSet<EventId>| {
             assert_eq!(
                 subscriptions
-                    .query(&filters, SubscribeOptions::default())
+                    .query(&filters, ResolvedScope::default())
                     .unwrap()
                     .iter()
                     .map(|record| record.event().id)
@@ -2049,7 +2059,7 @@ mod tests {
             );
             assert_eq!(
                 subscriptions
-                    .count(&filters, SubscribeOptions::default())
+                    .count(&filters, ResolvedScope::default())
                     .unwrap(),
                 2
             );
@@ -2082,7 +2092,7 @@ mod tests {
         );
         let bob_late = event(&bob, Kind::RelayList, 2, "queued late older");
         let bob_late_handle = publications
-            .publish(invalid_signature(&bob_late), PublishOptions::default())
+            .publish(invalid_signature(&bob_late), ResolvedScope::default())
             .unwrap();
         assert_level(&expected);
         assert!(
@@ -2113,7 +2123,7 @@ mod tests {
             let fixed = [Filter::new().kind(Kind::TextNote).author(author)];
             assert_eq!(
                 subscriptions
-                    .query(&fixed, SubscribeOptions::default())
+                    .query(&fixed, ResolvedScope::default())
                     .unwrap()
                     .iter()
                     .map(|record| record.event().id)
@@ -2122,7 +2132,7 @@ mod tests {
             );
             assert_eq!(
                 subscriptions
-                    .count(&fixed, SubscribeOptions::default())
+                    .count(&fixed, ResolvedScope::default())
                     .unwrap(),
                 1
             );
@@ -2178,13 +2188,13 @@ mod tests {
         accept(&owner.events, newer.clone());
         let publications = test_publications(&owner.events);
         let _old = publications
-            .publish(invalid_signature(&old), PublishOptions::default())
+            .publish(invalid_signature(&old), ResolvedScope::default())
             .unwrap();
         let subscriptions = Subscriptions::new(owner.events.clone(), publications);
 
         assert!(
             subscriptions
-                .query(&[Filter::new().id(old.id)], SubscribeOptions::default())
+                .query(&[Filter::new().id(old.id)], ResolvedScope::default())
                 .unwrap()
                 .is_empty(),
             "support-only winner must hide the queued loser without entering output"
@@ -2192,7 +2202,7 @@ mod tests {
         let broad = subscriptions
             .query(
                 &[Filter::new().kind(Kind::Metadata)],
-                SubscribeOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         assert_eq!(broad.len(), 1);
@@ -2232,7 +2242,7 @@ mod tests {
             subscriptions
                 .query(
                     &[Filter::new().kind(Kind::Metadata)],
-                    SubscribeOptions::default(),
+                    ResolvedScope::default(),
                 )
                 .unwrap()
                 .is_empty(),
@@ -2242,7 +2252,7 @@ mod tests {
         let actual = subscriptions
             .query(
                 &[Filter::new().kind(Kind::TextNote)],
-                SubscribeOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         assert_eq!(actual.len(), 1);
@@ -2269,7 +2279,7 @@ mod tests {
             .unwrap();
         let queued = event(&Keys::generate(), Kind::TextNote, 2, "queued");
         let _queued = publications
-            .publish(invalid_signature(&queued), PublishOptions::default())
+            .publish(invalid_signature(&queued), ResolvedScope::default())
             .unwrap();
         let mut subscription = Subscriptions::new(owner.events.clone(), publications)
             .subscribe_default(Filter::new().kind(Kind::TextNote))
@@ -2301,7 +2311,7 @@ mod tests {
 
         assert_eq!(
             subscriptions
-                .query(&filters, SubscribeOptions::default())
+                .query(&filters, ResolvedScope::default())
                 .unwrap()
                 .iter()
                 .map(|record| record.event().id)
@@ -2310,7 +2320,7 @@ mod tests {
         );
         assert_eq!(
             subscriptions
-                .count(&filters, SubscribeOptions::default())
+                .count(&filters, ResolvedScope::default())
                 .unwrap(),
             1
         );
@@ -2329,7 +2339,7 @@ mod tests {
             subscriptions_with_test_publications(owner.events.clone(), publications.clone());
 
         let actual = subscriptions
-            .query(&[Filter::new().id(local.id)], SubscribeOptions::default())
+            .query(&[Filter::new().id(local.id)], ResolvedScope::default())
             .unwrap();
         assert_eq!(
             actual
@@ -2399,7 +2409,7 @@ mod tests {
             let subscriptions =
                 subscriptions_with_test_publications(owner.events.clone(), publications.clone());
             let actual = subscriptions
-                .query(&[Filter::new().id(local.id)], SubscribeOptions::default())
+                .query(&[Filter::new().id(local.id)], ResolvedScope::default())
                 .unwrap();
 
             match case {
@@ -2432,7 +2442,7 @@ mod tests {
             assert!(watch.live().snapshot().events.is_empty());
             assert!(
                 subscriptions
-                    .query(std::slice::from_ref(&filter), SubscribeOptions::default())
+                    .query(std::slice::from_ref(&filter), ResolvedScope::default())
                     .unwrap()
                     .is_empty()
             );
@@ -2447,7 +2457,7 @@ mod tests {
         // No await occurs between the owner edge and this synchronous read, so
         // the retained watch task cannot be what makes the query current.
         let actual = subscriptions
-            .query(std::slice::from_ref(&filter), SubscribeOptions::default())
+            .query(std::slice::from_ref(&filter), ResolvedScope::default())
             .unwrap();
         assert_eq!(
             actual
@@ -2536,11 +2546,14 @@ mod tests {
         );
         let subscriptions =
             subscriptions_with_test_publications(owner.events.clone(), publications.clone());
-        let options = SubscribeOptions {
-            sources: Some(BTreeSet::from([Source::Relay(relay.clone())])),
-            relay_work: false,
-            ..SubscribeOptions::default()
-        };
+        let options = ResolvedScope::from(Scope {
+            sources: Sources {
+                relays: Some(false),
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         let mut read = subscriptions
             .watch(Filter::new().kind(Kind::Metadata), options.clone())
             .unwrap();
@@ -2609,11 +2622,13 @@ mod tests {
             publications
                 .publish(
                     note.clone(),
-                    PublishOptions {
-                        on_relays: BTreeSet::from([relay.clone()]),
-                        routing: false,
-                        ..PublishOptions::default()
-                    },
+                    ResolvedScope::from(Scope {
+                        sources: Sources {
+                            exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
                 )
                 .unwrap();
         }
@@ -2635,11 +2650,14 @@ mod tests {
             let records = subscriptions
                 .query(
                     &[Filter::new().id(note.id)],
-                    SubscribeOptions {
-                        sources: Some(BTreeSet::from([Source::Relay(relay)])),
-                        relay_work: false,
-                        ..SubscribeOptions::default()
-                    },
+                    ResolvedScope::from(Scope {
+                        sources: Sources {
+                            relays: Some(false),
+                            exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
                 )
                 .unwrap();
             assert_eq!(records.len(), 1);
@@ -2703,7 +2721,7 @@ mod tests {
 
         assert!(
             subscriptions
-                .query(std::slice::from_ref(&filter), SubscribeOptions::default())
+                .query(std::slice::from_ref(&filter), ResolvedScope::default())
                 .unwrap()
                 .is_empty()
         );
@@ -2736,11 +2754,14 @@ mod tests {
         let mut subscription = subscriptions
             .watch(
                 Filter::new().kind(Kind::Custom(20_001)),
-                SubscribeOptions {
-                    include_history: false,
-                    sources: Some(BTreeSet::from([Source::Relay(allowed.clone())])),
-                    ..SubscribeOptions::default()
-                },
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        cache: Some(false),
+                        exclusive_relays: Update::set(Some(BTreeSet::from([allowed.clone()]))),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
             )
             .unwrap();
 
@@ -2796,14 +2817,17 @@ mod tests {
             Signature::from_byte_array([1; 64]),
         );
         let _publication = publications
-            .publish(malformed, PublishOptions::default())
+            .publish(malformed, ResolvedScope::default())
             .unwrap();
         let filters = [Filter::new().kind(Kind::TextNote)];
-        let options = SubscribeOptions {
-            include_history: false,
-            sources: Some(BTreeSet::from([Source::Relay(relay.clone())])),
-            ..SubscribeOptions::default()
-        };
+        let options = ResolvedScope::from(Scope {
+            sources: Sources {
+                cache: Some(false),
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         let watch = subscriptions
             .watch(filters.to_vec(), options.clone())
             .unwrap();
@@ -2847,7 +2871,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://enrichment.example").unwrap();
         let accepted = event(&Keys::generate(), Kind::TextNote, 1, "enriched");
         let _publication = publications
-            .publish(invalid_signature(&accepted), PublishOptions::default())
+            .publish(invalid_signature(&accepted), ResolvedScope::default())
             .unwrap();
         let mut watch = subscriptions
             .watch_default(Filter::new().id(accepted.id))
@@ -2885,7 +2909,7 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap();
         let _publication = publications
-            .publish(expiring.clone(), PublishOptions::default())
+            .publish(expiring.clone(), ResolvedScope::default())
             .unwrap();
         let filter = Filter::new().id(expiring.id);
         let mut watch = subscriptions.watch_default(filter.clone()).unwrap();
@@ -2915,13 +2939,13 @@ mod tests {
         );
         assert!(
             subscriptions
-                .query(std::slice::from_ref(&filter), SubscribeOptions::default())
+                .query(std::slice::from_ref(&filter), ResolvedScope::default())
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(
             subscriptions
-                .count(std::slice::from_ref(&filter), SubscribeOptions::default())
+                .count(std::slice::from_ref(&filter), ResolvedScope::default())
                 .unwrap(),
             0
         );
@@ -2945,20 +2969,23 @@ mod tests {
             .unwrap();
         accept(&owner.events, deletion);
         let _note_publication = publications
-            .publish(invalid_signature(&note), PublishOptions::default())
+            .publish(invalid_signature(&note), ResolvedScope::default())
             .unwrap();
 
         let old = event(&alice, Kind::Metadata, 3, "old");
         let winner = event(&alice, Kind::Metadata, 4, "winner");
         accept(&owner.events, winner);
         let _old_publication = publications
-            .publish(invalid_signature(&old), PublishOptions::default())
+            .publish(invalid_signature(&old), ResolvedScope::default())
             .unwrap();
 
-        let options = SubscribeOptions {
-            include_history: false,
-            ..SubscribeOptions::default()
-        };
+        let options = ResolvedScope::from(Scope {
+            sources: Sources {
+                cache: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         assert!(
             subscriptions
                 .query(
@@ -2979,17 +3006,20 @@ mod tests {
         let publications = test_publications(&owner.events);
         let local = event(&Keys::generate(), Kind::TextNote, 1, "retained local");
         let _local = publications
-            .publish(invalid_signature(&local), PublishOptions::default())
+            .publish(invalid_signature(&local), ResolvedScope::default())
             .unwrap();
         let subscriptions = Subscriptions::new(owner.events.clone(), publications);
 
         let actual = subscriptions
             .query(
                 &[Filter::new().id(local.id)],
-                SubscribeOptions {
-                    include_history: false,
-                    ..SubscribeOptions::default()
-                },
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        cache: Some(false),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
             )
             .unwrap();
         assert_eq!(actual.len(), 1);
@@ -3015,16 +3045,19 @@ mod tests {
         let watch = Subscriptions::new(owner.events.clone(), publications.clone())
             .watch(
                 request,
-                SubscribeOptions {
-                    include_history: false,
-                    ..SubscribeOptions::default()
-                },
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        cache: Some(false),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
             )
             .unwrap();
         assert!(watch.live().snapshot().events.is_empty());
 
         let _old_profile = publications
-            .publish(invalid_signature(&old_profile), PublishOptions::default())
+            .publish(invalid_signature(&old_profile), ResolvedScope::default())
             .unwrap();
         assert!(
             watch.live().snapshot().events.is_empty(),
@@ -3064,13 +3097,13 @@ mod tests {
             .finalize(&alice)
             .unwrap();
         let _deletion = publications
-            .publish(invalid_signature(&deletion), PublishOptions::default())
+            .publish(invalid_signature(&deletion), ResolvedScope::default())
             .unwrap();
 
         let notes = subscriptions
             .query(
                 &[Filter::new().kind(Kind::TextNote).limit(1)],
-                SubscribeOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         assert_eq!(
@@ -3085,12 +3118,12 @@ mod tests {
         let local_profile = event(&alice, Kind::Metadata, 5, "local profile");
         accept(&owner.events, old_profile);
         let _replacement = publications
-            .publish(invalid_signature(&local_profile), PublishOptions::default())
+            .publish(invalid_signature(&local_profile), ResolvedScope::default())
             .unwrap();
         let profiles = subscriptions
             .query(
                 &[Filter::new().kind(Kind::Metadata).limit(1)],
-                SubscribeOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         assert_eq!(
@@ -3110,14 +3143,11 @@ mod tests {
         let ephemeral = event(&Keys::generate(), Kind::Custom(20_001), 1, "retained");
         assert!(ephemeral.kind.is_ephemeral());
         let _publication = publications
-            .publish(ephemeral.clone(), PublishOptions::default())
+            .publish(ephemeral.clone(), ResolvedScope::default())
             .unwrap();
 
         let records = subscriptions
-            .query(
-                &[Filter::new().id(ephemeral.id)],
-                SubscribeOptions::default(),
-            )
+            .query(&[Filter::new().id(ephemeral.id)], ResolvedScope::default())
             .unwrap();
         assert_eq!(
             records
@@ -3128,10 +3158,7 @@ mod tests {
         );
         assert_eq!(
             subscriptions
-                .count(
-                    &[Filter::new().id(ephemeral.id)],
-                    SubscribeOptions::default(),
-                )
+                .count(&[Filter::new().id(ephemeral.id)], ResolvedScope::default(),)
                 .unwrap(),
             1
         );
@@ -3166,10 +3193,10 @@ mod tests {
         accept(&owner.events, old);
         let malformed = invalid_signature(&local);
         let first = publications
-            .publish(malformed.clone(), PublishOptions::default())
+            .publish(malformed.clone(), ResolvedScope::default())
             .unwrap();
         let second = publications
-            .publish(malformed, PublishOptions::default())
+            .publish(malformed, ResolvedScope::default())
             .unwrap();
         first.stop().unwrap();
         second.stop().unwrap();
@@ -3177,7 +3204,7 @@ mod tests {
         let records = subscriptions
             .query(
                 &[Filter::new().kind(Kind::Metadata)],
-                SubscribeOptions::default(),
+                ResolvedScope::default(),
             )
             .unwrap();
         assert_eq!(records.len(), 1);
@@ -3232,19 +3259,19 @@ mod tests {
                 if index % 2 == 0 {
                     retained.push(
                         writer_publications
-                            .publish(invalid_signature(&exact), PublishOptions::default())
+                            .publish(invalid_signature(&exact), ResolvedScope::default())
                             .unwrap(),
                     );
                     accept(&writer_events, exact);
                     retained.push(
                         writer_publications
-                            .publish(invalid_signature(&old), PublishOptions::default())
+                            .publish(invalid_signature(&old), ResolvedScope::default())
                             .unwrap(),
                     );
                     accept(&writer_events, new);
                     retained.push(
                         writer_publications
-                            .publish(invalid_signature(&deleted), PublishOptions::default())
+                            .publish(invalid_signature(&deleted), ResolvedScope::default())
                             .unwrap(),
                     );
                     accept(&writer_events, deletion);
@@ -3252,19 +3279,19 @@ mod tests {
                     accept(&writer_events, exact.clone());
                     retained.push(
                         writer_publications
-                            .publish(invalid_signature(&exact), PublishOptions::default())
+                            .publish(invalid_signature(&exact), ResolvedScope::default())
                             .unwrap(),
                     );
                     accept(&writer_events, new);
                     retained.push(
                         writer_publications
-                            .publish(invalid_signature(&old), PublishOptions::default())
+                            .publish(invalid_signature(&old), ResolvedScope::default())
                             .unwrap(),
                     );
                     accept(&writer_events, deletion);
                     retained.push(
                         writer_publications
-                            .publish(invalid_signature(&deleted), PublishOptions::default())
+                            .publish(invalid_signature(&deleted), ResolvedScope::default())
                             .unwrap(),
                     );
                 }
@@ -3281,10 +3308,10 @@ mod tests {
                             Filter::new().kind(Kind::TextNote),
                             Filter::new().kind(Kind::Metadata),
                         ],
-                        SubscribeOptions {
-                            account: Some(Keys::generate().public_key()),
-                            ..SubscribeOptions::default()
-                        },
+                        ResolvedScope::from(Scope {
+                            account: Update::set(Some(Keys::generate().public_key())),
+                            ..Default::default()
+                        }),
                     )
                     .unwrap()
             })
@@ -3324,7 +3351,7 @@ mod tests {
         }
         let retained = event(&Keys::generate(), Kind::Metadata, 20_000, "retained");
         let _retained = publications
-            .publish(invalid_signature(&retained), PublishOptions::default())
+            .publish(invalid_signature(&retained), ResolvedScope::default())
             .unwrap();
         let subscription = Subscriptions::new(owner.events.clone(), publications)
             .subscribe_default(Filter::new().kind(Kind::TextNote))
@@ -3459,7 +3486,7 @@ mod tests {
         for local in [&deletion, &old_profile, &expiring] {
             retained.push(
                 publications
-                    .publish(invalid_signature(local), PublishOptions::default())
+                    .publish(invalid_signature(local), ResolvedScope::default())
                     .unwrap(),
             );
         }
@@ -3476,10 +3503,13 @@ mod tests {
             Filter::new().kind(Kind::TextNote).limit(2),
             Filter::new().kind(Kind::Metadata),
         ];
-        let options = SubscribeOptions {
-            sources: Some(sources.clone()),
-            ..SubscribeOptions::default()
-        };
+        let options = ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([allowed.clone()]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         let subscription = subscriptions.subscribe(filters.to_vec(), options).unwrap();
         let core = subscription.core();
         let assert_reference = || {
@@ -3796,11 +3826,13 @@ mod tests {
         let owner = test_events();
         let base = subscriptions(owner.events.clone());
         let relay = RelayUrl::parse("wss://sharing.example").unwrap();
-        let options = SubscribeOptions {
-            on_relays: BTreeSet::from([relay.clone()]),
-            routing: false,
-            ..SubscribeOptions::default()
-        };
+        let options = ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         let clone_a = base
             .subscribe(Request::new([Filter::new()]), options.clone())
             .unwrap();
@@ -3809,9 +3841,13 @@ mod tests {
             .unwrap();
         assert!(Arc::ptr_eq(clone_a.core(), clone_b.core()));
 
-        let other_options = SubscribeOptions {
-            account: Some(Keys::generate().public_key()),
-            ..options.clone()
+        let other_options = {
+            let mut scope = options.clone();
+            scope.apply(&Scope {
+                account: Update::set(Some(Keys::generate().public_key())),
+                ..Default::default()
+            });
+            scope
         };
         let other = base
             .subscribe(Request::new([Filter::new()]), other_options)
@@ -3912,11 +3948,13 @@ mod tests {
         let relay = RelayUrl::parse("wss://same.example").unwrap();
         let left = Request::new([Filter::new()]);
         let right = Request::new([Filter::new()]);
-        let options = SubscribeOptions {
-            on_relays: BTreeSet::from([relay]),
-            routing: false,
-            ..SubscribeOptions::default()
-        };
+        let options = ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         assert_eq!(left.key(&options), right.key(&options));
         assert!(left.same_live_inputs(&right));
 
@@ -3937,12 +3975,14 @@ mod tests {
         )
     }
 
-    fn explicit(relay: &RelayUrl) -> SubscribeOptions {
-        SubscribeOptions {
-            on_relays: BTreeSet::from([relay.clone()]),
-            routing: false,
-            ..SubscribeOptions::default()
-        }
+    fn explicit(relay: &RelayUrl) -> ResolvedScope {
+        ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
     }
 
     async fn wait_until(mut check: impl FnMut() -> bool) {
@@ -4214,13 +4254,17 @@ mod tests {
 
         let (backed, _control) = relay_backed(&owner.events);
         let disabled = backed
-            .subscribe(
-                filter.clone(),
-                SubscribeOptions {
-                    relay_work: false,
-                    ..explicit(&relay)
-                },
-            )
+            .subscribe(filter.clone(), {
+                let mut scope = explicit(&relay);
+                scope.apply(&Scope {
+                    sources: Sources {
+                        relays: Some(false),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                scope
+            })
             .unwrap();
         let results = disabled.core().results();
         assert!(results.relays.is_empty() && results.eose);
@@ -4237,13 +4281,17 @@ mod tests {
         let after_shutdown = backed.shutdown();
         after_shutdown.await;
         let late = backed
-            .subscribe(
-                filter,
-                SubscribeOptions {
-                    relay_work: false,
-                    ..explicit(&relay)
-                },
-            )
+            .subscribe(filter, {
+                let mut scope = explicit(&relay);
+                scope.apply(&Scope {
+                    sources: Sources {
+                        relays: Some(false),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                scope
+            })
             .unwrap();
         let results = late.core().results();
         assert!(results.relays.is_empty() && results.eose);
@@ -4270,11 +4318,13 @@ mod tests {
                     subscriptions
                         .subscribe(
                             Request::new([Filter::new().kind(Kind::TextNote)]),
-                            SubscribeOptions {
-                                on_relays: BTreeSet::from([relay]),
-                                routing: false,
-                                ..SubscribeOptions::default()
-                            },
+                            ResolvedScope::from(Scope {
+                                sources: Sources {
+                                    exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
                         )
                         .unwrap()
                 })

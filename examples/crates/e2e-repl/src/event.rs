@@ -108,7 +108,7 @@ impl EventCommand {
                 let event = signed_event(session, event_id)?;
                 let scope = Scope {
                     sources: Sources {
-                        on_relays: Some(relays.into_iter().collect()),
+                        exclusive_relays: fava::Update::set(Some(relays.into_iter().collect())),
                         ..Sources::default()
                     },
                     ..Scope::default()

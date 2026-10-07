@@ -46,19 +46,16 @@ async fn scoped_surface_has_one_snapshot_handle_and_six_operations() {
             ..Default::default()
         },
         ..Default::default()
-    })
-    .unwrap();
-    let handle = clone
-        .scoped(Scope {
-            account: Update::set(Some(bob.public_key())),
-            sources: Sources {
-                relays: Some(false),
-                on_relays: Some(BTreeSet::from([relay.clone()])),
-                exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
-                ..Default::default()
-            },
-        })
-        .unwrap();
+    });
+    let handle = clone.scoped(Scope {
+        account: Update::set(Some(bob.public_key())),
+        sources: Sources {
+            relays: Some(false),
+            on_relays: Some(BTreeSet::from([relay.clone()])),
+            exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+            ..Default::default()
+        },
+    });
     let cloned = clone_handle(&handle);
     let filter = Filter::new().kind(Kind::TextNote);
 
@@ -89,7 +86,6 @@ async fn scoped_surface_has_one_snapshot_handle_and_six_operations() {
             },
             ..Default::default()
         })
-        .unwrap()
         .subscribe(filter)
         .unwrap();
 

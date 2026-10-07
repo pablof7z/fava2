@@ -38,8 +38,9 @@ protocol crate supplies the relays its events must reach. On master the group cr
 > why not just have Demand( \<filter here>, relays: [ relay1, relay2 ]) and that's it? if there's no `relay` attribute then it's Auto... isn't that a lot simpler?
 
 2026-08-17 20:13, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. *Predecessor.* The
-first statement of "explicit relays, otherwise routed", which `sources.on_relays` and
-`sources.routing` carry today.
+first statement of "explicit relays, otherwise routed". The former `sources.routing` mechanism
+was superseded by the 2026-10-07 answer: `on_relays` supplements routers and `exclusive_relays`
+bypasses them.
 
 > … yes, good! they should! they seem very stupid
 
@@ -706,8 +707,8 @@ None. The two scope rules agents' working notes recorded as the user's both come
 ## Assumptions
 
 - A1. `Scope` has two fields: `account`, an account key (`PublicKey`), and `sources` with
-  `relays` (yes/no), `on_relays` and `exclusive_relays` (sets of `RelayUrl`), `cache` and
-  no routing parameter. There is no relay type, policy type, session, signer or recent-check field
+  `relays` (yes/no), `on_relays` and `exclusive_relays` (sets of `RelayUrl`), and `cache`.
+  There is no routing parameter, relay type, policy type, session, signer or recent-check field
   in it.
 - A2. Every field is partial: `Option` means "not supplied, inherit". `account` and
   `exclusive_relays` also need "clear", so they are `Update<Option<_>>`
@@ -720,19 +721,20 @@ None. The two scope rules agents' working notes recorded as the user's both come
   clearing it restores router participation whenever relay work is enabled. The 2026-10-07
   answers supersede the previous default-off normalization.
 - A5. Exclusive relays win. There is no routing flag to contradict them and no Scope rejection
-  for that combination. The previous `ScopeError::ExclusiveRelaysWithRouting` is superseded.
-- A6. `exclusive_relays` limits what reads admit: a record passes when at least one of its
-  actual sources is a listed relay, or a retained publication of that event has a listed relay
+  for that combination. Scope application is infallible.
+- A6. With `exclusive_relays`, reads admit records matching the union of the exclusive and
+  on-relay sets: an actual source is a listed relay, or a retained publication has a listed relay
   among its intended destinations. `Source::Local` alone does not qualify: bare local acceptance
   or a publication awaiting its first routed destination has no matching intent. This is the
-  rule from the 2026-09-30 correction.
+  intended-destination admission rule from the 2026-09-30 correction, extended to the mixed-set
+  union by the 2026-10-07 answer.
   Intent does not add relay provenance. The same event's retained publications contribute the
   union of their destinations (agent assumption). For publication, `exclusive_relays` is the
   complete destination set: it overrides `on_relays` and consults no routers, per the user's
   2026-10-07 correction. With no exclusive set, `on_relays` supplements destinations routers
   discover incrementally. `on_relays` need not be inside
   `exclusive_relays`; an empty exclusive publication set is `PublishError::NoDeliveryPath` (A10).
-  Scope owns this selection policy; the facade delegates the resolved publication options.
+  Scope owns this selection policy; the facade delegates the canonical `ResolvedScope`.
   Read demand and read admission retain their distinct sets: with an exclusive set, reads query
   that set but admit matching provenance or retained intent in its union with `on_relays`.
 - A7. `cache` false omits stored history that the caller's filters select, for `query`, `count`,
@@ -790,9 +792,15 @@ None. The two scope rules agents' working notes recorded as the user's both come
 
 - A18. The 2026-10-07 answers settle the shared policy for reads and writes: remove the
   routing parameter, make explicit relays additive, and let exclusive relays suppress routers.
-  Implementation is pending: the current Rust API still contains the superseded routing flag,
-  normalization and rejection. The Design examples below describe that current API until the
-  coordinated Scope/Subscriptions/Publications caller migration lands.
+  The Rust context and caller APIs implement that policy without the former flag, normalization
+  or conflict-error plumbing.
+- A19. The resolved Scope is the canonical fixed input to Publications and Subscriptions;
+  separate copies of its account/cache/relay fields are removed. Scope derives one work set
+  (exclusive when supplied, otherwise on), router participation (relay work enabled and no
+  exclusive set), and read admission (unrestricted without exclusive, otherwise the union).
+  Subscriptions matches provenance and retained intent against that admission constraint.
+  Applying a Scope and creating a scoped Fava handle are infallible. Converting a partial Scope
+  to a resolved Scope applies it over root defaults; no normalization history is retained.
 
 ## Design
 
@@ -811,30 +819,30 @@ pub struct Sources {
     pub on_relays: Option<BTreeSet<RelayUrl>>,
     pub exclusive_relays: Update<Option<BTreeSet<RelayUrl>>>,
     pub cache: Option<bool>,
-    pub routing: Option<bool>,
 }
 ```
 
 - `account`: who signs, publishes, and answers relay AUTH for this operation (A12).
 - `relays`: whether the operation does relay work at all (A9).
-- `on_relays`: relay URLs to ask or publish on.
-- `exclusive_relays`: relays a read's results must come from, or be intended for by retained local publications, and the
-  only relays a publish may go to (A6).
+- `on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
+- `exclusive_relays`: the complete network work set, with no router discovery. Read admission also
+  includes `on_relays` attribution and retained intent; publication ignores that on-relay set (A6).
 - `cache`: whether reads include stored history (A7).
-- `routing`: whether routers may add relay URLs.
 
 `Scope::merge` composes one Scope over another. A `ResolvedScope` starts at the root defaults (A3)
 and is read through `account()`, `relays()`,
-`on_relays()`, `exclusive_relays()`, `cache()` and `routing()`, and changed only by
-`ResolvedScope::apply(&Scope)`. Each Scope is normalized before it is applied (A4) and the result
-is validated (A5); a refused apply leaves the value as it was. `fava-scope` depends only on
+`on_relays()`, `exclusive_relays()` and `cache()`, and changed only by
+`ResolvedScope::apply(&Scope)`. `ResolvedScope::from(Scope)` starts from root defaults.
+`work_relays()` derives exclusive-or-on targets; `uses_routers()` derives discovery participation;
+`admitted_relays()` derives the optional read admission union. Scope applies supplied values directly,
+without normalization or rejection (A4, A5). `fava-scope` depends only on
 `nostr` and owns no runtime.
 
 ### Defaults and handles
 
 `Fava::apply(scope)` changes the shared defaults of `Fava` and all its clones.
 `Fava::scoped(scope)` returns a `FavaHandle` holding the defaults with `scope` applied (A11). Both
-return `ScopeError` for an invalid result (A5). `FavaHandle` is cloneable and has exactly six
+are infallible (A5). `FavaHandle` is cloneable and has exactly six
 operations: `sign`, `publish`, `query`, `count`, `watch`, `subscribe`. It has no `apply`,
 `shutdown` or field shorthand. `Fava` has the same six; each builds a handle from the current
 defaults and calls it, so an ordinary call and a scoped call with the same resolved scope run the
@@ -844,24 +852,23 @@ publication input (`EventInput`) carries only the event.
 
 ```rust
 // Illustrative.
-fava.apply(Scope { sources: Sources { cache: Some(false), ..Default::default() }, ..Default::default() })?;
+fava.apply(Scope { sources: Sources { cache: Some(false), ..Default::default() }, ..Default::default() });
 
 let bob_on_relay1 = fava.scoped(Scope {
     account: Update::set(Some(bob)),
     sources: Sources { on_relays: Some(BTreeSet::from([relay1])), ..Default::default() },
-})?;
-bob_on_relay1.publish(EventBuilder::text_note("gm"))?; // Bob signs; relay1 only
+});
+bob_on_relay1.publish(EventBuilder::text_note("gm"))?; // Bob signs; relay1 plus router destinations
 ```
 
 ### Reads
 
-The handle passes its resolved scope to [Subscriptions](subscriptions.md) as `SubscribeOptions`:
-`relay_work`, `on_relays`, `routing`, `include_history` (from `cache`), `sources` (the
-`exclusive_relays` URLs as relay `Source`s) and `account`. `subscribe` asks relays when relay work
-is on; with it off it opens no REQ and no route, and still receives every matching event other
-operations bring in (A9). `watch` is the same call with relay work and routing off (A14). `query`
+The handle passes the canonical `ResolvedScope` directly to [Subscriptions](subscriptions.md).
+`subscribe` asks Scope's work relays and, without exclusivity, routers' incremental destinations.
+With relay work off it opens no REQ or route, and still receives matching admitted events other
+operations bring in (A9). `watch` is the same call with relay work disabled (A14). `query`
 and `count` read the current event level under the same `cache` and `exclusive_relays` rules.
-Results are limited by `exclusive_relays` (A6); stored history follows `cache` (A7); retained
+Results use the admission union under exclusivity (A6); stored history follows `cache` (A7); retained
 publications are always part of the level (A8). A scoped account's reads use relay connections
 that require that account, one connection per (relay URL, required account)
 ([Authentication](authentication.md)).
@@ -873,26 +880,26 @@ on `&Fava` under the shared defaults, so a scoped subscription does not pass its
 
 ### Publishing
 
-`FavaHandle::publish` passes `relay_work`, `on_relays`, `routing` and `account` to
-[Publications](publications.md) as `PublishOptions`. The publication's first destinations are
-`on_relays`, limited to `exclusive_relays` when that is set (A6); with routing on, routers keep
-adding destinations; with routing off it gets no more. With no delivery path the publish returns
+`FavaHandle::publish` passes the canonical `ResolvedScope` to [Publications](publications.md).
+Scope chooses its first destinations: the entire exclusive set when supplied, otherwise
+`on_relays`. Without exclusivity, routers keep adding destinations incrementally. An exclusive
+set consults no routers and ignores `on_relays`. With no delivery path the publish returns
 `PublishError::NoDeliveryPath` (A10).
 
 ### Protocol helpers and routers
 
 A protocol crate returns the `Scope` its events need and a transform for the unsigned event (A15):
-`fava_simple_groups::scope(groups)` gives the groups' host relays as `on_relays` (so routing is
-off), and `fava_simple_groups::apply(group, builder)` adds the group's `h` tag once:
+`fava_simple_groups::scope(groups)` gives the groups' host relays as the exclusive work set,
+and `fava_simple_groups::apply(group, builder)` adds the group's `h` tag once:
 
 ```rust
 // Illustrative.
-fava.scoped(fava_simple_groups::scope([&group]))?
+fava.scoped(fava_simple_groups::scope([&group]))
     .publish(fava_simple_groups::apply(&group, builder))?;
 ```
 
-An empty group set gives an empty `on_relays` with routing off, so publishing under it is
+An empty group set gives an empty exclusive set, so publishing under it is
 refused. Group reads capture their groups when opened (A16). Routers build their own handles with
 `scoped` like any app code: the outbox router watches cached relay lists with relay work off and
-asks its indexers through a handle with fixed `on_relays` and routing off
+asks its indexers through a handle with an exclusive indexer set and cleared inherited on-relays
 ([Routing](routing.md)).
