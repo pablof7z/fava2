@@ -650,6 +650,60 @@ async fn scenario_waiting_for_relay_r() {
 }
 
 #[tokio::test]
+async fn invalid_event_count_reaches_the_relay_reply() {
+    let alice = Keys::generate();
+    let relay = relay_of("invalid");
+    let mut net = network([(alice.public_key(), relay.clone())].into());
+    let mut notes = net
+        .subscriptions
+        .subscribe_default(Filter::new().kind(Kind::TextNote).author(alice.public_key()))
+        .unwrap();
+    let (_, mut connection) = connect(&mut net.control).await;
+    let (subscription_id, filters) = req(written(&mut connection).await);
+    assert_eq!(relay_added(next(&mut notes).await, &relay), filters);
+    let results = notes.live();
+    let mut changes = results.changes();
+
+    let good = at(&alice, Kind::TextNote, 1, "valid", vec![]);
+    let bad_id = Event::new(
+        EventId::from_byte_array([1; 32]),
+        good.pubkey,
+        good.created_at,
+        good.kind,
+        good.tags.clone(),
+        good.content.clone(),
+        good.sig,
+    );
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Event {
+            subscription_id: subscription_id.clone(),
+            event: bad_id.clone(),
+        }))
+        .await
+        .unwrap();
+    tokio::time::timeout(BOUND, async {
+        while results.snapshot().relays[&relay].invalid_events != 1 {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("invalid event count did not reach the subscription");
+    assert!(!is_stored(&net.events, bad_id.id));
+
+    connection
+        .incoming
+        .send(Ok(InboundFrame::Event {
+            subscription_id,
+            event: good.clone(),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(added(next(&mut notes).await), good.id);
+    assert_eq!(results.snapshot().relays[&relay].invalid_events, 1);
+}
+
+#[tokio::test]
 async fn scenario_a_relay_refuses_the_request() {
     let alice = Keys::generate();
     let mut net = network([(alice.public_key(), relay_of("a"))].into());

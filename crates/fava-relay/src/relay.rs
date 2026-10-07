@@ -239,9 +239,9 @@ struct Shared {
     state: Mutex<State>,
     connected: Value<bool>,
     /// Events this relay sent whose id or signature failed verification.
-    /// `forged_total` serializes the increment and the publish of `forged`.
-    forged: Value<u64>,
-    forged_total: Mutex<u64>,
+    /// The mutex serializes increments and publication of the live total.
+    invalid_events: Value<u64>,
+    invalid_events_total: Mutex<u64>,
     demands: AtomicUsize,
     main_running: AtomicBool,
 }
@@ -260,7 +260,7 @@ impl Shared {
             .expect("relay authentication poisoned")
             .take();
         self.connected.close();
-        self.forged.close();
+        self.invalid_events.close();
         self.document.value.close();
         self.tasks.close();
         let tasks = self.tasks.clone();
@@ -276,17 +276,20 @@ impl Shared {
         let source = Source::Relay(self.url.clone());
         let shared = Arc::clone(self);
         let accepted = self.tasks.spawn_blocking(move || {
-            let forged = owner
+            let invalid_events = owner
                 .accept(events, source)
                 .iter()
                 .filter(|result| {
                     matches!(result, Err(AcceptError::BadId | AcceptError::BadSignature))
                 })
                 .count() as u64;
-            if forged > 0 {
-                let mut total = shared.forged_total.lock().expect("relay forged poisoned");
-                *total += forged;
-                let _ = shared.forged.set(*total);
+            if invalid_events > 0 {
+                let mut total = shared
+                    .invalid_events_total
+                    .lock()
+                    .expect("relay invalid events poisoned");
+                *total += invalid_events;
+                let _ = shared.invalid_events.set(*total);
             }
         });
         Box::pin(async move {
@@ -409,8 +412,8 @@ impl Relay {
             }),
             state: Mutex::new(state),
             connected: Value::new(false),
-            forged: Value::new(0),
-            forged_total: Mutex::new(0),
+            invalid_events: Value::new(0),
+            invalid_events_total: Mutex::new(0),
             demands: AtomicUsize::new(0),
             main_running: AtomicBool::new(false),
         });
@@ -431,6 +434,12 @@ impl Relay {
 
     pub fn url(&self) -> &RelayUrl {
         &self.shared().url
+    }
+
+    /// Events this relay sent whose id or signature failed verification.
+    /// The relay stays connected; the app decides how to respond.
+    pub fn invalid_events(&self) -> Live<u64> {
+        self.shared().invalid_events.live()
     }
 
     /// Demands this relay's WebSocket connection until the returned handle is
@@ -568,13 +577,6 @@ impl Req {
     /// is dropped or the relay shuts down.
     pub fn state(&self) -> Live<ReqState> {
         self.state.live()
-    }
-
-    /// How many events this REQ's relay has sent, on any REQ, whose id or
-    /// signature failed verification. The relay is not dropped; the app
-    /// decides what a forging relay costs. Closes with the relay.
-    pub fn forged(&self) -> Live<u64> {
-        self.shared.forged.live()
     }
 }
 

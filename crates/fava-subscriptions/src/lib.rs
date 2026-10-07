@@ -749,7 +749,7 @@ impl Core {
                     && let Some(held_req) = state.held.reqs.get(key)
                 {
                     items.push(Item::Closed {
-                        relay: held_req.relay.clone(),
+                        relay: held_req.relay.url().clone(),
                         message: message.clone(),
                     });
                     reported_closed.insert(key.clone());
@@ -1375,7 +1375,7 @@ async fn run_network(
                         next_reqs.insert(
                             key.clone(),
                             HeldReq {
-                                relay: relay.clone(),
+                                relay: relay_handle,
                                 filters: vec![filter.clone()],
                                 req,
                             },
@@ -1405,17 +1405,14 @@ async fn run_network(
         // A wake here is the only thing a REQ state change needs (Decision 5).
         let mut held_changes = {
             let state = core.lock();
-            let states: Vec<Input> = state
-                .held
-                .reqs
-                .values()
-                .flat_map(|held_req| {
-                    [
-                        Input::from(held_req.req.state()),
-                        Input::from(held_req.req.forged()),
-                    ]
-                })
-                .collect();
+            let mut seen_relays = BTreeSet::new();
+            let mut states: Vec<Input> = Vec::new();
+            for held_req in state.held.reqs.values() {
+                states.push(Input::from(held_req.req.state()));
+                if seen_relays.insert(held_req.relay.url().clone()) {
+                    states.push(Input::from(held_req.relay.invalid_events()));
+                }
+            }
             (!states.is_empty())
                 .then(|| Live::derived(states, || ()).changes())
                 .filter(|changes| !changes.is_closed())

@@ -407,13 +407,13 @@ async fn wait_for(mut check: impl FnMut() -> bool) {
 }
 
 #[tokio::test]
-async fn forged_events_are_counted_and_the_relay_is_kept() {
+async fn invalid_events_are_counted_and_the_relay_is_kept() {
     let mut h = harness();
     let relay = demanding(h.relay.clone());
     let mut connection = connect(&mut h.control).await;
-    let req = relay.req([Filter::new().kind(Kind::TextNote)]);
-    let forged = req.forged();
-    assert_eq!(*forged.snapshot(), 0);
+    let _req = relay.req([Filter::new().kind(Kind::TextNote)]);
+    let invalid_events = relay.invalid_events();
+    assert_eq!(*invalid_events.snapshot(), 0);
     let (sub, _) = req_of(written(&mut connection).await);
     let keys = Keys::generate();
     let good = note(&keys, "good");
@@ -445,7 +445,7 @@ async fn forged_events_are_counted_and_the_relay_is_kept() {
         )
         .await;
     }
-    wait_for(|| *forged.snapshot() == 2).await;
+    wait_for(|| *invalid_events.snapshot() == 2).await;
     wait_for(|| stored(&h.events, good.id).is_some()).await;
     assert!(*relay.connected().snapshot());
 }

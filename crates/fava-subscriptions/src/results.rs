@@ -56,7 +56,7 @@ pub struct RelayReply {
     pub closed: Option<String>,
     /// Events this relay has sent whose id or signature failed verification,
     /// counted over the relay's lifetime. The relay is kept; the app decides.
-    pub forged: u64,
+    pub invalid_events: u64,
 }
 
 /// A subscription's current results.

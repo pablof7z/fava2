@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use fava_relay::{Req, ReqPhase, ReqState};
+use fava_relay::{Relay, Req, ReqPhase, ReqState};
 use fava_routing::Route;
 use nostr::prelude::{Filter, RelayUrl};
 
@@ -15,7 +15,8 @@ pub(crate) type ReqKey = (RelayUrl, Filter);
 /// One relay-and-filter pair's demand: holding `req` is the demand, and its
 /// state is read from it, never mirrored.
 pub(crate) struct HeldReq {
-    pub(crate) relay: RelayUrl,
+    /// Stable relay identity; holding it alone does not demand a connection.
+    pub(crate) relay: Relay,
     /// The route's narrowed filters, reported as `RelayReply::filters`
     /// without recomputation.
     pub(crate) filters: Vec<Filter>,
@@ -108,7 +109,7 @@ pub(crate) fn fold_relays(
             };
         }
         by_relay
-            .entry(held_req.relay.clone())
+            .entry(held_req.relay.url().clone())
             .or_default()
             .push((held_req, state));
     }
@@ -125,11 +126,7 @@ pub(crate) fn fold_relays(
                 ReqPhase::Closed(message) => Some(message.clone()),
                 _ => None,
             });
-            let forged = entries
-                .iter()
-                .map(|(held_req, _)| *held_req.req.forged().snapshot())
-                .max()
-                .unwrap_or(0);
+            let invalid_events = *entries[0].0.relay.invalid_events().snapshot();
             (
                 relay,
                 RelayReply {
@@ -137,7 +134,7 @@ pub(crate) fn fold_relays(
                     status,
                     eosed,
                     closed,
-                    forged,
+                    invalid_events,
                 },
             )
         })
