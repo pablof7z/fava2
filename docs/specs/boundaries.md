@@ -955,6 +955,12 @@ rechecks in the publisher. The preceding channel suggestion is illustrative, not
 Outbox consumes selected events; the user ruled out its extra replacement check without choosing
 the owner of generic event-replacement rules.
 
+> let's start high level in terms of requirements of what fava should provide as public facing UX, the goal is not to create a completely separate product but rather for fava2 to align itself more with providing a robust set of primitives that are so composable that even a relay can be created without rearchitecting things explicitly to support that goal but rather to make fava less coupled with the intent of creating clients exclusively
+
+2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
+Adjacent (product, Fava): ownership and composition must be discussed beyond client-only uses.
+This selects no new boundary; [Product](product.md) A12 records the unresolved requirements.
+
 ## Assumptions
 
 - A1. This file gathers the boundary rules that cut across areas. Area specs own behavior; this file links.
@@ -997,6 +1003,9 @@ the owner of generic event-replacement rules.
   remains with its ingest owner; the exact local/signer source trust boundary is open in
   [Accounts](accounts.md) A8 and [Publications](publications.md) A8. No speculative validation
   or bypass surface is selected by this open question.
+- A12. Open: how the existing owners' public contracts compose for relay builders as well as
+  clients. The user's 2026-10-07 request does not authorize a separate relay product or choose
+  replacement owners. The owner map below records current code, not a limit on possible consumers.
 
 ## Design
 

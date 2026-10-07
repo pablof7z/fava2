@@ -1543,6 +1543,17 @@ The user authorized delegated transport work and asked for explanations of the o
 proposals, rather than authorizing their implementation. [Relays](relays.md) records the whole
 message and its NOTICE requirement.
 
+> I want fava2 to be possible to be used to also CREATE relays, similar to how khatru and other libraries -- perform some research and jot down notes into a $pad to we can $hash-out
+
+2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
+Research and notes for discussion; [Product](product.md) records the product direction and the
+subsequent public-facing requirements clarification.
+
+> don't only research khatru, research other nostr libraries/frameworks that can be used to create relays
+
+2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
+The requested research covers multiple relay-building libraries and frameworks.
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message

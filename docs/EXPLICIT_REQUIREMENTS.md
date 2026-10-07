@@ -26,6 +26,9 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   use": local-first, dynamic routing, simple groups, publishing, reposting, quoting,
   following/unfollowing, relays requiring authentication, reactive queries, switching accounts
   (2026-09-07).
+- On 2026-10-07 the user asked: "I want fava2 to be possible to be used to also CREATE relays, similar to how khatru and other libraries -- perform some research and jot down notes into a $pad to we can $hash-out".
+- The user clarified the same day: "let's start high level in terms of requirements of what fava should provide as public facing UX, the goal is not to create a completely separate product but rather for fava2 to align itself more with providing a robust set of primitives that are so composable that even a relay can be created without rearchitecting things explicitly to support that goal but rather to make fava less coupled with the intent of creating clients exclusively". This broadens the client-focused direction above.
+- The research is broader than Khatru: "don't only research khatru, research other nostr libraries/frameworks that can be used to create relays" (2026-10-07).
 - Platforms: while rewriting NMP the user said to focus only on Rust and let Swift/Kotlin break, and
   to "even consider completely deleting all ffi/swift/kotlin code" so it can come back in pieces
   (2026-08-19), and on the same day: "I still want all the stuff, cross platform, delta based

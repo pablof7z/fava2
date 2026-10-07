@@ -277,6 +277,12 @@ the e2e REPL's `/account log-in` command, because it "would call the `Fava::log_
 second door, or need a two-step command", and recommended keeping it dropped until the library
 gets `Accounts::log_in`. The other passthroughs went by the one-way rule (A7). *Adjacent* (e2e-apps, accounts).
 
+> let's start high level in terms of requirements of what fava should provide as public facing UX, the goal is not to create a completely separate product but rather for fava2 to align itself more with providing a robust set of primitives that are so composable that even a relay can be created without rearchitecting things explicitly to support that goal but rather to make fava less coupled with the intent of creating clients exclusively
+
+2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
+Adjacent (product, boundaries): discuss the public-facing requirements before selecting changes
+to assembly. The existing constructor is not a settled answer for every kind of consumer (A14).
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -345,6 +351,10 @@ The user decided these; master does not do them.
   `crates/fava-event-store-sqlite`), not grouped by purpose (`crates/routers/outbox/`,
   `crates/stores/event-cache-sqlite`) as settled on 2026-09-07 08:58
   ([Requested, not met by master](#requested-not-met-by-master)).
+- A14. Open: which public operations and assembly a relay builder needs from the composable
+  primitives ([Product](product.md) A12). The current two-store constructor and client-owner
+  assembly below describe what exists; the 2026-10-07 request selects no replacement constructor,
+  dependency arrangement or serving API.
 
 ## Design
 

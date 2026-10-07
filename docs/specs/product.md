@@ -967,6 +967,22 @@ to an explanation of the private subscription type `Core`.
 2026-10-01 07:56, Codex session `01a0f66e-9ce2-7193-9794-20567169c8a2`. The user requested an
 audit and recommendations across the codebase, including simplification and removal.
 
+> I want fava2 to be possible to be used to also CREATE relays, similar to how khatru and other libraries -- perform some research and jot down notes into a $pad to we can $hash-out
+
+2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
+The user requested research and a pad for discussion.
+
+> let's start high level in terms of requirements of what fava should provide as public facing UX, the goal is not to create a completely separate product but rather for fava2 to align itself more with providing a robust set of primitives that are so composable that even a relay can be created without rearchitecting things explicitly to support that goal but rather to make fava less coupled with the intent of creating clients exclusively
+
+2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
+This broadens the earlier client-focused direction: start with public-facing requirements for
+composable primitives. A separate relay product or a chosen relay API is not requested.
+
+> don't only research khatru, research other nostr libraries/frameworks that can be used to create relays
+
+2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
+The comparison must cover other relay-building libraries and frameworks too.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -1034,11 +1050,16 @@ A3 until the user confirms it.
   13:20). Its policy roots match all 21 current library crates; the external tool is at
   `../symbol-gate`. Whether it has been run or names have been signed is unverified. It belongs
   to [Verification](verification.md), whose A14 records it.
+- A12. Open: the public-facing requirements and composition that let a consumer build a relay
+  from Fava's primitives. The 2026-10-07 request starts a requirements discussion; it selects no
+  new owner, crate, constructor, serving API or change to existing event semantics.
 
 ## Design
 
-fava2 is a Rust library for building Nostr client apps. An app assembles it once through the
-`fava` crate ([Fava](fava.md)) and uses it for everything Nostr: accounts and signing, events
+fava2 is a Rust library of composable Nostr primitives for building apps, including clients and
+relays. The public-facing composition needed for relay builders is unresolved (A12). An app's
+current client assembly runs through the `fava` crate ([Fava](fava.md)) and uses it for everything
+Nostr: accounts and signing, events
 from the local cache and from relays as live results, publishing that works offline, relay
 authentication, and routing. It is designed from the app's side: what an app asks for, what it
 gets back, and what it sees change. It is Rust only (A1) and keeps no compatibility with anything
