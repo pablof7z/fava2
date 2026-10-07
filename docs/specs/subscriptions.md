@@ -801,6 +801,12 @@ Adjacent to [Relays](relays.md): subscriptions observe each Relay's total once a
 Adjacent to [Scope](scope.md): the exclusive set determines read relay demand and suppresses
 router requests, while attribution from either set qualifies. No routing parameter remains.
 
+> right, so in that sense "RetainedEvents" is a too narrowly defined concept; fava-subscriptions multiplexer doesn't care what's the source of an event coming in; so in whatever mechanism an event that comes from wire -> fava-relay -> ..... -> fava-subscriptions and then gets multiplexed into the relevant observers, then the event cache should behave in the same way; not a different "Retained" event type... it's just an event being loaded from a place, isnt it?
+
+2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
+The user corrects the proposed `RetainedEvents` input: the cache also supplies ordinary events
+for multiplexing to interested observers. This does not select a replacement input API.
+
 ## Assumptions
 
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
@@ -919,6 +925,10 @@ router requests, while attribution from either set qualifies. No routing paramet
 - A30. Open: the user objected to the internal name `Core`, also called "core" in A14 and
   Sharing and readers. No replacement has been chosen; naming recommendations are in the
   [audit](../notes/naming-audit.md).
+- A31. Open: the source-neutral subscription input contract, following the user's 2026-10-07
+  correction that events loaded from the cache and other places are ordinary events, not a
+  different retained-event type. The proposed publication-specific public boundary is not a
+  chosen design. Current source-specific observation paths below remain to be reconciled.
 
 ## Design
 

@@ -714,6 +714,10 @@ explanations of the other three proposals:
 
 ## Subscriptions
 
+- On 2026-10-07, correcting a proposed publication-specific input:
+
+  > right, so in that sense "RetainedEvents" is a too narrowly defined concept; fava-subscriptions multiplexer doesn't care what's the source of an event coming in; so in whatever mechanism an event that comes from wire -> fava-relay -> ..... -> fava-subscriptions and then gets multiplexed into the relevant observers, then the event cache should behave in the same way; not a different "Retained" event type... it's just an event being loaded from a place, isnt it?
+
 - The app asks for events; the library deals with relay hints, outbox, cache, replaceable versions
   arriving out of order and deletions, and a newer version "would just replace in the reactive
   livequery the new version" (2026-07-12, in the earlier NMP work).

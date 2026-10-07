@@ -975,6 +975,12 @@ encoding and file retention; the JSON implementation is a separate crate.
 Adjacent ([Scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
 exclusive work consults no routers. Scope owns selection and read admission projections.
 
+> right, so in that sense "RetainedEvents" is a too narrowly defined concept; fava-subscriptions multiplexer doesn't care what's the source of an event coming in; so in whatever mechanism an event that comes from wire -> fava-relay -> ..... -> fava-subscriptions and then gets multiplexed into the relevant observers, then the event cache should behave in the same way; not a different "Retained" event type... it's just an event being loaded from a place, isnt it?
+
+2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
+Adjacent ([Subscriptions](subscriptions.md)): the user corrects the proposed publication-specific
+input toward ordinary events from sources, including the cache. No replacement API is settled.
+
 ## Assumptions
 
 - A1. This file gathers the boundary rules that cut across areas. Area specs own behavior; this file links.
@@ -1020,6 +1026,9 @@ exclusive work consults no routers. Scope owns selection and read admission proj
 - A12. Open: how the existing owners' public contracts compose for relay builders as well as
   clients. The user's 2026-10-07 request does not authorize a separate relay product or choose
   replacement owners. The owner map below records current code, not a limit on possible consumers.
+- A13. Open: how the subscription input represents events from different places without a
+  publication-specific event category, following the 2026-10-07 correction. The common input
+  contract and affected owner boundaries remain to be designed; no replacement interface is chosen.
 
 ## Design
 
