@@ -33,6 +33,7 @@ members = [
     "examples/e2e/relay-query-routing-explorer",
     "examples/e2e/replaceable-update",
     "examples/e2e/simple-groups",
+    "experiments/communication-broadcast",
 ]
 
 [workspace.package]
