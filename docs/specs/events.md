@@ -577,6 +577,13 @@ has the same message's other half). The held-copy check (A3) may consult the sto
 an event was already validated regardless of a scope's `cache: false`; this grants `cache: false`
 neither historical selection or reduction support (A12, A26) nor writes.
 
+> whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
+
+2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Subscriptions](subscriptions.md)
+has the same message). Observers receive ordinary source observations and coordinate replacements
+as they arrive. Matching and selection still determine their results; a relay's EOSE does not finish
+the observer or impose a composed completion gate across the sources.
+
 ## Assumptions
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
@@ -592,9 +599,9 @@ neither historical selection or reduction support (A12, A26) nor writes.
   for this comparison (2026-08-12, 2026-08-17, 2026-09-14 13:16); an agent chose that a forged copy
   is refused, not merely ignored ("if not equal skip it", 2026-08-17 15:47). If the id is held by a
   read that then finds nothing (expired or deleted in between), the copy is treated as a new event.
-  This `has_event_id` check runs regardless of a scope's `cache: false` (2026-10-09): `cache: false`
-  excludes historical selection or reduction and writes (A12, A26), not whether a copy may be
-  checked against an already-held record.
+  A scope's `cache: false` does not forbid this held-copy validation lookup (2026-10-09). This is
+  permission to consult the cache, not a requirement for a backend lookup on every input;
+  historical selection or reduction and writes remain excluded.
 - A4. For a held copy, `fava-events` delivers the held record with the batch's source added as an
   `Added` change to the watches whose filters match it, after the save; a watch already holding it
   gets the record replaced, not a second event. A copy whose source the held record already carries

@@ -855,6 +855,13 @@ not authorized for implementation by this message.
 The user approved moving the relay-wide observation from Req to Relay, and named it
 `invalid_events()`. Events still verifies each incoming event; Relay counts its rejection results.
 
+> whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
+
+2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Subscriptions](subscriptions.md)
+carries the same message). A relay's own EOSE flag (A11, A29) reports protocol progress, not
+completion of an observer. There is no additional composed completion gate waiting for matching,
+cache or app consumption; the observer keeps receiving source observations.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
