@@ -134,12 +134,28 @@ after a receive reached 14 of 4,096 slots. The cache, reading the same
 broadcast, also skipped nothing.
 
 **The scope correction reduced delivery, as it should.** The filter index
-matched 42.32 reads per change, identical to two decimals in both the
-pre-correction runs and this one, which confirms the seeded fact stream
-and the matching were the same and isolates the rule change. Deliveries
-after the scope check fell from 29.51 to 27.59 per change: the corrected
-rule withholds about 6.5% of what the earlier fixture delivered, and the
-scope check now removes 35% of matched reads rather than 30%.
+matched a mean 42.32 reads per change in both the pre-correction runs and
+this one. That the two stored means round to the same two decimals does
+not by itself prove the two runs matched against the same input, or that
+nothing besides the scope rule changed between them: a rounded average is
+a weak basis for either claim, and no additional precision survives in
+the stored metric to strengthen it. The actual evidence is the fixture's
+fixed seed (`20261009`), which repeats the corpus, filter mixes, source
+assignment and fact mix exactly across runs, and the source: `git diff
+3d98866..9304cba -- crates/fava-events/src/matcher.rs
+crates/fava-events/tests/support/workload.rs` is empty, so the matcher
+and the deterministic corpus the pre-correction and corrected runs used
+are byte-identical, and the same diff against `run.rs` shows the only
+behavioural change is `qualifies()`, the scope-admission rule. (The
+pre-correction JSON files predate the `source` hash block — see
+`PROVENANCE.md` — so this is a source-level comparison, not a hash
+comparison inside the artifacts.) Deliveries after the scope check fell
+from 29.51 to 27.59 per change: the corrected rule withholds about 6.5%
+of what the earlier fixture delivered, and the scope check now removes
+35% of matched reads rather than 30%. This says nothing about processor
+time; the increase reported separately above is not attributed to the
+rule change for the same reason — host load was not recorded on the
+pre-correction runs, so the two cannot be compared on that axis either.
 
 **Delay, writer enqueue to reader holding the change,** over 283,231
 deliveries to 1,001 readers: p50 304 µs, p90 864 µs, p99 1.73 ms, max
@@ -191,11 +207,22 @@ State these with any number above.
   lost messages, they counted the skipped messages and nothing about what
   the resulting selections were missing, held wrongly, or never saw. The
   loss figures are not statements about selected-output correctness.
-- **Support state is unbounded here.** The worker keeps every event it
-  has admitted so version and duplicate questions need no I/O. The
-  product bounds the same state with a 4,096-entry LRU and asks the store
-  beyond it, which would put a store read in the matching path. That
-  variant is not measured.
+- **Support state is unbounded here, and is not the same state master
+  bounds.** This worker's `Support` keeps the full body of every event
+  it has admitted, plus its sources and intended destinations, in an
+  unbounded map, so version and duplicate questions need no I/O
+  (`experiments/communication-broadcast/src/run.rs:216-225`). Master's
+  `fava-events` bounds a narrower thing: the best-known `(created_at,
+  id)` per replaceable/addressable coordinate in a 4,096-entry LRU, and
+  recent ephemeral event ids in a second 4,096-entry LRU
+  (`VERSIONS_CAPACITY`, `RECENT_CAPACITY`,
+  `crates/fava-events/src/lib.rs:23-24`); neither LRU holds an event
+  body (`crates/fava-events/src/lib.rs:388-391`), so master's bound does
+  not cover what this prototype's `Support` holds unbounded, and master
+  asks the store when a coordinate falls out of its LRU, not when a body
+  is needed. A separate proposal to bound support per read instead of
+  per worker has been raised and is not approved; it is not master's
+  current design and not what this fixture measures either.
 - **The cache is not a complete cache**, as above, and the slow-cache
   variant is a sleep, not a slower backend.
 - **One host, under other load.** No repetition under controlled

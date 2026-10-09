@@ -144,11 +144,22 @@ It leaves out, and these are not small:
 - **NIP-09 deletion.** Local withdrawal is driven; signed deletion is
   not. The selection shape is the same (remove an id from every read
   holding it) plus a lookup of the deletion's targets.
-- **Support state is unbounded.** The worker keeps every event it has
-  admitted, to answer version and duplicate questions without I/O. The
-  product bounds the same state with a 4,096-entry LRU and asks the store
-  beyond it, which would put a store read in the matching path. That
-  variant is not measured.
+- **Support state is unbounded, and is not the same state master bounds.**
+  This worker's `Support` keeps the full body of every event it has
+  admitted, plus its sources and intended destinations, in an unbounded
+  map, to answer version and duplicate questions without I/O
+  (`experiments/communication-broadcast/src/run.rs:216-225`). Master's
+  `fava-events` bounds a narrower thing: the best-known `(created_at,
+  id)` per replaceable/addressable coordinate in a 4,096-entry LRU, and
+  recent ephemeral event ids in a second 4,096-entry LRU
+  (`VERSIONS_CAPACITY`, `RECENT_CAPACITY`,
+  `crates/fava-events/src/lib.rs:23-24`); neither LRU holds an event
+  body (`crates/fava-events/src/lib.rs:388-391`), so master's bound does
+  not cover what this prototype's `Support` holds unbounded, and master
+  asks the store when a coordinate falls out of its LRU, not when a body
+  is needed. A separate proposal to bound support per read instead of
+  per worker has been raised and is not approved; it is not master's
+  current design and not what this fixture measures either.
 - **A complete cache.** This cache stores bodies. Attribution-only and
   withdrawal facts are received, counted in
   `facts_received_and_not_applied`, and applied by nothing, so its timing
