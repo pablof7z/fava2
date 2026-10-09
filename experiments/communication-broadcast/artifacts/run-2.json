@@ -1,0 +1,2386 @@
+{
+  "host": {
+    "arch": "aarch64",
+    "available_parallelism": 14,
+    "platform": "macos",
+    "reader_threads": 12
+  },
+  "runs": [
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 2450,
+          "max": 39,
+          "mean": 3.38,
+          "p50": 4,
+          "p90": 4,
+          "p99": 24,
+          "p999": 34
+        },
+        "batches": 2309,
+        "cpu_seconds": 1.086,
+        "enqueue_to_saved_us": {
+          "count": 8036,
+          "max": 10139,
+          "mean": 1215.72,
+          "p50": 400,
+          "p90": 3840,
+          "p99": 7424,
+          "p999": 9216
+        },
+        "lost_messages": 0,
+        "save_batch_us": {
+          "count": 2309,
+          "max": 8714,
+          "mean": 541.9,
+          "p50": 288,
+          "p90": 896,
+          "p99": 5632,
+          "p999": 7680
+        },
+        "saved": 8036
+      },
+      "completion_probe": {
+        "missing_at_completion": 1,
+        "probes_observed": 100,
+        "probes_offered": 100,
+        "stale_at_completion": 55,
+        "window_to_visible_us_on_miss": {
+          "count": 56,
+          "max": 114,
+          "mean": 17.29,
+          "p50": 11,
+          "p90": 30,
+          "p99": 112,
+          "p999": 112
+        }
+      },
+      "label": "baseline-R100",
+      "offered_total": 10750,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 10.0,
+          "sent": 500
+        },
+        {
+          "achieved_rate": 4999.0,
+          "name": "burst",
+          "offered_rate": 5000,
+          "seconds": 2.0,
+          "sent": 10000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 3.0,
+          "sent": 150
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 29416,
+          "max": 4,
+          "mean": 1.04,
+          "p50": 1,
+          "p90": 1,
+          "p99": 2,
+          "p999": 3
+        },
+        "count": 101,
+        "delivered": 30434,
+        "enqueue_to_reader_us": {
+          "count": 30434,
+          "max": 621,
+          "mean": 37.17,
+          "p50": 31,
+          "p90": 62,
+          "p99": 104,
+          "p999": 544
+        },
+        "removals": 155,
+        "wakes": 29473
+      },
+      "resources": {
+        "max_rss_bytes": 44695552,
+        "rss_after_setup_bytes": 15532032,
+        "rss_peak_bytes": 44597248,
+        "system_seconds": 0.855,
+        "user_seconds": 0.536
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 10650,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 100,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 15.508,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 10750,
+          "max": 4,
+          "mean": 1.84,
+          "p50": 2,
+          "p90": 4,
+          "p99": 4,
+          "p999": 4
+        },
+        "bodies_retained": 7746,
+        "cpu_seconds": 0.092,
+        "current_entries_across_reads": 24689,
+        "delivered_reads_per_change": {
+          "count": 10750,
+          "max": 17,
+          "mean": 2.97,
+          "p50": 0,
+          "p90": 14,
+          "p99": 16,
+          "p999": 17
+        },
+        "enqueue_to_matched_us": {
+          "count": 10750,
+          "max": 375,
+          "mean": 25.13,
+          "p50": 21,
+          "p90": 46,
+          "p99": 88,
+          "p999": 224
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 10750,
+          "max": 17,
+          "mean": 4.23,
+          "p50": 0,
+          "p90": 15,
+          "p99": 16,
+          "p999": 17
+        },
+        "peak_pending_one_read": 4,
+        "processed": 10750,
+        "service_us": {
+          "count": 10750,
+          "max": 215,
+          "mean": 6.19,
+          "p50": 3,
+          "p90": 16,
+          "p99": 38,
+          "p999": 64
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 2353,
+          "max": 54,
+          "mean": 3.54,
+          "p50": 4,
+          "p90": 4,
+          "p99": 29,
+          "p999": 38
+        },
+        "batches": 2214,
+        "cpu_seconds": 1.086,
+        "enqueue_to_saved_us": {
+          "count": 8036,
+          "max": 14340,
+          "mean": 1570.56,
+          "p50": 432,
+          "p90": 5120,
+          "p99": 8704,
+          "p999": 12288
+        },
+        "lost_messages": 0,
+        "save_batch_us": {
+          "count": 2214,
+          "max": 11484,
+          "mean": 599.27,
+          "p50": 288,
+          "p90": 960,
+          "p99": 6912,
+          "p999": 8704
+        },
+        "saved": 8036
+      },
+      "completion_probe": {
+        "missing_at_completion": 0,
+        "probes_observed": 99,
+        "probes_offered": 100,
+        "stale_at_completion": 51,
+        "window_to_visible_us_on_miss": {
+          "count": 51,
+          "max": 256,
+          "mean": 20.24,
+          "p50": 11,
+          "p90": 34,
+          "p99": 256,
+          "p999": 256
+        }
+      },
+      "label": "baseline-R1000",
+      "offered_total": 10750,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 10.0,
+          "sent": 500
+        },
+        {
+          "achieved_rate": 4999.0,
+          "name": "burst",
+          "offered_rate": 5000,
+          "seconds": 2.0,
+          "sent": 10000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 3.0,
+          "sent": 150
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 303286,
+          "max": 2,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 302730,
+        "enqueue_to_reader_us": {
+          "count": 302730,
+          "max": 1029,
+          "mean": 194.2,
+          "p50": 152,
+          "p90": 384,
+          "p99": 640,
+          "p999": 832
+        },
+        "removals": 648,
+        "wakes": 303299
+      },
+      "resources": {
+        "max_rss_bytes": 104988672,
+        "rss_after_setup_bytes": 54657024,
+        "rss_peak_bytes": 104923136,
+        "system_seconds": 1.367,
+        "user_seconds": 1.154
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 10650,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 15.514,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 10750,
+          "max": 5,
+          "mean": 1.84,
+          "p50": 2,
+          "p90": 4,
+          "p99": 4,
+          "p999": 4
+        },
+        "bodies_retained": 7746,
+        "cpu_seconds": 0.52,
+        "current_entries_across_reads": 246445,
+        "delivered_reads_per_change": {
+          "count": 10750,
+          "max": 155,
+          "mean": 29.51,
+          "p50": 3,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "enqueue_to_matched_us": {
+          "count": 10750,
+          "max": 1017,
+          "mean": 147.18,
+          "p50": 112,
+          "p90": 336,
+          "p99": 608,
+          "p999": 800
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 10750,
+          "max": 155,
+          "mean": 42.32,
+          "p50": 5,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 2,
+        "processed": 10750,
+        "service_us": {
+          "count": 10750,
+          "max": 586,
+          "mean": 48.97,
+          "p50": 10,
+          "p90": 160,
+          "p99": 304,
+          "p999": 432
+        }
+      }
+    },
+    {
+      "cache": null,
+      "completion_probe": {
+        "missing_at_completion": 1,
+        "probes_observed": 100,
+        "probes_offered": 100,
+        "stale_at_completion": 50,
+        "window_to_visible_us_on_miss": {
+          "count": 51,
+          "max": 85,
+          "mean": 12.14,
+          "p50": 8,
+          "p90": 25,
+          "p99": 84,
+          "p999": 84
+        }
+      },
+      "label": "nocache-R1000",
+      "offered_total": 10750,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 10.0,
+          "sent": 500
+        },
+        {
+          "achieved_rate": 4999.0,
+          "name": "burst",
+          "offered_rate": 5000,
+          "seconds": 2.0,
+          "sent": 10000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 3.0,
+          "sent": 150
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 303103,
+          "max": 2,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 302730,
+        "enqueue_to_reader_us": {
+          "count": 302730,
+          "max": 1488,
+          "mean": 181.22,
+          "p50": 144,
+          "p90": 352,
+          "p99": 608,
+          "p999": 960
+        },
+        "removals": 648,
+        "wakes": 303128
+      },
+      "resources": {
+        "max_rss_bytes": 107986944,
+        "rss_after_setup_bytes": 105316352,
+        "rss_peak_bytes": 107888640,
+        "system_seconds": 0.526,
+        "user_seconds": 0.726
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "off",
+        "cache_batch": 64,
+        "distinct_bodies": 10650,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 15.516,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 10750,
+          "max": 5,
+          "mean": 1.86,
+          "p50": 2,
+          "p90": 4,
+          "p99": 4,
+          "p999": 4
+        },
+        "bodies_retained": 7746,
+        "cpu_seconds": 0.485,
+        "current_entries_across_reads": 246445,
+        "delivered_reads_per_change": {
+          "count": 10750,
+          "max": 155,
+          "mean": 29.51,
+          "p50": 3,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "enqueue_to_matched_us": {
+          "count": 10750,
+          "max": 1485,
+          "mean": 138.43,
+          "p50": 108,
+          "p90": 304,
+          "p99": 544,
+          "p999": 800
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 10750,
+          "max": 155,
+          "mean": 42.32,
+          "p50": 5,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 2,
+        "processed": 10750,
+        "service_us": {
+          "count": 10750,
+          "max": 409,
+          "mean": 45.27,
+          "p50": 9,
+          "p90": 144,
+          "p99": 272,
+          "p999": 352
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 2425,
+          "max": 34,
+          "mean": 3.41,
+          "p50": 4,
+          "p90": 4,
+          "p99": 24,
+          "p999": 29
+        },
+        "batches": 2284,
+        "cpu_seconds": 1.119,
+        "enqueue_to_saved_us": {
+          "count": 8036,
+          "max": 14853,
+          "mean": 1288.51,
+          "p50": 432,
+          "p90": 4096,
+          "p99": 6656,
+          "p999": 7936
+        },
+        "lost_messages": 0,
+        "save_batch_us": {
+          "count": 2284,
+          "max": 14834,
+          "mean": 572.22,
+          "p50": 304,
+          "p90": 960,
+          "p99": 5632,
+          "p999": 6656
+        },
+        "saved": 8036
+      },
+      "completion_probe": {
+        "missing_at_completion": 1,
+        "probes_observed": 100,
+        "probes_offered": 100,
+        "stale_at_completion": 54,
+        "window_to_visible_us_on_miss": {
+          "count": 55,
+          "max": 1029,
+          "mean": 45.67,
+          "p50": 11,
+          "p90": 46,
+          "p99": 1024,
+          "p999": 1024
+        }
+      },
+      "label": "shared-filter-R1000",
+      "offered_total": 10750,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 10.0,
+          "sent": 500
+        },
+        {
+          "achieved_rate": 4999.0,
+          "name": "burst",
+          "offered_rate": 5000,
+          "seconds": 2.0,
+          "sent": 10000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 3.0,
+          "sent": 150
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 1939620,
+          "max": 2,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 1936100,
+        "enqueue_to_reader_us": {
+          "count": 1936100,
+          "max": 73422,
+          "mean": 13194.1,
+          "p50": 8192,
+          "p90": 27648,
+          "p99": 63488,
+          "p999": 69632
+        },
+        "removals": 3599,
+        "wakes": 1939632
+      },
+      "resources": {
+        "max_rss_bytes": 276348928,
+        "rss_after_setup_bytes": 107757568,
+        "rss_peak_bytes": 276250624,
+        "system_seconds": 3.396,
+        "user_seconds": 3.394
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 10650,
+        "mean_body_bytes": 381,
+        "mix": "shared",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 15.517,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 10750,
+          "max": 268,
+          "mean": 58.88,
+          "p50": 38,
+          "p90": 128,
+          "p99": 248,
+          "p999": 256
+        },
+        "bodies_retained": 7746,
+        "cpu_seconds": 2.058,
+        "current_entries_across_reads": 1576001,
+        "delivered_reads_per_change": {
+          "count": 10750,
+          "max": 1000,
+          "mean": 188.8,
+          "p50": 0,
+          "p90": 992,
+          "p99": 992,
+          "p999": 992
+        },
+        "enqueue_to_matched_us": {
+          "count": 10750,
+          "max": 73409,
+          "mean": 12909.5,
+          "p50": 8192,
+          "p90": 26624,
+          "p99": 61440,
+          "p999": 69632
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 10750,
+          "max": 1000,
+          "mean": 270.52,
+          "p50": 0,
+          "p90": 992,
+          "p99": 992,
+          "p999": 992
+        },
+        "peak_pending_one_read": 2,
+        "processed": 10750,
+        "service_us": {
+          "count": 10750,
+          "max": 1905,
+          "mean": 204.71,
+          "p50": 0,
+          "p90": 800,
+          "p99": 1280,
+          "p999": 1664
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 217,
+          "max": 4095,
+          "mean": 1426.1,
+          "p50": 832,
+          "p90": 3968,
+          "p99": 3968,
+          "p999": 3968
+        },
+        "batches": 198,
+        "cpu_seconds": 0.599,
+        "enqueue_to_saved_us": {
+          "count": 6316,
+          "max": 2064456,
+          "mean": 978896.63,
+          "p50": 819200,
+          "p90": 1769472,
+          "p99": 1966080,
+          "p999": 2031616
+        },
+        "lost_messages": 1842,
+        "save_batch_us": {
+          "count": 198,
+          "max": 39996,
+          "mean": 29340.99,
+          "p50": 28672,
+          "p90": 34816,
+          "p99": 36864,
+          "p999": 38912
+        },
+        "saved": 6316
+      },
+      "completion_probe": {
+        "missing_at_completion": 1,
+        "probes_observed": 100,
+        "probes_offered": 100,
+        "stale_at_completion": 76,
+        "window_to_visible_us_on_miss": {
+          "count": 77,
+          "max": 589,
+          "mean": 119.13,
+          "p50": 40,
+          "p90": 320,
+          "p99": 576,
+          "p999": 576
+        }
+      },
+      "label": "slowcache-R1000",
+      "offered_total": 10300,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        },
+        {
+          "achieved_rate": 4999.0,
+          "name": "burst",
+          "offered_rate": 5000,
+          "seconds": 2.0,
+          "sent": 10000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 289235,
+          "max": 2,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 288654,
+        "enqueue_to_reader_us": {
+          "count": 288654,
+          "max": 1405,
+          "mean": 190.47,
+          "p50": 152,
+          "p90": 368,
+          "p99": 640,
+          "p999": 928
+        },
+        "removals": 668,
+        "wakes": 289254
+      },
+      "resources": {
+        "max_rss_bytes": 276660224,
+        "rss_after_setup_bytes": 276168704,
+        "rss_peak_bytes": 276594688,
+        "system_seconds": 0.897,
+        "user_seconds": 0.915
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 10200,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 6.518,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 10300,
+          "max": 5,
+          "mean": 1.95,
+          "p50": 2,
+          "p90": 4,
+          "p99": 4,
+          "p999": 4
+        },
+        "bodies_retained": 7414,
+        "cpu_seconds": 0.472,
+        "current_entries_across_reads": 234536,
+        "delivered_reads_per_change": {
+          "count": 10300,
+          "max": 154,
+          "mean": 29.4,
+          "p50": 3,
+          "p90": 136,
+          "p99": 144,
+          "p999": 152
+        },
+        "enqueue_to_matched_us": {
+          "count": 10300,
+          "max": 1379,
+          "mean": 146.62,
+          "p50": 112,
+          "p90": 320,
+          "p99": 608,
+          "p999": 832
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 10300,
+          "max": 154,
+          "mean": 42.1,
+          "p50": 5,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 2,
+        "processed": 10300,
+        "service_us": {
+          "count": 10300,
+          "max": 396,
+          "mean": 46.62,
+          "p50": 9,
+          "p90": 152,
+          "p99": 288,
+          "p999": 352
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 1831,
+          "max": 50,
+          "mean": 4.51,
+          "p50": 4,
+          "p90": 4,
+          "p99": 29,
+          "p999": 44
+        },
+        "batches": 1795,
+        "cpu_seconds": 0.996,
+        "enqueue_to_saved_us": {
+          "count": 7621,
+          "max": 12136,
+          "mean": 1460.01,
+          "p50": 448,
+          "p90": 4352,
+          "p99": 8192,
+          "p999": 11776
+        },
+        "lost_messages": 0,
+        "save_batch_us": {
+          "count": 1795,
+          "max": 10288,
+          "mean": 662.85,
+          "p50": 336,
+          "p90": 1152,
+          "p99": 6144,
+          "p999": 9216
+        },
+        "saved": 7621
+      },
+      "completion_probe": {
+        "missing_at_completion": 1,
+        "probes_observed": 100,
+        "probes_offered": 100,
+        "stale_at_completion": 58,
+        "window_to_visible_us_on_miss": {
+          "count": 59,
+          "max": 782,
+          "mean": 170.78,
+          "p50": 104,
+          "p90": 416,
+          "p99": 768,
+          "p999": 768
+        }
+      },
+      "label": "probe-under-burst-R1000",
+      "offered_total": 10200,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        },
+        {
+          "achieved_rate": 4999.0,
+          "name": "burst",
+          "offered_rate": 5000,
+          "seconds": 2.0,
+          "sent": 10000
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 286891,
+          "max": 2,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 286329,
+        "enqueue_to_reader_us": {
+          "count": 286329,
+          "max": 1203,
+          "mean": 210.59,
+          "p50": 168,
+          "p90": 416,
+          "p99": 704,
+          "p999": 928
+        },
+        "removals": 666,
+        "wakes": 286908
+      },
+      "resources": {
+        "max_rss_bytes": 277069824,
+        "rss_after_setup_bytes": 276348928,
+        "rss_peak_bytes": 276987904,
+        "system_seconds": 1.295,
+        "user_seconds": 1.063
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 10100,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 4.519,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 10200,
+          "max": 5,
+          "mean": 1.95,
+          "p50": 2,
+          "p90": 4,
+          "p99": 4,
+          "p999": 4
+        },
+        "bodies_retained": 7350,
+        "cpu_seconds": 0.512,
+        "current_entries_across_reads": 232466,
+        "delivered_reads_per_change": {
+          "count": 10200,
+          "max": 153,
+          "mean": 29.44,
+          "p50": 3,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "enqueue_to_matched_us": {
+          "count": 10200,
+          "max": 1198,
+          "mean": 163.43,
+          "p50": 128,
+          "p90": 368,
+          "p99": 640,
+          "p999": 896
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 10200,
+          "max": 155,
+          "mean": 42.18,
+          "p50": 5,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 2,
+        "processed": 10200,
+        "service_us": {
+          "count": 10200,
+          "max": 477,
+          "mean": 51.6,
+          "p50": 9,
+          "p90": 168,
+          "p99": 304,
+          "p999": 368
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 1797,
+          "max": 70,
+          "mean": 4.71,
+          "p50": 4,
+          "p90": 4,
+          "p99": 30,
+          "p999": 44
+        },
+        "batches": 1733,
+        "cpu_seconds": 0.979,
+        "enqueue_to_saved_us": {
+          "count": 7687,
+          "max": 156050,
+          "mean": 1956.71,
+          "p50": 464,
+          "p90": 5632,
+          "p99": 9216,
+          "p999": 16384
+        },
+        "lost_messages": 0,
+        "save_batch_us": {
+          "count": 1733,
+          "max": 156025,
+          "mean": 816.97,
+          "p50": 320,
+          "p90": 1344,
+          "p99": 6912,
+          "p999": 14848
+        },
+        "saved": 7687
+      },
+      "completion_probe": {
+        "missing_at_completion": 1,
+        "probes_observed": 100,
+        "probes_offered": 100,
+        "stale_at_completion": 63,
+        "window_to_visible_us_on_miss": {
+          "count": 64,
+          "max": 734,
+          "mean": 150.52,
+          "p50": 136,
+          "p90": 336,
+          "p99": 704,
+          "p999": 704
+        }
+      },
+      "label": "capacity-256-R1000",
+      "offered_total": 10300,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        },
+        {
+          "achieved_rate": 4999.0,
+          "name": "burst",
+          "offered_rate": 5000,
+          "seconds": 2.0,
+          "sent": 10000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 289234,
+          "max": 2,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 288654,
+        "enqueue_to_reader_us": {
+          "count": 288654,
+          "max": 1029,
+          "mean": 177.31,
+          "p50": 136,
+          "p90": 352,
+          "p99": 576,
+          "p999": 768
+        },
+        "removals": 668,
+        "wakes": 289250
+      },
+      "resources": {
+        "max_rss_bytes": 277168128,
+        "rss_after_setup_bytes": 276758528,
+        "rss_peak_bytes": 277102592,
+        "system_seconds": 1.152,
+        "user_seconds": 0.99
+      },
+      "settings": {
+        "broadcast_capacity": 256,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 10200,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 6.515,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 10300,
+          "max": 5,
+          "mean": 1.94,
+          "p50": 2,
+          "p90": 4,
+          "p99": 4,
+          "p999": 4
+        },
+        "bodies_retained": 7414,
+        "cpu_seconds": 0.446,
+        "current_entries_across_reads": 234536,
+        "delivered_reads_per_change": {
+          "count": 10300,
+          "max": 154,
+          "mean": 29.4,
+          "p50": 3,
+          "p90": 136,
+          "p99": 144,
+          "p999": 152
+        },
+        "enqueue_to_matched_us": {
+          "count": 10300,
+          "max": 1029,
+          "mean": 137.6,
+          "p50": 104,
+          "p90": 304,
+          "p99": 544,
+          "p999": 736
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 10300,
+          "max": 154,
+          "mean": 42.1,
+          "p50": 5,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 2,
+        "processed": 10300,
+        "service_us": {
+          "count": 10300,
+          "max": 438,
+          "mean": 43.62,
+          "p50": 8,
+          "p90": 144,
+          "p99": 272,
+          "p999": 352
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 857,
+          "max": 2171,
+          "mean": 190.8,
+          "p50": 9,
+          "p90": 736,
+          "p99": 1984,
+          "p999": 2048
+        },
+        "batches": 815,
+        "cpu_seconds": 1.701,
+        "enqueue_to_saved_us": {
+          "count": 15022,
+          "max": 289122,
+          "mean": 67100.48,
+          "p50": 14336,
+          "p90": 212992,
+          "p99": 278528,
+          "p999": 278528
+        },
+        "lost_messages": 0,
+        "save_batch_us": {
+          "count": 815,
+          "max": 21390,
+          "mean": 2709.79,
+          "p50": 832,
+          "p90": 8704,
+          "p99": 13824,
+          "p999": 20480
+        },
+        "saved": 15022
+      },
+      "completion_probe": {
+        "missing_at_completion": 1,
+        "probes_observed": 100,
+        "probes_offered": 100,
+        "stale_at_completion": 68,
+        "window_to_visible_us_on_miss": {
+          "count": 69,
+          "max": 1034,
+          "mean": 339.65,
+          "p50": 368,
+          "p90": 704,
+          "p99": 1024,
+          "p999": 1024
+        }
+      },
+      "label": "ramp-10k-R1000",
+      "offered_total": 20250,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 1.0,
+          "sent": 50
+        },
+        {
+          "achieved_rate": 9999.0,
+          "name": "burst",
+          "offered_rate": 10000,
+          "seconds": 2.0,
+          "sent": 20000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 568731,
+          "max": 2,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 567699,
+        "enqueue_to_reader_us": {
+          "count": 567699,
+          "max": 1577,
+          "mean": 276.52,
+          "p50": 224,
+          "p90": 544,
+          "p99": 960,
+          "p999": 1280
+        },
+        "removals": 1275,
+        "wakes": 568760
+      },
+      "resources": {
+        "max_rss_bytes": 301334528,
+        "rss_after_setup_bytes": 284377088,
+        "rss_peak_bytes": 301285376,
+        "system_seconds": 2.106,
+        "user_seconds": 1.687
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 20150,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 5.517,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 20250,
+          "max": 15,
+          "mean": 4.46,
+          "p50": 4,
+          "p90": 8,
+          "p99": 9,
+          "p999": 12
+        },
+        "bodies_retained": 14220,
+        "cpu_seconds": 0.796,
+        "current_entries_across_reads": 460547,
+        "delivered_reads_per_change": {
+          "count": 20250,
+          "max": 157,
+          "mean": 29.59,
+          "p50": 3,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "enqueue_to_matched_us": {
+          "count": 20250,
+          "max": 1578,
+          "mean": 234.93,
+          "p50": 184,
+          "p90": 496,
+          "p99": 896,
+          "p999": 1216
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 20250,
+          "max": 158,
+          "mean": 42.18,
+          "p50": 4,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 2,
+        "processed": 20250,
+        "service_us": {
+          "count": 20250,
+          "max": 463,
+          "mean": 40.52,
+          "p50": 7,
+          "p90": 136,
+          "p99": 256,
+          "p999": 336
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 489,
+          "max": 4095,
+          "mean": 2083.08,
+          "p50": 1984,
+          "p90": 3968,
+          "p99": 3968,
+          "p999": 3968
+        },
+        "batches": 450,
+        "cpu_seconds": 2.024,
+        "enqueue_to_saved_us": {
+          "count": 17235,
+          "max": 567504,
+          "mean": 196291.69,
+          "p50": 204800,
+          "p90": 360448,
+          "p99": 524288,
+          "p999": 557056
+        },
+        "lost_messages": 17048,
+        "save_batch_us": {
+          "count": 450,
+          "max": 40564,
+          "mean": 5759.46,
+          "p50": 4352,
+          "p90": 12288,
+          "p99": 15360,
+          "p999": 38912
+        },
+        "saved": 17235
+      },
+      "completion_probe": {
+        "missing_at_completion": 1,
+        "probes_observed": 100,
+        "probes_offered": 100,
+        "stale_at_completion": 97,
+        "window_to_visible_us_on_miss": {
+          "count": 98,
+          "max": 18218,
+          "mean": 4227.04,
+          "p50": 1792,
+          "p90": 12288,
+          "p99": 17408,
+          "p999": 17408
+        }
+      },
+      "label": "ramp-20k-R1000",
+      "offered_total": 40250,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 1.0,
+          "sent": 50
+        },
+        {
+          "achieved_rate": 19998.0,
+          "name": "burst",
+          "offered_rate": 20000,
+          "seconds": 2.0,
+          "sent": 40000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 1114408,
+          "max": 3,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 1112633,
+        "enqueue_to_reader_us": {
+          "count": 1112633,
+          "max": 18236,
+          "mean": 4234.44,
+          "p50": 1856,
+          "p90": 12800,
+          "p99": 16384,
+          "p999": 17408
+        },
+        "removals": 2089,
+        "wakes": 1114450
+      },
+      "resources": {
+        "max_rss_bytes": 349667328,
+        "rss_after_setup_bytes": 315867136,
+        "rss_peak_bytes": 349618176,
+        "system_seconds": 3.46,
+        "user_seconds": 3.151
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 40150,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 5.519,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 40250,
+          "max": 365,
+          "mean": 84.87,
+          "p50": 36,
+          "p90": 256,
+          "p99": 320,
+          "p999": 352
+        },
+        "bodies_retained": 27318,
+        "cpu_seconds": 1.7,
+        "current_entries_across_reads": 900943,
+        "delivered_reads_per_change": {
+          "count": 40250,
+          "max": 153,
+          "mean": 29.09,
+          "p50": 2,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "enqueue_to_matched_us": {
+          "count": 40250,
+          "max": 18238,
+          "mean": 4291.44,
+          "p50": 1856,
+          "p90": 12800,
+          "p99": 16384,
+          "p999": 17408
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 40250,
+          "max": 154,
+          "mean": 41.6,
+          "p50": 3,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 3,
+        "processed": 40250,
+        "service_us": {
+          "count": 40250,
+          "max": 649,
+          "mean": 44.39,
+          "p50": 5,
+          "p90": 152,
+          "p99": 304,
+          "p999": 368
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 473,
+          "max": 4095,
+          "mean": 2635.3,
+          "p50": 3968,
+          "p90": 3968,
+          "p99": 3968,
+          "p999": 3968
+        },
+        "batches": 442,
+        "cpu_seconds": 1.939,
+        "enqueue_to_saved_us": {
+          "count": 16605,
+          "max": 597635,
+          "mean": 178335.94,
+          "p50": 139264,
+          "p90": 344064,
+          "p99": 557056,
+          "p999": 589824
+        },
+        "lost_messages": 37809,
+        "save_batch_us": {
+          "count": 442,
+          "max": 64733,
+          "mean": 5956.29,
+          "p50": 4096,
+          "p90": 13312,
+          "p99": 17408,
+          "p999": 63488
+        },
+        "saved": 16605
+      },
+      "completion_probe": {
+        "missing_at_completion": 1,
+        "probes_observed": 41,
+        "probes_offered": 100,
+        "stale_at_completion": 39,
+        "window_to_visible_us_on_miss": {
+          "count": 40,
+          "max": 2000000,
+          "mean": 77034.8,
+          "p50": 18432,
+          "p90": 98304,
+          "p99": 1966080,
+          "p999": 1966080
+        }
+      },
+      "label": "ramp-30k-R1000",
+      "offered_total": 60250,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 1.0,
+          "sent": 50
+        },
+        {
+          "achieved_rate": 29997.0,
+          "name": "burst",
+          "offered_rate": 30000,
+          "seconds": 2.0,
+          "sent": 60000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 1503788,
+          "max": 2,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 1500959,
+        "enqueue_to_reader_us": {
+          "count": 1500959,
+          "max": 186790,
+          "mean": 87069.85,
+          "p50": 114688,
+          "p90": 131072,
+          "p99": 172032,
+          "p999": 180224
+        },
+        "removals": 2965,
+        "wakes": 1503832
+      },
+      "resources": {
+        "max_rss_bytes": 390578176,
+        "rss_after_setup_bytes": 367968256,
+        "rss_peak_bytes": 390529024,
+        "system_seconds": 4.427,
+        "user_seconds": 5.264
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 60150,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 5.525,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 54047,
+          "max": 4111,
+          "mean": 2397.43,
+          "p50": 2560,
+          "p90": 3968,
+          "p99": 3968,
+          "p999": 3968
+        },
+        "bodies_retained": 36516,
+        "cpu_seconds": 2.073,
+        "current_entries_across_reads": 1220406,
+        "delivered_reads_per_change": {
+          "count": 54047,
+          "max": 154,
+          "mean": 29.13,
+          "p50": 1,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "enqueue_to_matched_us": {
+          "count": 54047,
+          "max": 186789,
+          "mean": 86804.67,
+          "p50": 114688,
+          "p90": 131072,
+          "p99": 180224,
+          "p999": 180224
+        },
+        "lag_events": 630,
+        "lost_messages": 6203,
+        "matched_reads_per_change": {
+          "count": 54047,
+          "max": 154,
+          "mean": 41.73,
+          "p50": 2,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 2,
+        "processed": 54047,
+        "service_us": {
+          "count": 54047,
+          "max": 889,
+          "mean": 39.93,
+          "p50": 4,
+          "p90": 144,
+          "p99": 256,
+          "p999": 368
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 486,
+          "max": 4121,
+          "mean": 2591.95,
+          "p50": 3968,
+          "p90": 3968,
+          "p99": 4096,
+          "p999": 4096
+        },
+        "batches": 452,
+        "cpu_seconds": 1.971,
+        "enqueue_to_saved_us": {
+          "count": 17183,
+          "max": 555336,
+          "mean": 140295.39,
+          "p50": 106496,
+          "p90": 294912,
+          "p99": 524288,
+          "p999": 524288
+        },
+        "lost_messages": 57003,
+        "save_batch_us": {
+          "count": 452,
+          "max": 21465,
+          "mean": 5694.35,
+          "p50": 4096,
+          "p90": 13312,
+          "p99": 17408,
+          "p999": 20480
+        },
+        "saved": 17183
+      },
+      "completion_probe": {
+        "missing_at_completion": 1,
+        "probes_observed": 15,
+        "probes_offered": 100,
+        "stale_at_completion": 13,
+        "window_to_visible_us_on_miss": {
+          "count": 14,
+          "max": 2000000,
+          "mean": 182892.29,
+          "p50": 27648,
+          "p90": 98304,
+          "p99": 1966080,
+          "p999": 1966080
+        }
+      },
+      "label": "ramp-40k-R1000",
+      "offered_total": 80250,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 1.0,
+          "sent": 50
+        },
+        {
+          "achieved_rate": 39995.0,
+          "name": "burst",
+          "offered_rate": 40000,
+          "seconds": 2.0,
+          "sent": 80000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 1495456,
+          "max": 2,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 1493275,
+        "enqueue_to_reader_us": {
+          "count": 1493275,
+          "max": 205691,
+          "mean": 95029.1,
+          "p50": 98304,
+          "p90": 102400,
+          "p99": 188416,
+          "p999": 196608
+        },
+        "removals": 2313,
+        "wakes": 1495507
+      },
+      "resources": {
+        "max_rss_bytes": 409370624,
+        "rss_after_setup_bytes": 403619840,
+        "rss_peak_bytes": 409321472,
+        "system_seconds": 3.995,
+        "user_seconds": 4.673
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 80150,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 5.524,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 53915,
+          "max": 4119,
+          "mean": 3483.35,
+          "p50": 3968,
+          "p90": 3968,
+          "p99": 3968,
+          "p999": 4096
+        },
+        "bodies_retained": 37834,
+        "cpu_seconds": 2.091,
+        "current_entries_across_reads": 1258734,
+        "delivered_reads_per_change": {
+          "count": 53915,
+          "max": 155,
+          "mean": 28.82,
+          "p50": 1,
+          "p90": 136,
+          "p99": 144,
+          "p999": 144
+        },
+        "enqueue_to_matched_us": {
+          "count": 53915,
+          "max": 205692,
+          "mean": 94751.7,
+          "p50": 98304,
+          "p90": 102400,
+          "p99": 188416,
+          "p999": 196608
+        },
+        "lag_events": 1628,
+        "lost_messages": 26335,
+        "matched_reads_per_change": {
+          "count": 53915,
+          "max": 155,
+          "mean": 41.6,
+          "p50": 2,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 2,
+        "processed": 53915,
+        "service_us": {
+          "count": 53915,
+          "max": 573,
+          "mean": 40.39,
+          "p50": 4,
+          "p90": 144,
+          "p99": 256,
+          "p999": 384
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 482,
+          "max": 4100,
+          "mean": 2578.79,
+          "p50": 3968,
+          "p90": 3968,
+          "p99": 3968,
+          "p999": 4096
+        },
+        "batches": 450,
+        "cpu_seconds": 1.961,
+        "enqueue_to_saved_us": {
+          "count": 17177,
+          "max": 665162,
+          "mean": 150820.25,
+          "p50": 106496,
+          "p90": 344064,
+          "p99": 622592,
+          "p999": 655360
+        },
+        "lost_messages": 56963,
+        "save_batch_us": {
+          "count": 450,
+          "max": 39162,
+          "mean": 5992.15,
+          "p50": 4096,
+          "p90": 12800,
+          "p99": 20480,
+          "p999": 38912
+        },
+        "saved": 17177
+      },
+      "completion_probe": {
+        "missing_at_completion": 0,
+        "probes_observed": 100,
+        "probes_offered": 100,
+        "stale_at_completion": 65,
+        "window_to_visible_us_on_miss": {
+          "count": 65,
+          "max": 362,
+          "mean": 121.31,
+          "p50": 104,
+          "p90": 288,
+          "p99": 352,
+          "p999": 352
+        }
+      },
+      "label": "ramp-40k-R100",
+      "offered_total": 80250,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 1.0,
+          "sent": 50
+        },
+        {
+          "achieved_rate": 39995.0,
+          "name": "burst",
+          "offered_rate": 40000,
+          "seconds": 2.0,
+          "sent": 80000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 211760,
+          "max": 6,
+          "mean": 1.03,
+          "p50": 1,
+          "p90": 1,
+          "p99": 2,
+          "p999": 3
+        },
+        "count": 101,
+        "delivered": 218066,
+        "enqueue_to_reader_us": {
+          "count": 218066,
+          "max": 786,
+          "mean": 121.32,
+          "p50": 108,
+          "p90": 224,
+          "p99": 320,
+          "p999": 432
+        },
+        "removals": 431,
+        "wakes": 212164
+      },
+      "resources": {
+        "max_rss_bytes": 432570368,
+        "rss_after_setup_bytes": 409124864,
+        "rss_peak_bytes": 432472064,
+        "system_seconds": 1.818,
+        "user_seconds": 1.217
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 80150,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 100,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 5.521,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 80250,
+          "max": 40,
+          "mean": 18.41,
+          "p50": 18,
+          "p90": 32,
+          "p99": 38,
+          "p999": 38
+        },
+        "bodies_retained": 52789,
+        "cpu_seconds": 0.428,
+        "current_entries_across_reads": 176112,
+        "delivered_reads_per_change": {
+          "count": 80250,
+          "max": 18,
+          "mean": 2.85,
+          "p50": 0,
+          "p90": 14,
+          "p99": 15,
+          "p999": 16
+        },
+        "enqueue_to_matched_us": {
+          "count": 80250,
+          "max": 785,
+          "mean": 111.8,
+          "p50": 100,
+          "p90": 208,
+          "p99": 320,
+          "p999": 416
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 80250,
+          "max": 18,
+          "mean": 4.08,
+          "p50": 0,
+          "p90": 14,
+          "p99": 16,
+          "p999": 17
+        },
+        "peak_pending_one_read": 6,
+        "processed": 80250,
+        "service_us": {
+          "count": 80250,
+          "max": 546,
+          "mean": 4.71,
+          "p50": 1,
+          "p90": 15,
+          "p99": 36,
+          "p999": 52
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 490,
+          "max": 4121,
+          "mean": 2694.01,
+          "p50": 3968,
+          "p90": 3968,
+          "p99": 4096,
+          "p999": 4096
+        },
+        "batches": 463,
+        "cpu_seconds": 1.794,
+        "enqueue_to_saved_us": {
+          "count": 17371,
+          "max": 481331,
+          "mean": 83149.78,
+          "p50": 45056,
+          "p90": 212992,
+          "p99": 442368,
+          "p999": 458752
+        },
+        "lost_messages": 176918,
+        "save_batch_us": {
+          "count": 463,
+          "max": 18426,
+          "mean": 5384.5,
+          "p50": 3712,
+          "p90": 12288,
+          "p99": 16384,
+          "p999": 17408
+        },
+        "saved": 17371
+      },
+      "completion_probe": {
+        "missing_at_completion": 0,
+        "probes_observed": 100,
+        "probes_offered": 100,
+        "stale_at_completion": 70,
+        "window_to_visible_us_on_miss": {
+          "count": 70,
+          "max": 914,
+          "mean": 181.63,
+          "p50": 120,
+          "p90": 352,
+          "p99": 896,
+          "p999": 896
+        }
+      },
+      "label": "ramp-100k-R100",
+      "offered_total": 200250,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 1.0,
+          "sent": 50
+        },
+        {
+          "achieved_rate": 99989.0,
+          "name": "burst",
+          "offered_rate": 100000,
+          "seconds": 2.0,
+          "sent": 200000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 2.0,
+          "sent": 100
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 540203,
+          "max": 24,
+          "mean": 1.01,
+          "p50": 1,
+          "p90": 1,
+          "p99": 2,
+          "p999": 2
+        },
+        "count": 101,
+        "delivered": 546332,
+        "enqueue_to_reader_us": {
+          "count": 546332,
+          "max": 1556,
+          "mean": 246.82,
+          "p50": 232,
+          "p90": 432,
+          "p99": 640,
+          "p999": 832
+        },
+        "removals": 964,
+        "wakes": 540792
+      },
+      "resources": {
+        "max_rss_bytes": 580141056,
+        "rss_after_setup_bytes": 470417408,
+        "rss_peak_bytes": 580059136,
+        "system_seconds": 2.155,
+        "user_seconds": 1.935
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 120000,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 100,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 5.533,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 200250,
+          "max": 190,
+          "mean": 46.44,
+          "p50": 46,
+          "p90": 84,
+          "p99": 92,
+          "p999": 96
+        },
+        "bodies_retained": 104746,
+        "cpu_seconds": 0.952,
+        "current_entries_across_reads": 370124,
+        "delivered_reads_per_change": {
+          "count": 200250,
+          "max": 18,
+          "mean": 2.86,
+          "p50": 0,
+          "p90": 14,
+          "p99": 15,
+          "p999": 16
+        },
+        "enqueue_to_matched_us": {
+          "count": 200250,
+          "max": 1556,
+          "mean": 239.78,
+          "p50": 224,
+          "p90": 432,
+          "p99": 608,
+          "p999": 832
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 200250,
+          "max": 18,
+          "mean": 3.95,
+          "p50": 0,
+          "p90": 14,
+          "p99": 16,
+          "p999": 17
+        },
+        "peak_pending_one_read": 24,
+        "processed": 200250,
+        "service_us": {
+          "count": 200250,
+          "max": 1031,
+          "mean": 4.18,
+          "p50": 1,
+          "p90": 14,
+          "p99": 31,
+          "p999": 48
+        }
+      }
+    },
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 494,
+          "max": 4225,
+          "mean": 3414.89,
+          "p50": 3968,
+          "p90": 4096,
+          "p99": 4096,
+          "p999": 4096
+        },
+        "batches": 480,
+        "cpu_seconds": 1.935,
+        "enqueue_to_saved_us": {
+          "count": 21015,
+          "max": 454198,
+          "mean": 35989.88,
+          "p50": 4864,
+          "p90": 131072,
+          "p99": 409600,
+          "p999": 442368
+        },
+        "lost_messages": 18539426,
+        "save_batch_us": {
+          "count": 480,
+          "max": 16766,
+          "mean": 5088.03,
+          "p50": 3456,
+          "p90": 11264,
+          "p99": 14848,
+          "p999": 16384
+        },
+        "saved": 21015
+      },
+      "completion_probe": {
+        "missing_at_completion": 2,
+        "probes_observed": 3,
+        "probes_offered": 100,
+        "stale_at_completion": 0,
+        "window_to_visible_us_on_miss": {
+          "count": 2,
+          "max": 2000006,
+          "mean": 2000003.0,
+          "p50": 1966080,
+          "p90": 1966080,
+          "p99": 1966080,
+          "p999": 1966080
+        }
+      },
+      "label": "overrun-R1000",
+      "offered_total": 18567830,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 1.0,
+          "sent": 50
+        },
+        {
+          "achieved_rate": 9283817.0,
+          "name": "overrun",
+          "offered_rate": 0,
+          "seconds": 2.0,
+          "sent": 18567680
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 1034113,
+          "max": 2,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 1
+        },
+        "count": 1001,
+        "delivered": 1034075,
+        "enqueue_to_reader_us": {
+          "count": 1034075,
+          "max": 115368,
+          "mean": 5362.11,
+          "p50": 544,
+          "p90": 896,
+          "p99": 98304,
+          "p999": 110592
+        },
+        "removals": 56,
+        "wakes": 1034127
+      },
+      "resources": {
+        "max_rss_bytes": 580517888,
+        "rss_after_setup_bytes": 580042752,
+        "rss_peak_bytes": 580452352,
+        "system_seconds": 5.166,
+        "user_seconds": 7.297
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "distinct_bodies": 120000,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "seed": 20261009
+      },
+      "wall_seconds": 5.002,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 47881,
+          "max": 4584,
+          "mean": 3931.48,
+          "p50": 4096,
+          "p90": 4096,
+          "p99": 4096,
+          "p999": 4096
+        },
+        "bodies_retained": 28395,
+        "cpu_seconds": 1.845,
+        "current_entries_across_reads": 907026,
+        "delivered_reads_per_change": {
+          "count": 47881,
+          "max": 156,
+          "mean": 21.61,
+          "p50": 0,
+          "p90": 72,
+          "p99": 144,
+          "p999": 152
+        },
+        "enqueue_to_matched_us": {
+          "count": 47881,
+          "max": 115369,
+          "mean": 5384.94,
+          "p50": 480,
+          "p90": 864,
+          "p99": 102400,
+          "p999": 110592
+        },
+        "lag_events": 52689,
+        "lost_messages": 18519949,
+        "matched_reads_per_change": {
+          "count": 47881,
+          "max": 156,
+          "mean": 31.98,
+          "p50": 0,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 2,
+        "processed": 47881,
+        "service_us": {
+          "count": 47881,
+          "max": 615,
+          "mean": 34.51,
+          "p50": 2,
+          "p90": 144,
+          "p99": 272,
+          "p999": 352
+        }
+      }
+    }
+  ]
+}
