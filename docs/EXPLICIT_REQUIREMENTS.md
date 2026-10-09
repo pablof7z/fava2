@@ -711,6 +711,16 @@ explanations of the other three proposals:
   2026-09-15 words, that Publications sends the unsigned Event to `fava-events`' accept, are the
   user's latest on the path. On 2026-09-15 the user also said `Publications::unsigned` "should
   definitely not exist".
+- Asked about verification when a scope's `cache` is false:
+
+  > the event verification when cache is false.... jesus christ, that's such a mundane detail, but
+  > sure, yes, it can check the cache to see if the event was already validated, but ffs, this is
+  > such an irrelevant detail...
+
+  2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` (see Subscriptions for
+  the same message's other half). Shared verification may consult the cache to see whether an
+  event was already validated even when `cache: false`; this grants `cache: false` neither
+  historical selection or reduction support nor writes, which stay excluded (see Event store).
 
 ## Subscriptions
 
@@ -800,6 +810,20 @@ explanations of the other three proposals:
   `fava.scoped(..).query(..)` as the request form, "is it a bad idea? maybe it is, I don't know"
   (2026-09-07); closing an ids-only live read once all ids are held, "very unimportant"
   (2026-08-15).
+- Rejecting a drafted "composed read finish" gate:
+
+  > whether a relay eose's before the cache serves the event it had it doesn't matter, an event
+  > comes in from some source, most likely the cache since it would be way faster, if the relay
+  > sends a different event with a higher created_at on the same coordinate then a replaced event
+  > is issued to the observer. This is pretty obvious; there is no "composed read finish" --
+  > events are just streamed into the observer as they arrive.
+
+  2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. There is no state that
+  waits for matching, cache or app consumption to finish before a relay's EOSE is reported; a live
+  observer keeps receiving source observations and ordinary coordinate replacements as they stream
+  in, from whichever source (commonly the cache, as the faster path, named as an example, not a
+  measured guarantee) delivers first. Adjacent (events): the same message's answer on verification
+  under `cache: false` is recorded there.
 
 ## Publications
 

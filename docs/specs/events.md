@@ -570,6 +570,13 @@ level that every admitted publication enters at once, with signing and acceptanc
 entry, and called the separate unsigned-publication machinery compensation; the user agreed and asked
 for it to be simplified.
 
+> the event verification when cache is false.... jesus christ, that's such a mundane detail, but sure, yes, it can check the cache to see if the event was already validated, but ffs, this is such an irrelevant detail...
+
+2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Subscriptions](subscriptions.md)
+has the same message's other half). The held-copy check (A3) may consult the store to see whether
+an event was already validated regardless of a scope's `cache: false`; this grants `cache: false`
+neither historical selection or reduction support (A12, A26) nor writes.
+
 ## Assumptions
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
@@ -585,6 +592,9 @@ for it to be simplified.
   for this comparison (2026-08-12, 2026-08-17, 2026-09-14 13:16); an agent chose that a forged copy
   is refused, not merely ignored ("if not equal skip it", 2026-08-17 15:47). If the id is held by a
   read that then finds nothing (expired or deleted in between), the copy is treated as a new event.
+  This `has_event_id` check runs regardless of a scope's `cache: false` (2026-10-09): `cache: false`
+  excludes historical selection or reduction and writes (A12, A26), not whether a copy may be
+  checked against an already-held record.
 - A4. For a held copy, `fava-events` delivers the held record with the batch's source added as an
   `Added` change to the watches whose filters match it, after the save; a watch already holding it
   gets the record replaced, not a second event. A copy whose source the held record already carries
