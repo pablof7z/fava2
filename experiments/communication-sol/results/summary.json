@@ -1,0 +1,484 @@
+{
+  "measured_runs": [
+    {
+      "artifact": "experiments/communication-sol/results/representative-fast-1.json",
+      "profile": "representative",
+      "cache": "fast",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        49.982820909461715,
+        5012.264146667413,
+        49.99885544704232
+      ],
+      "sent": 11000,
+      "events_received": 11000,
+      "events_skipped": 0,
+      "events_max_cursor": 30,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 1.024,
+      "reader_max_ms": 1001.5,
+      "process_peak_rss_mib": 115.71875,
+      "timed_user_system_cpu_seconds": 1.9885540000000002,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": 0,
+      "cache_unread": 0,
+      "cache_in_flight": 0,
+      "cache_saved_difference": {
+        "missing_rows": 0,
+        "extra_rows": 0,
+        "wrong_sources_or_targets": 0
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/representative-off-1.json",
+      "profile": "representative",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        50.00065778420459,
+        5002.969974924118,
+        49.95491002247095
+      ],
+      "sent": 11000,
+      "events_received": 11000,
+      "events_skipped": 0,
+      "events_max_cursor": 18,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 0.863,
+      "reader_max_ms": 1001.501,
+      "process_peak_rss_mib": 113.21875,
+      "timed_user_system_cpu_seconds": 2.080573,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/representative-off-2.json",
+      "profile": "representative",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        50.00038869540642,
+        5008.528601545197,
+        49.973651167090054
+      ],
+      "sent": 11000,
+      "events_received": 11000,
+      "events_skipped": 0,
+      "events_max_cursor": 25,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 0.793,
+      "reader_max_ms": 1001.11,
+      "process_peak_rss_mib": 119.484375,
+      "timed_user_system_cpu_seconds": 1.8210049999999998,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/representative-off-3.json",
+      "profile": "representative",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        49.99732959653653,
+        5012.87120733667,
+        49.981636256037895
+      ],
+      "sent": 11000,
+      "events_received": 11000,
+      "events_skipped": 0,
+      "events_max_cursor": 31,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 0.918,
+      "reader_max_ms": 1001.462,
+      "process_peak_rss_mib": 113.875,
+      "timed_user_system_cpu_seconds": 1.790975,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/representative-slow-1.json",
+      "profile": "representative",
+      "cache": "slow",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        49.98780816893074,
+        5005.569668685564,
+        49.999136828528805
+      ],
+      "sent": 11000,
+      "events_received": 11000,
+      "events_skipped": 0,
+      "events_max_cursor": 20,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 0.73,
+      "reader_max_ms": 1000.227,
+      "process_peak_rss_mib": 119.71875,
+      "timed_user_system_cpu_seconds": 1.679125,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": 5727,
+      "cache_unread": 3526,
+      "cache_in_flight": 1,
+      "cache_saved_difference": {
+        "missing_rows": 878,
+        "extra_rows": 0,
+        "wrong_sources_or_targets": 58
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/representative-slow-2.json",
+      "profile": "representative",
+      "cache": "slow",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        50.00225753178412,
+        4999.366579404413,
+        49.99625299625265
+      ],
+      "sent": 11000,
+      "events_received": 11000,
+      "events_skipped": 0,
+      "events_max_cursor": 19,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 0.76,
+      "reader_max_ms": 1001.11,
+      "process_peak_rss_mib": 119.625,
+      "timed_user_system_cpu_seconds": 1.78287,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": 5727,
+      "cache_unread": 3531,
+      "cache_in_flight": 1,
+      "cache_saved_difference": {
+        "missing_rows": 894,
+        "extra_rows": 0,
+        "wrong_sources_or_targets": 42
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/representative-slow-3.json",
+      "profile": "representative",
+      "cache": "slow",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        49.991286799223126,
+        5003.106301560994,
+        49.99129389594847
+      ],
+      "sent": 11000,
+      "events_received": 11000,
+      "events_skipped": 0,
+      "events_max_cursor": 19,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 0.72,
+      "reader_max_ms": 1001.748,
+      "process_peak_rss_mib": 114.75,
+      "timed_user_system_cpu_seconds": 1.7775850000000002,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": 5726,
+      "cache_unread": 3534,
+      "cache_in_flight": 1,
+      "cache_saved_difference": {
+        "missing_rows": 889,
+        "extra_rows": 0,
+        "wrong_sources_or_targets": 48
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/sweep-10000-1.json",
+      "profile": "sweep",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        9993.135202306352
+      ],
+      "sent": 20000,
+      "events_received": 20000,
+      "events_skipped": 0,
+      "events_max_cursor": 66,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 1.768,
+      "reader_max_ms": 6.595,
+      "process_peak_rss_mib": 187.421875,
+      "timed_user_system_cpu_seconds": 3.4102740000000002,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/sweep-10000-2.json",
+      "profile": "sweep",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        9998.49681581973
+      ],
+      "sent": 20000,
+      "events_received": 20000,
+      "events_skipped": 0,
+      "events_max_cursor": 74,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 1.602,
+      "reader_max_ms": 7.584,
+      "process_peak_rss_mib": 199.96875,
+      "timed_user_system_cpu_seconds": 2.848134,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/sweep-10000-3.json",
+      "profile": "sweep",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        10010.467297793519
+      ],
+      "sent": 20000,
+      "events_received": 20000,
+      "events_skipped": 0,
+      "events_max_cursor": 74,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 2.038,
+      "reader_max_ms": 7.366,
+      "process_peak_rss_mib": 187.140625,
+      "timed_user_system_cpu_seconds": 3.278073,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/sweep-20000-1.json",
+      "profile": "sweep",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        20013.722251374882
+      ],
+      "sent": 40000,
+      "events_received": 33367,
+      "events_skipped": 6633,
+      "events_max_cursor": 4154,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 212.348,
+      "reader_max_ms": 213.658,
+      "process_peak_rss_mib": 327.90625,
+      "timed_user_system_cpu_seconds": 6.434717000000001,
+      "wrong_final_reads": 422,
+      "transient_missing": 285153,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/sweep-20000-2.json",
+      "profile": "sweep",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        20020.60797724801
+      ],
+      "sent": 40000,
+      "events_received": 40000,
+      "events_skipped": 0,
+      "events_max_cursor": 592,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 29.008,
+      "reader_max_ms": 30.325,
+      "process_peak_rss_mib": 357.984375,
+      "timed_user_system_cpu_seconds": 5.264006,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/sweep-20000-3.json",
+      "profile": "sweep",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        20005.03556338319
+      ],
+      "sent": 40000,
+      "events_received": 40000,
+      "events_skipped": 0,
+      "events_max_cursor": 954,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 58.28,
+      "reader_max_ms": 66.526,
+      "process_peak_rss_mib": 379.9375,
+      "timed_user_system_cpu_seconds": 5.685175,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/sweep-5000-1.json",
+      "profile": "sweep",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        4997.780970753971
+      ],
+      "sent": 10000,
+      "events_received": 10000,
+      "events_skipped": 0,
+      "events_max_cursor": 13,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 0.849,
+      "reader_max_ms": 2.128,
+      "process_peak_rss_mib": 109.375,
+      "timed_user_system_cpu_seconds": 1.79441,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/forced-events-stall.json",
+      "profile": "stall",
+      "cache": "off",
+      "source_hash": "af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        49.97760272262756,
+        5016.604006009807,
+        49.98994315547391
+      ],
+      "sent": 11000,
+      "events_received": 10061,
+      "events_skipped": 939,
+      "events_max_cursor": 5035,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 806.006,
+      "reader_max_ms": 1817.967,
+      "process_peak_rss_mib": 112.203125,
+      "timed_user_system_cpu_seconds": 1.8384329999999998,
+      "wrong_final_reads": 404,
+      "transient_missing": 27094,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    },
+    {
+      "artifact": "experiments/communication-sol/results/completion-real-relay-list.json",
+      "profile": "smoke",
+      "cache": "off",
+      "source_hash": "e20acd68e3bb40c149a863551f27d9e96108453b827a9a07cf2ab32559fe3db0  experiments/communication-sol/runner/src/main.rs",
+      "phase_rates": [
+        49.98091718381735
+      ],
+      "sent": 50,
+      "events_received": 50,
+      "events_skipped": 0,
+      "events_max_cursor": 0,
+      "events_unfinished": 0,
+      "accounted": true,
+      "reader_p99_ms": 0.047,
+      "reader_max_ms": 0.073,
+      "process_peak_rss_mib": 4.796875,
+      "timed_user_system_cpu_seconds": 0.0033310000000000006,
+      "wrong_final_reads": 0,
+      "transient_missing": 0,
+      "cache_skipped": null,
+      "cache_unread": null,
+      "cache_in_flight": null,
+      "cache_saved_difference": {
+        "missing_rows": null,
+        "extra_rows": null,
+        "wrong_sources_or_targets": null
+      }
+    }
+  ]
+}
