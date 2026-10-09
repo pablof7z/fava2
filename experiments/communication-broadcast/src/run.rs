@@ -252,15 +252,23 @@ fn newer(left: (Timestamp, EventId), right: (Timestamp, EventId)) -> bool {
     left.0 > right.0 || (left.0 == right.0 && left.1 < right.1)
 }
 
-/// Whether a restricted read qualifies: an actual source it admits, or an
-/// intended destination it admits. Intended targets qualify a restricted
-/// read; they never make the event attributed to that relay.
+/// Whether a restricted read qualifies: an actual relay source it
+/// admits, or an intended destination it admits.
+///
+/// A restricted read's admission set holds relays only. `fava-
+/// subscriptions` builds it as `admitted_relays().map(Source::Relay)`
+/// (`crates/fava-subscriptions/src/lib.rs:515`), and `docs/specs/
+/// scope.md` says read admission covers on-relay attribution and
+/// retained intent. So a local source on its own does not qualify a
+/// restricted read: local events reach one only through retained intent
+/// naming a relay it admits. Intended targets qualify the read; they
+/// never make the event attributed to that relay.
 fn qualifies(read: &Read, known: &Known) -> bool {
     let Some(admitted) = read.admitted.as_ref() else {
         return true;
     };
     known.sources.iter().any(|source| match source {
-        Source::Local => true,
+        Source::Local => false,
         Source::Relay(url) => admitted.contains(url),
     }) || known.intended.iter().any(|url| admitted.contains(url))
 }
@@ -280,9 +288,19 @@ struct WorkerReport {
     peak_pending: u64,
 }
 
+/// Counted in four separate units, because they are four different
+/// things and were conflated in the first report: ordinary messages the
+/// cache received, bodies it tried to store, distinct event ids among
+/// them, and messages the broadcast overwrote before it read them.
 struct CacheReport {
     cpu_seconds: f64,
-    saved: u64,
+    received: u64,
+    body_save_attempts: u64,
+    distinct_bodies: u64,
+    /// Attribution-only and withdrawal facts the cache received and did
+    /// not act on. This harness's cache stores bodies only; it does not
+    /// apply every ordinary fact a real cache would have to.
+    not_offered_to_backend: u64,
     lost: u64,
     batches: u64,
     backlog: Histogram,
@@ -298,11 +316,18 @@ struct ReaderReport {
     batch: Histogram,
 }
 
+/// The two outcomes are kept apart: a router that finds no list at all
+/// and one that finds an older list are different consequences, and
+/// summing them hides which happened. Each window histogram counts only
+/// its own outcome, and `censored` counts the probes that hit the
+/// two-second ceiling, where the percentile is a floor, not a value.
 struct ProbeReport {
     probes: u64,
-    stale_at_completion: u64,
-    missing_at_completion: u64,
-    window: Histogram,
+    missing_current_list: u64,
+    stale_list: u64,
+    missing_window: Histogram,
+    stale_window: Histogram,
+    censored: u64,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -417,6 +442,7 @@ pub fn run(config: &Config) -> serde_json::Value {
     let sent_total = Arc::new(AtomicU64::new(0));
 
     let setup_rss = resident_bytes();
+    let load_before = crate::metrics::load_average();
     let before = rusage();
     let started = Instant::now();
 
@@ -583,9 +609,12 @@ pub fn run(config: &Config) -> serde_json::Value {
             "cache_batch": config.cache_batch,
             "restricted_share": config.restricted_share,
             "reader_threads": config.reader_threads,
-            "distinct_bodies": events.len(),
+            "corpus_bodies": events.len(),
             "mean_body_bytes": body_bytes,
             "seed": config.seed,
+            "scope_rule": "restricted reads admit relay sources in the \
+                admitted set and retained intent naming one; a local \
+                source alone does not qualify",
         },
         "phases": phase_results,
         "offered_total": sent_total.load(Ordering::Relaxed),
@@ -606,8 +635,11 @@ pub fn run(config: &Config) -> serde_json::Value {
         },
         "cache": cache_report.as_ref().map(|report| serde_json::json!({
             "cpu_seconds": (report.cpu_seconds * 1000.0).round() / 1000.0,
-            "saved": report.saved,
-            "lost_messages": report.lost,
+            "ordinary_messages_received": report.received,
+            "body_save_attempts": report.body_save_attempts,
+            "distinct_bodies_offered": report.distinct_bodies,
+            "facts_received_and_not_applied": report.not_offered_to_backend,
+            "skipped_broadcast_messages": report.lost,
             "batches": report.batches,
             "backlog_after_recv": report.backlog.summary(),
             "save_batch_us": report.save.summary(),
@@ -624,9 +656,14 @@ pub fn run(config: &Config) -> serde_json::Value {
         "completion_probe": {
             "probes_offered": config.probes,
             "probes_observed": probe.probes,
-            "missing_at_completion": probe.missing_at_completion,
-            "stale_at_completion": probe.stale_at_completion,
-            "window_to_visible_us_on_miss": probe.window.summary(),
+            "observed_current_list": probe.probes
+                - probe.missing_current_list
+                - probe.stale_list,
+            "missing_current_list": probe.missing_current_list,
+            "stale_list": probe.stale_list,
+            "missing_window_us": probe.missing_window.summary(),
+            "stale_window_us": probe.stale_window.summary(),
+            "censored_at_two_seconds": probe.censored,
         },
         "resources": {
             "user_seconds": ((after.user - before.user) * 1000.0).round() / 1000.0,
@@ -634,6 +671,8 @@ pub fn run(config: &Config) -> serde_json::Value {
             "rss_after_setup_bytes": setup_rss,
             "rss_peak_bytes": peak_rss,
             "max_rss_bytes": after.max_rss_bytes,
+            "host_load_before": load_before,
+            "host_load_after": crate::metrics::load_average(),
         },
     })
 }
@@ -1024,16 +1063,26 @@ async fn reader(read: Arc<Read>) -> ReaderReport {
     }
 }
 
-/// The consuming router: it waits for the completion report and then asks
-/// the one question that matters, "is there a relay list, and is it the
-/// one completion was reported for?"
+/// The consuming router: it waits for the completion report and then
+/// asks "is there a relay list, and is it the one completion was
+/// reported for?"
+///
+/// One shared live value carries every probe's answer here. That is not
+/// the proposed per-request answer handle, so the gap between probes
+/// offered and probes observed is this fixture coalescing one shared
+/// value — it is not evidence that a per-request terminal answer can be
+/// lost. The reporting order is constructed on purpose: the report is
+/// set immediately after the enqueue, which maximizes the gap rather
+/// than sampling how often it occurs in a product.
 async fn probe_router(completion: fava_live::Live<(u64, u64)>, read: Arc<Read>) -> ProbeReport {
     let mut changes = completion.changes();
     let mut report = ProbeReport {
         probes: 0,
-        stale_at_completion: 0,
-        missing_at_completion: 0,
-        window: Histogram::new(),
+        missing_current_list: 0,
+        stale_list: 0,
+        missing_window: Histogram::new(),
+        stale_window: Histogram::new(),
+        censored: 0,
     };
     while changes.changed().await.is_ok() {
         let (_, expected) = *completion.snapshot();
@@ -1046,17 +1095,29 @@ async fn probe_router(completion: fava_live::Live<(u64, u64)>, read: Arc<Read>) 
         if newest == Some(expected) {
             continue;
         }
-        if newest.is_none() {
-            report.missing_at_completion += 1;
+        let missing = newest.is_none();
+        if missing {
+            report.missing_current_list += 1;
         } else {
-            report.stale_at_completion += 1;
+            report.stale_list += 1;
         }
         // How long the router would have had to wait to be right. Polled
         // by yielding, not sleeping: a timer's granularity is wider than
-        // the window being measured.
+        // the window being measured. A probe that reaches the ceiling is
+        // counted as censored, because its event may never arrive.
         loop {
-            if newest_version(&read) == Some(expected) || asked.elapsed() > Duration::from_secs(2) {
-                report.window.record(asked.elapsed().as_micros() as u64);
+            let waited = asked.elapsed();
+            let ceiling = waited > Duration::from_secs(2);
+            if newest_version(&read) == Some(expected) || ceiling {
+                if ceiling {
+                    report.censored += 1;
+                }
+                let window = if missing {
+                    &mut report.missing_window
+                } else {
+                    &mut report.stale_window
+                };
+                window.record(waited.as_micros() as u64);
                 break;
             }
             tokio::task::yield_now().await;
@@ -1083,13 +1144,17 @@ fn cache_worker(
     let cpu_started = crate::metrics::thread_cpu_seconds();
     let mut report = CacheReport {
         cpu_seconds: 0.0,
-        saved: 0,
+        received: 0,
+        body_save_attempts: 0,
+        distinct_bodies: 0,
+        not_offered_to_backend: 0,
         lost: 0,
         batches: 0,
         backlog: Histogram::new(),
         save: Histogram::new(),
         enqueue_to_saved: Histogram::new(),
     };
+    let mut seen: BTreeSet<EventId> = BTreeSet::new();
     loop {
         let first = match receiver.blocking_recv() {
             Ok(message) => message,
@@ -1113,12 +1178,16 @@ fn cache_worker(
                 }
             }
         }
-        // The cache only saves bodies; attribution-only and withdrawal
-        // facts are not its input.
+        // This cache stores bodies. Attribution-only and withdrawal
+        // facts are received, counted, and acted on by nothing: a real
+        // cache would have to apply them, and the timing below does not
+        // include that work.
         let mut grouped: BTreeMap<Source, Vec<VerifiedEvent>> = BTreeMap::new();
         let mut sent = Vec::new();
         for message in batch {
+            report.received += 1;
             if let Fact::Event { event, source } = &message.fact {
+                seen.insert(event.id);
                 let record = EventRecord::new(Arc::clone(event), [source.clone()]);
                 grouped
                     .entry(source.clone())
@@ -1127,13 +1196,15 @@ fn cache_worker(
                     .or_default()
                     .push(VerifiedEvent::from_held(&record));
                 sent.push(message.sent);
+            } else {
+                report.not_offered_to_backend += 1;
             }
         }
         if !grouped.is_empty() {
             let started = Instant::now();
             for (source, events) in &grouped {
                 store.save(events, source).expect("cache save");
-                report.saved += events.len() as u64;
+                report.body_save_attempts += events.len() as u64;
             }
             if extra_micros > 0 {
                 std::thread::sleep(Duration::from_micros(extra_micros));
@@ -1150,6 +1221,7 @@ fn cache_worker(
             break;
         }
     }
+    report.distinct_bodies = seen.len() as u64;
     report.cpu_seconds = crate::metrics::thread_cpu_seconds() - cpu_started;
     report
 }
@@ -1243,8 +1315,13 @@ mod tests {
             .filter(|(_, entry)| {
                 filter.match_event(&entry.event, MatchEventOptions::default())
                     && admitted.is_none_or(|admitted| {
+                        // Relay sources only, plus retained intent: the
+                        // same rule `qualifies` applies, written here
+                        // over the final state instead of incrementally.
+                        // Sharing the rule is a limit of this check, and
+                        // is stated in README.md.
                         entry.sources.iter().any(|source| match source {
-                            Source::Local => true,
+                            Source::Local => false,
                             Source::Relay(url) => admitted.contains(url),
                         }) || entry.intended.iter().any(|url| admitted.contains(url))
                     })
@@ -1355,6 +1432,70 @@ mod tests {
         }
         // A test that selected nothing would prove nothing.
         assert!(selected > 1_000, "only {selected} entries selected");
+    }
+
+    /// The rule the first fixture got wrong: a local source is not a
+    /// relay the read admits, so it does not qualify a restricted read on
+    /// its own. An unrestricted read still sees it.
+    #[test]
+    fn a_local_source_alone_does_not_qualify_a_restricted_read() {
+        let (events, _) = workload::fallback(13, 16);
+        let event = Arc::new(events[0].clone());
+        let admitted: BTreeSet<RelayUrl> =
+            BTreeSet::from([RelayUrl::parse("wss://admitted.example").expect("url")]);
+        let restricted = Arc::new(Read {
+            id: 0,
+            admitted: Some(admitted),
+            state: Mutex::new(Selected::default()),
+            signal: Value::new(0),
+        });
+        let open = Arc::new(Read {
+            id: 1,
+            admitted: None,
+            state: Mutex::new(Selected::default()),
+            signal: Value::new(0),
+        });
+        let mut matcher = Matcher::default();
+        matcher.register(0, &[Filter::new().author(event.pubkey)]);
+        matcher.register(1, &[Filter::new().author(event.pubkey)]);
+        let by_id = HashMap::from([(0u64, Arc::clone(&restricted)), (1u64, Arc::clone(&open))]);
+        let mut support = Support {
+            known: HashMap::new(),
+            versions: HashMap::new(),
+        };
+
+        apply(
+            &mut matcher,
+            &mut support,
+            &by_id,
+            &Ordinary {
+                seq: 0,
+                sent: Instant::now(),
+                fact: Fact::Event {
+                    event: Arc::clone(&event),
+                    source: Source::Local,
+                },
+            },
+        );
+
+        assert!(
+            restricted
+                .state
+                .lock()
+                .expect("poisoned")
+                .current
+                .get(&event.id)
+                .is_none(),
+            "a local source qualified a restricted read"
+        );
+        assert!(
+            open.state
+                .lock()
+                .expect("poisoned")
+                .current
+                .get(&event.id)
+                .is_some()
+        );
     }
 
     /// A restricted read sees an event it has no relay attribution for

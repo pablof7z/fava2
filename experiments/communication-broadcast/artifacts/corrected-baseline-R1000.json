@@ -1,0 +1,213 @@
+{
+  "host": {
+    "arch": "aarch64",
+    "available_parallelism": 14,
+    "platform": "macos",
+    "reader_threads": 12
+  },
+  "runs": [
+    {
+      "cache": {
+        "backlog_after_recv": {
+          "count": 1455,
+          "max": 146,
+          "mean": 7.0,
+          "p50": 0,
+          "p90": 19,
+          "p99": 84,
+          "p999": 136
+        },
+        "batches": 1321,
+        "body_save_attempts": 8036,
+        "cpu_seconds": 1.889,
+        "distinct_bodies_offered": 8036,
+        "enqueue_to_saved_us": {
+          "count": 8036,
+          "max": 42059,
+          "mean": 9288.47,
+          "p50": 6912,
+          "p90": 21504,
+          "p99": 36864,
+          "p999": 38912
+        },
+        "facts_received_and_not_applied": 2714,
+        "ordinary_messages_received": 10750,
+        "save_batch_us": {
+          "count": 1321,
+          "max": 27828,
+          "mean": 1577.06,
+          "p50": 448,
+          "p90": 4864,
+          "p99": 12800,
+          "p999": 18432
+        },
+        "skipped_broadcast_messages": 0
+      },
+      "completion_probe": {
+        "censored_at_two_seconds": 0,
+        "missing_current_list": 0,
+        "missing_window_us": {
+          "count": 0,
+          "max": 0,
+          "mean": 0.0,
+          "p50": 0,
+          "p90": 0,
+          "p99": 0,
+          "p999": 0
+        },
+        "observed_current_list": 49,
+        "probes_observed": 99,
+        "probes_offered": 100,
+        "stale_list": 50,
+        "stale_window_us": {
+          "count": 50,
+          "max": 345,
+          "mean": 21.5,
+          "p50": 6,
+          "p90": 19,
+          "p99": 336,
+          "p999": 336
+        }
+      },
+      "label": "baseline-R1000",
+      "offered_total": 10750,
+      "phases": [
+        {
+          "achieved_rate": 50.0,
+          "name": "sustained",
+          "offered_rate": 50,
+          "seconds": 10.0,
+          "sent": 500
+        },
+        {
+          "achieved_rate": 4999.0,
+          "name": "burst",
+          "offered_rate": 5000,
+          "seconds": 2.0,
+          "sent": 10000
+        },
+        {
+          "achieved_rate": 50.0,
+          "name": "settle",
+          "offered_rate": 50,
+          "seconds": 3.0,
+          "sent": 150
+        }
+      ],
+      "readers": {
+        "changes_per_wake": {
+          "count": 282617,
+          "max": 7,
+          "mean": 1.0,
+          "p50": 1,
+          "p90": 1,
+          "p99": 1,
+          "p999": 2
+        },
+        "count": 1001,
+        "delivered": 283231,
+        "enqueue_to_reader_us": {
+          "count": 283231,
+          "max": 4568,
+          "mean": 421.36,
+          "p50": 304,
+          "p90": 864,
+          "p99": 1728,
+          "p999": 2816
+        },
+        "removals": 340,
+        "wakes": 282637
+      },
+      "resources": {
+        "host_load_after": 8.79,
+        "host_load_before": 9.48,
+        "max_rss_bytes": 100876288,
+        "rss_after_setup_bytes": 26230784,
+        "rss_peak_bytes": 100728832,
+        "system_seconds": 2.404,
+        "user_seconds": 2.1
+      },
+      "settings": {
+        "broadcast_capacity": 4096,
+        "cache": "sqlite",
+        "cache_batch": 64,
+        "corpus_bodies": 10650,
+        "mean_body_bytes": 381,
+        "mix": "sweep",
+        "reader_threads": 12,
+        "reads": 1000,
+        "restricted_share": 0.5,
+        "scope_rule": "restricted reads admit relay sources in the admitted set and retained intent naming one; a local source alone does not qualify",
+        "seed": 20261009
+      },
+      "wall_seconds": 15.515,
+      "worker": {
+        "backlog_after_recv": {
+          "count": 10750,
+          "max": 14,
+          "mean": 2.03,
+          "p50": 2,
+          "p90": 4,
+          "p99": 7,
+          "p999": 11
+        },
+        "bodies_retained": 7746,
+        "cpu_seconds": 0.957,
+        "current_entries_across_reads": 230853,
+        "delivered_reads_per_change": {
+          "count": 10750,
+          "max": 155,
+          "mean": 27.59,
+          "p50": 3,
+          "p90": 72,
+          "p99": 144,
+          "p999": 152
+        },
+        "enqueue_to_matched_us": {
+          "count": 10750,
+          "max": 3079,
+          "mean": 322.73,
+          "p50": 232,
+          "p90": 768,
+          "p99": 1600,
+          "p999": 2560
+        },
+        "lag_events": 0,
+        "lost_messages": 0,
+        "matched_reads_per_change": {
+          "count": 10750,
+          "max": 155,
+          "mean": 42.32,
+          "p50": 5,
+          "p90": 144,
+          "p99": 144,
+          "p999": 152
+        },
+        "peak_pending_one_read": 7,
+        "processed": 10750,
+        "service_us": {
+          "count": 10750,
+          "max": 1296,
+          "mean": 93.38,
+          "p50": 16,
+          "p90": 304,
+          "p99": 576,
+          "p999": 864
+        }
+      }
+    }
+  ],
+  "source": {
+    "files": {
+      "crates/fava-events/src/matcher.rs": "748558db2eeb1f77",
+      "crates/fava-events/tests/support/workload.rs": "410e16bf77697a0c",
+      "src/main.rs": "d89087f4dd51c27c",
+      "src/metrics.rs": "95b9efcc2db91701",
+      "src/run.rs": "8727604d4841edb0"
+    },
+    "git_branch": "research/communication-experiment",
+    "git_commit": "3d9886614a4b20cb7380bfbcea113aaf65810512",
+    "git_dirty": true,
+    "measured_path_hash": "ecdbeac0a0cb7b65"
+  }
+}

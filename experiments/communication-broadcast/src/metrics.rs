@@ -127,6 +127,20 @@ pub fn rusage() -> Rusage {
     }
 }
 
+/// The host's one-minute load average, recorded with every run. This
+/// machine runs other work, including other agents' benchmarks, and a
+/// measurement taken under unrecorded load cannot be compared with one
+/// taken under different load. Recording it does not remove the effect;
+/// it makes the effect visible.
+pub fn load_average() -> f64 {
+    let mut samples = [0.0f64; 3];
+    let filled = unsafe { libc::getloadavg(samples.as_mut_ptr(), 3) };
+    if filled < 1 {
+        return -1.0;
+    }
+    (samples[0] * 100.0).round() / 100.0
+}
+
 /// Processor time used by the calling thread alone, so the matcher's cost
 /// is not confused with the load generator's pacing.
 pub fn thread_cpu_seconds() -> f64 {

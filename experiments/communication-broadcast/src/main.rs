@@ -20,6 +20,7 @@ mod matcher;
 mod workload;
 
 mod metrics;
+mod provenance;
 mod run;
 
 use run::{Cache, Config, Mix, Phase};
@@ -182,6 +183,7 @@ fn main() {
     }
 
     let document = serde_json::json!({
+        "source": provenance::source(),
         "host": {
             "platform": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
@@ -214,17 +216,17 @@ fn summary_line(result: &serde_json::Value) -> String {
         processed = worker["processed"],
         lost = worker["lost_messages"],
         cache_lost = cache
-            .get("lost_messages")
+            .get("skipped_broadcast_messages")
             .map_or_else(|| "-".to_owned(), ToString::to_string),
         match_p99 = worker["enqueue_to_matched_us"]["p99"],
         reader_p99 = readers["enqueue_to_reader_us"]["p99"],
         backlog = worker["backlog_after_recv"]["max"],
         worker_cpu = worker["cpu_seconds"],
         rss = result["resources"]["rss_peak_bytes"].as_u64().unwrap_or(0) / (1024 * 1024),
-        stale = result["completion_probe"]["stale_at_completion"]
+        stale = result["completion_probe"]["stale_list"]
             .as_u64()
             .unwrap_or(0)
-            + result["completion_probe"]["missing_at_completion"]
+            + result["completion_probe"]["missing_current_list"]
                 .as_u64()
                 .unwrap_or(0),
         observed = result["completion_probe"]["probes_observed"],
