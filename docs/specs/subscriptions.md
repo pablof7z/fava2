@@ -807,6 +807,16 @@ router requests, while attribution from either set qualifies. No routing paramet
 The user corrects the proposed `RetainedEvents` input: the cache also supplies ordinary events
 for multiplexing to interested observers. This does not select a replacement input API.
 
+> whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
+
+2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Rejects a drafted
+"composed read finish" gate for the open source-neutral contract (A31): there is no state that
+waits for matching, cache or app consumption to finish before a relay's EOSE is reported (A8). A
+live observer keeps receiving source observations and ordinary coordinate replacements (A4,
+[Events](events.md) A6) as they stream in, from whichever source (commonly the cache, as the
+faster path, an example, not a measured guarantee) delivers first. This rules out one candidate
+design for A31's reconciliation; it does not by itself choose the source-neutral input contract.
+
 ## Assumptions
 
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
@@ -928,7 +938,9 @@ for multiplexing to interested observers. This does not select a replacement inp
 - A31. Open: the source-neutral subscription input contract, following the user's 2026-10-07
   correction that events loaded from the cache and other places are ordinary events, not a
   different retained-event type. The proposed publication-specific public boundary is not a
-  chosen design. Current source-specific observation paths below remain to be reconciled.
+  chosen design. Current source-specific observation paths below remain to be reconciled. Ruled
+  out for that reconciliation (2026-10-09, above): a "composed read finish" that gates reporting a
+  relay's EOSE on matching, cache or app consumption finishing first.
 
 ## Design
 
