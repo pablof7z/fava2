@@ -577,6 +577,14 @@ has the same message's other half). The held-copy check (A3) may consult the sto
 an event was already validated regardless of a scope's `cache: false`; this grants `cache: false`
 neither historical selection or reduction support (A12, A26) nor writes.
 
+> whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
+
+2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Subscriptions](subscriptions.md)
+has the same message's other half). A watch keeps receiving ordinary `Added` deliveries and the
+coordinate replacements A6 describes as they arrive, from whichever source, cache or relay, sends
+them first; nothing waits for a relay's EOSE, matching, cache or app consumption to finish before
+they are delivered.
+
 ## Assumptions
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.

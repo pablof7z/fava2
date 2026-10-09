@@ -685,6 +685,21 @@ rejection. Reads request the exclusive set and admit the union of both sets when
 present; publications use only the exclusive set. Otherwise explicit relays add to incremental
 router destinations. The `relays` switch still controls whether work asks the network.
 
+> the event verification when cache is false.... jesus christ, that's such a mundane detail, but sure, yes, it can check the cache to see if the event was already validated, but ffs, this is such an irrelevant detail...
+
+2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Events](events.md) and
+[Event store](event-store.md) carry the same message). `cache: false` keeps excluding historical
+selection or reduction and writes (A7); it does not stop shared verification from consulting the
+store to see whether an event was already validated.
+
+> whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
+
+2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Subscriptions](subscriptions.md)
+carries the same message). Confirms A7's "matches accepted after the call opens still arrive":
+nothing gates a relay's EOSE on matching, cache or app consumption finishing first, so events and
+ordinary coordinate replacements keep streaming from whichever source, cache or relay, delivers
+first.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.

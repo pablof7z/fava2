@@ -851,7 +851,10 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
   read by the same pass that drained the events, never from a later read of those states: a
   later read can show an EOSE whose preceding events the shown records lack (found by
   `/query wait` and `/relay sent` in the explorer E2E, where a record already held from a
-  publication gained its relay source after `eosed` read true).
+  publication gained its relay source after `eosed` read true). This aggregate flag reports what
+  the routed relays have said; it does not finish, close or gate the observer, which keeps
+  receiving matched events and coordinate replacements from any source before, at and after it
+  reads true (2026-10-09, above: no "composed read finish").
 - A9. `LiveFilter` takes live sets (`Live<BTreeSet<_>>`) for `ids`, `authors`, `kinds` and any
   single-letter tag. A live field replaces the filter's own value for that field; a union is
   built as one live value. A filter whose live set is empty matches nothing and opens no REQ.
