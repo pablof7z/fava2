@@ -1090,6 +1090,13 @@ writes:
   the indexer relays (2026-09-03, also at construction, 2026-09-03); the app relay router's relays
   are always included (2026-09-03). The list was an example, not exhaustive (2026-09-03).
 - Routers are installed when Fava is built (see Fava).
+
+> I think my idea was to have it publish/req to relays following relay hints of an event we are tagging or loading stuff from. for example REQ "#e":[<some-id>] would mean: 1. load event some-id from the event-store; if not found: no route added by hints router 2. if some-id event is found in the event-store: return route hints of the relays where we've seen that event coming from. if we receive on the router a "publish event x" and the event payload has a [ "e", <event-id>, <marker>, <route-hint> ] the router returns <route-hint> as a target of where we should publish the event.
+
+> keep the original lookup; this router is very simple and should add no annoyance
+
+2026-10-09, current Codex conversation; exact UTC time and session attribution unavailable.
+
 - Routers are ordinary fava users with access to anything an app uses: "why can't any router just do
   fava.subscribe()" (2026-09-10); they call `fava.subscribe` like any other caller and never talk to
   fava-events directly, and if needed "just change how its fucking built" (2026-09-14). No special

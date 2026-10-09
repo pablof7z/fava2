@@ -376,21 +376,23 @@ exclusive work consults no routers. Scope owns selection and read admission proj
 `fava` gives the app one entry point to every owner. It builds the owners it needs, connects
 them once, and then passes each call to the owner that answers it. It holds no domain state: its
 only field of its own is the shared defaults, which [Scope](scope.md) specifies. It depends on no
-router crate and no protocol crate; `fava-router-outbox`, `fava-router-hints`, `fava-follows` and
-`fava-simple-groups` depend on `fava` and use it as an app does.
+router crate and no protocol crate; `fava-router-outbox`, `fava-follows` and `fava-simple-groups`
+depend on `fava` and use it as an app does. Hints receives the existing event cache provider for
+its fixed provenance lookup ([Routing](routing.md) A12).
 
 ### Building
 
 ```rust
 // Illustrative, after the crate README; `indexer` and `fallback` are relay URLs.
+let event_cache = SqliteEventStore::create("events.sqlite", Default::default())?;
 let fava = Fava::builder(Stores {
-    event_cache: SqliteEventStore::create("events.sqlite", Default::default())?,
+    event_cache: event_cache.clone(),
     publication_store: JsonPublicationStore::new(app_path.join("publications")),
 })
 .build()?
 .routers(|fava| {
     Routers::new()
-        .with(RelayHints::new(fava))
+        .with(RelayHints::new(event_cache))
         .with(Outbox::new(fava, [indexer]))
         .with(Fallback::new([fallback]))
 });

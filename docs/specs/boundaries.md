@@ -1052,7 +1052,8 @@ entries used only in tests.
 | `fava-relay-pools` | one `Relay` per `(URL, required account)` | relay | a relay's transport or protocol |
 | `fava-routing` | the routing engine and `Route` ([Routing](routing.md)) | live | any router, Subscriptions, Publications |
 | `fava-router-app`, `-fallback` | fixed relay sets | routing | discovery |
-| `fava-router-hints`, `-outbox` | relay hints; NIP-65 relay lists | `fava`, live, routing | relay connections |
+| `fava-router-hints` | provided relay hints and referenced cached event provenance | event-store, event-model, routing | relay connections, pending publications |
+| `fava-router-outbox` | NIP-65 relay lists | `fava`, live, routing | relay connections |
 | `fava-scope` | `Scope`, `ResolvedScope` ([Scope](scope.md)) | none | any owner |
 | `fava-publications` | durable publication intent, signing wait, destinations ([Publications](publications.md)) | accounts, events, event-model, relay, relay-pools, routing, scope | how a protocol builds its events (see below) |
 | `fava-publications-store-json` | per-publication JSON files and terminal-file deletion | publications, relay | publication transitions, signer availability, routing |
@@ -1070,8 +1071,10 @@ kinds.
   depends only on `fava-live`.
 - Owners do not import each other except where the table says so. `fava` is the only crate that
   connects them.
-- Protocol crates and routers use `fava` as an app does (`Fava::subscribe`, `Fava::publish`);
-  `fava` does not import them. The outbox and hints routers read the same event level an app reads.
+- Protocol crates and Outbox use `fava` as an app does (`Fava::subscribe`, `Fava::publish`);
+  `fava` does not import them. Hints receives the existing event-store provider and reads cached
+  provenance once at route open, as clarified on 2026-10-09 ([Routing](routing.md) A12). It adds
+  no new owner or special facade lookup interface.
 - A read and a write reach a relay only through `fava-relay`; besides it, only the transport
   adapter handles wire frames ([Relays](relays.md)).
 

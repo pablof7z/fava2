@@ -821,7 +821,6 @@ dependencies = [
  "fava-event-model",
  "fava-event-store",
  "fava-event-store-sqlite",
- "fava-live",
  "fava-publications",
  "fava-publications-store-json",
  "fava-relay",

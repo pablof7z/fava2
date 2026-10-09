@@ -1116,9 +1116,10 @@ no domain state of its own ([Fava](fava.md)).
 A crate exists for one of the reasons in A5. The crates sit flat under `crates/`; the user settled
 on directories grouped by purpose (2026-09-07 08:58), which [Fava](fava.md) records as not met by
 master. Dependencies point one way: `fava` depends on the
-owners and on no protocol or router crate; `fava-follows`, `fava-simple-groups`,
-`fava-router-hints` and `fava-router-outbox` depend on `fava` and use its public operations as an
-app does ([Protocols](protocols.md), [Routing](routing.md)). New requirements grow the product in
+owners and on no protocol or router crate; `fava-follows`, `fava-simple-groups` and
+`fava-router-outbox` depend on `fava` and use its public operations as an app does. Hints uses the
+existing event-store provider for its fixed cache provenance lookup ([Protocols](protocols.md),
+[Routing](routing.md) A12). New requirements grow the product in
 the forms of A4.
 
 Each crate's README says what the crate is for and what it owns, and shows real usage (A10).

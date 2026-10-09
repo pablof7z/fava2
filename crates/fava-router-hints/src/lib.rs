@@ -1,50 +1,22 @@
 //! Relay hints: relays named in the request, and relays where referenced events were seen.
 #![doc = include_str!("../README.md")]
-use fava::{Fava, LiveFilter, Request, Scope, Source, Sources, Subscription, Update};
-use fava_live::{Changes, Value};
+use fava_event_model::Source;
+use fava_event_store::EventStore;
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork};
 use nostr::prelude::{EventId, Filter, RelayUrl, SingleLetterTag};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Offers the relays a request names and the relays where the local cache has
 /// seen the events it references. It only reads the local cache and covers no
 /// one specific.
 pub struct RelayHints {
-    shared: Arc<Shared>,
-}
-struct Shared {
-    watch: Subscription,
-    ids: Value<BTreeSet<EventId>>,
-    references: Mutex<References>,
-}
-#[derive(Default)]
-struct References {
-    counts: BTreeMap<EventId, usize>,
+    store: Arc<dyn EventStore>,
 }
 impl RelayHints {
-    pub fn new(fava: &Fava) -> Self {
-        let ids = Value::new(BTreeSet::new());
-        let local = fava.scoped(Scope {
-            account: Update::set(None),
-            sources: Sources {
-                on_relays: Some(BTreeSet::new()),
-                exclusive_relays: Update::set(None),
-                cache: Some(true),
-                ..Sources::default()
-            },
-        });
-        let watch = local
-            .watch(Request::new([
-                LiveFilter::from(Filter::new()).ids(ids.live())
-            ]))
-            .expect("the live referenced-event observation is valid");
+    pub fn new(store: impl EventStore) -> Self {
         Self {
-            shared: Arc::new(Shared {
-                watch,
-                ids,
-                references: Mutex::new(References::default()),
-            }),
+            store: Arc::new(store),
         }
     }
 }
@@ -83,12 +55,30 @@ impl Router for RelayHints {
                 Vec::new(),
             ),
         };
-        self.shared.open(&ids);
+        if !ids.is_empty() {
+            let records = self
+                .store
+                .query(&[Filter::new().ids(ids)], None)
+                .expect("the referenced-event cache lookup succeeds");
+            hints.extend(
+                records
+                    .iter()
+                    .flat_map(|record| record.sources())
+                    .filter_map(|source| match source {
+                        Source::Relay(relay) => Some(relay.clone()),
+                        Source::Local => None,
+                    }),
+            );
+        }
         Box::new(HintsWork {
-            shared: Arc::clone(&self.shared),
-            hints,
-            filters,
-            ids,
+            destinations: hints
+                .into_iter()
+                .map(|relay| Destination {
+                    relay,
+                    filters: filters.clone(),
+                    covers: BTreeSet::new(),
+                })
+                .collect(),
         })
     }
 }
@@ -110,95 +100,15 @@ fn named_events(filter: &Filter) -> Vec<EventId> {
         .collect()
 }
 
-impl Shared {
-    fn open(&self, ids: &BTreeSet<EventId>) {
-        let next = {
-            let mut references = self.references.lock().expect("hint references poisoned");
-            let mut added = false;
-            for id in ids {
-                let count = references.counts.entry(*id).or_default();
-                added |= *count == 0;
-                *count += 1;
-            }
-            added.then(|| references.counts.keys().copied().collect())
-        };
-        if let Some(next) = next {
-            self.ids
-                .set(next)
-                .expect("the hint router retains its ids producer");
-        }
-    }
-
-    fn close(&self, ids: &BTreeSet<EventId>) {
-        let next = {
-            let mut references = self.references.lock().expect("hint references poisoned");
-            let mut removed = false;
-            for id in ids {
-                let count = references
-                    .counts
-                    .get_mut(id)
-                    .expect("an open hint route owns each reference");
-                *count -= 1;
-                if *count == 0 {
-                    references.counts.remove(id);
-                    removed = true;
-                }
-            }
-            removed.then(|| references.counts.keys().copied().collect())
-        };
-        if let Some(next) = next {
-            self.ids
-                .set(next)
-                .expect("the hint router retains its ids producer");
-        }
-    }
-}
-
 struct HintsWork {
-    /// Named relays, plus where referenced events were seen.
-    shared: Arc<Shared>,
-    hints: BTreeSet<RelayUrl>,
-    filters: Vec<Filter>,
-    ids: BTreeSet<EventId>,
+    destinations: Vec<Destination>,
 }
 impl RouterWork for HintsWork {
     fn routes(&self, _: &[Destination]) -> RouterObservation {
-        let current = self.shared.watch.live().snapshot();
-        let destinations = self
-            .hints
-            .iter()
-            .cloned()
-            .chain(
-                self.ids
-                    .iter()
-                    .filter_map(|id| current.events.get(id))
-                    .flat_map(|record| record.sources())
-                    .filter_map(|source| match source {
-                        Source::Relay(relay) => Some(relay.clone()),
-                        Source::Local => None,
-                    }),
-            )
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .map(|relay| Destination {
-                relay,
-                filters: self.filters.clone(),
-                covers: BTreeSet::new(),
-            })
-            .collect();
         RouterObservation {
-            destinations,
+            destinations: self.destinations.clone(),
             finished: true,
         }
-    }
-    fn changes(&self) -> Option<Changes> {
-        Some(self.shared.watch.live().changes())
-    }
-}
-
-impl Drop for HintsWork {
-    fn drop(&mut self) {
-        self.shared.close(&self.ids);
     }
 }
 
@@ -206,11 +116,11 @@ impl Drop for HintsWork {
 mod tests {
     use super::*;
     use e2e_support::MemoryPublicationStore;
-    use fava::Stores;
+    use fava::{Fava, Scope, Sources, Stores, Update};
     use fava_event_model::VerifiedEvent;
     use fava_event_store::EventStore;
     use fava_event_store_sqlite::SqliteEventStore;
-    use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind};
+    use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
@@ -251,8 +161,29 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn publication_tag_hints_do_not_require_a_cached_parent() {
+        let parent = note("missing parent");
+        let hint = RelayUrl::parse("wss://hint.example").unwrap();
+        let address_hint = RelayUrl::parse("wss://address.example").unwrap();
+        let event = EventBuilder::new(Kind::TextNote, "reply")
+            .tag(Tag::parse(["e", &parent.id.to_hex(), hint.as_str(), "reply"]).unwrap())
+            .tag(Tag::parse(["a", "unparsed-address", address_hint.as_str()]).unwrap())
+            .finalize(&Keys::generate())
+            .unwrap();
+        let router = RelayHints::new(sqlite());
+        let work = router.open(&RouteRequest::publication(event));
+        assert_eq!(relays(work.as_ref()), BTreeSet::from([hint, address_hint]));
+        assert!(
+            work.routes(&[])
+                .destinations
+                .iter()
+                .all(|destination| destination.filters.is_empty() && destination.covers.is_empty())
+        );
+    }
+
     #[tokio::test]
-    async fn one_observation_tracks_the_live_reference_set() {
+    async fn routes_keep_the_original_lookup_including_missing_events() {
         let first = note("first");
         let second = note("second");
         let first_relay = RelayUrl::parse("wss://first.example").unwrap();
@@ -264,33 +195,39 @@ mod tests {
                 &Source::Relay(first_relay.clone()),
             )
             .unwrap();
+        let router = RelayHints::new(store.clone());
+
+        let first_work = router.open(&read([first.id]));
+        assert_eq!(
+            relays(first_work.as_ref()),
+            BTreeSet::from([first_relay.clone()])
+        );
+        let second_work = router.open(&read([second.id]));
+        assert!(relays(second_work.as_ref()).is_empty());
         store
             .save(
-                &[VerifiedEvent::new(second.clone()).unwrap()],
+                &[
+                    VerifiedEvent::new(first.clone()).unwrap(),
+                    VerifiedEvent::new(second.clone()).unwrap(),
+                ],
                 &Source::Relay(second_relay.clone()),
             )
             .unwrap();
-        let fava = app(store);
-        let router = RelayHints::new(&fava);
-        assert_eq!(router.shared.ids.revision(), 0);
-
-        let first_work = router.open(&read([first.id]));
-        assert_eq!(router.shared.ids.revision(), 1);
-        assert_eq!(relays(first_work.as_ref()), BTreeSet::from([first_relay]));
-        let duplicate = router.open(&read([first.id]));
-        assert_eq!(router.shared.ids.revision(), 1);
-        let second_work = router.open(&read([second.id]));
-        assert_eq!(router.shared.ids.revision(), 2);
-        assert_eq!(relays(second_work.as_ref()), BTreeSet::from([second_relay]));
-
-        drop(first_work);
-        assert_eq!(router.shared.ids.revision(), 2);
-        drop(duplicate);
-        assert_eq!(router.shared.ids.revision(), 3);
-        drop(second_work);
-        assert_eq!(router.shared.ids.revision(), 4);
-        assert!(router.shared.references.lock().unwrap().counts.is_empty());
-        fava.shutdown().await;
+        assert_eq!(
+            relays(first_work.as_ref()),
+            BTreeSet::from([first_relay.clone()])
+        );
+        assert!(relays(second_work.as_ref()).is_empty());
+        assert!(first_work.changes().is_none());
+        assert!(second_work.routes(&[]).finished);
+        assert_eq!(
+            relays(router.open(&read([first.id])).as_ref()),
+            BTreeSet::from([first_relay, second_relay.clone()])
+        );
+        assert_eq!(
+            relays(router.open(&read([second.id])).as_ref()),
+            BTreeSet::from([second_relay])
+        );
     }
 
     #[tokio::test]
@@ -308,8 +245,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let fava = app(store);
-        let router = RelayHints::new(&fava);
+        let router = RelayHints::new(store);
 
         let replies = router.open(&RouteRequest::read(
             [Filter::new().kind(Kind::TextNote).event(target.id)],
@@ -321,13 +257,45 @@ mod tests {
             [],
         ));
         assert_eq!(relays(quotes.as_ref()), BTreeSet::from([quoted_relay]));
-        drop((replies, quotes));
-        assert!(router.shared.references.lock().unwrap().counts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cached_parent_provenance_survives_a_pending_local_replacement() {
+        let store = sqlite();
+        let keys = Keys::generate();
+        let parent = EventBuilder::new(Kind::Metadata, "old")
+            .custom_created_at(Timestamp::from_secs(1))
+            .finalize(&keys)
+            .unwrap();
+        let replacement = EventBuilder::new(Kind::Metadata, "new")
+            .custom_created_at(Timestamp::from_secs(2))
+            .finalize(&keys)
+            .unwrap();
+        let relay = RelayUrl::parse("wss://parent.example").unwrap();
+        store
+            .save(
+                &[VerifiedEvent::new(parent.clone()).unwrap()],
+                &Source::Relay(relay.clone()),
+            )
+            .unwrap();
+        let fava = app(store.clone());
+        let pending = fava.publish(replacement).unwrap();
+        assert!(
+            fava.query(&[Filter::new().id(parent.id)])
+                .unwrap()
+                .is_empty()
+        );
+        let router = RelayHints::new(store);
+        assert_eq!(
+            relays(router.open(&read([parent.id])).as_ref()),
+            BTreeSet::from([relay])
+        );
+        drop(pending);
         fava.shutdown().await;
     }
 
     #[tokio::test]
-    async fn first_routes_reads_stored_sources_from_the_shared_watch() {
+    async fn stored_sources_are_independent_of_fava_scope() {
         let store = sqlite();
         let event = note("stored source");
         let relay = RelayUrl::parse("wss://stored.example").unwrap();
@@ -337,7 +305,7 @@ mod tests {
                 &Source::Relay(relay.clone()),
             )
             .unwrap();
-        let fava = app(store);
+        let fava = app(store.clone());
         fava.apply(Scope {
             account: Update::set(Some(Keys::generate().public_key())),
             sources: Sources {
@@ -349,7 +317,7 @@ mod tests {
                 ..Sources::default()
             },
         });
-        let router = RelayHints::new(&fava);
+        let router = RelayHints::new(store);
 
         let work = router.open(&read([event.id]));
         assert_eq!(relays(work.as_ref()), BTreeSet::from([relay]));

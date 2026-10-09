@@ -692,6 +692,14 @@ read/write requirement above remains; the answer does not authorize a wider rout
 Adjacent ([Scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
 exclusive work consults no routers. Scope owns selection and read admission projections.
 
+> I think my idea was to have it publish/req to relays following relay hints of an event we are tagging or loading stuff from. for example REQ "#e":[<some-id>] would mean: 1. load event some-id from the event-store; if not found: no route added by hints router 2. if some-id event is found in the event-store: return route hints of the relays where we've seen that event coming from. if we receive on the router a "publish event x" and the event payload has a [ "e", <event-id>, <marker>, <route-hint> ] the router returns <route-hint> as a target of where we should publish the event.
+
+> keep the original lookup; this router is very simple and should add no annoyance
+
+2026-10-09, current Codex conversation; exact UTC time and session attribution unavailable.
+The tag array illustrates the desired target, not a new wire encoding: NIP-10 places the relay
+hint at index 2 and marker at index 3. The lookup result is retained for that route (A12).
+
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
@@ -745,11 +753,16 @@ exclusive work consults no routers. Scope owns selection and read admission proj
 - A11. `AppRelays` puts its relays in every routed read, with all its filters, and every routed
   publication. It covers no one and never changes.
 - A12. `RelayHints` offers the relay hints in a read's `nevent` references, the relay hints in a
-  publication's `e` and `a` tags, and the relays where the one event level saw the events named by
+  publication's `e` and `a` tags, and the relays where the event cache saw the events named by
   a read's `ids`, `#e` or `#q` values or a publication's `e` tags. It takes no relays of its own:
-  always-included relays are `AppRelays`. For the last it keeps one
-  relay-free watch whose ids come from one live set shared by all open routes. It asks no relay and
-  covers no one.
+  always-included relays are `AppRelays`. It queries the supplied existing `EventStore` once in
+  `open`, without a source restriction. A missing cached event contributes no relay. Its work
+  retains that snapshot: later arrivals or source changes do not change its destinations.
+  It asks no relay and covers no one. This replaces the agent's shared live watch, id set and
+  reference counts under the user's 2026-10-09 clarification. Literal cache lookup also replaces
+  the agent's merged event-level assumption: pending publications and read scope do not affect it.
+  The infallible router contract retains a panic on cache lookup failure; no new error state or
+  silent fallback is introduced.
 - A13. `Outbox` sends a read to its authors' write relays. A read filter with no `authors` and
   `#p` values goes instead to those pubkeys' read relays, with no other tag or `#e`/`#q` routing.
   Across all of a filter's pubkeys it repeatedly takes the relay serving the most pubkeys still
@@ -807,10 +820,8 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   failed subscribe); it decides this inside `routes`, under the lock that guards the map, so the
   destinations and completion come from that one read, with no stored completion flag. An
   indexer that never sends EOSE keeps the route
-  unfinished. `RelayHints` reads a watch that re-reads asynchronously after its id set grows, so
-  its first pass can miss relays where a referenced event was seen; knowing the watch has read its
-  ids needs a Subscriptions surface that does not exist, so it reports finished at once (open, see
-  Requested, not met by master).
+  unfinished. `RelayHints` completes its cache lookup in `open`, so its first pass contains the
+  entire fixed snapshot and reports finished at once.
 
 ## Design
 
@@ -827,17 +838,19 @@ exist. Local and private relay URLs are routed like any other (A25).
 The app lists its routers, in the order they run, while building `Fava` (A2):
 
 ```rust
+let event_cache = stores.event_cache.clone();
 let fava = Fava::builder(stores).build()?.routers(|fava| {
     Routers::new()
-        .with(RelayHints::new(fava))
+        .with(RelayHints::new(event_cache))
         .with(Outbox::new(fava, [indexer]).expect("outbox opens"))
         .with(Fallback::new([fallback]))
 });
 ```
 
-A router is ordinary fava code. It uses the `&Fava` it is given like an app does
-(`fava.scoped(..)`, `watch`, `subscribe`); no fava operation exists only for routers.
-`fava-router-outbox` and `fava-router-hints` depend on `fava`; `fava` and `fava-routing` depend on
+A router uses existing public owners, with no router-only lookup interface. Outbox uses `&Fava`
+like an app does (`fava.scoped(..)`, `watch`, `subscribe`); Hints receives the existing `EventStore`
+provider for literal cache provenance (A12). `fava-router-outbox` depends on `fava`; Hints depends
+on event-store and event-model. `fava` and `fava-routing` depend on
 no router crate outside their tests. A `Fava` without routers routes nothing (A3).
 
 A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>` (A4). The request is the
@@ -893,7 +906,7 @@ through `Publication::route()` when it is routed.
 | Router | Picks | `covers` | Lookups | Wakes |
 | --- | --- | --- | --- | --- |
 | `AppRelays::new(relays)` | its relays, with every read filter (A11) | none | none | never |
-| `RelayHints::new(fava)` | `nevent` hints, `e`/`a` tag hints, relays where events named by `ids`, `#e`, `#q` or `e` tags were seen (A12) | none | one relay-free watch on referenced ids | when a referenced record changes |
+| `RelayHints::new(event_cache)` | `nevent` hints, `e`/`a` tag hints, relays where cached events named by `ids`, `#e`, `#q` or `e` tags were seen (A12) | none | one cache query at route open | never; retains the original lookup |
 | `Outbox::new(fava, indexers)` | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | relay-free held watch; one shared indexer lookup per unknown set (A15) | when its map changes |
 | `Fallback::new(relays)` | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | never (reruns with the others) |
 
@@ -937,9 +950,6 @@ The user decided these; master does not do them.
 - The author's own write relays are not capped, while "no difference between read/write"
   (2026-09-10 11:01) read literally caps them at two. Open, a product call: the recommendation is
   to keep all of them, since the author chose that list (A13).
-- `RelayHints` cannot tell that its watch has read the ids of its route, so a routed publication can
-  close its destination set before the relays where a referenced event was seen are added (A27).
-  Closing the gap needs a Subscriptions answer such as "the results reflect this ids revision".
 - A runtime-only view of why each relay was picked: "ideally … this stuff is very cherry-on-top and
   shouldn't add much complexity or code at all" (2026-09-10 10:31). Hedged. Master records no
   reason (A10).

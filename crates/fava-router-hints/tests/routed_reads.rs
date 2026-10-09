@@ -144,13 +144,14 @@ async fn cached_results_and_exact_per_author_routes_precede_connectivity() {
 #[tokio::test]
 async fn hint_router_reads_only_the_local_cache_and_uses_reference_hints() {
     let events = event_owner();
+    let router = RelayHints::new(events.clone());
     let event = EventBuilder::new(Kind::TextNote, "reference")
         .finalize(&Keys::generate())
         .unwrap();
     accept(&events, event.clone(), Source::Relay(relay("observed")));
     let (fava, mut transport) = app(events);
     let routing = Routing::new();
-    routing.install(Routers::new().with(RelayHints::new(&fava)));
+    routing.install(Routers::new().with(router));
     let route = routing.route(RouteRequest::read(
         [Filter::new().id(event.id)],
         [Nip19Event::new(event.id).relays([relay("hint")])],

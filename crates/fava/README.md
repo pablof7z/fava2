@@ -26,13 +26,13 @@ use fava_routing::Routers;
 let event_cache: SqliteEventStore =
     SqliteEventStore::create("events.sqlite", Default::default())?;
 let fava = Fava::builder(Stores {
-    event_cache,
+    event_cache: event_cache.clone(),
     publication_store: JsonPublicationStore::new("publications"),
 })
 .build()?
 .routers(|fava| {
     Routers::new()
-        .with(RelayHints::new(fava))
+        .with(RelayHints::new(event_cache))
         .with(Outbox::new(fava, [indexer]).expect("outbox opens"))
         .with(Fallback::new([fallback]))
 });
