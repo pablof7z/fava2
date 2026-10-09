@@ -588,15 +588,16 @@ not withdraw the 2026-09-11 "10 no" and "6 no" about writing to the cache (A24).
 
 2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Events](events.md) and
 [Scope](scope.md) carry the same message). The `has_event_id` lookup (A6) and the comparison
-against the held record it finds may still run when a scope's `cache` is false; `cache: false`
-excludes only historical selection or reduction and writes (A24).
+against the held record it finds may still run when a scope's `cache` is false. This permission is
+for verification only; it grants no historical selection/reduction support or writes.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
 2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Subscriptions](subscriptions.md)
-carries the same message). Names the store as a likely faster source for an observer and the
-store's one-winner-per-coordinate rule (A7) as what issues a replaced event when a relay sends a
-newer version; nothing gates that on matching, cache or app consumption finishing first.
+carries the same message). Names the cache as an example of a source that may answer first, not a
+measured speed guarantee. A newer relay event produces the ordinary coordinate-replacement
+observation; this does not give the store ownership of observer transitions or add a composed
+read-finish gate.
 
 ### Requested, not met by master
 

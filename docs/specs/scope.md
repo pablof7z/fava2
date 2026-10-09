@@ -689,8 +689,9 @@ router destinations. The `relays` switch still controls whether work asks the ne
 
 2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Events](events.md) and
 [Event store](event-store.md) carry the same message). `cache: false` keeps excluding historical
-selection or reduction and writes (A7); it does not stop shared verification from consulting the
-store to see whether an event was already validated.
+selection or reduction and writes; it does not stop shared verification from consulting the
+store to see whether an event was already validated. This is not approval of A7's agent-assumed
+supporting-history allowance.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
