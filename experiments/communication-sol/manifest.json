@@ -1,0 +1,88 @@
+{
+  "purpose": "One ordinary broadcast input, one indexed Events matcher, shared selected delivery, independent cache",
+  "classification": "synthetic-assumed",
+  "seed": 20261009,
+  "broadcast_capacity": 4096,
+  "ordinary_writers": 4,
+  "runtime_workers": 4,
+  "repetitions": 3,
+  "drain_deadline_ms": 5000,
+  "resource_sample_interval_ms": 100,
+  "selection_limit": 100,
+  "cache_backend": "synchronous-in-memory-fact-store",
+  "body_fixtures": [
+    { "content_bytes": 2048, "share_percent": 90 },
+    { "content_bytes": 16384, "share_percent": 9 },
+    { "content_bytes": 131072, "share_percent": 1 }
+  ],
+  "ordinary_change_mix_percent": {
+    "supplied_event": 50,
+    "relay_known_addition": 20,
+    "intended_targets_change": 8,
+    "signed_version": 5,
+    "source_withdrawal": 5,
+    "replaceable_event": 5,
+    "deletion_event": 3,
+    "event_with_expiry": 2,
+    "transient_event": 2
+  },
+  "filter_mix": [
+    "author-feed", "p-tag-notifications", "e-tag-thread", "author-profile",
+    "e-tag-reactions", "h-tag-group", "kind-only"
+  ],
+  "scope_mix_percent": {
+    "unrestricted": 50,
+    "relay-restricted": 40,
+    "local-source-only": 10
+  },
+  "profiles": {
+    "smoke": [
+      { "duration_ms": 1000, "changes_per_second": 50 }
+    ],
+    "representative": [
+      { "duration_ms": 10000, "changes_per_second": 50 },
+      { "duration_ms": 2000, "changes_per_second": 5000 },
+      { "duration_ms": 10000, "changes_per_second": 50 }
+    ]
+  },
+  "cases": [
+    { "id": "smoke", "profile": "smoke", "reads": 10, "overlap": "semantic-fixture", "cache": "off", "repetitions": 1 },
+    { "id": "selective-100", "profile": "representative", "reads": 100, "overlap": "target-1-percent", "cache": "off" },
+    { "id": "selective-1000", "profile": "representative", "reads": 1000, "overlap": "target-1-percent", "cache": "off" },
+    { "id": "mixed-1000", "profile": "representative", "reads": 1000, "overlap": "seven-filter-mixes", "cache": "off" },
+    { "id": "mixed-cache", "profile": "representative", "reads": 1000, "overlap": "seven-filter-mixes", "cache": "on", "cache_delay_ms": 0 },
+    { "id": "mixed-slow-cache", "profile": "representative", "reads": 1000, "overlap": "seven-filter-mixes", "cache": "on", "cache_delay_ms": 10 },
+    { "id": "shared-hot-1000", "profile": "representative", "reads": 1000, "overlap": "all-match-one-canonical-filter", "cache": "off" },
+    { "id": "mixed-slow-reader", "profile": "representative", "reads": 1000, "overlap": "seven-filter-mixes", "cache": "off", "paused_readers": 1, "reader_pause_at_ms": 10000, "reader_pause_ms": 1000 },
+    { "id": "read-churn", "profile": "representative", "reads": 1000, "overlap": "seven-filter-mixes", "cache": "off", "reads_changed_per_second": 10, "changes": ["open", "refilter", "close"] }
+  ],
+  "rate_sweep": {
+    "classification": "synthetic-assumed",
+    "reads": 1000,
+    "overlap": "seven-filter-mixes",
+    "cache": "off",
+    "changes_per_second": [5000, 10000, 20000, 50000, 100000],
+    "duration_ms": 2000,
+    "stop_after": ["events-receiver-loss", "unfinished-events-drain", "last-rate"],
+    "repeat_nearest_passing_and_failing": 3
+  },
+  "controls": [
+    { "id": "cpu-contention", "base_case": "mixed-1000", "classification": "host-contended", "competing_cpu_workers": "logical-cpu-count" },
+    { "id": "events-stall", "base_case": "mixed-1000", "classification": "forced-stall", "matcher_pause_at_ms": 10000, "matcher_pause_ms": 1000 }
+  ],
+  "completion_probes": [
+    "relay-list-event-then-eose", "successful-ok-then-send-answer",
+    "no-relay-list-eose", "refusal-without-relay-knowledge", "refusal-preserves-established-knowledge"
+  ],
+  "completion_probe_modes": ["ungated", "events-gated-before-decisive-item"],
+  "required_coverage": [
+    "exact-filter", "scope", "dedup-source-union", "intended-versus-actual-relays",
+    "limited-selection-refill", "replacement", "deletion-support", "expiry",
+    "source-only-withdrawal", "shared-body", "signed-version", "persistent-collapse",
+    "transient-pending", "opening-reconciliation", "cache-off", "completion-consumer-consequences"
+  ],
+  "required_result_groups": [
+    "provenance", "coverage", "producer", "events_receiver", "cache_receiver",
+    "selected_delivery", "latency", "resources", "body_sharing", "consequences", "unfinished"
+  ]
+}
