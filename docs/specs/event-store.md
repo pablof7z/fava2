@@ -614,6 +614,16 @@ body is not to be excluded by a type refusing to hold one.
 2026-10-10, current conversation. `count` remains a store capability, but its runtime work belongs
 to each adapter. This does not decide a shared trait signature or an adapter algorithm.
 
+> so fava-events grew an entire "Feed" concept and supporting machinery which only purpose is for
+> the event cache store to read and see what it needs to store? that sounds pretty stupid
+
+> ok, how do you propose this works then now? did ypu update the pad?
+
+2026-10-10, current Codex conversation; exact UTC time and session attribution unavailable. The
+first question rejects treating a Feed built only for cache writes as settled. The second asks for
+a replacement proposal and whether the Pad was updated; neither approves a channel, API signature
+or replacement mechanism (A28).
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -715,6 +725,10 @@ The user decided these; master does not do them.
   10,000, 100,000 and 1,000,000 events from a signed corpus (`tmp/bench/signed-1m.jsonl` by
   default; `FAVA_BENCH_EVENTS` and `FAVA_BENCH_SIZES` override) and times saves, queries and
   counts.
+- A28. **Unapproved agent proposal (Pad r33).** Instead of an Events Feed framework built only for
+  cache writes, Fava would deliver ordinary reports and context to Events and the cache; the cache
+  would decide its own writes. The user has approved neither that delivery channel nor any API
+  signature, so this does not alter the current design.
 
 ## Design
 

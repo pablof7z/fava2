@@ -676,6 +676,16 @@ explanations of the other three proposals:
   how the cache decides its own eligibility: a plain rule the cache owns, not a type enforcing it
   (2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`; see Product). The same
   is wanted for any future unsigned-body exclusion.
+- The user criticized a `Feed` whose only purpose was for the cache to learn what to store:
+
+  > so fava-events grew an entire "Feed" concept and supporting machinery which only purpose is for
+  > the event cache store to read and see what it needs to store? that sounds pretty stupid
+
+  > ok, how do you propose this works then now? did ypu update the pad?
+
+  2026-10-10, current Codex conversation; exact UTC time and session attribution unavailable.
+  The second question asks for a proposed replacement and whether the Pad was updated. Neither
+  question approves a replacement, delivery channel, or API signature.
 - Only `fava-events` hands events to the store; relays neither store what they receive nor query the
   store (see Relays).
 - Caches that can should let a subscription start with its results available synchronously, "up to

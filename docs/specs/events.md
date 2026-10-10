@@ -630,6 +630,16 @@ vocabulary, not as an approved type.
 edge's validation machinery. A relay receiver and a locally built event were examples, not an API
 or crate-placement decision.
 
+> so fava-events grew an entire "Feed" concept and supporting machinery which only purpose is for
+> the event cache store to read and see what it needs to store? that sounds pretty stupid
+
+> ok, how do you propose this works then now? did ypu update the pad?
+
+2026-10-10, current Codex conversation; exact UTC time and session attribution unavailable. The
+first question rejects treating a Feed built only for cache writes as settled. The second asks for
+a replacement proposal and whether the Pad was updated; neither approves a channel, API signature
+or replacement mechanism (A27).
+
 ## Assumptions
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
@@ -735,6 +745,10 @@ or crate-placement decision.
   before delivering; otherwise it is reused, keeping one match check per event. `fava-relay` and
   the store carry no cache flag: the scope review's need for REQ provenance in `fava-relay`
   does not exist ([Event store](event-store.md) A24).
+- A27. **Unapproved agent proposal (Pad r33).** Instead of an Events Feed framework built only for
+  cache writes, Fava would deliver ordinary reports and context to Events and the cache; the cache
+  would apply its own independent write policy. The user has approved neither that delivery
+  channel nor any API signature, so this does not alter the current design.
 
 ## Design
 

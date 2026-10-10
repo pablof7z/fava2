@@ -258,6 +258,16 @@ default scope carries ([Scope](scope.md)).
 are scoped/default-handle-only, and `fava.default()` is the configured-default factory. Only
 signatures beyond that direction and later conveniences remain open.
 
+> so fava-events grew an entire "Feed" concept and supporting machinery which only purpose is for
+> the event cache store to read and see what it needs to store? that sounds pretty stupid
+
+> ok, how do you propose this works then now? did ypu update the pad?
+
+2026-10-10, current Codex conversation; exact UTC time and session attribution unavailable.
+Adjacent (Events, Event store): the first question rejects treating a Feed built only for cache
+writes as settled. The second asks for a replacement proposal and whether the Pad was updated;
+neither approves a channel, API signature or replacement mechanism (A15).
+
 > I don't know what's the right call this is an implementation detail and I dont know what any of this means -- what you do reocmmend?
 
 2026-09-24 09:13, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. An agent had said
@@ -380,6 +390,10 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   primitives ([Product](product.md) A12). The current two-store constructor and client-owner
   assembly below describe what exists; the 2026-10-07 request selects no replacement constructor,
   dependency arrangement or serving API.
+- A15. **Unapproved agent proposal (Pad r33).** Fava would deliver ordinary reports and context to
+  Events and the cache instead of an Events Feed framework built only for cache writes; the cache
+  would decide its own writes. The user has approved neither that delivery channel nor any API
+  signature, so this does not alter the current design.
 
 ## Design
 
