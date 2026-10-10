@@ -1217,11 +1217,11 @@ and the copied owner options are removed ([Scope](scope.md) A18, A19).
 
 2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. A `Body`/`Body::Unsigned`
 type and a three-way restoration split are an unapproved draft's own proposal, not a requirement.
-The sequence the user wants on restart — resume signing, resume admission, resume sends, resume
-routing, each from whatever was persisted — is already settled in shape (A20); no added case-split
-type is wanted for it. What A20's "offered to Events again" step itself checks for a signed,
-not-yet-accepted event is a question this entry does not settle (see A8, and
-[Events](events.md)/[Accounts](accounts.md) for the fewer-checks ruling that bears on it).
+On restart, load the saved event and progress and resume missing work: signing, routing or
+unanswered sends. The example adds no separate admission-proof phase or crash-position taxonomy.
+Offering a restored event for observation does not authorize rechecking the builder's id or our
+own signer's signature ([Events](events.md), [Accounts](accounts.md)). A20's historical admission
+wording must not be used to reintroduce that machinery; the replacement interface remains unapproved.
 
 ## Assumptions
 
@@ -1353,11 +1353,13 @@ not-yet-accepted event is a question this entry does not settle (see A8, and
   deletion is the chosen initial JSON-adapter policy because it needs no timer; this is an agent
   implementation decision within the alternatives the user authorized.
   If an adapter retains terminal records, they must not resurrect unfinished work on restart.
-- A20. On restart, `Publications::new` reads the store and resumes: a publication still waiting
-  for its signature asks Accounts to sign again (no signing request is persisted); a signed one not
-  yet accepted is offered to Events again; an accepted one sends to its unanswered destinations; a
-  routed one asks Routing again and keeps adding destinations. A destination answered before the
-  restart is not sent again; one whose answer was not recorded is sent again.
+- A20. On restart, `Publications::new` loads the saved event and publication progress and resumes
+  missing work. A missing signature is requested from Accounts; unfinished routing is requested
+  again while keeping recorded destinations; events are sent again to unanswered destinations.
+  A saved answer prevents another send to that destination; an unsaved answer leaves it unanswered.
+  The 2026-10-10 ruling removes a separate admission-proof/restoration classification: neither the
+  builder's id nor our own signer's signature is rechecked to restore observation. The replacement
+  observation interface remains unapproved; no signing request itself is persisted.
 - A21. Every retained publication's event, signed or not, is part of the one event level that all
   reads use, as a record with `Source::Local`, for as long as the publication is retained; an
   exclusive read admits it only with matching retained destination intent or actual relay

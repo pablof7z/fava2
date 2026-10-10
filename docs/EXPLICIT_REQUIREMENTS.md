@@ -66,7 +66,9 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   boundaries, not only for one signer: "you keep trying to add WAY more pre-emptive checks across
   boundaries that needed! you should ALWAYS default to LESS checks, err on the side of NOT checking
   things rather than on pre-emptive checking/validating things" (same source; see Boundaries,
-  Accounts).
+  Accounts). The correction applies broadly: "Don't narrowly take all this feedback specifically to
+  the areas I'm correcting; understand the underlying current because you are keeping WAY too much
+  complexity that's absolutely no warranted at all! KISS!" (same source).
 - Crates: neither one crate doing twenty things nor many crates that are "faking bullshit
   middle-manager shit"; the right balance, not splitting "out of dogma" (2026-08-15). Big crates
   mutating state everywhere should be broken into pieces that follow SRP; every time
@@ -761,9 +763,9 @@ explanations of the other three proposals:
   Accounts).
 - `EventRecord`'s `imported` and `claims` fields, and an `Origin` type distinct from `Source`, read
   to the user as more complexity than they could follow, none of them something the user asked for:
-  "Similarly, I trired to undertsand what EventRecord's types are for, the 'imported', 'claims',
-  'sources', 'intended' -- all this stuff seems so insanely complicated I honestly don't even
-  understand it, but it surely looks insanely complicated" (2026-10-10 09:31 UTC, Pi session
+  "Similarly, I trired to undertsand what EventRecord's types are for, the "imported", "claims",
+  "sources", "intended" -- all this stuff seems so insanely complicated I honestly don't even
+  understand it, but it surely looks insanely complicated." (2026-10-10 09:31 UTC, Pi session
   `01a11608-2203-76b7-adb6-4872f2b835b2`). "Imported" in particular names nothing the user recognizes:
   "I see some references to some 'imported' concept? I have no idea what that means; is it about an
   app like importing an export of events or something? Not sure what it is but sounds completely

@@ -603,13 +603,15 @@ the observer or impose a composed completion gate across the sources.
 > seen means = either because it was served by the relay as a response to a REQ or because the relay OK=true when we published there, whatever, that's just a part of fava saying "yo, relay1 just reported event 1").
 
 2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. `VerifiedEvent`,
-`EventRecord` and `Source` already exist on master (A3-A5); not in question. `finalized` and
-`restored` as added constructors on `VerifiedEvent`, a `Body`/`Body::Unsigned` type,
+`EventRecord` and `Source` already exist on master (A3-A5), but their existence does not
+approve them: the ruling challenges the shared model, including the `VerifiedEvent` name.
+`finalized` and `restored` as added constructors on `VerifiedEvent`, a `Body`/`Body::Unsigned` type,
 `EventRecord`'s `imported` and `claims` fields, and an `Origin` type distinct from `Source`, are an
 unapproved draft's own additions, not requirements. "Imported" names nothing the user asked for or
-recognizes; the settled design already covers a locally-supplied event with no further concept, as
-plain `Source::Local` (A21). Checking our own signer's own produced signature is settled as not
-required ([Accounts](accounts.md) A8, [Publications](publications.md) A8). The
+recognizes; master already handles a locally supplied event using `Source::Local` (A21), without
+an import/export feature. That history does not require keeping the enum in the replacement.
+Checking our own signer's own produced signature is explicitly excluded ([Accounts](accounts.md)
+A8, [Publications](publications.md) A8). The
 cache deciding on its own, without a type enforcing it, what it will and will not store already
 holds for ephemeral events ([Event store](event-store.md)); the same should hold for any future
 unsigned-body exclusion, i.e. plainly, not through a type that bakes the business logic in.
