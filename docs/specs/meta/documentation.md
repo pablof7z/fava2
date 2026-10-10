@@ -43,7 +43,9 @@ some.
 A proposal argues for a design before it is a spec. It is organized by crate, not by cross-cutting
 scenario: one section per crate the change affects — not every crate in the system — states what
 that crate owns, what state transitions it causes, what public interfaces it provides, and what
-public interfaces of other crates it consumes. A crate's own local algorithms, flags and corner
+public interfaces of other crates it consumes, and actually proposes those public interfaces —
+meaningful inputs, results and shapes, not just ownership prose or method names — enough to judge
+the direction; it need not be exhaustive. A crate's own local algorithms, flags and corner
 cases are deferred to that crate's own design once its external contract is settled; they do not
 belong in the proposal. Current implementation, tests or code carry no authority over what a
 proposal proposes. Each crate's section states its contract positively and compactly: no preamble
