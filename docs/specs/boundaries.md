@@ -802,17 +802,17 @@ session, and most in different eras.
 > this earlier!!!!
 
 2026-10-10, current conversation (exact time and session id not available). The user rejected an
-agent answering a proposal question by describing current code; current code has no bearing on
-what a proposal must be.
+agent answering a proposal question by describing current code instead of what the proposal
+needs to define.
 
-> […] Why don't you write the proposal from the point of view of the different crates, what they
+> … Why don't you write the proposal from the point of view of the different crates, what they
 > know, what they do, what state they own, what they listen to and how they react. For example,
 > how fava-publications behaves when the scope has cache: off should be in the spec of the
 > fava-publications section, how fava-publications handles internally the different flags and
 > scenarios, etc, completely irrelevant to all other crates/modules.
 >
 > And we don't need to get all the 100% of the fucking details and nuance of how crate x behaves
-> under condition y… the important fucking thing is to nail down the overall architecture and have
+> under condition y... the important fucking thing is to nail down the overall architecture and have
 > the capability to start fucking working on the different components one by one. You keep
 > insisting in trying to capture the fucking super nuanced details of every single fucking corner
 > case that are absolutely local things to each crate and can be refined fucking later!!!!

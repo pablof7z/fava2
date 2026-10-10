@@ -1995,7 +1995,7 @@ as directions on how agents work with the user.
   (2026-08-19); requirements are behavior, not implementation shape (2026-08-19); a spec does not
   carry current implementation decisions (2026-09-03).
 - A proposal is written from each crate's point of view, not organized by cross-cutting scenario:
-  "why don't you write the proposal from the point of view of the different crates, what they
+  "Why don't you write the proposal from the point of view of the different crates, what they
   know, what they do, what state they own, what they listen to and how they react" (2026-10-10). It
   stays strict about external, inter-crate facts: "the proposal needs to be very strict on
   explaining what each of these crates owns, what it does, what it cares about in terms of
