@@ -840,6 +840,36 @@ fava-events' internal matcher) is not part of the architecture description. This
 proposal is described, not approval of any proposal's content; see also Clean break, no
 exceptions above and [Documentation](meta/documentation.md).
 
+> this document is so unnecessarily long... there's so much fucking preamble, so much descriptions
+> of what things are not... the entire first paragraphs are some meta comentary about what the pad
+> is about, there are entire paragraphs and sentences in the different sections describing things
+> the crate is NOT. it's absolutely ridiculous; does that mean that if fava-publications does NOT
+> say it is NOT a dinosaur that fava-publications IS a dinosaur? what about a calculator? is
+> fava-publications a calculator? it doesn't say it is NOT a calculator.... it's absolutely
+> retardedly ridiculous.
+>
+> and now you will probably just overfit and literally remove the few couple things I pointed at,
+> you might even write that fava-publications is not a dinosaur... instead of producing a document
+> that actually clearly focuses on describing the architecture properly without fucking bullshit
+> that you just keep parroting
+
+2026-10-10, current conversation (exact time and session id not available). The user rejected a
+proposal document full of preamble and meta-commentary about the document itself, with sections
+that describe what a crate is not rather than what it is — a document does not need to say a crate
+is not a dinosaur, or not a calculator, to avoid being one. Pointing at specific offending passages
+is not a request to remove only those passages; the fix is a document that describes the
+architecture properly, not a narrower patch of the same pattern.
+
+> and you even included ALL the fucking crates instead of focusing on fucking the crates we're
+> working with in this fucking architecture...!! jesus fucking christ, if nothing we discussed
+> affects fava-transport-websocket, for fucking example, why on fucking earth are you including it
+> on this proposal!!! jesus christ!
+
+2026-10-10, current conversation (exact time and session id not available), a follow-up in the same
+exchange. The user rejected a proposal that listed every crate in the system rather than only the
+crates the discussed architecture change affects; a crate the change does not touch — the example
+given, fava-transport-websocket — gets no section at all.
+
 ### Changes of direction
 
 **Where an app lives.** On 2026-05-29 the user proposed keeping an app's iOS, Android, TUI and

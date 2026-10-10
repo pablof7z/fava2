@@ -2008,6 +2008,18 @@ as directions on how agents work with the user.
   proposal question from what currently exists is rejected: "how on … earth is that relevant to
   what NEEDS to exist in the proposal" (same date). This is about how a proposal is described, not
   approval of any proposal's content.
+- A proposal's crate sections are positive and compact, not a catalogue of what the crate is not,
+  and carry no preamble about the document itself: "there's so much … preamble, so much
+  descriptions of what things are not … there are entire paragraphs and sentences in the different
+  sections describing things the crate is NOT … does that mean that if fava-publications does NOT
+  say it is NOT a dinosaur that fava-publications IS a dinosaur?" (2026-10-10). Fixing only the
+  passages pointed at is not the ask: "you will probably just overfit and literally remove the few
+  couple things I pointed at … instead of producing a document that actually clearly focuses on
+  describing the architecture properly without … bullshit that you just keep parroting" (same
+  date). A proposal also covers only the crates the change affects, not every crate in the system:
+  "you even included ALL the … crates instead of focusing on … the crates we're working with in
+  this … architecture …!! … if nothing we discussed affects fava-transport-websocket, for …
+  example, why on … earth are you including it on this proposal" (same date).
 - Descriptions of public symbols are laconic and do not restate what the surrounding context already
   says (2026-08-24). Rules for agents are written in laconic mode (2026-08-24); rules that can be
   enforced are enforced by the system, and agent rules cover only judgment (2026-08-26); the
