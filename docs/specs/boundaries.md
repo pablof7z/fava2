@@ -870,6 +870,18 @@ exchange. The user rejected a proposal that listed every crate in the system rat
 crates the discussed architecture change affects; a crate the change does not touch — the example
 given, fava-transport-websocket — gets no section at all.
 
+> I want the fucking proposal to include the public interfaces of the relevant crates; the
+> bullshit one you had showed me before didn't include them -- make sure the one you propose
+> actually PROPOSES what the public interfaces would be like; doesn't need to be absolutely
+> exhaustive but it should give me a good sense of whether it's heading in the right direction
+
+2026-10-10, current conversation (exact time and session id not available), a further follow-up in
+the same exchange. The user rejected a proposal that described crate ownership without proposing
+any public interface; a proposal must actually propose the relevant crates' public interfaces —
+meaningful enough in its inputs, results and shapes to judge the direction, though not necessarily
+exhaustive. This is writing guidance for a proposal's contents, not approval of any API or runtime
+change.
+
 ### Changes of direction
 
 **Where an app lives.** On 2026-05-29 the user proposed keeping an app's iOS, Android, TUI and

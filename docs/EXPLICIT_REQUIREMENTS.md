@@ -2020,6 +2020,12 @@ as directions on how agents work with the user.
   "you even included ALL the … crates instead of focusing on … the crates we're working with in
   this … architecture …!! … if nothing we discussed affects fava-transport-websocket, for …
   example, why on … earth are you including it on this proposal" (same date).
+- A proposal actually proposes the relevant public interfaces, not only ownership prose or method
+  names: "I want the … proposal to include the public interfaces of the relevant crates; the …
+  one you had showed me before didn't include them -- make sure the one you propose actually
+  PROPOSES what the public interfaces would be like; doesn't need to be absolutely exhaustive but
+  it should give me a good sense of whether it's heading in the right direction" (2026-10-10). This
+  is writing guidance for a proposal's contents, not approval of any API or runtime change.
 - Descriptions of public symbols are laconic and do not restate what the surrounding context already
   says (2026-08-24). Rules for agents are written in laconic mode (2026-08-24); rules that can be
   enforced are enforced by the system, and agent rules cover only judgment (2026-08-26); the
