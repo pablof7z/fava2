@@ -795,6 +795,51 @@ session, and most in different eras.
 
 2026-08-26 11:39, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. Reviewing the README pad layout.
 
+### How a proposal describes ownership
+
+> Why on earth are you answering about what CURRENTLY exists? how on fucking earth is that
+> relevant to what NEEDS to exist in the proposal??!?!?!??! I literally already fucking told you
+> this earlier!!!!
+
+2026-10-10, current conversation (exact time and session id not available). The user rejected an
+agent answering a proposal question by describing current code instead of what the proposal
+needs to define.
+
+> … Why don't you write the proposal from the point of view of the different crates, what they
+> know, what they do, what state they own, what they listen to and how they react. For example,
+> how fava-publications behaves when the scope has cache: off should be in the spec of the
+> fava-publications section, how fava-publications handles internally the different flags and
+> scenarios, etc, completely irrelevant to all other crates/modules.
+>
+> And we don't need to get all the 100% of the fucking details and nuance of how crate x behaves
+> under condition y... the important fucking thing is to nail down the overall architecture and have
+> the capability to start fucking working on the different components one by one. You keep
+> insisting in trying to capture the fucking super nuanced details of every single fucking corner
+> case that are absolutely local things to each crate and can be refined fucking later!!!!
+
+2026-10-10, current conversation (exact time and session id not available). The user rejected a
+proposal organized by cross-cutting scenario — the example given, one flag meaning one thing for
+one area and something else for another — in favor of one section per crate stating what it owns,
+does, and reacts to; a proposal does not need every crate's internal nuance and corner cases, only
+enough to settle the architecture and start building each component.
+
+> ideally the proposal is focused on the external stuff; describe what each crate owns, does, etc,
+> but, for example, how fava-events' internal multiplexer is defined is completely irrelevant to
+> the overall architecture of the system -- and I'm using fava-events' internal multiplexer (i.e.
+> the "matcher" thing) exclusively as an example; I'm just saying, the proposal needs to be very
+> strict on explaining what each of these crates owns, what it does, what it cares about in terms
+> of external state transitions, inter-crate communication, public interfaces each crate does
+> provide, what each crate consumes of other crates' public interfaces, etc, etc, but the extreme
+> specifics of "what's the algorithm of how the cache behaves when an unsigned event is reported"
+> is completely irrelevant to the overall design.
+
+2026-10-10, current conversation (exact time and session id not available). Same correction,
+generalized: a proposal is strict about each crate's owned facts, state transitions, and the
+public interfaces it provides and consumes; a crate's own internal algorithm (the example given,
+fava-events' internal matcher) is not part of the architecture description. This is about how a
+proposal is described, not approval of any proposal's content; see also Clean break, no
+exceptions above and [Documentation](meta/documentation.md).
+
 ### Changes of direction
 
 **Where an app lives.** On 2026-05-29 the user proposed keeping an app's iOS, Android, TUI and
