@@ -638,9 +638,9 @@ or crate-placement decision.
   interface choices still to be reconciled without adding an admission type.
 - A3. At the initial input edge, an external signed candidate may be recognized as a duplicate by
   consulting prior validation, even when its scope has `cache: false`. That edge may compare the
-  candidate's signature bytes with the actual held event instead of running Schnorr again. It need
-  not look an id up, and an id result alone neither establishes validity nor proves the signatures
-  equal. This narrow check is the input edge's decision; Events receives only the ordinary admitted
+  candidate's signature bytes with the actual held event instead of running Schnorr again: equal
+  signatures establish that relay's good copy; different signatures mean skip that copy. It need
+  not look an id up, and an id result alone neither establishes validity nor proves signatures equal. This narrow check is the input edge's decision; Events receives only the ordinary admitted
   event and neither repeats nor reports it.
 - A4. For a held copy, `fava-events` delivers the held record with the batch's source added as an
   `Added` change to the watches whose filters match it, after the save; a watch already holding it

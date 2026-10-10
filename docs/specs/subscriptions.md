@@ -952,8 +952,8 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
 `fava-subscriptions` owns reading. `Subscriptions::new(events, publications)` opens one event
 level over the accepted `Events` owner and every event the `Publications` owner retains;
 `.with_relays(routing, pool)` lets it ask relays. `Fava` builds it. Relays never feed a read:
-their receiving input edge decides any check before bringing events into [Events](events.md), which
-processes and saves them before any read sees them.
+their receiving input edge decides any check before emitting ordinary events into [Events](events.md).
+Observation delivery proceeds independently of cache writes; saving is not a read-delivery barrier.
 
 Four operations read the level, with one code path (A23):
 
