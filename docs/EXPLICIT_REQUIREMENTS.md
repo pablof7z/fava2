@@ -683,7 +683,7 @@ explanations of the other three proposals:
 
   > ok, how do you propose this works then now? did ypu update the pad?
 
-  2026-10-10, current Codex conversation; exact UTC time and session attribution unavailable.
+  2026-10-10, current conversation; exact UTC time and session attribution unavailable.
   The second question asks for a proposed replacement and whether the Pad was updated. Neither
   question approves a replacement, delivery channel, or API signature.
 - Only `fava-events` hands events to the store; relays neither store what they receive nor query the

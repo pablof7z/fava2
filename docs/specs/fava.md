@@ -263,7 +263,7 @@ signatures beyond that direction and later conveniences remain open.
 
 > ok, how do you propose this works then now? did ypu update the pad?
 
-2026-10-10, current Codex conversation; exact UTC time and session attribution unavailable.
+2026-10-10, current conversation; exact UTC time and session attribution unavailable.
 Adjacent (Events, Event store): the first question rejects treating a Feed built only for cache
 writes as settled. The second asks for a replacement proposal and whether the Pad was updated;
 neither approves a channel, API signature or replacement mechanism (A15).
