@@ -1209,6 +1209,20 @@ state for incremental delivery and restart; that fact is not a routing configura
 Scope derives relay selection for Publications directly; its routing configuration parameter
 and the copied owner options are removed ([Scope](scope.md) A18, A19).
 
+> The Restoration and the "three cases"... all that stuff is so unnecessarily complex imo; "body was admitted before it was written", "body is signed but its first admission never completed", "body has no signature yet" ---> this is so clearly overly complex design, why is there even a `Body` type or a `Body::Unsigned` type at all???! It's idiotic; this is just a fucking event with or without signature. That's it! All this "protected against a crash between persisting the intent and admitting! Jesus christ, so unnecessarily complex! Why can't it just be:
+>
+> 1. fava.publish(....) -> app requests publishing something
+> 2. fava's publishing store adapter saves whatever event we received (i.e. signed, unsigned, whatever) to disk, returns the publication id
+> 3. say a few seconds later a signature arrives, fava sees the signature coming and will persist it, or routing results arrive and will persist it in the file, if it crashes when it was about to write that then, whatever, next time the app restarts it will see the unpublished event without a signature, or without the routes that were received, and it will simply resume the publication process from where it was left off (i.e. needs to get the signature, or routing, or whatever).
+
+2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. A `Body`/`Body::Unsigned`
+type and a three-way restoration split are an unapproved draft's own proposal, not a requirement.
+On restart, load the saved event and progress and resume missing work: signing, routing or
+unanswered sends. The example adds no separate admission-proof phase or crash-position taxonomy.
+Offering a restored event for observation does not authorize rechecking the builder's id or our
+own signer's signature ([Events](events.md), [Accounts](accounts.md)). A20's historical admission
+wording must not be used to reintroduce that machinery; the replacement interface remains unapproved.
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1240,10 +1254,12 @@ and the copied owner options are removed ([Scope](scope.md) A18, A19).
   is superseded by the 2026-10-01 ruling. The signing contract's exact return type remains a
   design choice in [Accounts](accounts.md), not a requirement to return a second event body.
 - A8. A signed event is given to Events with `Source::Local` before any send. A store failure
-  there ends the publication with `PublicationError::Event(message)`, and nothing is sent.
-  Open: how Events distinguishes trusted locally constructed input from external input without
-  adding a second consumer ingest API or repeating the builder's and signer's work. External
-  input verification remains Events' responsibility ([Events](events.md)).
+  there ends the publication with `PublicationError::Event(message)`, and nothing is sent. The
+  2026-10-10 ruling settles that Events does not check our own signer's own produced signature
+  (see Requested): it is not re-litigated the way external input is. Open: how Events distinguishes
+  this trusted locally constructed input from external input without adding a second consumer
+  ingest API or repeating the builder's and signer's work. External input verification remains
+  Events' responsibility ([Events](events.md)).
 - A9. A publication's delivery facts are its destination relay URLs and a map of the answers
   received, each `Sent::Accepted { message }` or `Sent::Refused { message }` with the relay's exact
   message. A destination with no answer is waiting; waiting, attempts, reasons for a destination
@@ -1337,11 +1353,13 @@ and the copied owner options are removed ([Scope](scope.md) A18, A19).
   deletion is the chosen initial JSON-adapter policy because it needs no timer; this is an agent
   implementation decision within the alternatives the user authorized.
   If an adapter retains terminal records, they must not resurrect unfinished work on restart.
-- A20. On restart, `Publications::new` reads the store and resumes: a publication still waiting
-  for its signature asks Accounts to sign again (no signing request is persisted); a signed one not
-  yet accepted is offered to Events again; an accepted one sends to its unanswered destinations; a
-  routed one asks Routing again and keeps adding destinations. A destination answered before the
-  restart is not sent again; one whose answer was not recorded is sent again.
+- A20. On restart, `Publications::new` loads the saved event and publication progress and resumes
+  missing work. A missing signature is requested from Accounts; unfinished routing is requested
+  again while keeping recorded destinations; events are sent again to unanswered destinations.
+  A saved answer prevents another send to that destination; an unsaved answer leaves it unanswered.
+  The 2026-10-10 ruling removes a separate admission-proof/restoration classification: neither the
+  builder's id nor our own signer's signature is rechecked to restore observation. The replacement
+  observation interface remains unapproved; no signing request itself is persisted.
 - A21. Every retained publication's event, signed or not, is part of the one event level that all
   reads use, as a record with `Source::Local`, for as long as the publication is retained; an
   exclusive read admits it only with matching retained destination intent or actual relay

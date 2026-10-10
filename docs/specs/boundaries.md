@@ -981,6 +981,17 @@ exclusive work consults no routers. Scope owns selection and read admission proj
 Adjacent ([Subscriptions](subscriptions.md)): the user corrects the proposed publication-specific
 input toward ordinary events from sources, including the cache. No replacement API is settled.
 
+> This is just an example, don't think that this feedback applies only to this VerifiedEvent -- what I'm pointing at is that responsibilities need to be owned much more cleanly by the different crates.
+>
+> no, our own signer's signature shouldn't be checked! you keep trying to add WAY more pre-emptive checks across boundaries that needed! you should ALWAYS default to LESS checks, err on the side of NOT checking things rather than on pre-emptive checking/validating things.
+
+2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Product](product.md),
+[Events](events.md), [Event store](event-store.md), [Accounts](accounts.md) and
+[Publications](publications.md) have the rest of the same message, each against its own concrete
+example). General, not limited to the example it was given against: a crate's own business logic
+is not to be enforced by another crate's type, and a check belongs to the boundary that owns what
+it protects, never pre-emptively across a boundary that does not own it.
+
 ## Assumptions
 
 - A1. This file gathers the boundary rules that cut across areas. Area specs own behavior; this file links.

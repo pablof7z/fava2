@@ -983,6 +983,16 @@ composable primitives. A separate relay product or a chosen relay API is not req
 2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
 The comparison must cover other relay-building libraries and frameworks too.
 
+> This is just an example, don't think that this feedback applies only to this VerifiedEvent -- what I'm pointing at is that responsibilities need to be owned much more cleanly by the different crates.
+>
+> Don't narrowly take all this feedback specifically to the areas I'm correcting; understand the underlying current because you are keeping WAY too much complexity that's absolutely no warranted at all! KISS!
+
+2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. The examples concern
+cache policy encoded in a shared type, repeated checks across boundaries, and publication recovery
+phases. The correction applies to the whole design, not only those names. The concrete rulings are in
+[Boundaries](boundaries.md), [Events](events.md), [Event store](event-store.md),
+[Accounts](accounts.md) and [Publications](publications.md); no replacement interface is approved.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -1078,7 +1088,7 @@ connect, send and close ([Relays](relays.md)).
 | Owner | Crate | Owns |
 |---|---|---|
 | `Accounts` | `fava-accounts` | Known accounts, the current account, their signers ([Accounts](accounts.md)) |
-| `Events` | `fava-events` over an `EventStore` | Verified accepted events ([Events](events.md), [Event store](event-store.md)) |
+| `Events` | `fava-events` over an `EventStore` | Event admission, selection and observation ([Events](events.md), [Event store](event-store.md)) |
 | `Publications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([Publications](publications.md)) |
 | Publication JSON storage | `fava-publications-store-json` | App-directory files, JSON encoding and terminal-file deletion ([Publications](publications.md) A18, A19) |
 | `RelayPool`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay connections, REQs, sends, counts, AUTH, NIP-11 ([Relays](relays.md), [Authentication](authentication.md)) |
@@ -1100,7 +1110,7 @@ no domain state of its own ([Fava](fava.md)).
 | `fava-event-model` | Event-level values shared by several owners |
 | `fava-event-store` | The event store contract and its conformance suite |
 | `fava-event-store-sqlite` | The SQLite event store |
-| `fava-events` | Verified accepted events and their delivery to watches |
+| `fava-events` | Event admission, selection and delivery to watches |
 | `fava-publications` | Durable publishing intentions, destinations and answers |
 | `fava-publications-store-json` | JSON publication storage in an app-provided directory |
 | `fava-relay` | One relay: connection, REQ, COUNT, EVENT, NOTICE, AUTH, NIP-11 |

@@ -584,6 +584,44 @@ has the same message). Observers receive ordinary source observations and coordi
 as they arrive. Matching and selection still determine their results; a relay's EOSE does not finish
 the observer or impose a composed completion gate across the sources.
 
+> I don't like the `VerifiedEvent` type; why does it need to carry in the symbol that it was Verified? what if I want, in the future (which I will) to not verify the sig of all incoming events but instead only sample sig on a per-relay basis (NDK does this) -- let's avoid the "Verified" part in the symbol name.
+>
+> Stuff like "cache's sae takes VerifiedEvent so an unsigned body cannot be stored"... this is enforcing business logic at the type-level; just let the cache decide its own business logic instead of, in a roundabout-way, coupling business logic that's local to the cache, within the type. It's the cache's role to decide what qualifies as an event it should cache. For example the event cache should also not store ephemeral events; does that mean that you will want to make the type instead of VerifiedEvent make it VerifiedEventThatIsNotEphemeral? No, that would be ridiculous.
+>
+> no, our own signer's signature shouldn't be checked! you keep trying to add WAY more pre-emptive checks across boundaries that needed! you should ALWAYS default to LESS checks, err on the side of NOT checking things rather than on pre-emptive checking/validating things. Even checking the distinction between `finalized` and `new` and `restored` in the VerifiedEvent type is kinda of obtuse: we have a nostr event, that's it, we don't need to check it hashes to the right id... whatever ingested it has already done the checks if it was pertinent to do so -- we don't need to relitigate ids all the time.
+>
+> Similarly, I trired to undertsand what EventRecord's types are for, the "imported", "claims", "sources", "intended" -- all this stuff seems so insanely complicated I honestly don't even understand it, but it surely looks insanely complicated.
+>
+> I see some references to some "imported" concept? I have no idea what that means; is it about an app like importing an export of events or something? Not sure what it is but sounds completely hallucinated.
+>
+> 2.2's Origin, Source, Local... all this stuff seems too complicated to me too; so you're saying we have an Origin.Relay(url) which becomes Source::Relay(url) when we have successfully published to a relay? This is so complicated; why do we even have a `Source` type? all this is so overengineered! What requirements are all these types and machinery there to support? Because I would imagine that if it's there to support "where will this event will be published, where has it been seen?" can't we have like a method on event record event record like
+>
+> eventRecord.relays() which provides something like { seenAt?: timestamp or null (time at which it has been seen, null means it's intended to be sent there but hasn't been published yet), contributionId: ContributionId}.
+>
+> I don't know what this ContributionId is, I guess that's how you are naming a publication intent? sounds like a bad name, but not sure what it is and only adding here as a random guess.
+>
+> seen means = either because it was served by the relay as a response to a REQ or because the relay OK=true when we published there, whatever, that's just a part of fava saying "yo, relay1 just reported event 1").
+
+2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. `VerifiedEvent`,
+`EventRecord` and `Source` already exist on master (A3-A5), but their existence does not
+approve them: the ruling challenges the shared model, including the `VerifiedEvent` name.
+`finalized` and `restored` as added constructors on `VerifiedEvent`, a `Body`/`Body::Unsigned` type,
+`EventRecord`'s `imported` and `claims` fields, and an `Origin` type distinct from `Source`, are an
+unapproved draft's own additions, not requirements. "Imported" names nothing the user asked for or
+recognizes; master already handles a locally supplied event using `Source::Local` (A21), without
+an import/export feature. That history does not require keeping the enum in the replacement.
+Checking our own signer's own produced signature is explicitly excluded ([Accounts](accounts.md)
+A8, [Publications](publications.md) A8). The
+cache deciding on its own, without a type enforcing it, what it will and will not store already
+holds for ephemeral events ([Event store](event-store.md)); the same should hold for any future
+unsigned-body exclusion, i.e. plainly, not through a type that bakes the business logic in.
+
+Idea, not settled: a method returning, per relay, whether/when an event was seen there, and the
+identity of whatever local publish intent put it there. Field names, the `timestamp`/`null` shape
+and `ContributionId` are the user's own illustrative example, not chosen syntax; the user explicitly
+does not know what a `ContributionId` would be and offers it only as a guess at the same draft's
+vocabulary, not as an approved type.
+
 ## Assumptions
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.

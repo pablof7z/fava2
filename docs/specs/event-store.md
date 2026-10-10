@@ -599,6 +599,13 @@ measured speed guarantee. A newer relay event produces the ordinary coordinate-r
 observation; this does not give the store ownership of observer transitions or add a composed
 read-finish gate.
 
+> Stuff like "cache's sae takes VerifiedEvent so an unsigned body cannot be stored"... this is enforcing business logic at the type-level; just let the cache decide its own business logic instead of, in a roundabout-way, coupling business logic that's local to the cache, within the type. It's the cache's role to decide what qualifies as an event it should cache. For example the event cache should also not store ephemeral events; does that mean that you will want to make the type instead of VerifiedEvent make it VerifiedEventThatIsNotEphemeral? No, that would be ridiculous.
+
+2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Events](events.md) has
+the rest of the same message). What the cache will and will not store is the cache's own plain
+rule, the same way ephemeral events are already excluded with no type enforcing it; an unsigned
+body is not to be excluded by a type refusing to hold one.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
