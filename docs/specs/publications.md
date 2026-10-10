@@ -1255,11 +1255,10 @@ wording must not be used to reintroduce that machinery; the replacement interfac
   design choice in [Accounts](accounts.md), not a requirement to return a second event body.
 - A8. A signed event is given to Events with `Source::Local` before any send. A store failure
   there ends the publication with `PublicationError::Event(message)`, and nothing is sent. The
-  2026-10-10 ruling settles that Events does not check our own signer's own produced signature
-  (see Requested): it is not re-litigated the way external input is. Open: how Events distinguishes
-  this trusted locally constructed input from external input without adding a second consumer
-  ingest API or repeating the builder's and signer's work. External input verification remains
-  Events' responsibility ([Events](events.md)).
+  2026-10-10 ruling settles that a locally constructed event enters without a redundant check.
+  Events makes no trust or validation judgment for this input or external input; each receiving
+  edge decides any check before it passes an event into the system ([Events](events.md)). No second
+  consumer-ingest API or validation classification is needed.
 - A9. A publication's delivery facts are its destination relay URLs and a map of the answers
   received, each `Sent::Accepted { message }` or `Sent::Refused { message }` with the relay's exact
   message. A destination with no answer is waiting; waiting, attempts, reasons for a destination
@@ -1414,7 +1413,7 @@ wording must not be used to reintroduce that machinery; the replacement interfac
 
 ### Publishing
 
-An app publishes with `Fava::publish` or `FavaHandle::publish`, giving an `EventInput`: an
+An app publishes through a scoped/default `FavaHandle`, giving an `EventInput`: an
 `EventBuilder` (the usual case) or a complete `Event`. The handle's resolved scope becomes
 the canonical `ResolvedScope` ([Scope](scope.md)), and the call goes
 to `Publications::publish` in `fava-publications`. Publishing checks the delivery path (A17) and
@@ -1423,7 +1422,7 @@ the author's signer (A2, A6), fixes the event (A3, A4, A5), commits it (A17), an
 
 ```rust
 // Illustrative.
-let publication = fava.publish(EventBuilder::text_note("gm"))?; // accepted; nothing else needed
+let publication = scope_handle.publish(EventBuilder::text_note("gm"))?;
 
 while publication.changed().await {
     let state = publication.current().expect("retained");

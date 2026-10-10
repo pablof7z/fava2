@@ -606,6 +606,10 @@ explanations of the other three proposals:
 - `count` stays (2026-09-11). An agent proposed dropping `count()` because no app used it; the user
   refused: a public API without an app gets an e2e app, "a reason to include it in the right e2e
   app, not to delete it" (2026-09-12).
+- The `EventStore` interface may require `count`, but the count work belongs to each storage
+  adapter: "the count() code should be a concern of the individual adapters" (2026-10-10,
+  current conversation). This settles ownership of the runtime work, not an adapter algorithm or
+  an interface spelling.
 - Durability is up to each store; no flush to disk on every commit for SQLite: "It's a cache, if it
   loses things it's completely irrelevant" (2026-09-11).
 - Storage failures, in order: after a full disk broke NMP's database, the user first said NMP should
@@ -703,8 +707,20 @@ explanations of the other three proposals:
   and the user answered "just compare the signatures, if equal then that relay sent a good event, if
   not equal skip it" (2026-08-17); a mismatch shows the relay is bad (2026-08-12, 2026-08-17, about
   NMP). On 2026-09-14 the user restated it: "only verify the event and signature if it's going to be
-  ingested because it's a new" event; only a new event is verified, not even its id otherwise. No
-  later words of the user change this.
+  ingested because it's a new" event; only a new event is verified, not even its id otherwise. The
+  2026-10-10 edge-only ruling supersedes any interpretation of this history that makes Events own
+  validation.
+- Changed on 2026-10-10, current conversation. The user rejected `fava-events` making a trust or
+  validation decision: "From the point of view of fava-events, all events are \"trusted\";
+  fava-events makes no judgement on whether an event is trusted or not -- \"trust\" is something
+  that the thing that brings an event into the system to assess whether it's trusted, the moment is
+  sent into fava-events that means that the event is already \"trusted\". Validating and checking
+  things about an event happens ONLY at the edges, NOT throughout the entire fucking system again
+  and again and fucking again!!!" The receiving input decides any checks it needs before passing an
+  event on; the user clarified that this does **not** assign validation to observers. A relay
+  receiver was only an example of an input edge ("somewhere around the fava-relay crate or
+  something"), not a selected crate boundary. An event just built locally need not be checked again
+  merely to enter the system.
 - Idea, not settled: a relay that sends a bad signature is flagged in some way, the app told, or the
   relay banned (2026-08-12, left for later).
 - Deleting a post removes it from the feed at once: the deletion is recorded and every open live
@@ -1340,6 +1356,13 @@ writes:
   `fava.apply(overrides)` for future defaults and `fava.scoped(overrides)` for an independent
   handle; the user agreed (2026-09-17). No backwards compatibility for the removed selectors
   (2026-09-17).
+- Changed on 2026-10-10, current conversation: remove the direct Fava operation doors for now.
+  "instead of calling fava.publish() or fava.query(), etc etc apps will always call
+  fava.scoped(....).publish(). And we can have a fava.default() which returns the currently
+  configured scope so apps can do fava.default().publish(...) -- this is just to simplify things
+  for now; once things work ok we will add back some convenience methods." The settled direction
+  is that an operation goes through an explicit scoped handle or `fava.default()`'s configured
+  default handle. Only signatures beyond that direction and later conveniences remain open.
 - Nested queries: an agent said a scope applies to the outer query while nested follow queries keep
   their own scopes, and the user agreed (2026-09-07). On 2026-09-10 the user wrote that the scope
   "applies to the two fava.queries inside the subscribe", for example to
@@ -1721,6 +1744,12 @@ writes:
   the user answered "so what, red is expected, this is a wip effort" (2026-08-24); no manual
   migration just to keep a build unbroken between steps, "be pragmatic", and code about to be
   deleted is not migrated just to keep a build green while a change lands (2026-09-14).
+- For the current large architecture refactor, dependent code, features and tests are deleted
+  when their surface changes rather than repaired piecemeal. The user said: "Making master compile,
+  or have tests passing is EXPLICITLY not a goal until everything is finished." Logical progress is
+  committed and merged to master frequently; compilation, tests and proof resume once the new work
+  makes sense (2026-10-10, current conversation). This is an interim refactoring direction, not a
+  withdrawal of the product's eventual proof requirements.
 - Test fixtures do not go inside production code behind a feature flag (2026-08-15, as a rejection).
 - Running the real app end to end against a live relay, and test data carrying no security guards,
   are in End-to-end apps (see End-to-end apps).
@@ -1952,6 +1981,10 @@ as directions on how agents work with the user.
   the absolute priority (2026-07-28); hacks, exceptions and backwards compatibility are in Product.
 - Remove surface: agent-invented generators, scripts and CI jobs go (2026-08-13); indirections and
   abstractions must earn their keep (see Product).
+- "in general don't preemptively generate type abstractions unless something actually needs it or
+  its very clear that something will need it" (2026-10-10, current conversation). The user asked
+  whether `Intake`, `FeedConsumer` and `Report` were real implemented roles or premature
+  abstractions; posing that question does not approve those names, types or their placement.
 - No dogmatism or needless bureaucracy: no issue for a one-file fix (2026-08-13); rules and
   conventions in the repository are agent-written and suspect, even when committed by the user
   (2026-08-19); governance is the agent's to make pragmatic (see Verification).

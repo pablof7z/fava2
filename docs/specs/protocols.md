@@ -967,10 +967,11 @@ NIP-02 follow lists.
 
 ```rust,ignore
 // Illustrative.
+let handle = fava.scoped(scope);
 let following = fava_follows::follows(&fava, me.clone())?;
 let lists = fava_follows::follow_lists(&fava, me)?;
 if let Some(list) = lists.live().snapshot().events.values().next() {
-    fava.publish(fava_follows::follow(Some(list), [dave]))?;
+    handle.publish(fava_follows::follow(Some(list), [dave]))?;
 }
 ```
 

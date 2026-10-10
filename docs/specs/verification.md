@@ -548,6 +548,14 @@ between steps of one change is acceptable (A2).
 2026-09-15 07:22, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, asking for a report pad. The
 numbers in it are the user's example. A performance result is reported with how it was measured (A11).
 
+> Making master compile, or have tests passing is EXPLICITLY not a goal until everything is finished.
+> We should make changes as we need them to change, commit them to master when we have logical
+> progress, and once things start making sense we can start fixing build, tests, compiling, etc
+
+2026-10-10, current conversation. This is the interim direction for the large architecture
+refactor: compilation and tests are not progress goals while dependent work is being deleted and
+replaced. It does not withdraw eventual user-facing proof.
+
 ## Assumptions
 
 - A1. Bazel is the only test runner. The gates are three `tools/bazelw` commands in
@@ -563,7 +571,9 @@ numbers in it are the user's example. A performance result is reported with how 
   says so. Agents run the gates before landing; that is agent practice, not the user's requirement: the user
   called a red master acceptable for a while (2026-08-13 22:08), red expected while work is in
   progress (2026-08-24 11:18), and a broken build between steps no reason for extra work
-  (2026-09-14 20:14), and the user does not care about gates (2026-08-15 17:07).
+  (2026-09-14 20:14), and the user does not care about gates (2026-08-15 17:07). During the
+  current architecture refactor, agents do not spend work to make compilation or tests pass
+  between logical deletion-first steps (2026-10-10).
 - A3. Gates run offline against owned local fixtures only; the user never asked for this (searched
   for `no network|without network|offline`: every hit is about the app being offline). Network is used only to prepare: fetching
   locked dependencies and building fixture binaries, and fetching benchmark samples by hand.
@@ -682,7 +692,9 @@ Three Bazel commands must pass on one tree: the tests under `//crates/...` and `
 without cached results, `fmt-check`, and clippy with `-D warnings` (A1). Bazel builds the fixture
 binaries its tests need. They run offline with only local fixtures (A3). Bazel applies a timeout to
 each test target and keeps its log (A4). Master does not pass `fmt-check` or clippy today: the
-formatting and lint drift predates this design and is not fixed by it.
+formatting and lint drift predates this design and is not fixed by it. These are completion checks,
+not interim goals for the current architecture refactor; its dependent code is deleted rather
+than repaired merely to satisfy a transient build or test failure.
 
 ### Relay fixtures
 

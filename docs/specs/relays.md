@@ -853,7 +853,8 @@ not authorized for implementation by this message.
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
 The user approved moving the relay-wide observation from Req to Relay, and named it
-`invalid_events()`. Events still verifies each incoming event; Relay counts its rejection results.
+`invalid_events()`. Changed on 2026-10-10: the receiver that accepts relay input decides any
+checks before it enters Events; Events neither verifies it nor returns rejection results to count.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
@@ -956,7 +957,9 @@ The user decided these; master does not do them.
   that subscription's ordered pipeline to `Events::accept(events, Source::Relay(url))`, once per
   relay subscription however many REQs hold it, in batches of up to 30 events already queued. An
   `EOSE` or `CLOSED` is handled only after the events before it were accepted. `fava-relay`
-  depends on `fava-events`, verifies no event a relay sends, and reads no store.
+  depends on `fava-events` and reads no store. The relay-facing receiver is responsible for any
+  checks it decides are needed before handing an event to Events; the user illustrated, but did not
+  lock, this placement as "somewhere around the fava-relay crate or something".
 - A13. Each connection gets a number. An `EOSE` or `CLOSED` from an earlier connection is
   ignored; events from it are still accepted. The number is not on `Relay`; the AUTH policy
   sees it as `AuthenticationChallenge::attempt`.

@@ -750,6 +750,17 @@ published the loose ends as a web page.
 
 ### Landing work
 
+> this will be a large refactor; I don't want to get in a bunch of back and forth to satisfy some
+> fucking tests and some compilation while we make all the changes; all code that depends on any of
+> hte stuff that is changing should be DELETED. Completely deleted. Once things work and we can prove
+> they work we'll bring back the features and code and tests we deleted. Changes should be merged
+> into master frequently and constantly.
+
+2026-10-10, current conversation. For this architecture refactor, deletion is the first response
+to dependent surface; logical progress lands on master frequently. Interim compilation and tests are
+explicitly not goals (see [Verification](verification.md)). This does not authorize keeping a
+replacement unproved once the refactor is finished.
+
 > wait; are you saying that you were working on fixing a bunch of things and you did a bunch of
 > disjointed things in a single git worktree to make a single huge PR? seriously?
 

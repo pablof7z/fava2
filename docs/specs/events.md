@@ -573,9 +573,9 @@ for it to be simplified.
 > the event verification when cache is false.... jesus christ, that's such a mundane detail, but sure, yes, it can check the cache to see if the event was already validated, but ffs, this is such an irrelevant detail...
 
 2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Subscriptions](subscriptions.md)
-has the same message's other half). The held-copy check (A3) may consult the store to see whether
-an event was already validated regardless of a scope's `cache: false`; this grants `cache: false`
-neither historical selection or reduction support (A12, A26) nor writes.
+has the same message's other half). `cache: false` permits the initial input edge to consult prior
+validation for the narrow external signed-duplicate comparison in A3. It grants neither historical
+selection, reduction support (A12, A26) nor writes, and creates no downstream Events check.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
@@ -622,24 +622,26 @@ and `ContributionId` are the user's own illustrative example, not chosen syntax;
 does not know what a `ContributionId` would be and offers it only as a guess at the same draft's
 vocabulary, not as an approved type.
 
+> "the receiving edge owns any checks" meaning the thing that received an event from some fucking
+> place decides what it needs to do to check if the event should be sent into the rest of the system,
+> NOT that fucking observers would validate fucking events.
+
+2026-10-10, current conversation. This settles the correction above: Events is not the receiving
+edge's validation machinery. A relay receiver and a locally built event were examples, not an API
+or crate-placement decision.
+
 ## Assumptions
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
-- A2. `Events::accept(events, source)` takes an ordered batch and one `Source` for the whole batch and
-  returns one result per event, in order. The only errors are `AcceptError::BadId`, `BadSignature`,
-  `Closed` and `Store`. An event that changes nothing (a stale replaceable, a seen ephemeral event)
-  returns `Ok(())`; there is no "duplicate", "refused" or "saved versus delivered" result.
-- A3. A copy of an event the store already holds (`has_event_id` is true) is not verified: its id is
-  not recomputed and no Schnorr check runs. `fava-events` reads the held record by id and compares the
-  copy's signature bytes with the held one. Equal: the held event, which the store checked when it
-  first ingested it, is handed back to `save` (`VerifiedEvent::from_held`) so the store records the
-  new source. Different: that copy alone is refused with `AcceptError::BadSignature`. The user asked
-  for this comparison (2026-08-12, 2026-08-17, 2026-09-14 13:16); an agent chose that a forged copy
-  is refused, not merely ignored ("if not equal skip it", 2026-08-17 15:47). If the id is held by a
-  read that then finds nothing (expired or deleted in between), the copy is treated as a new event.
-  A scope's `cache: false` does not forbid this held-copy validation lookup (2026-10-09). This is
-  permission to consult the cache, not a requirement for a backend lookup on every input;
-  historical selection or reduction and writes remain excluded.
+- A2. Events receives events that their input already admitted. Its entrypoint neither checks an id
+  or signature nor exposes a validation/trust result. The batch shape and non-validation errors are
+  interface choices still to be reconciled without adding an admission type.
+- A3. At the initial input edge, an external signed candidate may be recognized as a duplicate by
+  consulting prior validation, even when its scope has `cache: false`. That edge may compare the
+  candidate's signature bytes with the actual held event instead of running Schnorr again. It need
+  not look an id up, and an id result alone neither establishes validity nor proves the signatures
+  equal. This narrow check is the input edge's decision; Events receives only the ordinary admitted
+  event and neither repeats nor reports it.
 - A4. For a held copy, `fava-events` delivers the held record with the batch's source added as an
   `Added` change to the watches whose filters match it, after the save; a watch already holding it
   gets the record replaced, not a second event. A copy whose source the held record already carries
@@ -648,7 +650,7 @@ vocabulary, not as an approved type.
   deliveries).
 - A5. A version of a replaceable or addressable event is newer when its `created_at` is later, or equal
   with the lower id. The best known version per coordinate is kept in memory for 4,096 coordinates;
-  on a miss `fava-events` asks the store. An event that is not newer is ignored before verification.
+  on a miss `fava-events` asks the store. An event that is not newer is ignored before storage.
 - A6. When a newer version is saved, the removal of the version it replaces goes to every watch whose
   filters could match that old version by id, author, kind, `created_at` and `d` tag, even when the
   new version does not match that watch.
@@ -656,14 +658,14 @@ vocabulary, not as an approved type.
   versions of an address it names with `created_at` at or before its own, plus earlier events of the
   same batch that it deletes. They are found by store queries before the save. The deletion itself
   is delivered like any event; each target's removal goes to the watches whose filters match it.
-- A8. An ephemeral event is verified once, remembered among the last 4,096 ephemeral ids, delivered
+- A8. An admitted ephemeral event is remembered among the last 4,096 ephemeral ids, delivered
   once as an `Added` change that never enters a watch's current records, and never saved.
 - A9. `save` reports nothing per input; `fava-events` delivers what it decided at arrival, after the
   save. A failed save fails every saved event of the batch and delivers nothing. Two consequences the
   user accepted: a re-sent note whose deletion the store already holds can be delivered once, and an
   event that is already expired on arrival is delivered to the watches (Subscriptions drops an
   expired record at its own clock, [Subscriptions](subscriptions.md) A18).
-- A10. No lock spans verification, saving and delivery. Two batches carrying competing versions of one
+- A10. No lock spans handling, saving and delivery. Two batches carrying competing versions of one
   coordinate at the same moment can reach a watch in either order; the store keeps the winner.
 - A11. An event that expires while a watch holds it produces no removal; later openings do not see it
   because the store excludes it. An open watch is not told; Subscriptions removes an expired record
@@ -700,31 +702,31 @@ vocabulary, not as an approved type.
   Subscriptions, through which every app read reaches `fava-events` ([Subscriptions](subscriptions.md)
   A19). The store's conformance suite and benchmark have no `search` case ([Event store](event-store.md)
   A21).
-- A18. `fava-relay` hands `fava-events` at most 30 events of one relay subscription per call, in
-  arrival order, and ignores the results; see [Relays](relays.md).
+- A18. The relay-facing receiver hands Events its admitted relay events in arrival order and ignores
+  the results; the batch size and precise handoff are not settled by the input-edge ruling (see
+  [Relays](relays.md)).
 - A19. The app's signed publication event is accepted through `Events::accept` with `Source::Local`.
   The Event a publication shows before it is signed never enters `fava-events`; the one event level in
   [Subscriptions](subscriptions.md) merges it. This differs from the user's 2026-09-15 words that
   Publications sends it to `fava-events` before its signature arrives and accepts it again once
   signed. Open: whether the unsigned Event goes through `fava-events`.
-- A20. A relay that sends an event with a bad id or signature is not recorded or flagged; that event is
-  refused alone (searched `evil|misbehav` in `fava-relay`, `fava-events` and `fava` sources: no hit).
-  Open: the user's 2026-08-12 idea of flagging such a relay.
-- A21. `Fava::accept(event)` accepts one event with `Source::Local`; the facade has no way to name a
-  relay as an event's source.
+- A20. What a receiver does with an event it rejects, including whether a relay is recorded or
+  flagged, belongs to that receiver. Events has no such behavior. The older relay-flagging idea is
+  still open.
+- A21. A local producer may pass its own constructed event into the normal event flow without a
+  redundant check. The facade/handle placement of that producer call is an API choice, not a second
+  admission path.
 - A22. After `shutdown`, `accept` returns `Closed` for every event and every watch's signal closes;
   a watch keeps its last records readable. Dropping a watch unregisters it.
 - A23. `Clock`, `SystemClock` and `ManualClock` live in `fava-event-model` because stores share them;
   `fava-events` itself reads no clock.
-- A24. Stored events are handed to watches without being checked again. Outside this area,
-  Publications checks only that a repost target is signed (not the placeholder signature of an
-  unsigned local publication), without verifying it again ([Publications](publications.md) A22),
-  as the user's 2026-08-17 rule that events coming out of the database are not validated requires.
+- A24. Stored events are handed to watches without any trust or validation judgment. A consumer may
+  enforce the semantics it owns, but no downstream path repeats an input-edge check.
 - A25. `Watch::refilter(filters)` changes a watch's filters in place: records the new filters no
   longer match are removed, and the store is read only for what the new filters add (nothing when
   `include_history` is false). If that read fails, the watch keeps its old filters.
 - A26. A scope with the cache off writes nothing, decided here and nowhere else. `accept` matches
-  each verified event once, before `save`, against the watches. The event is saved unless it matches
+  each admitted event once, before `save`, against the watches. The event is saved unless it matches
   at least one watch and every match has `include_history: false`; an event no watch matches is
   saved. Replacements and deletions follow the same rule. Delivery is unchanged: every match
   receives the event, saved or not, and a deletion removes from a watch any held record it deletes,
@@ -736,49 +738,45 @@ vocabulary, not as an approved type.
 
 ## Design
 
-`fava-events` owns taking Nostr events in and delivering them to watches. Every event from a relay,
-and every event the app accepts, goes through `Events::accept`, which is where their ids and
-signatures are checked; `fava-relay` checks none, and nothing reads events from a relay subscription
-directly. The store behind it keeps events and applies
-the Nostr rules ([Event store](event-store.md)); `fava-events` holds no events of its own beyond what
-its open watches hold.
+`fava-events` owns admitted Nostr events and delivery to watches. The receiver that brings an event
+into fava2 decides any input checks before it hands the ordinary event on; Events makes no trust or
+validation judgment. A relay-facing receiver is a likely example for wire input, not a fixed crate
+assignment. A locally constructed event enters without a redundant check. Nothing reads relay
+subscription events directly. The store keeps events and applies the Nostr rules
+([Event store](event-store.md)); `fava-events` holds no events of its own beyond what its open
+watches hold.
 
 ### Shared values (`fava-event-model`)
 
 - `Source` is where an event came from: `Source::Local` (the app, or its publishing queue) or
   `Source::Relay(url)`.
 - `EventRecord` is one current event with every source it was received from.
-- `VerifiedEvent` is an event whose id and signature were checked; it is the only input a store's
-  `save` takes. `VerifiedEvent::new` checks the id, then the signature; `VerifiedEvent::from_held`
-  wraps a record the store already holds, which it checked at ingest.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
 - `Clock`, `SystemClock` and `ManualClock` are the time source the stores share (A23).
 
 ### Accepting events
 
-`Events::new(store)` builds the owner around one store (A1). `Events::accept(events, source)`
-takes a batch with one source and returns one `Result<(), AcceptError>` per event (A2). `fava-relay`
-passes each relay subscription's events in small ordered batches with that relay as the source
-(A18); `Fava::accept(event)` passes one event as `Source::Local` (A21); Publications passes its
-signed events the same way (A19).
+`Events::new(store)` builds the owner around one store (A1). Its admission entry takes ordinary
+events already accepted by their input (A2). The relay-facing receiver passes its events after its
+own input decision (A18); a local producer passes a constructed event without rechecking it (A21).
 
 For each event of a batch:
 
-- **Ephemeral**: an id seen recently is ignored; otherwise the event is verified and delivered once,
+- **Ephemeral**: an id seen recently is ignored; otherwise the event is delivered once,
   and never saved (A8).
-- **Held copy**: when `has_event_id` says the store holds it, the copy's signature is compared with
-  the held one without verification (A3), the held event is saved so the store records its source, and
-  the updated record is delivered to the matching watches (A4).
+- **Held copy**: after the input edge's optional narrow duplicate check, Events applies provenance
+  and delivery rules without comparing signatures or otherwise judging the input (A3, A4).
 - **Replaceable or addressable**: compared with the best known version of its coordinate (A5). An
-  event that is not newer is ignored without verification. A newer one is verified, saved and
-  delivered, and the replaced version's removal goes to the watches that could hold it (A6).
-- **Deletion**: verified; its targets are found (A7); saved; delivered, followed by each target's
+  event that is not newer is ignored. A newer one is saved and delivered, and the replaced version's
+  removal goes to the watches that could hold it (A6).
+- **Deletion**: its targets are found (A7); saved; delivered, followed by each target's
   removal.
-- **Anything else**: verified, saved, delivered.
+- **Anything else**: saved, delivered.
 
-An event with a bad id or signature is refused on its own; the rest of the batch goes on. Malformed
-tags or content are never a reason to refuse. All verified events of a batch go to the store in one
-`save`, in order, with the batch's source; events are delivered only after the save (A9). No lock covers this sequence (A10). Expiry is the store's (A11).
+Events does not refuse an event for a bad id or signature; that belongs before this boundary.
+Malformed tags or content are never a reason for Events to refuse. All admitted events of a batch go
+to the store in one `save`, in order, with the batch's source; events are delivered only after the
+save (A9). No lock covers this sequence (A10). Expiry is the store's (A11).
 
 ### Watches
 

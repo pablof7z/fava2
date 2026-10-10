@@ -2,8 +2,8 @@
 
 What an operation runs with: which account, whether it asks relays, which relays, whether it reads
 stored history, whether routers add relays, and which relays its results may come from. One
-`Scope` shape sets Fava's shared defaults (`Fava::apply`) and makes independent snapshots
-(`Fava::scoped`, returning a `FavaHandle`). How `Fava` is assembled is in [Fava](fava.md); what
+`Scope` shape configures defaults and makes operation handles. How `Fava` is assembled is in
+[Fava](fava.md); what
 the operations do is in [Subscriptions](subscriptions.md) and [Publications](publications.md);
 how routers pick relays is in [Routing](routing.md); how an account answers a relay's AUTH is in
 [Authentication](authentication.md).
@@ -458,6 +458,16 @@ later is an idea, not settled. It also changes the 2026-09-15 11:43 wording that
 methods only wrap `fava.subscribe`: the handle carries the logic and `Fava`'s methods use a
 default-valued handle.
 
+> let's remove the stuff that scoped() provides from fava for now. So instead of calling
+> fava.publish() or fava.query(), etc etc apps will always call fava.scoped(....).publish(). And we
+> can have a fava.default() which returns the currently configured scope so apps can do
+> fava.default().publish(...) -- this is just to simplify things for now; once things work ok we
+> will add back some convenience methods.
+
+2026-10-10, current conversation. This changes the direct-default-operation design above. The
+settled rule is scoped/default-handle-only operations. `fava.default()` is the configured-default
+factory. Only signatures beyond that direction and later convenience methods remain open.
+
 > regarding "policy" I don't want this to grow into some complex stupid shit, I want it to be simple; that doesn't mean it can't be typed, but it should invent a new type; we already have a type for relays
 
 2026-09-17 08:03, Codex session `01a0ae58-7d0a-7281-86ac-7a843a157888`. "it should invent a new type"
@@ -856,20 +866,16 @@ without normalization or rejection (A4, A5). `fava-scope` depends only on
 
 ### Defaults and handles
 
-`Fava::apply(scope)` changes the shared defaults of `Fava` and all its clones.
-`Fava::scoped(scope)` returns a `FavaHandle` holding the defaults with `scope` applied (A11). Both
-are infallible (A5). `FavaHandle` is cloneable and has exactly six
-operations: `sign`, `publish`, `query`, `count`, `watch`, `subscribe`. It has no `apply`,
-`shutdown` or field shorthand. `Fava` has the same six; each builds a handle from the current
-defaults and calls it, so an ordinary call and a scoped call with the same resolved scope run the
-same code. `scoped` is the only way to vary the context of one operation: there is no
-`with_account`, `only`, `via` or `no_relays`, `Request` carries no relay selector, and a
-publication input (`EventInput`) carries only the event.
+`Fava` holds configurable defaults and exposes no direct operation doors. Every `sign`, `publish`,
+`query`, `count`, `watch` and `subscribe` call is on a `FavaHandle`. An app gets one by applying an
+explicit scope or calling `fava.default()` for the currently configured scope. `FavaHandle` is
+cloneable and has exactly those six operations; it has no `apply`, `shutdown` or field shorthand.
+`scoped` is the only way to vary one operation's context: there is no `with_account`,
+`only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication input
+(`EventInput`) carries only the event.
 
 ```rust
-// Illustrative.
-fava.apply(Scope { sources: Sources { cache: Some(false), ..Default::default() }, ..Default::default() });
-
+// Illustrative; later convenience methods remain open.
 let bob_on_relay1 = fava.scoped(Scope {
     account: Update::set(Some(bob)),
     sources: Sources { on_relays: Some(BTreeSet::from([relay1])), ..Default::default() },

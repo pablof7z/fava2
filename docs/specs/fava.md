@@ -249,6 +249,15 @@ proposed that `Fava` hold a default-valued handle privately with no `default_han
 user asked "what's default_handle() here? is it necessary?" (08:02) and went on to what the
 default scope carries ([Scope](scope.md)).
 
+> instead of calling fava.publish() or fava.query(), etc etc apps will always call
+> fava.scoped(....).publish(). And we can have a fava.default() which returns the currently
+> configured scope so apps can do fava.default().publish(...) -- this is just to simplify things
+> for now; once things work ok we will add back some convenience methods.
+
+2026-10-10, current conversation. This changes the earlier direct-default forwarding: operations
+are scoped/default-handle-only, and `fava.default()` is the configured-default factory. Only
+signatures beyond that direction and later conveniences remain open.
+
 > I don't know what's the right call this is an implementation detail and I dont know what any of this means -- what you do reocmmend?
 
 2026-09-24 09:13, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. An agent had said
@@ -347,13 +356,14 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   thing), so all twelve were deleted, and `Accounts::replace_signer` and `Accounts::can_sign_as`
   went with them (`add_signer` reattaches; a snapshot's `Account::can_sign()` answers availability). Callers use `fava.accounts()`; what `log_in` did is
   `add_signer` then `select_account` ([Accounts](accounts.md) A18).
-- A8. `sign`, `publish`, `query`, `count`, `watch` and `subscribe` on `Fava` each snapshot the
-  shared defaults into a `FavaHandle` and call the same method on it; the handle calls the
-  owners. There is no public `default_handle`.
-- A9. `accept(event)` hands one event to Events as `Source::Local`. `publications()` returns the
-  current `PublicationsSnapshot`; `Fava` does not hand out the Publications owner, so publishing
-  goes only through `publish` and `scoped`. `publication(id)` returns one publication's handle, if
-  it is retained. `relays()` returns the relay pool.
+- A8. `Fava` exposes no direct `sign`, `publish`, `query`, `count`, `watch` or `subscribe` methods.
+  An app performs those operations through a handle made from an explicit scope or
+  `fava.default()`, which returns the currently configured scope's handle. Exact signatures beyond
+  that direction, and later convenience methods, remain open.
+- A9. `publications()` returns the current `PublicationsSnapshot`; `publication(id)` returns one
+  publication's handle, if it is retained; `relays()` returns the relay pool. A locally constructed
+  event reaches the normal event flow through its producing handle, not a direct Fava admission
+  method.
 - A10. `build()` builds Publications with the relay pool and Routing, so no install step exists;
   Publications resumes its recovered publications there. Subscriptions is built over Events and
   Publications with Routing and the relay pool. After that the owners use each other directly;
@@ -412,14 +422,12 @@ same `watch` and `subscribe` an app uses ([Routing](routing.md)). It is called o
 
 `Fava` is cloneable; clones share everything (A5).
 
-- Events: `subscribe`, `watch`, `query`, `count` ([Subscriptions](subscriptions.md)); `accept`
-  for an event the app itself originates (A9).
-- Publishing: `sign`, `publish`, `publications` (the current snapshot), `publication`
+- Operations: `sign`, `publish`, `query`, `count`, `watch` and `subscribe` are handle operations
+  ([Scope](scope.md)); Fava itself has no second direct door (A8).
+- Publishing state: `publications` (the current snapshot) and `publication`
   ([Publications](publications.md)).
-- Context: `apply` changes the shared defaults; `scoped` returns a `FavaHandle` with one
-  snapshot of them ([Scope](scope.md)). `Fava`'s own `sign`, `publish`, `query`, `count`, `watch`
-  and `subscribe` are the handle's with the current defaults, so a scoped and an unscoped call run
-  the same code (A8).
+- Context: Fava holds the configured defaults. An app selects a handle with an explicit scope or
+  `fava.default()` before operating. Later convenience methods remain out for now.
 - Relays: `relays()` returns the pool; a relay's own operations (REQ, COUNT, NIP-11) are on the
   `Relay` it hands out ([Relays](relays.md)).
 - Accounts: `accounts()` only (A6, A7; [Accounts](accounts.md)).

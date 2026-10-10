@@ -3,7 +3,7 @@
 How an app reads events: `query`, `count`, `watch` and `subscribe` over one event level that
 combines accepted events and the app's own publications, what a subscription yields, what it
 reports per relay, how live filter inputs change it, and when its relay work is released. Where
-events come from and how they are verified and delivered is in [Events](events.md); the store is
+events enter and are delivered is in [Events](events.md); receiving inputs decide any checks; the store is
 in [Event store](event-store.md); how REQs are combined and shared on a relay is in
 [Relays](relays.md); which relays a request goes to is in [Routing](routing.md); the operation
 context (account, relays, cache, routing) is in [Scope](scope.md); publications are in
@@ -952,8 +952,8 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
 `fava-subscriptions` owns reading. `Subscriptions::new(events, publications)` opens one event
 level over the accepted `Events` owner and every event the `Publications` owner retains;
 `.with_relays(routing, pool)` lets it ask relays. `Fava` builds it. Relays never feed a read:
-they bring events into [Events](events.md), which verifies and saves them before any read sees
-them.
+their receiving input edge decides any check before bringing events into [Events](events.md), which
+processes and saves them before any read sees them.
 
 Four operations read the level, with one code path (A23):
 
@@ -965,9 +965,8 @@ Four operations read the level, with one code path (A23):
 | `subscribe(request)` | `Request` | per the scope | retained `Subscription` |
 
 All four apply the same source admission, NIP-01 matching, replacement, deletion, expiry,
-ordering and limits (A18). Each is called on `Fava` or on a `FavaHandle` from `fava.scoped(..)`;
-the handle passes its canonical `ResolvedScope` directly, and `Fava` does the same with its defaults
-([Scope](scope.md)). A read with relay work off asks no relay and consults no router, and still
+ordering and limits (A18). Each is called on a `FavaHandle` selected from an explicit scope or the
+configured defaults; `Fava` has no direct read door ([Scope](scope.md)). A read with relay work off asks no relay and consults no router, and still
 receives every qualifying matching event other operations bring in. Under `exclusive_relays`
 a read admits actual provenance or retained publication intent in the union of exclusive and
 on-relay sets. Network demand uses only the exclusive set and opens no router. Bare Local
@@ -983,9 +982,10 @@ one and a queued deletion removes its target at once.
 ### Requests and live filters
 
 ```rust
-// Illustrative.
+// Illustrative; `read_scope` is the operation's explicit scope.
+let handle = fava.scoped(read_scope);
 let following = fava_follows::follows(&fava, alice_keys)?; // Live<BTreeSet<PublicKey>>
-let mut reactions = fava.subscribe(
+let mut reactions = handle.subscribe(
     LiveFilter::from(Filter::new().kind(Kind::Reaction)).authors(following),
 )?;
 ```

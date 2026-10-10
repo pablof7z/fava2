@@ -587,9 +587,10 @@ not withdraw the 2026-09-11 "10 no" and "6 no" about writing to the cache (A24).
 > the event verification when cache is false.... jesus christ, that's such a mundane detail, but sure, yes, it can check the cache to see if the event was already validated, but ffs, this is such an irrelevant detail...
 
 2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Events](events.md) and
-[Scope](scope.md) carry the same message). The `has_event_id` lookup (A6) and the comparison
-against the held record it finds may still run when a scope's `cache` is false. This permission is
-for verification only; it grants no historical selection/reduction support or writes.
+[Scope](scope.md) carry the same message). At the initial input edge, `cache: false` may still
+permit consulting prior validation for an external signed-duplicate signature-byte comparison.
+Neither the lookup nor an id result is mandatory or sufficient evidence; Events itself makes no
+validation decision. The scope grants no historical selection/reduction support or writes here.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
@@ -606,6 +607,13 @@ the rest of the same message). What the cache will and will not store is the cac
 rule, the same way ephemeral events are already excluded with no type enforcing it; an unsigned
 body is not to be excluded by a type refusing to hold one.
 
+> fava-event-store EventStore says that it needs to implement count() -- is that actual runtime code
+> that fava-event-store implements? or is it code that each adapter implements? the count() code
+> should be a concern of the individual adapters
+
+2026-10-10, current conversation. `count` remains a store capability, but its runtime work belongs
+to each adapter. This does not decide a shared trait signature or an adapter algorithm.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -619,24 +627,22 @@ The user decided these; master does not do them.
 
 - A1. SQLite is the only engine, pinned as `rusqlite` 0.40.2 with its bundled SQLite 3.53.2. The
   user asked for "the latest"; the exact pin is the agent's.
-- A2. The trait's four methods are `has_event_id`, `save`, `query` and `count`; there is no `get`
-  (a read by id is a query on `ids`). The user asked for `has_event_id` and to keep `count`, and
-  spoke of `store.put(event)`; the exact set and the names `save` and `query` are the agent's.
+- A2. The trait may declare `has_event_id`, `save`, `query` and `count`; there is no `get` (a read by
+  id is a query on `ids`). The user asked for `has_event_id` and to keep `count`, and spoke of
+  `store.put(event)`; the exact set and the names `save` and `query` are the agent's. Declaring
+  `count` does not supply shared runtime counting work: each adapter implements its own count.
 - A3. `query` and `count` take the filters and an optional set of sources, not the scope. The
   user said on 2026-09-11 "the store should use this same scope"; the store reads only the part
   of the resolved scope it needs, the exclusive relays, handed to it as sources by
   [Events](events.md) and [Scope](scope.md). This departs from the user's words and from an agent's
   reply to the user that day ("The scope stays in the store's API, as you asked"); the change to
   sources was never put to the user. Open: whether the store takes the scope or only its sources.
-- A4. `save` takes an ordered batch of verified events with one `Source` for the whole batch,
+- A4. `save` takes an ordered batch of admitted events with one `Source` for the whole batch,
   applies it in one transaction, all or nothing, and returns nothing per input (the user asked for
   that, 2026-09-14). `fava-events` delivers what it decided at arrival ([Events](events.md) A9).
-- A5. Only a `VerifiedEvent` crosses the store boundary. `VerifiedEvent::new` checks an event's id and
-  signature; `VerifiedEvent::from_held` wraps a record the store already holds, which it checked at
-  ingest. `fava-events` compares a copy of a held event with the held record by signature and hands
-  the held record back to `save`, so a copy is never verified again ([Events](events.md) A3). The
-  store does not compare signatures itself; an agent chose to keep that in `fava-events`, which
-  already reads the held record.
+- A5. No `VerifiedEvent` or equivalent validation-status type crosses the store boundary. The exact
+  ordinary event value in `save` is an API choice, but it must not turn the store or Events into an
+  input validator. The source that accepted an input decides checks before it reaches either owner.
 - A6. `has_event_id` is exact. It answers from a least-recently-used set of the 4,096 ids most
   recently saved or checked, and on a miss looks the id up in the database. It answers `false`
   for an id that was replaced, deleted, expired or never saved.
@@ -657,8 +663,8 @@ The user decided these; master does not do them.
   restricted to a set of sources returns only events with at least one of them; a set naming
   only relays the store has never recorded returns nothing.
 - A13. A query returns each matching event once, newest `created_at` first and then lowest id.
-  Its filters are alternatives; each filter's `limit` keeps that filter's first matches. `count`
-  gives the number of distinct matches and ignores `limit`.
+  Its filters are alternatives; each filter's `limit` keeps that filter's first matches. Each
+  adapter's `count` gives the number of its distinct matches and ignores `limit`.
 - A14. Indexes: events by rank (newest first), by author, by kind and by author and kind; one
   row per single-letter tag with a value, with the event's kind; one row per source. A filter is
   read from one index, chosen in this order: `ids`; the smallest of its `#e`, `#p`, `#a`, `#q`
@@ -669,7 +675,8 @@ The user decided these; master does not do them.
   as 32-byte values, tag values as text. Open: the user objected to storing events as JSON in
   NMP's store (2026-07-12, 2026-08-17) and asked on 2026-09-15 whether SQLite stores JSON;
   whether fava2's store should keep a binary form instead is undecided.
-- A16. `count` reads every match; it is not answered from the indexes alone.
+- A16. The SQLite adapter's `count` reads every match; other adapters choose their own implementation
+  under the contract's result semantics.
 - A17. Durability: WAL journal, `synchronous = NORMAL`. The database stays structurally sound
   after a crash; the most recent saves may be lost. The store is a rebuildable cache.
 - A18. `SqliteEventStore::create` makes or opens the file with the one current layout. There is
@@ -696,7 +703,7 @@ The user decided these; master does not do them.
   version only cache-off watches wanted is delivered and not saved. The store has no cache flag
   and `fava-relay` has no REQ provenance for it ([Events](events.md) A26). Cost, accepted with
   the decision: a later cache-on feed does not see an event only a cache-off feed wanted until a
-  relay sends it again, and a copy of it from another relay is verified again.
+  relay sends it again; any input check remains the receiver's concern, not the store's or Events'.
 - A25. The store is given the `Clock` it reads at construction: `SystemClock` in apps,
   `ManualClock` in tests.
 - A26. A store's correctness is fixed by one shared suite: `fava-event-store/tests/conformance.rs`
@@ -718,23 +725,13 @@ An app constructs a store and hands it to `Fava` as `event_cache`, which builds 
 Events always has one, and only `fava-events` calls it ([Events](events.md)). Relays, subscriptions, publications and the `fava`
 facade never see the store's type.
 
-```rust
-pub trait EventStore: Send + Sync + 'static {
-    fn has_event_id(&self, id: &EventId) -> Result<bool, EventStoreError>;
-    fn save(&self, events: &[VerifiedEvent], source: &Source) -> Result<(), EventStoreError>;
-    fn query(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
-        -> Result<Vec<EventRecord>, EventStoreError>;
-    fn count(&self, filters: &[Filter], sources: Option<&BTreeSet<Source>>)
-        -> Result<u64, EventStoreError>;
-}
-```
-
-`VerifiedEvent`, `Source`, `EventRecord` and `Clock` come from
+The contract names the `has_event_id`, `save`, `query` and `count` capabilities (A2). Its concrete
+Rust signatures are not settled here; in particular, `save` takes no `VerifiedEvent` or other type
+that carries a validation judgment (A5). `Source`, `EventRecord` and `Clock` come from
 `fava-event-model`, shared with [Events](events.md).
 
 - **`has_event_id`** says exactly whether the store holds a visible event with that id (A6).
-  `fava-events` uses it to tell a copy from a new event.
-- **`save`** stores a batch of verified events received from one source (A4, A5). The store
+- **`save`** stores a batch of admitted events received from one source (A4, A5). The store
   applies every Nostr rule itself, inside the same transaction:
   - replacement: one winner per coordinate; an older version is refused (A7);
   - NIP-09 deletion by id, same author only, remembered so the event is never stored again
@@ -748,13 +745,14 @@ pub trait EventStore: Send + Sync + 'static {
   single-letter tag, `since`, `until`, `limit`, several filters at once (A13, A14). It can be
   restricted to events received from given sources (A3, A12). It returns `EventRecord`s, each
   with every source of its event.
-- **`count`** counts distinct matches, ignoring `limit` (A13, A16).
+- **`count`** counts distinct matches, ignoring `limit` (A13, A16). It is runtime work of each
+  adapter, not a shared `fava-event-store` implementation.
 
 Reads and saves are synchronous: a query returns its results in hand. Each read sees one
 committed state (A19). Expired events never come out of a read (A10). The store knows Nostr's
 general rules and no protocol's meaning, and keeps events with malformed tags as they arrived.
 Events are stored in plaintext; the device is trusted. Nothing that comes out of the store is
-verified again. There is no account (A22) and no size limit (A23).
+validated again. There is no account (A22) and no size limit (A23).
 
 The store is a cache. Durability is each store's choice, and losing recent saves is acceptable
 (A17). A failed operation is reported to the caller with its backend cause (A20); there is no

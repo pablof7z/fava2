@@ -51,6 +51,18 @@ A cache, a second read path or a second copy of a rule is the smell each time: t
 owner, and everything else asks it or reacts to it. Signature checking is the same rule: once, at
 ingest; a second check in another layer is a second owner.
 
+> From the point of view of fava-events, all events are "trusted"; fava-events makes no judgement
+> on whether an event is trusted or not -- "trust" is something that the thing that brings an event
+> into the system to assess whether it's trusted, the moment is sent into fava-events that means
+> that the event is already "trusted". Validating and checking things about an event happens ONLY at
+> the edges, NOT throughout the entire fucking system again and again and fucking again!!!
+
+2026-10-10, current conversation. This changes the earlier description of a shared Events ingest
+check: the input edge owns whatever checks it needs before the event enters the rest of fava2.
+`fava-events` receives an ordinary admitted event and makes neither a trust nor validation judgment.
+The user named a relay receiver only as an example, not as a settled placement; observers do not
+validate events.
+
 ### A layer must not do another layer's job
 
 The user's own word for the violation is "SRP", used at least 14 times between 2026-06-18 and
@@ -370,6 +382,13 @@ messages between 2026-05-19 and 2026-09-03. The ledger keeps their latest answer
 a second door (2026-09-24, see [Fava](fava.md) and [Accounts](accounts.md)).
 
 ### No invented abstractions, machinery or checks
+
+> in general don't preemptively generate type abstractions unless something actually needs it or its
+> very clear that something will need it; Intake, FeedConsumer, Report -- are those actual things
+> someone implements or are they also premature abstraction?
+
+2026-10-10, current conversation. The first sentence is the rule. The second poses a question
+about three proposed names; it is not approval, rejection or a contract for any of them.
 
 > this is completely stupid and totally hallucinated.. this is not a real thing and specially should't live all the way down in the kernel -- completely YAGNI
 
@@ -1139,10 +1158,10 @@ entries used only in tests.
 | Crate | Owns | Depends on (fava crates the non-test code uses) | Must not know |
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([Live values](live-values.md)) | none | any Nostr type |
-| `fava-event-model` | `EventRecord`, `VerifiedEvent`, `Clock`, the NIP-09 `deletes` rule | none | storage, relays |
+| `fava-event-model` | `EventRecord`, `Clock`, the NIP-09 `deletes` rule | none | storage, relays |
 | `fava-event-store` | the storage contract and its conformance cases | event-model | an engine |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | event-store, event-model | events, relays |
-| `fava-events` | accepted event truth: dedup, provenance, replacement, expiry, watches ([Events](events.md)) | event-model, event-store, live | relays, publications |
+| `fava-events` | admitted event truth: dedup, provenance, replacement, expiry, watches ([Events](events.md)) | event-model, event-store, live | relays, publications, input validation |
 | `fava-accounts` | accounts, current account, signers, signing ([Accounts](accounts.md)) | live | storage of secrets, login policy |
 | `fava-signer-local` | one local `Keys` as a `Signer` | accounts | account selection |
 | `fava-relay` | one relay: connection, REQ/COUNT/send, NIP-11, AUTH on it, the frames ([Relays](relays.md), [Authentication](authentication.md)) | events, live | routing, publications, the WebSocket |
@@ -1169,12 +1188,16 @@ kinds.
   depends only on `fava-live`.
 - Owners do not import each other except where the table says so. `fava` is the only crate that
   connects them.
-- Protocol crates and Outbox use `fava` as an app does (`Fava::subscribe`, `Fava::publish`);
-  `fava` does not import them. Hints receives the existing event-store provider and reads cached
+- Protocol crates and Outbox use scoped/default operation handles as an app does; `fava` does not
+  import them. Hints receives the existing event-store provider and reads cached
   provenance once at route open, as clarified on 2026-10-09 ([Routing](routing.md) A12). It adds
   no new owner or special facade lookup interface.
 - A read and a write reach a relay only through `fava-relay`; besides it, only the transport
   adapter handles wire frames ([Relays](relays.md)).
+- Input validation is decided once by the receiver that accepts an event into fava2. That receiver
+  may be the relay-facing path for a wire event, but this is not a blanket assignment of every
+  source to `fava-relay`; a locally built event need not be rechecked. `fava-events`, stores,
+  observers and downstream consumers do not repeat the decision.
 
 ### Master vs rulings
 

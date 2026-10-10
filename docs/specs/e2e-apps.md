@@ -797,6 +797,11 @@ real relays (A6).
 
 ### Public API owed an app
 
+The inventory below describes master before the scoped/default-only ruling. It must not preserve a
+direct Fava operation: during the current refactor, dependent e2e commands and tests are deleted
+rather than repaired merely to keep them compiling. Replacement proof resumes after the new surface
+is coherent ([Scope](scope.md), [Verification](verification.md)).
+
 Every public fava2 API is exercised by the e2e app of its area; an API no app uses gets an app
 that uses it, and is not deleted for lack of one. Today no app calls `Fava::{accept, query,
 watch, log_out, replace_signer}` or `FavaHandle::watch`; `Fava::count` is called by
