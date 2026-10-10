@@ -481,6 +481,13 @@ The builder constructs the payload; Accounts selects and waits for its signer. P
 continues from the signature without re-checking other owners' work. This does not select a new
 signer return type or settle verification of external input.
 
+> no, our own signer's signature shouldn't be checked! you keep trying to add WAY more pre-emptive checks across boundaries that needed! you should ALWAYS default to LESS checks, err on the side of NOT checking things rather than on pre-emptive checking/validating things.
+
+2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Sharpens the 2026-10-01
+entry above specifically against our own signer's own produced signature: it is not to be checked
+by anything downstream of the signer (see [Events](events.md) and [Publications](publications.md)
+for where such a check would otherwise sit).
+
 ## Assumptions
 
 - A1. An account is a public key. Attaching a signer makes the signer's own public key an account;

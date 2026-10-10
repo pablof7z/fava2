@@ -1209,6 +1209,19 @@ state for incremental delivery and restart; that fact is not a routing configura
 Scope derives relay selection for Publications directly; its routing configuration parameter
 and the copied owner options are removed ([Scope](scope.md) A18, A19).
 
+> The Restoration and the "three cases"... all that stuff is so unnecessarily complex imo; "body was admitted before it was written", "body is signed but its first admission never completed", "body has no signature yet" ---> this is so clearly overly complex design, why is there even a `Body` type or a `Body::Unsigned` type at all???! It's idiotic; this is just a fucking event with or without signature. That's it! All this "protected against a crash between persisting the intent and admitting! Jesus christ, so unnecessarily complex! Why can't it just be:
+>
+> 1. fava.publish(....) -> app requests publishing something
+> 2. fava's publishing store adapter saves whatever event we received (i.e. signed, unsigned, whatever) to disk, returns the publication id
+> 3. say a few seconds later a signature arrives, fava sees the signature coming and will persist it, or routing results arrive and will persist it in the file, if it crashes when it was about to write that then, whatever, next time the app restarts it will see the unpublished event without a signature, or without the routes that were received, and it will simply resume the publication process from where it was left off (i.e. needs to get the signature, or routing, or whatever).
+
+2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. A `Body`/`Body::Unsigned`
+type and a three-way restoration split are an unmerged draft's own proposal
+(`drafts/public-interfaces-communication-draft.md`), not a requirement. The flow the user wants is
+already the settled restart behavior (A20): on restart, resume from whatever was persisted —
+ask Accounts to sign again, offer a signed-but-unaccepted event to Events again, resend to
+unanswered destinations, ask Routing again — with no added case-split type.
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds

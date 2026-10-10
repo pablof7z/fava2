@@ -53,6 +53,16 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   crates compose on primitives and stay simple, and do not re-check signatures, ids or tag counts.
   The rule that a decoder decodes only its protocol, generalized to every crate, and how crates are
   drawn around concepts rather than NIP documents are in Protocols.
+- Sharpening the above: a type must not enforce, in a roundabout way, business logic that belongs to
+  one crate's own judgment. Example given: a cache's `save` taking a type that refuses an unsigned
+  body bakes the cache's own eligibility rule into the type instead of leaving it to the cache, the
+  same way the cache already excludes ephemeral events on its own, with no type enforcing it; by the
+  same logic nobody would rename the type `VerifiedEventThatIsNotEphemeral` to add that rule either.
+  Explicitly general, not only about that example: "don't think that this feedback applies only to
+  this VerifiedEvent -- what I'm pointing at is that responsibilities need to be owned much more
+  cleanly by the different crates" (2026-10-10 09:31 UTC, Pi session
+  `01a11608-2203-76b7-adb6-4872f2b835b2`; see Events, Event store, Accounts and Publications for
+  where this was found applying).
 - Crates: neither one crate doing twenty things nor many crates that are "faking bullshit
   middle-manager shit"; the right balance, not splitting "out of dogma" (2026-08-15). Big crates
   mutating state everywhere should be broken into pieces that follow SRP; every time
@@ -274,6 +284,14 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 - Signer encryption and NIP-46 support "are not to be done yet" (2026-09-24).
 - An agent called `Fava::log_in` a second door beside Accounts, and the user asked for it to be
   removed (2026-09-24, see Fava).
+- Our own signer's own produced signature is not to be checked by anything downstream of the signer:
+  "no, our own signer's signature shouldn't be checked! you keep trying to add WAY more pre-emptive
+  checks across boundaries that needed! you should ALWAYS default to LESS checks, err on the side of
+  NOT checking things rather than on pre-emptive checking/validating things" (2026-10-10 09:31 UTC,
+  Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`). Sharpens the "err on the side of deleting
+  checks" direction (2026-10-01, see Publications) and "always err on the side of validating LESS
+  than OVER-validating" (2026-08-26, see Protocols) specifically against our own signer's own
+  produced output (see Events and Publications for where such a check would otherwise sit).
 
 ## Authentication
 
@@ -644,7 +662,10 @@ explanations of the other three proposals:
 - Answering an agent's proposal of a `fava-event-store` crate for the store interface, shared rules
   and planner, the user said it "would probably just be a types thing but no implementation/runtime
   right?" (2026-09-11).
-- Ephemeral events are never written to the cache (2026-09-11).
+- Ephemeral events are never written to the cache (2026-09-11). Cited by the user as the model for
+  how the cache decides its own eligibility: a plain rule the cache owns, not a type enforcing it
+  (2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`; see Product). The same
+  is wanted for any future unsigned-body exclusion.
 - Only `fava-events` hands events to the store; relays neither store what they receive nor query the
   store (see Relays).
 - Caches that can should let a subscription start with its results available synchronously, "up to
@@ -721,6 +742,37 @@ explanations of the other three proposals:
   the same message's other half). Shared verification may consult the cache to see whether an
   event was already validated even when `cache: false`; this grants `cache: false` neither
   historical selection or reduction support nor writes, which stay excluded (see Event store).
+- The type `VerifiedEvent` must not bake in that it was verified, because the user wants the option,
+  later, to stop verifying every incoming event's signature and instead sample signatures only on
+  some relays (as NDK does): "why does it need to carry in the symbol that it was Verified? what if
+  I want, in the future (which I will) to not verify the sig of all incoming events but instead only
+  sample sig on a per-relay basis ... let's avoid the 'Verified' part in the symbol name" (2026-10-10
+  09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`). A per-relay sampler is not requested
+  now, only that the name must not assume every event was verified.
+- Distinguishing `finalized`, `new` and `restored` admission paths for one event type is itself more
+  complexity than wanted, and nothing that already crossed admission should be re-litigated: "we have
+  a nostr event, that's it, we don't need to check it hashes to the right id... whatever ingested it
+  has already done the checks if it was pertinent to do so -- we don't need to relitigate ids all the
+  time" (same source). Checking our own signer's own produced signature is explicitly out (see
+  Accounts).
+- `EventRecord`'s `imported`, `claims`, `sources` and `intended` fields, and the `Origin`/`Source`/
+  `Local` split, are more complexity than the user could follow and are not requirements: they are an
+  unmerged draft's own proposed names and shapes
+  (`drafts/public-interfaces-communication-draft.md`), none of them settled by the user. "Imported"
+  in particular names nothing the user asked for or recognizes: "I see some references to some
+  'imported' concept? I have no idea what that means; is it about an app like importing an export of
+  events or something? Not sure what it is but sounds completely hallucinated" (same source). The
+  settled design already covers a locally-supplied event with no further concept, as plain
+  `Source::Local` (A21).
+- Idea, not settled: a method such as `eventRecord.relays()` returning, per relay, whether/when an
+  event was seen there and the identity of whatever local publish intent put it there, illustrated as
+  `{ seenAt?: timestamp or null, contributionId: ContributionId }`, where "seen" means the relay
+  served the event on a REQ or returned `OK=true` for it (same source). The user explicitly does not
+  know what a `ContributionId` would be and offers it only as a guess at the same unmerged draft's
+  vocabulary, not as an approved type: "I don't know what this ContributionId is, I guess that's how
+  you are naming a publication intent? sounds like a bad name, but not sure what it is and only
+  adding here as a random guess." Field names, the timestamp/null shape and any Rust representation
+  are the user's own illustrative example, not chosen syntax.
 
 ## Subscriptions
 
@@ -1027,6 +1079,20 @@ writes:
 > Exclusive relays win; remove the rejection (Recommended)
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+
+- An admission/restoration "three cases" split and a `Body`/`Body::Unsigned` type, proposed in an
+  unmerged draft, are rejected as overcomplex: "why is there even a `Body` type or a `Body::Unsigned`
+  type at all???! It's idiotic; this is just a fucking event with or without signature. That's it!"
+  (2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`). The user gave the wanted
+  shape directly: fava.publish(...) requests publishing; the adapter saves whatever event it was
+  given, signed or not, and returns the publication id; as a signature or routing result arrives it
+  is persisted; on a crash before that persist, the app restarts and sees the unpublished event
+  missing whatever did not get written (signature, or routes) and "it will simply resume the
+  publication process from where it was left off (i.e. needs to get the signature, or routing, or
+  whatever)". This is the already-settled restart behavior (A20: resume from wherever a publication
+  was left — ask Accounts to sign again, offer a signed-but-unaccepted event to Events again, resend
+  to unanswered destinations, ask Routing again), restated because an unmerged draft had re-elaborated
+  it with an added type-level case split the user does not want.
 
 ## Routing
 
