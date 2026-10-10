@@ -1216,11 +1216,12 @@ and the copied owner options are removed ([Scope](scope.md) A18, A19).
 > 3. say a few seconds later a signature arrives, fava sees the signature coming and will persist it, or routing results arrive and will persist it in the file, if it crashes when it was about to write that then, whatever, next time the app restarts it will see the unpublished event without a signature, or without the routes that were received, and it will simply resume the publication process from where it was left off (i.e. needs to get the signature, or routing, or whatever).
 
 2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. A `Body`/`Body::Unsigned`
-type and a three-way restoration split are an unmerged draft's own proposal
-(`drafts/public-interfaces-communication-draft.md`), not a requirement. The flow the user wants is
-already the settled restart behavior (A20): on restart, resume from whatever was persisted —
-ask Accounts to sign again, offer a signed-but-unaccepted event to Events again, resend to
-unanswered destinations, ask Routing again — with no added case-split type.
+type and a three-way restoration split are an unapproved draft's own proposal, not a requirement.
+The sequence the user wants on restart — resume signing, resume admission, resume sends, resume
+routing, each from whatever was persisted — is already settled in shape (A20); no added case-split
+type is wanted for it. What A20's "offered to Events again" step itself checks for a signed,
+not-yet-accepted event is a question this entry does not settle (see A8, and
+[Events](events.md)/[Accounts](accounts.md) for the fewer-checks ruling that bears on it).
 
 ## Assumptions
 
@@ -1253,10 +1254,12 @@ unanswered destinations, ask Routing again — with no added case-split type.
   is superseded by the 2026-10-01 ruling. The signing contract's exact return type remains a
   design choice in [Accounts](accounts.md), not a requirement to return a second event body.
 - A8. A signed event is given to Events with `Source::Local` before any send. A store failure
-  there ends the publication with `PublicationError::Event(message)`, and nothing is sent.
-  Open: how Events distinguishes trusted locally constructed input from external input without
-  adding a second consumer ingest API or repeating the builder's and signer's work. External
-  input verification remains Events' responsibility ([Events](events.md)).
+  there ends the publication with `PublicationError::Event(message)`, and nothing is sent. The
+  2026-10-10 ruling settles that Events does not check our own signer's own produced signature
+  (see Requested): it is not re-litigated the way external input is. Open: how Events distinguishes
+  this trusted locally constructed input from external input without adding a second consumer
+  ingest API or repeating the builder's and signer's work. External input verification remains
+  Events' responsibility ([Events](events.md)).
 - A9. A publication's delivery facts are its destination relay URLs and a map of the answers
   received, each `Sent::Accepted { message }` or `Sent::Refused { message }` with the relay's exact
   message. A destination with no answer is waiting; waiting, attempts, reasons for a destination

@@ -520,11 +520,11 @@ for where such a check would otherwise sit).
   no result; a publication after a restart asks again.
 - A8. Accounts selects the requested signer, waits for availability and requests the fixed
   payload's signature. The event builder owns payload construction and the id; Accounts does not
-  independently reconstruct either. The old returned-event comparison and verification design
-  is reopened by the 2026-10-01 instruction to delete checks across boundaries. Open: the smallest
-  signer contract that returns the needed signature without duplicating the event body, and where
-  any necessary verification of an external signer's response belongs. Do not preserve checks
-  just because master has them, or add a second consumer signing path to bypass them.
+  independently reconstruct either. The signature a selected signer returns is not verified by
+  Accounts, nor by whatever receives the signed event afterward: the 2026-10-10 ruling settles that
+  our own signer's own produced signature is not checked (see Requested). Open: the smallest signer
+  contract that returns the needed signature without duplicating the event body. Do not preserve
+  checks just because master has them, or add a second consumer signing path to bypass them.
 - A9. Removing an account also drops its signer and, if it was current, leaves no account current.
   Logging out is removing. Clearing the current account without removing it is a separate call.
 - A10. Selecting an unknown account is refused; selecting the already current account changes

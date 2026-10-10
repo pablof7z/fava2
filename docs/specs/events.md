@@ -594,32 +594,31 @@ the observer or impose a composed completion gate across the sources.
 >
 > I see some references to some "imported" concept? I have no idea what that means; is it about an app like importing an export of events or something? Not sure what it is but sounds completely hallucinated.
 >
-> 2.2's Origin, Source, Local... all this stuff seems too complicated to me too; so you're saying we have an Origin.Relay(url) which becomes Source::Relay(url) when we have successfully published to a relay? This is so complicated; why do we even have a `Source` type? all this is so overengineered!
-
-2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. None of `VerifiedEvent`,
-`Body`/`Body::Unsigned`, the `finalized`/`new`/`restored` split, or `EventRecord`'s `imported`,
-`claims`, `sources` and `intended` are requirements: they are an unmerged draft's own proposed
-names and shapes (`drafts/public-interfaces-communication-draft.md`, unapproved). "Imported" names
-nothing the user asked for or recognizes; the settled design already covers a locally-supplied
-event with no further concept, as plain `Source::Local` (A21). Checking our own signer's own
-produced signature is not requested (see [Accounts](accounts.md) and [Publications](publications.md)
-for where that check would sit). The cache deciding on its own, without a type enforcing it, what
-it will and will not store already holds for ephemeral events ([Event store](event-store.md)); the
-same should hold for any future unsigned-body exclusion, i.e. plainly, not through a type that bakes
-the business logic in.
-
-> what requirements are all these types and machinery there to support? Because I would imagine that if it's there to support "where will this event will be published, where has it been seen?" can't we have like a method on event record event record like eventRecord.relays() which provides something like { seenAt?: timestamp or null (time at which it has been seen, null means it's intended to be sent there but hasn't been published yet), contributionId: ContributionId}.
+> 2.2's Origin, Source, Local... all this stuff seems too complicated to me too; so you're saying we have an Origin.Relay(url) which becomes Source::Relay(url) when we have successfully published to a relay? This is so complicated; why do we even have a `Source` type? all this is so overengineered! What requirements are all these types and machinery there to support? Because I would imagine that if it's there to support "where will this event will be published, where has it been seen?" can't we have like a method on event record event record like
+>
+> eventRecord.relays() which provides something like { seenAt?: timestamp or null (time at which it has been seen, null means it's intended to be sent there but hasn't been published yet), contributionId: ContributionId}.
 >
 > I don't know what this ContributionId is, I guess that's how you are naming a publication intent? sounds like a bad name, but not sure what it is and only adding here as a random guess.
 >
 > seen means = either because it was served by the relay as a response to a REQ or because the relay OK=true when we published there, whatever, that's just a part of fava saying "yo, relay1 just reported event 1").
 
-2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Idea, not settled: a
-method returning, per relay, whether/when an event was seen there, and the identity of whatever
-local publish intent put it there. Field names, the `timestamp`/`null` shape and `ContributionId`
-are the user's own illustrative example, not chosen syntax; the user explicitly does not know what
-a `ContributionId` would be and offers it only as a guess at the unmerged draft's vocabulary, not as
-an approved type.
+2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. `VerifiedEvent`,
+`EventRecord` and `Source` already exist on master (A3-A5); not in question. `finalized` and
+`restored` as added constructors on `VerifiedEvent`, a `Body`/`Body::Unsigned` type,
+`EventRecord`'s `imported` and `claims` fields, and an `Origin` type distinct from `Source`, are an
+unapproved draft's own additions, not requirements. "Imported" names nothing the user asked for or
+recognizes; the settled design already covers a locally-supplied event with no further concept, as
+plain `Source::Local` (A21). Checking our own signer's own produced signature is settled as not
+required ([Accounts](accounts.md) A8, [Publications](publications.md) A8). The
+cache deciding on its own, without a type enforcing it, what it will and will not store already
+holds for ephemeral events ([Event store](event-store.md)); the same should hold for any future
+unsigned-body exclusion, i.e. plainly, not through a type that bakes the business logic in.
+
+Idea, not settled: a method returning, per relay, whether/when an event was seen there, and the
+identity of whatever local publish intent put it there. Field names, the `timestamp`/`null` shape
+and `ContributionId` are the user's own illustrative example, not chosen syntax; the user explicitly
+does not know what a `ContributionId` would be and offers it only as a guess at the same draft's
+vocabulary, not as an approved type.
 
 ## Assumptions
 

@@ -61,8 +61,12 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   Explicitly general, not only about that example: "don't think that this feedback applies only to
   this VerifiedEvent -- what I'm pointing at is that responsibilities need to be owned much more
   cleanly by the different crates" (2026-10-10 09:31 UTC, Pi session
-  `01a11608-2203-76b7-adb6-4872f2b835b2`; see Events, Event store, Accounts and Publications for
-  where this was found applying).
+  `01a11608-2203-76b7-adb6-4872f2b835b2`; see Boundaries, Events, Event store, Accounts and
+  Publications for where this was found applying). The same message generalizes checking across
+  boundaries, not only for one signer: "you keep trying to add WAY more pre-emptive checks across
+  boundaries that needed! you should ALWAYS default to LESS checks, err on the side of NOT checking
+  things rather than on pre-emptive checking/validating things" (same source; see Boundaries,
+  Accounts).
 - Crates: neither one crate doing twenty things nor many crates that are "faking bullshit
   middle-manager shit"; the right balance, not splitting "out of dogma" (2026-08-15). Big crates
   mutating state everywhere should be broken into pieces that follow SRP; every time
@@ -755,15 +759,15 @@ explanations of the other three proposals:
   has already done the checks if it was pertinent to do so -- we don't need to relitigate ids all the
   time" (same source). Checking our own signer's own produced signature is explicitly out (see
   Accounts).
-- `EventRecord`'s `imported`, `claims`, `sources` and `intended` fields, and the `Origin`/`Source`/
-  `Local` split, are more complexity than the user could follow and are not requirements: they are an
-  unmerged draft's own proposed names and shapes
-  (`drafts/public-interfaces-communication-draft.md`), none of them settled by the user. "Imported"
-  in particular names nothing the user asked for or recognizes: "I see some references to some
-  'imported' concept? I have no idea what that means; is it about an app like importing an export of
-  events or something? Not sure what it is but sounds completely hallucinated" (same source). The
-  settled design already covers a locally-supplied event with no further concept, as plain
-  `Source::Local` (A21).
+- `EventRecord`'s `imported` and `claims` fields, and an `Origin` type distinct from `Source`, read
+  to the user as more complexity than they could follow, none of them something the user asked for:
+  "Similarly, I trired to undertsand what EventRecord's types are for, the 'imported', 'claims',
+  'sources', 'intended' -- all this stuff seems so insanely complicated I honestly don't even
+  understand it, but it surely looks insanely complicated" (2026-10-10 09:31 UTC, Pi session
+  `01a11608-2203-76b7-adb6-4872f2b835b2`). "Imported" in particular names nothing the user recognizes:
+  "I see some references to some 'imported' concept? I have no idea what that means; is it about an
+  app like importing an export of events or something? Not sure what it is but sounds completely
+  hallucinated" (same source).
 - Idea, not settled: a method such as `eventRecord.relays()` returning, per relay, whether/when an
   event was seen there and the identity of whatever local publish intent put it there, illustrated as
   `{ seenAt?: timestamp or null, contributionId: ContributionId }`, where "seen" means the relay
@@ -1089,10 +1093,8 @@ writes:
   is persisted; on a crash before that persist, the app restarts and sees the unpublished event
   missing whatever did not get written (signature, or routes) and "it will simply resume the
   publication process from where it was left off (i.e. needs to get the signature, or routing, or
-  whatever)". This is the already-settled restart behavior (A20: resume from wherever a publication
-  was left — ask Accounts to sign again, offer a signed-but-unaccepted event to Events again, resend
-  to unanswered destinations, ask Routing again), restated because an unmerged draft had re-elaborated
-  it with an added type-level case split the user does not want.
+  whatever)". The user asked for restart to resume from wherever a publication was left, plainly,
+  with no case-split type added on top of it.
 
 ## Routing
 
