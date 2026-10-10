@@ -1994,6 +1994,20 @@ as directions on how agents work with the user.
   questions in comments (2026-08-18); a requirements document holds no process commentary
   (2026-08-19); requirements are behavior, not implementation shape (2026-08-19); a spec does not
   carry current implementation decisions (2026-09-03).
+- A proposal is written from each crate's point of view, not organized by cross-cutting scenario:
+  "why don't you write the proposal from the point of view of the different crates, what they
+  know, what they do, what state they own, what they listen to and how they react" (2026-10-10). It
+  stays strict about external, inter-crate facts: "the proposal needs to be very strict on
+  explaining what each of these crates owns, what it does, what it cares about in terms of
+  external state transitions, inter-crate communication, public interfaces each crate does
+  provide, what each crate consumes of other crates' public interfaces" (same date), deferring a
+  crate's own local algorithms, flags and corner cases — the example given, fava-events' internal
+  "matcher" — to that crate's own design once its contract is settled; a proposal does not need
+  "100% of the … details and nuance of how crate x behaves under condition y", only enough to
+  "nail down the overall architecture" and start work on each component (same date). Answering a
+  proposal question from what currently exists is rejected: "how on … earth is that relevant to
+  what NEEDS to exist in the proposal" (same date). This is about how a proposal is described, not
+  approval of any proposal's content.
 - Descriptions of public symbols are laconic and do not restate what the surrounding context already
   says (2026-08-24). Rules for agents are written in laconic mode (2026-08-24); rules that can be
   enforced are enforced by the system, and agent rules cover only judgment (2026-08-26); the
