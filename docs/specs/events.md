@@ -652,6 +652,15 @@ or replacement mechanism (A27).
 exclusion. The last paragraph is a proposed simplification direction: it approves neither an
 optional-cache API nor a replacement mechanism.
 
+> 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
+> 2. this `Report` thing is kind of a clusterfuck imo:
+> * Intended -> not needed, just call passing the event, the relay and observed_at: null, when it is accepted call again with observed_at: now()
+> * Observed -> why? the publisher does have the event, so it doesn't need to just send the id, otherwise, for example, if this is the first time the event is stored by the cache and all we're giving it is the id then the event cache won't have the event to keep it even though it knows the event is in some relay and that the event should be stored! absurd!
+
+2026-10-12, current conversation. Relay facts accompany the full event; a listed relay without an
+observation time expresses intention. This rejects the redundant bool and id-only forms without
+approving an entire replacement API.
+
 ## Assumptions
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
