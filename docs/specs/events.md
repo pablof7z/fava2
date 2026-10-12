@@ -242,7 +242,8 @@ a watch takes whether it reads stored history from this scope.
 2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent's
 numbered questions on the store and scope design. "10 no" answers the agent's item 10, "`cache:
 false` affects reads only, and every event is still written to the cache": a scope with the cache
-off does not write to the cache (A26).
+off does not write to the cache (A26). That interpretation is superseded by the 2026-10-12
+correction quoted below.
 The first line is about `Request::from`: it is not kept
 because a test uses it. Storing after delivering, fire and forget, is changed by the 2026-09-14 11:05 entry
 below.
@@ -575,7 +576,8 @@ for it to be simplified.
 2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Subscriptions](subscriptions.md)
 has the same message's other half). `cache: false` permits the initial input edge to consult prior
 validation for the narrow external signed-duplicate comparison in A3. It grants neither historical
-selection, reduction support (A12, A26) nor writes, and creates no downstream Events check.
+selection nor reduction support (A12, A26), and creates no downstream Events check. The
+2026-10-12 correction below supersedes the earlier reading that the flag also stops writes.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
@@ -640,6 +642,16 @@ first question rejects treating a Feed built only for cache writes as settled. T
 a replacement proposal and whether the Pad was updated; neither approves a channel, API signature
 or replacement mechanism (A27).
 
+> that's wrong, publications cache:off means nothing, cache:off just means "don't read from the cache" -- if an event is correctly published to a relay, even with cache:off in the scope, the event should be added to the cache.
+>
+> in that example both an observer and the cache should have version 3 (once the event is published to a relay).
+>
+> I'm getting the impression that we abstracted the event cache from the fava-events too much into this "source", and while I think its good that it's largely irrelevant whether an event is coming from the publications thing or from the cache from an implementation perspective, we might have left simplification opportunities on the table wrt to the fava-events crate handling and knowing there's (perhaps) an event cache, and, for example, fava-events could compute if the incoming event is useful (i.e. it's not an older version of an event we have a better version of)
+
+2026-10-12, current conversation. The first two paragraphs supersede the cache-off write
+exclusion. The last paragraph is a proposed simplification direction: it approves neither an
+optional-cache API nor a replacement mechanism.
+
 ## Assumptions
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
@@ -683,8 +695,8 @@ or replacement mechanism (A27).
   second expiry path in `fava-events` would repeat it (one door per thing). On 2026-09-14 14:05 an
   agent proposed an expiry timer in `fava-events`; the user did not choose it (14:07 entry).
 - A12. A watch opens with `WatchOptions { include_history }`, the scope's cache flag.
-  `include_history: false` skips the stored history at opening and at refiltering, and takes part
-  in the save decision (A26). A watch has no source restriction: the scope's
+  `include_history: false` skips the stored history at opening and at refiltering. A watch has no
+  source restriction: the scope's
   exclusive relays restrict what an app observes one level up, once: `fava` passes the canonical
   `ResolvedScope`, Scope derives the optional exclusive/on-relay admission union, and
   Subscriptions applies it
@@ -735,20 +747,14 @@ or replacement mechanism (A27).
 - A25. `Watch::refilter(filters)` changes a watch's filters in place: records the new filters no
   longer match are removed, and the store is read only for what the new filters add (nothing when
   `include_history` is false). If that read fails, the watch keeps its old filters.
-- A26. A scope with the cache off writes nothing, decided here and nowhere else. `accept` matches
-  each admitted event once, before `save`, against the watches. The event is saved unless it matches
-  at least one watch and every match has `include_history: false`; an event no watch matches is
-  saved. Replacements and deletions follow the same rule. Delivery is unchanged: every match
-  receives the event, saved or not, and a deletion removes from a watch any held record it deletes,
-  including one the store never saw. Delivery happens after the save, so if a watch registered
-  or refiltered between the match and the save (`Matcher` epoch changed) the match is redone
-  before delivering; otherwise it is reused, keeping one match check per event. `fava-relay` and
-  the store carry no cache flag: the scope review's need for REQ provenance in `fava-relay`
-  does not exist ([Event store](event-store.md) A24).
-- A27. **Unapproved agent proposal (Pad r33).** Instead of an Events Feed framework built only for
-  cache writes, Fava would deliver ordinary reports and context to Events and the cache; the cache
-  would apply its own independent write policy. The user has approved neither that delivery
-  channel nor any API signature, so this does not alter the current design.
+- A26. Cache-off changes only a watch's historical read. It makes no save decision. Accepted events
+  still follow the ordinary save-before-delivery path; a successful relay publication saves its
+  full event even when its scope has cache off. Ephemeral events remain the store's exclusion.
+- A27. **Proposed direction, not an approved API (Pad r33, reconsidered 2026-10-12).** Events may
+  know about and coordinate with an optional cache, and may centrally decide whether an incoming
+  event is useful (for example, not an older version of one already known). This keeps source
+  handling implementation-neutral. It does not approve r33's two independent semantic reducers,
+  a Feed framework, a delivery channel, or an API signature.
 
 ## Design
 
@@ -764,7 +770,9 @@ watches hold.
 
 - `Source` is where an event came from: `Source::Local` (the app, or its publishing queue) or
   `Source::Relay(url)`.
-- `EventRecord` is one current event with every source it was received from.
+- `EventRecord` is one current event with every source it was received from. Relay updates use the
+  full event, relay and optional observation time: no time denotes intended publication and a time
+  denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
 - `Clock`, `SystemClock` and `ManualClock` are the time source the stores share (A23).
 

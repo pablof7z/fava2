@@ -773,7 +773,8 @@ explanations of the other three proposals:
   2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` (see Subscriptions for
   the same message's other half). Shared verification may consult the cache to see whether an
   event was already validated even when `cache: false`; this grants `cache: false` neither
-  historical selection or reduction support nor writes, which stay excluded (see Event store).
+  historical selection nor reduction support. The 2026-10-12 correction supersedes the earlier
+  conclusion that the flag also excludes writes (see Event store).
 - The type `VerifiedEvent` must not bake in that it was verified, because the user wants the option,
   later, to stop verifying every incoming event's signature and instead sample signatures only on
   some relays (as NDK does): "why does it need to carry in the symbol that it was Verified? what if
@@ -991,6 +992,17 @@ explanations of the other three proposals:
   time (2026-08-17, predecessor). A "sent" state is "kinda worthless" (2026-08-17, predecessor); the
   user asked whether a write that was evicted would be "no found" when looked up (2026-08-17,
   predecessor). Knowing that signing is failing is in Accounts.
+- The user rejected adding an `intended` boolean to a relay fact and rejected id-only
+  `Intended`/`Observed` reports:
+
+  > 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
+  > 2. this `Report` thing is kind of a clusterfuck imo:
+  > * Intended -> not needed, just call passing the event, the relay and observed_at: null, when it is accepted call again with observed_at: now()
+  > * Observed -> why? the publisher does have the event, so it doesn't need to just send the id, otherwise, for example, if this is the first time the event is stored by the cache and all we're giving it is the id then the event cache won't have the event to keep it even though it knows the event is in some relay and that the event should be stored! absurd!
+
+  2026-10-12, current conversation. Relay updates carry the complete event, relay and optional
+  observation time; absence means intended and a time records acceptance. This is not approval of
+  a separate `Report` API or of an id-only update path.
 - A rejected answer is a rejection with the relay's reason, not "waiting" or "stopped" (2026-09-10);
   `restricted:` is a rejection with a different reason (see Authentication). An agent proposed
   treating a rejection as permanent; the user agreed (2026-07-29, predecessor).
@@ -1314,9 +1326,16 @@ writes:
 - An agent listed that `cache: false` affects reads only and every event is still written to the
   cache; the user answered "10 no" and added that ephemeral events are never written to the cache
   (2026-09-11). Asked the same day whether replacements and deletions always reach the cache even
-  with the cache off, the user answered "6 no". So a scope with the cache off does not write to the
-  cache. The user's later definition of `cache` as "query the cache?" (2026-09-17) speaks only of
-  reading and does not withdraw this.
+  with the cache off, the user answered "6 no". This was interpreted as a scope-controlled
+  write exclusion.
+- The user later corrected that interpretation directly:
+
+  > that's wrong, publications cache:off means nothing, cache:off just means "don't read from the cache" -- if an event is correctly published to a relay, even with cache:off in the scope, the event should be added to the cache.
+  >
+  > in that example both an observer and the cache should have version 3 (once the event is published to a relay).
+
+  2026-10-12, current conversation. This supersedes the preceding write-exclusion interpretation:
+  `cache` controls reading the cache, not whether a successful relay publication is cached.
 - An agent asked whether exclusive scopes also show the app's own events; the user answered "3 y"
   (2026-09-11). On 2026-09-30 the user narrowed this: "local events should only qualify if they
   want to publish in that relay when exclusive_relays is set". This later restriction holds now.

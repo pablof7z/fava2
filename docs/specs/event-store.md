@@ -381,7 +381,8 @@ only, and every event is still written to the cache, because "One relay REQ serv
 scopes, so 'don't store' can't be per scope". The user answered: delivery first, then the
 cache, fire and forget (changed on 2026-09-14 11:05 below); the store crate holds types only; the
 latest SQLite; benchmark data signed by Fava or sampled from Damus and Primal (*adjacent*,
-verification); yes to 9; no to 10, and ephemeral events are never written to the cache.
+verification); yes to 9; no to 10, and ephemeral events are never written to the cache. The
+2026-10-12 correction below supersedes reading item 10 as a scope-controlled write exclusion.
 
 > 1. Y
 > 2 yes, if a relay issues some authentication requirement because of a req the auth policy is enacted (with the account on the scope as the one the auth policy receives)
@@ -581,8 +582,7 @@ queries have no full-text search.
 
 2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`, proposing the scope's
 shape. *Adjacent* (scope): `sources.cache` is described as whether to query the cache, and
-`exclusive_relays` restricts which relays' events are accepted. This speaks of reading and does
-not withdraw the 2026-09-11 "10 no" and "6 no" about writing to the cache (A24).
+`exclusive_relays` restricts which relays' events are accepted.
 
 > the event verification when cache is false.... jesus christ, that's such a mundane detail, but sure, yes, it can check the cache to see if the event was already validated, but ffs, this is such an irrelevant detail...
 
@@ -590,7 +590,14 @@ not withdraw the 2026-09-11 "10 no" and "6 no" about writing to the cache (A24).
 [Scope](scope.md) carry the same message). At the initial input edge, `cache: false` may still
 permit consulting prior validation for an external signed-duplicate signature-byte comparison.
 Neither the lookup nor an id result is mandatory or sufficient evidence; Events itself makes no
-validation decision. The scope grants no historical selection/reduction support or writes here.
+validation decision.
+
+> that's wrong, publications cache:off means nothing, cache:off just means "don't read from the cache" -- if an event is correctly published to a relay, even with cache:off in the scope, the event should be added to the cache.
+>
+> in that example both an observer and the cache should have version 3 (once the event is published to a relay).
+
+2026-10-12, current conversation. This supersedes the old cache-off write exclusion: the scope
+controls cache reads only; a successful relay publication caches its full event.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
@@ -706,14 +713,11 @@ The user decided these; master does not do them.
 - A22. The store keeps no account: events read over AUTH as any account are in the one cache.
 - A23. The cache has no size limit, eviction or compaction; it grows until the app removes the
   file.
-- A24. A scope with the cache off writes nothing ("10 no", "6 no", 2026-09-11). `fava-events`
-  decides, per event, before it calls `save`: the event is saved unless it matches at least one
-  watch and every watch it matches has the cache off (`include_history: false`). An event no watch
-  matches is saved. Replacements and deletions follow the same rule, so a deletion or newer
-  version only cache-off watches wanted is delivered and not saved. The store has no cache flag
-  and `fava-relay` has no REQ provenance for it ([Events](events.md) A26). Cost, accepted with
-  the decision: a later cache-on feed does not see an event only a cache-off feed wanted until a
-  relay sends it again; any input check remains the receiver's concern, not the store's or Events'.
+- A24. The scope's cache flag does not decide a save. It only controls whether the scoped operation
+  reads stored history. A successful relay publication saves its complete event even when that
+  publication used cache off; the cache and its observers therefore receive the same current
+  version. The store has no scope flag. Any input check remains the receiver's concern, not the
+  store's or Events'.
 - A25. The store is given the `Clock` it reads at construction: `SystemClock` in apps,
   `ManualClock` in tests.
 - A26. A store's correctness is fixed by one shared suite: `fava-event-store/tests/conformance.rs`
@@ -725,10 +729,10 @@ The user decided these; master does not do them.
   10,000, 100,000 and 1,000,000 events from a signed corpus (`tmp/bench/signed-1m.jsonl` by
   default; `FAVA_BENCH_EVENTS` and `FAVA_BENCH_SIZES` override) and times saves, queries and
   counts.
-- A28. **Unapproved agent proposal (Pad r33).** Instead of an Events Feed framework built only for
-  cache writes, Fava would deliver ordinary reports and context to Events and the cache; the cache
-  would decide its own writes. The user has approved neither that delivery channel nor any API
-  signature, so this does not alter the current design.
+- A28. **Proposed direction, not an approved API (Pad r33, reconsidered 2026-10-12).** Events may
+  know about and coordinate with an optional cache, and may centrally decide whether an incoming
+  event is useful. The source-neutral behavior remains valuable. This does not approve r33's two
+  independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
 
 ## Design
 
