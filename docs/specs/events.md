@@ -747,9 +747,9 @@ optional-cache API nor a replacement mechanism.
 - A25. `Watch::refilter(filters)` changes a watch's filters in place: records the new filters no
   longer match are removed, and the store is read only for what the new filters add (nothing when
   `include_history` is false). If that read fails, the watch keeps its old filters.
-- A26. Cache-off changes only a watch's historical read. It makes no save decision. Accepted events
-  still follow the ordinary save-before-delivery path; a successful relay publication saves its
-  full event even when its scope has cache off. Ephemeral events remain the store's exclusion.
+- A26. Cache-off changes only a watch's historical read. It makes no save decision. A successful
+  relay publication saves its full event even when its scope has cache off; cache writes do not
+  gate observation delivery. Ephemeral events remain the store's exclusion.
 - A27. **Proposed direction, not an approved API (Pad r33, reconsidered 2026-10-12).** Events may
   know about and coordinate with an optional cache, and may centrally decide whether an incoming
   event is useful (for example, not an older version of one already known). This keeps source

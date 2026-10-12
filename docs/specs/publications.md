@@ -1232,6 +1232,13 @@ wording must not be used to reintroduce that machinery; the replacement interfac
 direction is a full-event relay update with optional observation time; it does not select a
 `Report` API or any broader update interface.
 
+> that's wrong, publications cache:off means nothing, cache:off just means "don't read from the cache" -- if an event is correctly published to a relay, even with cache:off in the scope, the event should be added to the cache.
+>
+> in that example both an observer and the cache should have version 3 (once the event is published to a relay).
+
+2026-10-12, current conversation. Successful relay publication caches the full event; the
+publication's cache-read setting grants no write exclusion.
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1268,11 +1275,10 @@ direction is a full-event relay update with optional observation time; it does n
   Events makes no trust or validation judgment for this input or external input; each receiving
   edge decides any check before it passes an event into the system ([Events](events.md)). No second
   consumer-ingest API or validation classification is needed.
-- A9. A publication's delivery facts are its destination relays and, for each, its optional
-  observation time plus any answer. No observation time is intended delivery; acceptance records
-  the time. An answer is `Sent::Accepted { message }` or `Sent::Refused { message }` with the
-  relay's exact message. A destination with no answer is waiting; attempts and separate
-  id-only relay reports are not stored.
+- A9. A publication owns its destinations and each destination's answer, `Sent::Accepted { message }`
+  or `Sent::Refused { message }`, with the relay's exact message. A destination with no answer is
+  waiting. These per-intent answers remain separate from the full-event relay observations it
+  emits (A29).
 - A10. Destinations only grow. An exclusive publication's destinations are exactly its
   exclusive set, ignoring `on_relays`. Without exclusivity it starts from `on_relays` and adds every relay of each `Route` level it
   observes, keeping a relay that a later level omits. A destination is sent to as soon as the
