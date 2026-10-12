@@ -388,7 +388,15 @@ a second door (2026-09-24, see [Fava](fava.md) and [Accounts](accounts.md)).
 > someone implements or are they also premature abstraction?
 
 2026-10-10, current conversation. The first sentence is the rule. The second poses a question
-about three proposed names; it is not approval, rejection or a contract for any of them.
+about three proposed names; it is not approval or a contract for any of them.
+
+> 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
+> 2. this `Report` thing is kind of a clusterfuck imo:
+> * Intended -> not needed, just call passing the event, the relay and observed_at: null, when it is accepted call again with observed_at: now()
+> * Observed -> why? the publisher does have the event, so it doesn't need to just send the id, otherwise, for example, if this is the first time the event is stored by the cache and all we're giving it is the id then the event cache won't have the event to keep it even though it knows the event is in some relay and that the event should be stored! absurd!
+
+2026-10-12, current conversation. This explicitly rejects the redundant `RelayFact.intended` and
+id-only `Report::{Intended, Observed}` forms; it does not approve a replacement report API.
 
 > this is completely stupid and totally hallucinated.. this is not a real thing and specially should't live all the way down in the kernel -- completely YAGNI
 

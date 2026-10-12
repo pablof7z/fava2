@@ -390,10 +390,10 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   primitives ([Product](product.md) A12). The current two-store constructor and client-owner
   assembly below describe what exists; the 2026-10-07 request selects no replacement constructor,
   dependency arrangement or serving API.
-- A15. **Unapproved agent proposal (Pad r33).** Fava would deliver ordinary reports and context to
-  Events and the cache instead of an Events Feed framework built only for cache writes; the cache
-  would decide its own writes. The user has approved neither that delivery channel nor any API
-  signature, so this does not alter the current design.
+- A15. **Proposed direction, not an approved API (Pad r33, reconsidered 2026-10-12).** Events may
+  know about and coordinate with an optional cache, and may centrally decide whether an incoming
+  event is useful without making source handling product-visible. This does not approve r33's two
+  independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
 
 ## Design
 

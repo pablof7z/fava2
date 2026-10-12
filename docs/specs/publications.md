@@ -1223,6 +1223,22 @@ Offering a restored event for observation does not authorize rechecking the buil
 own signer's signature ([Events](events.md), [Accounts](accounts.md)). A20's historical admission
 wording must not be used to reintroduce that machinery; the replacement interface remains unapproved.
 
+> 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
+> 2. this `Report` thing is kind of a clusterfuck imo:
+> * Intended -> not needed, just call passing the event, the relay and observed_at: null, when it is accepted call again with observed_at: now()
+> * Observed -> why? the publisher does have the event, so it doesn't need to just send the id, otherwise, for example, if this is the first time the event is stored by the cache and all we're giving it is the id then the event cache won't have the event to keep it even though it knows the event is in some relay and that the event should be stored! absurd!
+
+2026-10-12, current conversation. This rejects the redundant bool and id-only forms. The concrete
+direction is a full-event relay update with optional observation time; it does not select a
+`Report` API or any broader update interface.
+
+> that's wrong, publications cache:off means nothing, cache:off just means "don't read from the cache" -- if an event is correctly published to a relay, even with cache:off in the scope, the event should be added to the cache.
+>
+> in that example both an observer and the cache should have version 3 (once the event is published to a relay).
+
+2026-10-12, current conversation. Successful relay publication caches the full event; the
+publication's cache-read setting grants no write exclusion.
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1259,10 +1275,10 @@ wording must not be used to reintroduce that machinery; the replacement interfac
   Events makes no trust or validation judgment for this input or external input; each receiving
   edge decides any check before it passes an event into the system ([Events](events.md)). No second
   consumer-ingest API or validation classification is needed.
-- A9. A publication's delivery facts are its destination relay URLs and a map of the answers
-  received, each `Sent::Accepted { message }` or `Sent::Refused { message }` with the relay's exact
-  message. A destination with no answer is waiting; waiting, attempts, reasons for a destination
-  and answer times are not stored.
+- A9. A publication owns its destinations and each destination's answer, `Sent::Accepted { message }`
+  or `Sent::Refused { message }`, with the relay's exact message. A destination with no answer is
+  waiting. These per-intent answers remain separate from the full-event relay observations it
+  emits (A29).
 - A10. Destinations only grow. An exclusive publication's destinations are exactly its
   exclusive set, ignoring `on_relays`. Without exclusivity it starts from `on_relays` and adds every relay of each `Route` level it
   observes, keeping a relay that a later level omits. A destination is sent to as soon as the
@@ -1408,6 +1424,10 @@ wording must not be used to reintroduce that machinery; the replacement interfac
   the unfinished durable queue; the returned future waits for its tasks. Afterwards `publish` returns
   `PublishError::Closed` and progress calls, `Publication::stop` included, return
   `ProgressError::Closed`.
+- A29. A publication's relay update carries the full event, the relay and an optional observation
+  time. No time means the relay is an intended destination; an accepted answer updates the same
+  facts with the observation time. There is no redundant intended bool and no id-only
+  `Intended`/`Observed` update: the cache needs the event when that relay fact first arrives.
 
 ## Design
 
@@ -1477,9 +1497,12 @@ found. Signing and acceptance still precede every send.
 For each destination without an answer, Publications holds `relays.relay(url).send(event)`, which
 keeps the relay connected, writes the event again after a lost connection, handles AUTH through
 the app's policy, and completes with the relay's `OK` as `Sent::Accepted { message }` or
-`Sent::Refused { message }` ([Relays](relays.md), [Authentication](authentication.md)). The first
-answer is recorded with its exact message and settles that destination (A11). A relay that never
-answers leaves its destination waiting (A12).
+`Sent::Refused { message }` ([Relays](relays.md), [Authentication](authentication.md)). An intended
+destination is updated with the full event, relay and no observation time; acceptance updates the
+same full-event relay fact with its observation time. Successful acceptance also puts that full
+event in the event cache, regardless of the publication scope's cache flag (A29). The first answer
+is recorded with its exact message and settles that destination (A11). A relay that never answers
+leaves its destination waiting (A12).
 
 ### Stop, wait and list
 

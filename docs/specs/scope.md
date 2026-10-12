@@ -318,8 +318,8 @@ an agent's numbered list for the scope. Item 9 was "Events read over AUTH as Bob
 Verse private group) are visible to Alice's scopes: **yes, visible**, since every account in one
 Fava belongs to one local user"; the user agreed (A12). Item 10 was "`cache: false` affects reads
 only, and every event is still written to the cache: **yes**. One relay REQ serves several scopes,
-so \"don't store\" can't be per scope"; the user answered no. Read as: a cache-off scope writes
-nothing (A7).
+so \"don't store\" can't be per scope"; the user answered no. It was read as: a cache-off scope
+writes nothing (A7), an interpretation superseded by the 2026-10-12 correction below.
 The same message opens by rejecting keeping `Request::from` for a test (item 12). Items 11 and
 13 to 16 got no answer in it; the agent asked them again at 16:56, and the user answered at 18:11
 (below).
@@ -344,8 +344,9 @@ the agent's 16:56 list, each item recommended "Yes":
 - "5. One relay set for both reading and writing?": yes. Changed on 2026-09-17 10:09 (below):
   `on_relays` names where to ask and publish, `exclusive_relays` separately limits what reads
   accept.
-- "6. Replacements and deletions always reach the cache, even with cache off?": no. With the user's
-  15:42 "10 no", a cache-off scope does not write to the cache (A7).
+- "6. Replacements and deletions always reach the cache, even with cache off?": no. Together with
+  the user's 15:42 "10 no", this was read as a cache-off write exclusion (A7); the 2026-10-12
+  correction supersedes that reading.
 - "7. The two odd scope combinations get meanings, not errors?": yes. The agent's two
   combinations were exclusive relays with no relay set, and relays off with a relay set. Changed
   on 2026-09-17 15:25 (below): an invalid combination fails at `scoped()`.
@@ -698,10 +699,16 @@ router destinations. The `relays` switch still controls whether work asks the ne
 > the event verification when cache is false.... jesus christ, that's such a mundane detail, but sure, yes, it can check the cache to see if the event was already validated, but ffs, this is such an irrelevant detail...
 
 2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Events](events.md) and
-[Event store](event-store.md) carry the same message). `cache: false` keeps excluding historical
-selection or reduction and writes; it does not stop shared verification from consulting the
-store to see whether an event was already validated. This is not approval of A7's agent-assumed
-supporting-history allowance.
+[Event store](event-store.md) carry the same message). `cache: false` does not stop shared
+verification from consulting the store to see whether an event was already validated.
+
+> that's wrong, publications cache:off means nothing, cache:off just means "don't read from the cache" -- if an event is correctly published to a relay, even with cache:off in the scope, the event should be added to the cache.
+>
+> in that example both an observer and the cache should have version 3 (once the event is published to a relay).
+
+2026-10-12, current conversation. This supersedes the old interpretation that cache-off suppresses
+writes: `cache` controls reads only. A successful relay publication is cached with its full event,
+even when its scope has cache off.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
@@ -725,10 +732,9 @@ The user decided these; master does not do them.
 
 ### Unsourced
 
-None. The two scope rules agents' working notes recorded as the user's both come from the user's 2026-09-11
-15:42 answers to a numbered list (quoted above): item 9 (visibility across accounts) and item 10
-("`cache: false` means that scope neither reads nor writes the cache", the notes' reading of the user's
-"no").
+None. The scope rule agents' working notes recorded as the user's comes from the user's 2026-09-11
+15:42 answer to item 9 (visibility across accounts). The notes' item-10 reading, that `cache: false`
+also stops writes, is superseded by the 2026-10-12 correction quoted above.
 
 ## Assumptions
 
@@ -764,12 +770,9 @@ None. The two scope rules agents' working notes recorded as the user's both come
   Read demand and read admission retain their distinct sets: with an exclusive set, reads query
   that set but admit matching provenance or retained intent in its union with `on_relays`.
 - A7. `cache` false omits stored history that the caller's filters select, for `query`, `count`,
-  `watch` and `subscribe`; matches accepted after the call opens still arrive. Stored records a
-  retained publication needs to be reduced correctly (its accepted copy, the current version of
-  its coordinate, a deletion that names it) are still read but not emitted for that reason. It
-  also stops writes: an event is saved unless every watch it matches has the cache off, decided in
-  `fava-events` from each watch's cache flag, with no REQ provenance in `fava-relay`
-  ([Events](events.md) A26; "10 no", "6 no", 2026-09-11).
+  `watch` and `subscribe`; matches accepted after the call opens still arrive. It neither selects
+  nor suppresses cache writes. In particular, a successful relay publication stores the full event
+  even when the publication scope has cache off (2026-10-12).
 - A8. Retained publications participate in reads whatever `cache` says, subject to A6's
   exclusive-relay membership. Membership derives from Publications' durable acquired destinations;
   destination-only changes reevaluate active reads, and signing, acceptance, relay answers,
