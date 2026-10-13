@@ -694,14 +694,8 @@ name = "fava-events"
 version = "0.1.0"
 dependencies = [
  "fava-event-model",
- "fava-event-store",
- "fava-event-store-sqlite",
  "fava-live",
- "imbl",
- "lru",
  "nostr",
- "rand 0.10.2",
- "tokio",
 ]
 
 [[package]]
