@@ -706,6 +706,20 @@ approving an entire replacement API.
   ordinary input, replacement, deletion and expiry reduce this Events-held state and queue physical
   work without rereading or waiting for SQLite. A full input whose id was seeded from cache merges
   its body and relay facts; an input already superseded or deleted is not queued to the cache.
+- A33. **Read snapshot and admission implementation decision (2026-10-14).** This supersedes
+  A32's shared retained cache candidates. A cache read produces one complete snapshot for the
+  calling query or observation only; a failed read is that caller's empty snapshot and cannot reuse
+  another reader's candidates or support. An observation reads its snapshot before taking Events'
+  mutation gate, then registers and selects while that gate is held, so input between those stages
+  remains in its first result. Routine input, replacement, deletion and expiry alter direct state
+  and existing observation snapshots without cache reads or writer waits. Expiry removes bodies but
+  retains deletion and newest-coordinate facts, so expiry cannot resurrect an obsolete record.
+  `query`, `count`, `observe` and `refilter` take `cache` plus
+  `Option<BTreeSet<RelayUrl>>` admission directly from the resolved Scope. `None` admits every
+  combined record; `Some` admits it only when its merged relay keys intersect the set, including an
+  intended relay represented by `None`. Occurrences use their observation's same rule. Direct and
+  ordinary Source supporting deletion/newest facts decide whether incoming input is useful; only
+  Events makes that decision.
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
 - A2. Events receives events that their input already admitted. Its entrypoint neither checks an id

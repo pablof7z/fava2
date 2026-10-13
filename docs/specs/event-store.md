@@ -766,6 +766,11 @@ The user decided these; master does not do them.
   candidates and then their named support. If either physical call fails, its entire cache
   contribution is empty and only the store status changes. This is separate from the infallible
   `Source` methods retained for ordinary source composition; Events uses the complete cache read.
+- A32. **Same-id physical-record implementation decision (2026-10-14).** SQLite retains a known
+  record's signed body and combines its relay map when a later full record has the same id. This is
+  physical fact preservation during `write`, not a usefulness, deletion, replacement or visibility
+  decision. It lets fresh Events input remain asynchronous and read-free while a cache-only signed
+  body or relay observation is not overwritten.
 
 ## Current cache runtime and physical backend
 
