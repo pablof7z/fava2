@@ -9,6 +9,7 @@ members = [
     "crates/fava-live",
     "crates/fava-publications",
     "crates/fava-publications-store-json",
+    "crates/fava-relay",
     "crates/fava-routing",
     "crates/fava-scope",
     "crates/fava-signer-local",
@@ -36,6 +37,7 @@ fava-events = { path = "crates/fava-events" }
 fava-live = { path = "crates/fava-live" }
 fava-publications = { path = "crates/fava-publications" }
 fava-publications-store-json = { path = "crates/fava-publications-store-json" }
+fava-relay = { path = "crates/fava-relay" }
 fava-routing = { path = "crates/fava-routing" }
 fava-scope = { path = "crates/fava-scope" }
 fava-signer-local = { path = "crates/fava-signer-local" }

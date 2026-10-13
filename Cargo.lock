@@ -309,6 +309,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-relay"
+version = "0.1.0"
+dependencies = [
+ "nostr",
+ "serde_json",
+]
+
+[[package]]
 name = "fava-routing"
 version = "0.1.0"
 dependencies = [
