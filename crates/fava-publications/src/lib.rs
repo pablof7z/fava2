@@ -12,7 +12,7 @@ use fava_event_model::{Event, EventRecord, Names, Source, Supporting, matches_fi
 use fava_relay::{Relay, Sent};
 use fava_routing::{RouteRequest, Routing};
 use fava_scope::ResolvedScope;
-use nostr::prelude::{Filter, Kind, RelayUrl, Timestamp};
+use nostr::prelude::{Filter, Kind, PublicKey, RelayUrl, Timestamp};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -97,14 +97,14 @@ pub trait PublicationStore: Send + Sync + 'static {
 struct Delivery {
     accounts: Accounts,
     routing: Routing,
-    relay: Arc<dyn Fn(RelayUrl) -> Relay + Send + Sync>,
+    relay: Arc<dyn Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
 }
 
 impl Delivery {
     fn new(
         accounts: Accounts,
         routing: Routing,
-        relay: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
+        relay: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
     ) -> Self {
         Self {
             accounts,
@@ -167,7 +167,7 @@ impl Publications {
         store: impl PublicationStore,
         accounts: Accounts,
         routing: Routing,
-        relay: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
+        relay: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
         emitted: mpsc::UnboundedSender<EventRecord>,
     ) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
@@ -486,7 +486,8 @@ impl Publications {
         }
         for relay in record.unanswered_relays().cloned() {
             if started.insert(relay.clone()) {
-                let send = (delivery.relay)(relay.clone()).send(event.clone());
+                let send =
+                    (delivery.relay)(relay.clone(), record.scope.account()).send(event.clone());
                 sends.spawn(async move { (relay, send.await) });
             }
         }
@@ -903,6 +904,7 @@ mod tests {
     #[tokio::test]
     async fn reopens_signs_and_sends_a_saved_intent() {
         let keys = Keys::generate();
+        let account = keys.public_key();
         let signed = EventBuilder::new(Kind::TextNote, "saved")
             .finalize(&keys)
             .unwrap();
@@ -912,7 +914,7 @@ mod tests {
         };
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
         let scope = ResolvedScope::from(Scope {
-            account: Update::set(Some(keys.public_key())),
+            account: Update::set(Some(account)),
             sources: Sources {
                 exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
                 ..Default::default()
@@ -933,11 +935,19 @@ mod tests {
         let transport: Arc<dyn Transport> = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
         let relay = Relay::new(relay_url.clone(), transport, records);
-        let publications =
-            Publications::open_with_delivery(store, accounts, Routing::new(), move |_| {
+        let acquired_as = Arc::new(Mutex::new(Vec::new()));
+        let seen_accounts = Arc::clone(&acquired_as);
+        let publications = Publications::open_with_delivery(
+            store,
+            accounts,
+            Routing::new(),
+            move |_, account| {
+                seen_accounts.lock().unwrap().push(account);
                 relay.clone()
-            }, mpsc::unbounded_channel().0)
-            .unwrap();
+            },
+            mpsc::unbounded_channel().0,
+        )
+        .unwrap();
 
         let request = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
             .await
@@ -982,6 +992,7 @@ mod tests {
             publication.answers.get(&relay_url),
             Some(RelayAnswer::Accepted { message, .. }) if message == "stored"
         ));
+        assert_eq!(*acquired_as.lock().unwrap(), vec![Some(account)]);
     }
 
     #[tokio::test]
@@ -1005,7 +1016,7 @@ mod tests {
             MemoryStore::default(),
             Accounts::new(),
             routing.clone(),
-            move |_| first_runtime.clone(),
+            move |_, _| first_runtime.clone(),
             mpsc::unbounded_channel().0,
         )
         .unwrap();
@@ -1039,7 +1050,7 @@ mod tests {
             reopened_store,
             Accounts::new(),
             reopened_routing,
-            move |_| runtime.clone(),
+            move |_, _| runtime.clone(),
             mpsc::unbounded_channel().0,
         )
         .unwrap();
@@ -1101,7 +1112,7 @@ mod tests {
             store,
             accounts,
             routing,
-            move |_| runtime.clone(),
+            move |_, _| runtime.clone(),
             mpsc::unbounded_channel().0,
         )
         .unwrap();
@@ -1177,7 +1188,7 @@ mod tests {
             MemoryStore::default(),
             Accounts::new(),
             routing.clone(),
-            move |url| {
+            move |url, _| {
                 let mut relays = relays_for_delivery.lock().unwrap();
                 relays
                     .entry(url.clone())
@@ -1246,7 +1257,7 @@ mod tests {
             MemoryStore::default(),
             accounts.clone(),
             Routing::new(),
-            move |_| relay.clone(),
+            move |_, _| relay.clone(),
             mpsc::unbounded_channel().0,
         )
         .unwrap();

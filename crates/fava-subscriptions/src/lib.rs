@@ -9,7 +9,7 @@ use fava_live::{Changes, Live};
 use fava_relay::{Relay, Req, ReqProgress};
 use fava_routing::{Route, RouteRequest, Routing};
 use fava_scope::ResolvedScope;
-use nostr::prelude::{Filter, RelayUrl};
+use nostr::prelude::{Filter, PublicKey, RelayUrl};
 
 /// The filters of one read. A live request changes its existing observation
 /// and relay demand; it does not create a second read path.
@@ -60,7 +60,7 @@ pub struct Demand {
     pub progress: Live<ReqProgress>,
 }
 
-type RelayFor = dyn Fn(&RelayUrl) -> Option<Relay> + Send + Sync;
+type RelayFor = dyn Fn(&RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync;
 
 struct HeldDemand {
     filters: Arc<[Filter]>,
@@ -164,18 +164,29 @@ fn refresh(
         }
     }
     let mut held = demands.lock().expect("subscription demands lock poisoned");
-    held.retain(|relay, _| wanted.contains_key(relay));
+    let mut next = BTreeMap::new();
     for (relay, filters) in wanted {
-        match held.get_mut(&relay) {
-            Some(held) => {
-                if held.filters.as_ref() != filters.as_slice() {
-                    held.request.filters(filters.clone());
-                    held.filters = Arc::from(filters);
+        match held.remove(&relay) {
+            Some(existing) if existing.filters.as_ref() == filters.as_slice() => {
+                next.insert(relay, existing);
+            }
+            Some(existing) => {
+                if let Some(owner) = relay_for(&relay, scope.account()) {
+                    // Take the replacement before the previous REQ is released.
+                    next.insert(
+                        relay,
+                        HeldDemand {
+                            filters: Arc::from(filters.clone()),
+                            request: owner.request(filters),
+                        },
+                    );
+                } else {
+                    next.insert(relay, existing);
                 }
             }
             None => {
-                if let Some(owner) = relay_for(&relay) {
-                    held.insert(
+                if let Some(owner) = relay_for(&relay, scope.account()) {
+                    next.insert(
                         relay,
                         HeldDemand {
                             filters: Arc::from(filters.clone()),
@@ -186,6 +197,9 @@ fn refresh(
             }
         }
     }
+    // The remaining entries are no longer wanted. They drop only after every
+    // replacement demand above has been acquired.
+    *held = next;
 }
 
 fn add_filters(
@@ -280,14 +294,45 @@ mod tests {
     use fava_live::Value;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
 
-    use fava_scope::{Scope, Sources};
+    use fava_scope::{Scope, Sources, Update};
 
     use super::{Events, Request, ResolvedScope, Routing, Subscriptions};
 
     #[test]
+    fn relay_demand_uses_the_scope_account() {
+        let events = Events::new();
+        let account = Keys::generate().public_key();
+        let requested_as = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requested_as);
+        let subscriptions = Subscriptions::new(
+            events,
+            Routing::new(),
+            Arc::new(move |_, account| {
+                seen.lock().unwrap().push(account);
+                None
+            }),
+        );
+        let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
+
+        let _subscription = subscriptions.subscribe(
+            nostr::prelude::Filter::new().kind(Kind::TextNote),
+            ResolvedScope::from(Scope {
+                account: Update::set(Some(account)),
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(std::collections::BTreeSet::from([relay]))),
+                    ..Default::default()
+                },
+            }),
+        );
+
+        assert_eq!(*requested_as.lock().unwrap(), vec![Some(account)]);
+    }
+
+    #[test]
     fn records_keep_the_subscription_open_after_its_handle_drops() {
         let events = Events::new();
-        let subscriptions = Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_| None));
+        let subscriptions =
+            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| None));
         let subscription = subscriptions.subscribe(
             nostr::prelude::Filter::new().kind(Kind::TextNote),
             ResolvedScope::from(Scope {
@@ -317,7 +362,8 @@ mod tests {
     #[test]
     fn occurrences_keep_the_subscription_open_after_its_handle_drops() {
         let events = Events::new();
-        let subscriptions = Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_| None));
+        let subscriptions =
+            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| None));
         let subscription = subscriptions.subscribe(
             nostr::prelude::Filter::new().kind(Kind::Custom(20_001)),
             ResolvedScope::from(Scope {
@@ -344,7 +390,8 @@ mod tests {
     #[tokio::test]
     async fn live_request_refilters_the_held_observation() {
         let events = Events::new();
-        let subscriptions = Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_| None));
+        let subscriptions =
+            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| None));
         let inputs = Value::new(vec![nostr::prelude::Filter::new().kind(Kind::TextNote)]);
         let subscription = subscriptions.subscribe(
             Request::live(inputs.live()),

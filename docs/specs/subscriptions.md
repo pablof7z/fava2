@@ -825,7 +825,8 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
   Its resolved cache choice and admitted-relay projection pass unchanged to Events' one selection
   and observation path; Subscriptions performs no second admission or matching step.
   Explicit and routed filters for the same relay are unioned; an unchanged held REQ is not
-  reconfigured. Derived records, occurrences and demand progress retain that whole owner until
+  reconfigured. A changed held REQ is acquired as a replacement before its prior demand releases.
+  Derived records, occurrences and demand progress retain that whole owner until
   the final derived handle releases it. A CLOSED REQ remains its own progress result while a
   still-open route keeps discovering other relay demand. Relay EOSE stays a per-relay progress
   fact and never completes or barriers the observation.
@@ -884,7 +885,8 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
   on a relay is [Relays](relays.md)' work.
 - A12. When a request changes it is routed again. Every REQ the new request wants is held before
   any unwanted one is released, with no timer between; a REQ both want is kept. A relay whose
-  REQs changed does not read `eosed` until the new REQs send EOSE. While a request is unchanged,
+  REQs changed first acquires the replacement and only then releases the previous REQ. It does not
+  read `eosed` until the new REQs send EOSE. While a request is unchanged,
   its route only grows.
 - A13. A REQ the relay closed is not asked again while the request still wants that filter; if
   the request stops wanting it and later wants it again, it is asked again.

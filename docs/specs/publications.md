@@ -1269,15 +1269,16 @@ publication's cache-read setting grants no write exclusion.
   the publication with `PublicationError::Signing(message)`. The old returned-event comparison
   is superseded by the 2026-10-01 ruling. The signing contract's exact return type remains a
   design choice in [Accounts](accounts.md), not a requirement to return a second event body.
-- A8. **Superseded producer integration.** The earlier design gave a signed event directly to a
-  concrete Events owner before any send. The 2026-10-14 producer direction replaces that coupling:
-  Publications is its own `Source` of ordinary full records, while any Events composition remains
-  outside this owner. Each initial edge still decides any checks before it supplies a record; no
-  validation classification is needed.
+- A8. **Producer integration (2026-10-14).** Publications emits its ordinary full `EventRecord`
+  to the assembly-provided sender on admission and each record change. Fava's existing full-record
+  drain forwards that record to Events; Publications neither calls Events nor becomes an Events
+  source in that assembly. Each initial edge still decides any checks before it supplies a record;
+  no validation classification is needed.
 - A9. A publication owns its destinations and each destination's answer, `Sent::Accepted { message }`
   or `Sent::Refused { message }`, with the relay's exact message. A destination with no answer is
   waiting. These per-intent answers remain separate from the full-event relay observations it
-  emits (A29).
+  emits (A29). For each send, Publications supplies the retained scope account to the assembly's
+  relay factory, so delivery uses the same account-specific relay runtime as other scoped work.
 - A10. Destinations only grow. An exclusive publication's destinations are exactly its
   exclusive set, ignoring `on_relays`. Without exclusivity it starts from `on_relays` and adds every relay of each `Route` level it
   observes, keeping a relay that a later level omits. A destination is sent to as soon as the
