@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use fava_event_model::{Event, EventRecord, Names, Source, deletes, expired, supersedes};
@@ -11,16 +11,59 @@ use fava_live::{Changes, Live, Value};
 use nostr::prelude::{Coordinate, EventId, Filter, Kind, RelayUrl, SingleLetterTag, Timestamp};
 
 /// The owner of useful-event selection across all event sources.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Events {
     inner: Arc<Inner>,
 }
 
-#[derive(Default)]
 struct Inner {
     records: Mutex<BTreeMap<EventId, EventRecord>>,
     sources: Mutex<Vec<Arc<dyn Source>>>,
     observations: Mutex<Vec<Weak<ObservationInner>>>,
+    expiry: Arc<Expiry>,
+}
+
+struct Expiry {
+    state: Mutex<ExpiryState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct ExpiryState {
+    deadline: Option<Timestamp>,
+    closed: bool,
+}
+
+impl Default for Events {
+    fn default() -> Self {
+        let expiry = Arc::new(Expiry {
+            state: Mutex::new(ExpiryState::default()),
+            changed: Condvar::new(),
+        });
+        let inner = Arc::new(Inner {
+            records: Mutex::new(BTreeMap::new()),
+            sources: Mutex::new(Vec::new()),
+            observations: Mutex::new(Vec::new()),
+            expiry: Arc::clone(&expiry),
+        });
+        std::thread::spawn({
+            let inner = Arc::downgrade(&inner);
+            move || expiry_worker(expiry, inner)
+        });
+        Self { inner }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let mut state = self
+            .expiry
+            .state
+            .lock()
+            .expect("event expiry lock poisoned");
+        state.closed = true;
+        self.expiry.changed.notify_one();
+    }
 }
 
 impl Events {
@@ -48,7 +91,6 @@ impl Events {
             return;
         }
 
-        let expiration = record.event().tags.expiration();
         self.inner
             .records
             .lock()
@@ -57,9 +99,6 @@ impl Events {
             .and_modify(|held| merge_record(held, &record))
             .or_insert(record);
         self.refresh_observations();
-        if let Some(expiration) = expiration {
-            self.refresh_at(expiration);
-        }
     }
 
     /// Returns the current combined selection.
@@ -128,6 +167,7 @@ impl Events {
             .lock()
             .expect("event observations lock poisoned")
             .push(Arc::downgrade(&inner));
+        self.reschedule_expiry();
         Observation {
             events: self.clone(),
             inner,
@@ -135,18 +175,7 @@ impl Events {
     }
 
     fn refresh_observations(&self) {
-        let observations = {
-            let mut observations = self
-                .inner
-                .observations
-                .lock()
-                .expect("event observations lock poisoned");
-            observations.retain(|observation| observation.strong_count() != 0);
-            observations
-                .iter()
-                .filter_map(Weak::upgrade)
-                .collect::<Vec<_>>()
-        };
+        let observations = self.observations();
         for observation in observations {
             let filters = observation
                 .filters
@@ -157,6 +186,7 @@ impl Events {
                 .records
                 .set(Arc::<[EventRecord]>::from(self.query(&filters)));
         }
+        self.reschedule_expiry();
     }
 
     fn direct_support(&self, names: &Names) -> fava_event_model::Supporting {
@@ -222,18 +252,68 @@ impl Events {
         observations.iter().filter_map(Weak::upgrade).collect()
     }
 
-    fn refresh_at(&self, expiration: Timestamp) {
-        let inner = Arc::downgrade(&self.inner);
-        std::thread::spawn(move || {
-            let deadline = Timestamp::from_secs(expiration.as_secs().saturating_add(1));
+    fn reschedule_expiry(&self) {
+        let deadline = self
+            .observations()
+            .iter()
+            .filter_map(|observation| {
+                observation
+                    .records
+                    .snapshot()
+                    .iter()
+                    .filter_map(|record| record.event().tags.expiration())
+                    .map(|expiration| Timestamp::from_secs(expiration.as_secs().saturating_add(1)))
+                    .min()
+            })
+            .min();
+        let mut state = self
+            .inner
+            .expiry
+            .state
+            .lock()
+            .expect("event expiry lock poisoned");
+        if state.deadline != deadline {
+            state.deadline = deadline;
+            self.inner.expiry.changed.notify_one();
+        }
+    }
+}
+
+fn expiry_worker(expiry: Arc<Expiry>, inner: Weak<Inner>) {
+    loop {
+        let mut state = expiry.state.lock().expect("event expiry lock poisoned");
+        loop {
+            if state.closed {
+                return;
+            }
+            let Some(deadline) = state.deadline else {
+                state = expiry
+                    .changed
+                    .wait(state)
+                    .expect("event expiry lock poisoned");
+                continue;
+            };
             let now = Timestamp::now();
-            if deadline > now {
-                std::thread::sleep(Duration::from_secs(deadline.as_secs() - now.as_secs()));
+            if deadline <= now {
+                break;
             }
-            if let Some(inner) = inner.upgrade() {
-                Events { inner }.refresh_observations();
+            let (next, timeout) = expiry
+                .changed
+                .wait_timeout(
+                    state,
+                    Duration::from_secs(deadline.as_secs() - now.as_secs()),
+                )
+                .expect("event expiry lock poisoned");
+            state = next;
+            if timeout.timed_out() && state.deadline == Some(deadline) {
+                break;
             }
-        });
+        }
+        drop(state);
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        Events { inner }.refresh_observations();
     }
 }
 
@@ -663,6 +743,72 @@ mod tests {
         std::thread::sleep(Duration::from_secs(3));
 
         assert!(records.revision() > revision);
+        assert!(records.snapshot().is_empty());
+    }
+
+    #[test]
+    fn source_expiry_refreshes_open_records_without_a_later_update() {
+        struct Visible(EventRecord);
+
+        impl Source for Visible {
+            fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
+                matches_any(self.0.event(), filters)
+                    .then(|| self.0.clone())
+                    .into_iter()
+                    .collect()
+            }
+
+            fn support(&self, _: &Names) -> fava_event_model::Supporting {
+                Default::default()
+            }
+        }
+
+        let expiration = Timestamp::from_secs(Timestamp::now().as_secs() + 1);
+        let events = Events::new();
+        events.add_source(Arc::new(Visible(record(
+            event_with_tags(
+                &Keys::generate(),
+                Kind::TextNote,
+                1,
+                [Tag::expiration(expiration)],
+            ),
+            None,
+        ))));
+        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)]);
+        let records = observation.records();
+        let revision = records.revision();
+
+        std::thread::sleep(Duration::from_secs(3));
+
+        assert!(records.revision() > revision);
+        assert!(records.snapshot().is_empty());
+    }
+
+    #[test]
+    fn repeated_expiring_updates_schedule_one_owner_refresh() {
+        let events = Events::new();
+        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)]);
+        let records = observation.records();
+        let expiration = Timestamp::from_secs(Timestamp::now().as_secs() + 1);
+        let signed = event_with_tags(
+            &Keys::generate(),
+            Kind::TextNote,
+            1,
+            [Tag::expiration(expiration)],
+        );
+        let unsigned = Event {
+            sig: None,
+            ..signed.clone()
+        };
+
+        events.update(record(unsigned, None));
+        events.update(record(signed.clone(), None));
+        events.update(record(signed, None));
+        let revision = records.revision();
+
+        std::thread::sleep(Duration::from_secs(3));
+
+        assert_eq!(records.revision(), revision + 1);
         assert!(records.snapshot().is_empty());
     }
 }

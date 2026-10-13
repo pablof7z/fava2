@@ -679,6 +679,11 @@ approving an entire replacement API.
   retained record's expiry, so an open records view changes without later input. This supersedes
   A8 and A11's old watch/store delivery mechanics and A23's claim that Events reads no clock.
 
+- A30. **Expiry scheduling implementation decision (2026-10-13).** An Events owner has one expiry
+  worker and one next deadline, calculated from the retained snapshots of its open observations.
+  Direct and Source-provided visible records therefore use the same expiry refresh. Repeated full
+  record updates replace that deadline; they do not create another sleeping worker.
+
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
 - A2. Events receives events that their input already admitted. Its entrypoint neither checks an id
   or signature nor exposes a validation/trust result. The batch shape and non-validation errors are
