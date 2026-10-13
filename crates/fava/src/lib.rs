@@ -84,16 +84,7 @@ impl Fava {
         });
         let relay_owner = {
             let inner = Arc::downgrade(&inner);
-            Arc::new(move |url: &RelayUrl| {
-                inner.upgrade().and_then(|inner| {
-                    inner
-                        .relays
-                        .lock()
-                        .expect("Fava relays lock poisoned")
-                        .get(url)
-                        .cloned()
-                })
-            })
+            Arc::new(move |url: &RelayUrl| inner.upgrade().map(|inner| relay(&inner, url.clone())))
         };
         let subscriptions = Subscriptions::new(events, inner.routing.clone(), relay_owner);
         let relay_owner = {
@@ -119,11 +110,6 @@ impl Fava {
             subscriptions,
             publications,
         })
-    }
-
-    /// Installs one relay owner. Its full records enter Fava's one Events drain.
-    pub fn relay(&self, url: RelayUrl) -> Relay {
-        relay(&self.inner, url)
     }
 
     pub fn accounts(&self) -> Accounts {
@@ -311,7 +297,7 @@ mod tests {
 
     #[test]
     fn scoped_signing_uses_the_assembled_accounts_owner() {
-        let fava = Fava::new(MemoryStore, Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(MemoryStore::default(), Arc::new(UnavailableTransport)).unwrap();
         let signer = Arc::new(LocalSigner::new(Keys::generate()));
         let public_key = signer.public_key();
         fava.accounts().add_signer(signer).unwrap();
@@ -350,5 +336,30 @@ mod tests {
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].id, id);
         assert_eq!(stored[0].targets, BTreeSet::from([relay]));
+    }
+
+    #[tokio::test]
+    async fn scoped_subscription_acquires_its_relay_without_installation() {
+        let fava = Fava::new(MemoryStore::default(), Arc::new(UnavailableTransport)).unwrap();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+
+        let subscription = fava
+            .scoped(Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .subscribe(Filter::new().kind(Kind::TextNote));
+
+        let demands = subscription.demands();
+        assert_eq!(demands.len(), 1);
+        assert_eq!(demands[0].relay, relay);
+    }
+
+    #[test]
+    fn event_only_keeps_reads_on_the_scoped_path() {
+        assert_eq!(Fava::event_only().default().count(&[]), 0);
     }
 }

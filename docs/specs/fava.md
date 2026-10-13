@@ -402,9 +402,11 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   owner: signing to Accounts, publishing to Publications, and reads/subscriptions to Events.
   `Fava::event_only()` is the distinct event-only consumer facade: it starts only Events, Routing
   and Subscriptions, defaults relay work off, and exposes only `scoped`/`default` read and
-  subscription operations. It has no unavailable publishing door. Fava installs relays with an
-  ordinary record sender, then does only `EventRecord -> Events::update`; it has no event matcher,
-  domain forwarding, app callback or app-owned worker contract.
+  subscription operations. It has no unavailable publishing door. Scoped subscription demand and
+  Publications delivery acquire a relay from Fava's configured transport; no preinstalled-relay
+  callback or public installation door remains. Each relay has an ordinary record sender, and
+  Fava does only `EventRecord -> Events::update`; it has no event matcher, domain forwarding, app
+  callback or app-owned worker contract.
 
 ## Design
 

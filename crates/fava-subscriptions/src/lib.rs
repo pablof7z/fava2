@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fava_event_model::EventRecord;
-use fava_events::{Events, Observation, Occurrences};
+use fava_events::{Events, Observation, Occurrences as EventOccurrences};
 use fava_live::{Changes, Live};
 use fava_relay::{Relay, Req, ReqProgress};
 use fava_routing::{Route, RouteRequest, Routing};
@@ -99,17 +99,17 @@ impl Subscriptions {
             &self.relay_for,
             &demands,
         );
-        let task = (request.changes().is_some() || route.is_some()).then(|| {
+        let mut request_changes = request.changes();
+        let mut route = route;
+        let mut route_changes = route.as_ref().map(|route| route.live().changes());
+        let task = (request_changes.is_some() || route_changes.is_some()).then(|| {
             let request = request.clone();
             let scope = scope.clone();
             let observation = Arc::clone(&observation);
-            let mut route = route.clone();
             let routing = self.routing.clone();
             let relay_for = Arc::clone(&self.relay_for);
             let demands = Arc::clone(&demands);
             tokio::spawn(async move {
-                let mut request_changes = request.changes();
-                let mut route_changes = route.as_ref().map(|route| route.live().changes());
                 loop {
                     let inputs_changed = tokio::select! {
                         result = async { match &mut request_changes { Some(changes) => changes.changed().await, None => std::future::pending().await } } => if result.is_err() { return; } else { true },
@@ -141,16 +141,20 @@ fn refresh(
     demands: &Arc<Mutex<BTreeMap<RelayUrl, HeldDemand>>>,
 ) {
     let filters = request.filters();
-    observation.refilter(filters.clone());
+    observation.refilter(filters.clone(), scope.cache());
     let mut wanted = BTreeMap::<RelayUrl, Vec<Filter>>::new();
     if scope.relays() {
         for relay in scope.work_relays() {
-            wanted.insert(relay.clone(), filters.clone());
+            add_filters(&mut wanted, relay.clone(), filters.clone());
         }
         if scope.uses_routers() {
             if let Some(route) = route {
                 for destination in route.snapshot().destinations() {
-                    wanted.insert(destination.relay().clone(), destination.filters().to_vec());
+                    add_filters(
+                        &mut wanted,
+                        destination.relay().clone(),
+                        destination.filters().to_vec(),
+                    );
                 }
             }
         }
@@ -160,8 +164,10 @@ fn refresh(
     for (relay, filters) in wanted {
         match held.get_mut(&relay) {
             Some(held) => {
-                held.request.filters(filters.clone());
-                held.filters = Arc::from(filters);
+                if held.filters.as_ref() != filters.as_slice() {
+                    held.request.filters(filters.clone());
+                    held.filters = Arc::from(filters);
+                }
             }
             None => {
                 if let Some(owner) = relay_for(&relay) {
@@ -174,6 +180,19 @@ fn refresh(
                     );
                 }
             }
+        }
+    }
+}
+
+fn add_filters(
+    wanted: &mut BTreeMap<RelayUrl, Vec<Filter>>,
+    relay: RelayUrl,
+    filters: Vec<Filter>,
+) {
+    let demand = wanted.entry(relay).or_default();
+    for filter in filters {
+        if !demand.contains(&filter) {
+            demand.push(filter);
         }
     }
 }
@@ -209,7 +228,10 @@ impl Subscription {
             .retain_registration(Arc::clone(&self.owner))
     }
     pub fn occurrences(&self) -> Occurrences {
-        self.owner.observation.occurrences()
+        Occurrences {
+            occurrences: self.owner.observation.occurrences(),
+            _owner: Arc::clone(&self.owner),
+        }
     }
     pub fn demands(&self) -> Vec<Demand> {
         self.owner
@@ -229,17 +251,34 @@ impl Subscription {
     }
 }
 
+/// Transient matching records that retain the subscription until dropped.
+pub struct Occurrences {
+    occurrences: EventOccurrences,
+    _owner: Arc<SubscriptionOwner>,
+}
+
+impl Occurrences {
+    pub fn next(&self) -> Option<EventRecord> {
+        self.occurrences.next()
+    }
+
+    pub fn changes(&self) -> Changes {
+        self.occurrences.changes()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use fava_event_model::{Event, EventRecord};
+    use fava_live::Value;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
 
     use fava_scope::{Scope, Sources};
 
-    use super::{Events, ResolvedScope, Routing, Subscriptions};
+    use super::{Events, Request, ResolvedScope, Routing, Subscriptions};
 
     #[test]
     fn records_keep_the_subscription_open_after_its_handle_drops() {
@@ -269,5 +308,66 @@ mod tests {
             snapshot.as_ref().as_ref(),
             &[EventRecord::new(Arc::new(event), BTreeMap::new())]
         );
+    }
+
+    #[test]
+    fn occurrences_keep_the_subscription_open_after_its_handle_drops() {
+        let events = Events::new();
+        let subscriptions = Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_| None));
+        let subscription = subscriptions.subscribe(
+            nostr::prelude::Filter::new().kind(Kind::Custom(20_001)),
+            ResolvedScope::from(Scope {
+                sources: Sources {
+                    relays: Some(false),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        );
+        let occurrences = subscription.occurrences();
+        drop(subscription);
+
+        let event: Event = EventBuilder::new(Kind::Custom(20_001), "transient")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let record = EventRecord::new(Arc::new(event), BTreeMap::new());
+        events.update(record.clone());
+
+        assert_eq!(occurrences.next(), Some(record));
+    }
+
+    #[tokio::test]
+    async fn live_request_refilters_the_held_observation() {
+        let events = Events::new();
+        let subscriptions = Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_| None));
+        let inputs = Value::new(vec![nostr::prelude::Filter::new().kind(Kind::TextNote)]);
+        let subscription = subscriptions.subscribe(
+            Request::live(inputs.live()),
+            ResolvedScope::from(Scope {
+                sources: Sources {
+                    relays: Some(false),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        );
+        let records = subscription.records();
+        let mut changes = records.changes();
+
+        inputs
+            .set(vec![
+                nostr::prelude::Filter::new().kind(Kind::Custom(1_234)),
+            ])
+            .unwrap();
+        changes.changed().await.unwrap();
+        let event: Event = EventBuilder::new(Kind::Custom(1_234), "changed")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let record = EventRecord::new(Arc::new(event), BTreeMap::new());
+        events.update(record.clone());
+
+        assert_eq!(records.snapshot().as_ref().as_ref(), &[record]);
     }
 }
