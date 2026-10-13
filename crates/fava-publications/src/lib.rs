@@ -91,14 +91,14 @@ pub trait PublicationStore: Send + Sync + 'static {
 
 /// The assembled producers that advance saved publication intents.
 #[derive(Clone)]
-pub struct PublicationDelivery {
+struct Delivery {
     accounts: Accounts,
     routing: Routing,
     relay: Arc<dyn Fn(RelayUrl) -> Relay + Send + Sync>,
 }
 
-impl PublicationDelivery {
-    pub fn new(
+impl Delivery {
+    fn new(
         accounts: Accounts,
         routing: Routing,
         relay: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
@@ -134,7 +134,7 @@ impl std::error::Error for PublishError {}
 pub struct Publications {
     store: Arc<dyn PublicationStore>,
     records: Arc<Mutex<BTreeMap<PublicationId, PublicationRecord>>>,
-    delivery: Option<PublicationDelivery>,
+    delivery: Option<Delivery>,
     running: Arc<Mutex<BTreeSet<PublicationId>>>,
 }
 
@@ -157,7 +157,9 @@ impl Publications {
     /// Opens stored intents and resumes their signing, routing, and sends.
     pub fn open_with_delivery(
         store: impl PublicationStore,
-        delivery: PublicationDelivery,
+        accounts: Accounts,
+        routing: Routing,
+        relay: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
     ) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
         let records: BTreeMap<_, _> = store
@@ -168,7 +170,7 @@ impl Publications {
         let publications = Self {
             store,
             records: Arc::new(Mutex::new(records)),
-            delivery: Some(delivery),
+            delivery: Some(Delivery::new(accounts, routing, relay)),
             running: Arc::new(Mutex::new(BTreeSet::new())),
         };
         let ids = publications
@@ -291,7 +293,7 @@ impl Publications {
         });
     }
 
-    async fn deliver(&self, id: PublicationId, delivery: PublicationDelivery) {
+    async fn deliver(&self, id: PublicationId, delivery: Delivery) {
         let Some(record) = self.publication(id) else {
             return;
         };
@@ -336,7 +338,7 @@ impl Publications {
     async fn signed_event(
         &self,
         id: PublicationId,
-        delivery: &PublicationDelivery,
+        delivery: &Delivery,
         record: &PublicationRecord,
     ) -> Option<nostr::prelude::Event> {
         if let Some(event) = record.record.event().signed() {
@@ -381,7 +383,7 @@ impl Publications {
     async fn send_pending(
         &self,
         id: PublicationId,
-        delivery: &PublicationDelivery,
+        delivery: &Delivery,
         event: nostr::prelude::Event,
     ) -> Result<(), StoreFailure> {
         let Some(record) = self.publication(id) else {
@@ -698,11 +700,11 @@ mod tests {
         let transport = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
         let relay = Relay::new(relay_url.clone(), transport, records);
-        let publications = Publications::open_with_delivery(
-            store,
-            PublicationDelivery::new(accounts, Routing::new(), move |_| relay.clone()),
-        )
-        .unwrap();
+        let publications =
+            Publications::open_with_delivery(store, accounts, Routing::new(), move |_| {
+                relay.clone()
+            })
+            .unwrap();
 
         let request = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
             .await
