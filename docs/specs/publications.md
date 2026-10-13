@@ -1277,7 +1277,8 @@ publication's cache-read setting grants no write exclusion.
 - A9. A publication owns its destinations and each destination's answer, `Sent::Accepted { message }`
   or `Sent::Refused { message }`, with the relay's exact message. A destination with no answer is
   waiting. These per-intent answers remain separate from the full-event relay observations it
-  emits (A29).
+  emits (A29). For each send, Publications supplies the retained scope account to the assembly's
+  relay factory, so delivery uses the same account-specific relay runtime as other scoped work.
 - A10. Destinations only grow. An exclusive publication's destinations are exactly its
   exclusive set, ignoring `on_relays`. Without exclusivity it starts from `on_relays` and adds every relay of each `Route` level it
   observes, keeping a relay that a later level omits. A destination is sent to as soon as the

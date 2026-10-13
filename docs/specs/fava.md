@@ -409,8 +409,9 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   callback or public installation door remains. Each relay has an ordinary record sender, and
   Fava does only `EventRecord -> Events::update`; it has no event matcher, domain forwarding, app
   callback or app-owned worker contract.
-  Subscription relay acquisition keys a runtime by both relay URL and the resolved scope account,
-  so a read as Alice never reuses a URL runtime acquired as Bob.
+  Subscription demand and Publications delivery both acquire a relay with the retained scope
+  account. Fava keys a runtime by relay URL and that account, so work as Alice never reuses a URL
+  runtime acquired as Bob.
 
 ## Design
 

@@ -93,13 +93,13 @@ impl Fava {
         let subscriptions = Subscriptions::new(events, inner.routing.clone(), relay_owner);
         let relay_owner = {
             let inner = Arc::downgrade(&inner);
-            move |url| {
+            move |url, account| {
                 relay(
                     &inner
                         .upgrade()
                         .expect("publication delivery outlived its Fava owner"),
                     url,
-                    None,
+                    account,
                 )
             }
         };

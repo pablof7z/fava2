@@ -96,7 +96,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         .unwrap()
         .unwrap();
     let (written, mut outbound) = mpsc::unbounded_channel();
-    let (_subscription_incoming, received) = mpsc::channel(1);
+    let (incoming, received) = mpsc::channel(1);
     assert!(
         session
             .send(TransportSession {
@@ -105,38 +105,22 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
             })
             .is_ok()
     );
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+    let mut requested = false;
+    let mut sent = None;
+    while !requested || sent.is_none() {
+        match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
             .await
             .unwrap()
-            .unwrap(),
-        OutboundFrame::Req { .. }
-    ));
-
-    let publication_session =
-        tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
-            .await
             .unwrap()
-            .unwrap();
-    let (publication_written, mut publication_outbound) = mpsc::unbounded_channel();
-    let (publication_incoming, publication_received) = mpsc::channel(1);
-    assert!(
-        publication_session
-            .send(TransportSession {
-                writer: Arc::new(TestWriter(publication_written)),
-                incoming: publication_received,
-            })
-            .is_ok()
-    );
-    let sent = tokio::time::timeout(Duration::from_secs(1), publication_outbound.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let OutboundFrame::Event(sent) = sent else {
-        panic!("publication relay wrote a non-event frame");
-    };
+        {
+            OutboundFrame::Req { .. } => requested = true,
+            OutboundFrame::Event(event) => sent = Some(event),
+            frame => panic!("scoped relay wrote {frame:?}"),
+        }
+    }
+    let sent = sent.unwrap();
     assert_eq!(sent, signed);
-    publication_incoming
+    incoming
         .send(Ok(InboundFrame::Ok {
             event_id: signed.id,
             accepted: true,
