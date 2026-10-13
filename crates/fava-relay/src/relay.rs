@@ -1,0 +1,396 @@
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+
+use fava_event_model::{Event, EventRecord};
+use nostr::prelude::{Event as NostrEvent, EventId, RelayUrl, Timestamp};
+use tokio::sync::{Notify, mpsc, oneshot};
+
+use crate::{InboundFrame, OutboundFrame, Transport};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sent {
+    Accepted { message: String },
+    Refused { message: String },
+}
+
+pub struct Send {
+    answer: oneshot::Receiver<Sent>,
+    event_id: EventId,
+    inner: Arc<Inner>,
+}
+
+impl Future for Send {
+    type Output = Sent;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.answer).poll(cx).map(|answer| {
+            answer.unwrap_or(Sent::Refused {
+                message: "relay stopped".into(),
+            })
+        })
+    }
+}
+
+impl Drop for Send {
+    fn drop(&mut self) {
+        let mut pending = self
+            .inner
+            .pending
+            .lock()
+            .expect("relay pending lock poisoned");
+        let empty = if let Some(pending) = pending.get_mut(&self.event_id) {
+            pending.answers.retain(|answer| !answer.is_closed());
+            pending.answers.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            pending.remove(&self.event_id);
+            self.inner.wake.notify_one();
+        }
+    }
+}
+
+struct Pending {
+    event: NostrEvent,
+    answers: Vec<oneshot::Sender<Sent>>,
+    sent_on: u64,
+}
+
+struct Inner {
+    relay: RelayUrl,
+    transport: Arc<dyn Transport>,
+    records: mpsc::UnboundedSender<EventRecord>,
+    pending: Mutex<BTreeMap<EventId, Pending>>,
+    wake: Notify,
+}
+
+/// One shared reconnecting relay runtime.
+#[derive(Clone)]
+pub struct Relay(Arc<Inner>);
+
+impl Relay {
+    pub fn new(
+        relay: RelayUrl,
+        transport: Arc<dyn Transport>,
+        records: mpsc::UnboundedSender<EventRecord>,
+    ) -> Self {
+        let relay = Self(Arc::new(Inner {
+            relay,
+            transport,
+            records,
+            pending: Mutex::new(BTreeMap::new()),
+            wake: Notify::new(),
+        }));
+        tokio::spawn(run(Arc::clone(&relay.0)));
+        relay
+    }
+
+    pub fn send(&self, event: NostrEvent) -> Send {
+        let (answer, receiver) = oneshot::channel();
+        let event_id = event.id;
+        let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
+        pending
+            .entry(event.id)
+            .or_insert_with(|| Pending {
+                event,
+                answers: Vec::new(),
+                sent_on: 0,
+            })
+            .answers
+            .push(answer);
+        drop(pending);
+        self.0.wake.notify_one();
+        Send {
+            answer: receiver,
+            event_id,
+            inner: Arc::clone(&self.0),
+        }
+    }
+}
+
+async fn run(inner: Arc<Inner>) {
+    let mut connection = 0;
+    loop {
+        if !has_pending(&inner) {
+            inner.wake.notified().await;
+            continue;
+        }
+        let Ok(mut session) = inner.transport.connect(inner.relay.clone()).await else {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            continue;
+        };
+        connection += 1;
+        if write_pending(&inner, &session.writer, connection)
+            .await
+            .is_err()
+            || !has_pending(&inner)
+        {
+            continue;
+        }
+        loop {
+            tokio::select! {
+                _ = inner.wake.notified() => if write_pending(&inner, &session.writer, connection).await.is_err() || !has_pending(&inner) { break; },
+                frame = session.incoming.recv() => match frame {
+                    Some(Ok(frame)) => if !receive(&inner, frame) { break; },
+                    Some(Err(_)) | None => break,
+                }
+            }
+        }
+    }
+}
+
+fn has_pending(inner: &Inner) -> bool {
+    !inner
+        .pending
+        .lock()
+        .expect("relay pending lock poisoned")
+        .is_empty()
+}
+
+async fn write_pending(
+    inner: &Inner,
+    writer: &Arc<dyn crate::TransportWriter>,
+    connection: u64,
+) -> Result<(), ()> {
+    let events = inner
+        .pending
+        .lock()
+        .expect("relay pending lock poisoned")
+        .iter()
+        .filter(|(_, pending)| pending.sent_on != connection)
+        .map(|(id, pending)| (*id, pending.event.clone()))
+        .collect::<Vec<_>>();
+    for (id, event) in events {
+        writer
+            .write(OutboundFrame::Event(event))
+            .await
+            .map_err(|_| ())?;
+        if let Some(pending) = inner
+            .pending
+            .lock()
+            .expect("relay pending lock poisoned")
+            .get_mut(&id)
+        {
+            pending.sent_on = connection;
+        }
+    }
+    Ok(())
+}
+
+fn receive(inner: &Inner, frame: InboundFrame) -> bool {
+    match frame {
+        InboundFrame::Event { event, .. } if event.verify().is_ok() => emit(inner, event),
+        InboundFrame::Ok {
+            event_id,
+            accepted,
+            message,
+        } => {
+            let pending = inner
+                .pending
+                .lock()
+                .expect("relay pending lock poisoned")
+                .remove(&event_id);
+            if let Some(pending) = pending {
+                let answer = if accepted {
+                    Sent::Accepted {
+                        message: message.unwrap_or_default(),
+                    }
+                } else {
+                    Sent::Refused {
+                        message: message.unwrap_or_default(),
+                    }
+                };
+                for sender in pending.answers {
+                    let _ = sender.send(answer.clone());
+                }
+                if accepted {
+                    emit(inner, pending.event);
+                }
+            }
+        }
+        _ => {}
+    }
+    has_pending(inner)
+}
+
+fn emit(inner: &Inner, event: NostrEvent) {
+    let event: Event = event.into();
+    let _ = inner.records.send(EventRecord::new(
+        Arc::new(event),
+        BTreeMap::from([(inner.relay.clone(), Some(Timestamp::now()))]),
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BoxFuture, TransportError, TransportSession, TransportWriter};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+
+    #[derive(Clone)]
+    struct TestTransport {
+        connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+    }
+
+    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+
+    impl TransportWriter for TestWriter {
+        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(frame);
+            Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
+        }
+    }
+
+    impl Transport for TestTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let connects = self.connects.clone();
+            Box::pin(async move {
+                let (session, received) = oneshot::channel();
+                connects
+                    .send(session)
+                    .map_err(|_| TransportError::new("test transport stopped"))?;
+                received
+                    .await
+                    .map_err(|_| TransportError::new("test connection refused"))
+            })
+        }
+    }
+
+    fn event(content: &str) -> NostrEvent {
+        EventBuilder::new(Kind::TextNote, content)
+            .finalize(&Keys::generate())
+            .unwrap()
+    }
+
+    fn session() -> (
+        mpsc::UnboundedReceiver<OutboundFrame>,
+        mpsc::Sender<Result<InboundFrame, TransportError>>,
+        TransportSession,
+    ) {
+        let (writes, written) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(8);
+        (
+            written,
+            incoming,
+            TransportSession {
+                writer: Arc::new(TestWriter(writes)),
+                incoming: received,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn shares_demand_reconnects_and_emits_full_records() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport { connects });
+        let (records, mut received) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            transport,
+            records,
+        );
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), requested.recv())
+                .await
+                .is_err()
+        );
+
+        let first = event("first");
+        let first_send = relay.send(first.clone());
+        let request = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (mut writes, incoming, first_session) = session();
+        assert!(request.send(first_session).is_ok());
+        assert!(
+            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == first.id)
+        );
+
+        incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id: "read".into(),
+                event: first.clone(),
+            }))
+            .await
+            .unwrap();
+        let observed = received.recv().await.unwrap();
+        assert_eq!(observed.id(), first.id);
+        assert_eq!(observed.relays().len(), 1);
+        assert!(observed.relays().values().all(Option::is_some));
+
+        let second = event("second");
+        let second_send = relay.send(second.clone());
+        assert!(
+            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == second.id)
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv())
+                .await
+                .is_err()
+        );
+
+        drop(incoming);
+        let request = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (mut writes, incoming, second_session) = session();
+        assert!(request.send(second_session).is_ok());
+        let resent = [writes.recv().await.unwrap(), writes.recv().await.unwrap()]
+            .into_iter()
+            .map(|frame| match frame {
+                OutboundFrame::Event(event) => event.id,
+                _ => panic!("relay wrote a non-event"),
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            resent,
+            std::collections::BTreeSet::from([first.id, second.id])
+        );
+
+        for event in [&first, &second] {
+            incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: event.id,
+                    accepted: true,
+                    message: Some("stored".into()),
+                }))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            first_send.await,
+            Sent::Accepted {
+                message: "stored".into()
+            }
+        );
+        assert_eq!(
+            second_send.await,
+            Sent::Accepted {
+                message: "stored".into()
+            }
+        );
+        let accepted = [
+            received.recv().await.unwrap(),
+            received.recv().await.unwrap(),
+        ];
+        assert_eq!(
+            accepted
+                .into_iter()
+                .map(|record| record.id())
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from([first.id, second.id])
+        );
+        drop(incoming);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), requested.recv())
+                .await
+                .is_err()
+        );
+    }
+}
