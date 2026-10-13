@@ -6,15 +6,15 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use fava_event_model::{Event, EventRecord, Names, Supporting, matches_filter, supersedes};
+use fava_event_model::{EventRecord, Names, Supporting, matches_filter};
 use fava_event_store::StoreBackend;
 use nostr::prelude::{EventId, Filter, Kind};
 use rusqlite::{Connection, OptionalExtension, params};
 
 const SCHEMA: &str = r#"
-CREATE TABLE records (id BLOB PRIMARY KEY, record TEXT NOT NULL);
-CREATE TABLE deletion_facts (id BLOB PRIMARY KEY, event TEXT NOT NULL);
-CREATE TABLE coordinate_facts (id BLOB PRIMARY KEY, event TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS records (id BLOB PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS deletion_facts (id BLOB PRIMARY KEY, event TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS coordinate_facts (coordinate TEXT PRIMARY KEY, event TEXT NOT NULL);
 "#;
 
 /// SQLite's physical-operation failures.
@@ -102,12 +102,12 @@ impl StoreBackend for SqliteStoreBackend {
                     ],
                 )?;
             }
-            if event.coordinate().is_some() {
+            if let Some(coordinate) = event.coordinate() {
                 transaction.execute(
-                    "INSERT INTO coordinate_facts (id, event) VALUES (?1, ?2) \
-                     ON CONFLICT(id) DO UPDATE SET event = excluded.event",
+                    "INSERT INTO coordinate_facts (coordinate, event) VALUES (?1, ?2) \
+                     ON CONFLICT(coordinate) DO UPDATE SET event = excluded.event",
                     params![
-                        event.id.as_bytes().as_slice(),
+                        serde_json::to_string(&coordinate)?,
                         serde_json::to_string(event)?
                     ],
                 )?;
@@ -167,26 +167,19 @@ impl StoreBackend for SqliteStoreBackend {
                 .push(Arc::new(serde_json::from_str(&row.get::<_, String>(0)?)?));
         }
 
-        let mut coordinates = connection.prepare("SELECT event FROM coordinate_facts")?;
-        let mut rows = coordinates.query([])?;
-        while let Some(row) = rows.next()? {
-            let event: Event = serde_json::from_str(&row.get::<_, String>(0)?)?;
-            let Some(coordinate) = event.coordinate() else {
-                continue;
-            };
-            if !names.addresses.contains(&coordinate) {
-                continue;
+        for coordinate in &names.addresses {
+            let event = connection
+                .query_row(
+                    "SELECT event FROM coordinate_facts WHERE coordinate = ?1",
+                    [serde_json::to_string(coordinate)?],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            if let Some(event) = event {
+                support
+                    .newest
+                    .insert(coordinate.clone(), Arc::new(serde_json::from_str(&event)?));
             }
-            let event = Arc::new(event);
-            support
-                .newest
-                .entry(coordinate)
-                .and_modify(|held| {
-                    if supersedes(&event, held) {
-                        *held = Arc::clone(&event);
-                    }
-                })
-                .or_insert(event);
         }
         Ok(support)
     }
@@ -225,6 +218,7 @@ impl StoreBackend for SqliteStoreBackend {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use fava_event_model::Event;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, RelayUrl, Tag, Timestamp};
@@ -254,6 +248,26 @@ mod tests {
                 ),
             ]),
         )
+    }
+
+    fn temporary_database_path() -> std::path::PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+        std::env::temp_dir().join(format!(
+            "fava-event-store-sqlite-{}-{}.db",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ))
+    }
+
+    #[test]
+    fn opens_the_current_schema_twice() {
+        let path = temporary_database_path();
+        let first = SqliteStoreBackend::open(&path).unwrap();
+        let second = SqliteStoreBackend::open(&path).unwrap();
+
+        drop((first, second));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -289,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn retirement_keeps_deletion_and_newest_coordinate_facts() {
+    fn retirement_keeps_deletion_and_last_coordinate_facts() {
         let store = SqliteStoreBackend::open(":memory:").unwrap();
         let keys = Keys::generate();
         let old = record(event(&keys, Kind::Metadata, 1, []));
@@ -312,5 +326,26 @@ mod tests {
 
         assert_eq!(support.deletions, vec![Arc::clone(deletion.event())]);
         assert_eq!(support.newest.get(&coordinate), Some(new.event()));
+    }
+
+    #[test]
+    fn coordinate_facts_follow_events_write_order() {
+        let store = SqliteStoreBackend::open(":memory:").unwrap();
+        let keys = Keys::generate();
+        let newer = record(event(&keys, Kind::Metadata, 2, []));
+        let older = record(event(&keys, Kind::Metadata, 1, []));
+        let coordinate = newer.event().coordinate().unwrap();
+
+        store.write(std::slice::from_ref(&newer)).unwrap();
+        store.write(std::slice::from_ref(&older)).unwrap();
+
+        let support = store
+            .read_named(&Names {
+                ids: BTreeSet::new(),
+                addresses: BTreeSet::from([coordinate.clone()]),
+            })
+            .unwrap();
+
+        assert_eq!(support.newest.get(&coordinate), Some(older.event()));
     }
 }
