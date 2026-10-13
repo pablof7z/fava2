@@ -699,6 +699,13 @@ approving an entire replacement API.
   observations. Cache IO cannot gate delivery or create a second semantic reducer. Writes receive no
   scope; `cache: false` remains a read choice. Repeated full records preserve actual event bodies and
   relay observation values, including a later relay confirmation for a body Events already knows.
+- A32. **Retained-cache-state implementation decision (2026-10-14).**
+  `query(filters, cache)` and `observe(filters, cache)` accept the resolved cache-read choice.
+  Opening or refiltering with it enabled seeds separate cache candidates and support facts; `false`
+  excludes those facts, while direct input and other Sources still use the same selection. Refresh,
+  ordinary input, replacement, deletion and expiry reduce this Events-held state and queue physical
+  work without rereading or waiting for SQLite. A full input whose id was seeded from cache merges
+  its body and relay facts; an input already superseded or deleted is not queued to the cache.
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
 - A2. Events receives events that their input already admitted. Its entrypoint neither checks an id
