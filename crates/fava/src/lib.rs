@@ -218,11 +218,13 @@ pub struct EventScoped {
 
 impl EventScoped {
     pub fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
-        self.events.query(filters, self.scope.cache())
+        self.events
+            .query(filters, self.scope.cache(), self.scope.admitted_relays())
     }
 
     pub fn count(&self, filters: &[Filter]) -> u64 {
-        self.events.count(filters, self.scope.cache())
+        self.events
+            .count(filters, self.scope.cache(), self.scope.admitted_relays())
     }
 
     pub fn subscribe(&self, request: impl Into<Request>) -> Subscription {
@@ -241,10 +243,12 @@ pub struct Scoped {
 }
 impl Scoped {
     pub fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
-        self.events.query(filters, self.scope.cache())
+        self.events
+            .query(filters, self.scope.cache(), self.scope.admitted_relays())
     }
     pub fn count(&self, filters: &[Filter]) -> u64 {
-        self.events.count(filters, self.scope.cache())
+        self.events
+            .count(filters, self.scope.cache(), self.scope.admitted_relays())
     }
     pub fn subscribe(&self, request: impl Into<Request>) -> Subscription {
         self.subscriptions.subscribe(request, self.scope.clone())

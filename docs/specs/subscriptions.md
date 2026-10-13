@@ -822,6 +822,8 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
 - A28. **Restored thin-subscription decision (2026-10-14).** One subscription owns one Events
   observation, its current request inputs, its retained route, and its retained relay request
   handles. Changing inputs refilters that same observation and recomputes only relay demand.
+  Its resolved cache choice and admitted-relay projection pass unchanged to Events' one selection
+  and observation path; Subscriptions performs no second admission or matching step.
   Explicit and routed filters for the same relay are unioned; an unchanged held REQ is not
   reconfigured. Derived records, occurrences and demand progress retain that whole owner until
   the final derived handle releases it. A CLOSED REQ remains its own progress result while a
