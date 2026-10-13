@@ -780,6 +780,12 @@ approving an entire replacement API.
   event is useful (for example, not an older version of one already known). This keeps source
   handling implementation-neutral. It does not approve r33's two independent semantic reducers,
   a Feed framework, a delivery channel, or an API signature.
+- A28. **First-core implementation decision (2026-10-13).** The shared synchronous `Source`
+  read contract lives in `fava-event-model`, below Events and its upcoming cache/Publications
+  implementations, avoiding a dependency cycle. The current selection and observation design
+  below replaces the former one-store implementation. Its corrective work follows agent review
+  findings; those findings are not additional user quotations or requirements. Cache persistence
+  and producer integration follow this core slice.
 
 ## Design
 
