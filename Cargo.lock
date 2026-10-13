@@ -422,6 +422,7 @@ dependencies = [
  "fava-scope",
  "nostr",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
