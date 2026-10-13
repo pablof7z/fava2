@@ -639,6 +639,14 @@ first question rejects treating a Feed built only for cache writes as settled. T
 a replacement proposal and whether the Pad was updated; neither approves a channel, API signature
 or replacement mechanism (A28).
 
+> no errors surface anywhere on queries, observer, etc, nothing like that; only whatever mechanism exists to stats and status of the cache surface errors; but queries and stuff like that just returns empty when there are errors on the event cache
+>
+> KISS
+
+Current conversation; exact timestamp/session provenance is unavailable. The user answered the earlier
+question of what happens when cache IO fails. The cache may expose those failures through its own
+stats/status, but no query, source or observer error path follows from them.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -748,14 +756,25 @@ The user decided these; master does not do them.
   removes current records. SQLite retains deletion events and the coordinate fact last directed by
   Events when their current record rows are retired; it makes no visibility, replacement, deletion,
   validation or trust decision of its own.
+- A30. **Runtime integration implementation decision (2026-10-14).** The optional concrete
+  `EventStore<B>` owns one physical backend and is an infallible `Source`: a failed `read` or
+  `read_named` contributes empty data/support and increments only its own `EventStoreStatus` failure
+  count. It queues Events-selected full records and retired ids in order; a failed write skips that
+  command's retirements. The runtime does not forward `count`, expose a physical error through an
+  event read, or decide replacement, deletion, visibility, trust or eligibility.
 
-## Current physical backend slice
+## Current cache runtime and physical backend
 
 `StoreBackend` has
 `write`, `read`, `read_named`, `count`, `contains` and `remove`; each adapter returns its own
 ordinary physical error. `read` returns physical candidate records, and `read_named` returns the
 named bodies and relay facts plus retained deletion and Events-directed coordinate facts. The
 backend has no worker or observation policy.
+
+`EventStore<B>` is the optional concrete cache runtime over that backend. It supplies source reads
+and has one background writer for `write` then `remove`; the cache owner's status counts physical
+read and write failures. It gives neither queries nor observations a failure path. `count` remains
+an adapter operation and is not proxied by the runtime.
 
 SQLite serializes the existing `EventRecord` and `Event` values directly. Candidate removal deletes
 only the record row; deletion and coordinate facts remain available to `read_named`. This preserves

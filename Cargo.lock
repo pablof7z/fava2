@@ -368,6 +368,7 @@ name = "fava-events"
 version = "0.1.0"
 dependencies = [
  "fava-event-model",
+ "fava-event-store",
  "fava-live",
  "nostr",
 ]
