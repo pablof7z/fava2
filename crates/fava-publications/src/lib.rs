@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_accounts::Accounts;
-use fava_event_model::{Event, EventRecord, Names, Source, Supporting, matches_filter, supersedes};
+use fava_event_model::{Event, EventRecord};
 use fava_relay::{Relay, Sent};
 use fava_routing::{RouteRequest, Routing};
 use fava_scope::ResolvedScope;
-use nostr::prelude::{Filter, Kind, PublicKey, RelayUrl, Timestamp};
+use nostr::prelude::{PublicKey, RelayUrl, Timestamp};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -183,14 +183,18 @@ impl Publications {
             delivery: Some(Delivery::new(accounts, routing, relay)),
             running: Arc::new(Mutex::new(BTreeMap::new())),
         };
-        let ids = publications
+        let restored = publications
             .records
             .lock()
             .expect("publication records lock poisoned")
-            .keys()
-            .copied()
+            .values()
+            .cloned()
             .collect::<Vec<_>>();
-        for id in ids {
+        for publication in &restored {
+            let _ = publications.emitted.send(publication.record.clone());
+        }
+        for publication in restored {
+            let id = publication.id;
             publications.resume(id);
         }
         Ok(publications)
@@ -494,61 +498,6 @@ impl Publications {
     }
 }
 
-impl Source for Publications {
-    fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
-        self.records
-            .lock()
-            .expect("publication records lock poisoned")
-            .values()
-            .filter(|publication| {
-                filters
-                    .iter()
-                    .any(|filter| matches_filter(publication.record.event(), filter))
-            })
-            .map(|publication| publication.record.clone())
-            .collect()
-    }
-
-    fn support(&self, names: &Names) -> Supporting {
-        let mut support = Supporting::default();
-        for publication in self
-            .records
-            .lock()
-            .expect("publication records lock poisoned")
-            .values()
-        {
-            if names.ids.contains(&publication.record.id()) {
-                support.events.insert(
-                    publication.record.id(),
-                    Arc::clone(publication.record.event()),
-                );
-                support
-                    .relays
-                    .insert(publication.record.id(), publication.record.relays().clone());
-            }
-            let event = publication.record.event();
-            if event.kind == Kind::EventDeletion {
-                support.deletions.push(Arc::clone(event));
-            }
-            if let Some(coordinate) = event
-                .coordinate()
-                .filter(|coordinate| names.addresses.contains(coordinate))
-            {
-                support
-                    .newest
-                    .entry(coordinate)
-                    .and_modify(|held| {
-                        if supersedes(event, held) {
-                            *held = Arc::clone(event);
-                        }
-                    })
-                    .or_insert_with(|| Arc::clone(event));
-            }
-        }
-        support
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,7 +510,7 @@ mod tests {
     use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
     use fava_scope::{Scope, Sources, Update};
     use fava_signer_local::LocalSigner;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Condvar;
@@ -781,124 +730,6 @@ mod tests {
         let publication = publications.publication(id).unwrap();
         assert_eq!(publication.scope, scope);
         assert_eq!(publication.record.relays().get(&relay), Some(&None));
-        assert_eq!(
-            publications.select(&[Filter::new()]),
-            vec![publication.record]
-        );
-    }
-
-    #[test]
-    fn support_and_answers_keep_facts_separate_from_delivery_targets() {
-        let keys = Keys::generate();
-        let observed = RelayUrl::parse("wss://observed.example").unwrap();
-        let target = RelayUrl::parse("wss://target.example").unwrap();
-        let scope = ResolvedScope::from(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::from([target.clone()])),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        fn make(
-            keys: &Keys,
-            kind: Kind,
-            created_at: u64,
-            tags: impl IntoIterator<Item = Tag>,
-        ) -> Event {
-            EventBuilder::new(kind, "")
-                .tags(tags)
-                .custom_created_at(Timestamp::from_secs(created_at))
-                .finalize(keys)
-                .unwrap()
-                .into()
-        }
-        let old = make(&keys, Kind::Metadata, 1, []);
-        let new = make(&keys, Kind::Metadata, 2, []);
-        let note = make(&keys, Kind::TextNote, 3, []);
-        let deletion = make(&keys, Kind::EventDeletion, 4, [Tag::event(note.id)]);
-        let publications = Publications::open(MemoryStore::default(), mpsc::unbounded_channel().0).unwrap();
-        let old_id = publications
-            .publish(
-                EventRecord::new(Arc::new(old.clone()), BTreeMap::new()),
-                scope.clone(),
-            )
-            .unwrap();
-        publications
-            .publish(
-                EventRecord::new(Arc::new(new.clone()), BTreeMap::new()),
-                scope.clone(),
-            )
-            .unwrap();
-        publications
-            .publish(
-                EventRecord::new(Arc::new(note.clone()), BTreeMap::new()),
-                scope.clone(),
-            )
-            .unwrap();
-        publications
-            .publish(
-                EventRecord::new(Arc::new(deletion.clone()), BTreeMap::new()),
-                scope.clone(),
-            )
-            .unwrap();
-
-        let support = publications.support(&Names {
-            ids: BTreeSet::from([note.id]),
-            addresses: BTreeSet::from([old.coordinate().unwrap()]),
-        });
-        assert_eq!(support.events.get(&note.id), Some(&Arc::new(note)));
-        assert_eq!(
-            support.newest.get(&old.coordinate().unwrap()),
-            Some(&Arc::new(new))
-        );
-        assert_eq!(support.deletions, vec![Arc::new(deletion)]);
-
-        let incoming: Event = EventBuilder::new(Kind::TextNote, "incoming")
-            .finalize(&keys)
-            .unwrap()
-            .into();
-        let incoming_id = publications
-            .publish(
-                EventRecord::new(
-                    Arc::new(incoming),
-                    BTreeMap::from([(observed.clone(), Some(Timestamp::from_secs(5)))]),
-                ),
-                scope,
-            )
-            .unwrap();
-        assert_eq!(
-            publications
-                .publication(incoming_id)
-                .unwrap()
-                .unanswered_relays()
-                .cloned()
-                .collect::<Vec<_>>(),
-            vec![target.clone()]
-        );
-
-        let accepted_at = Timestamp::from_secs(6);
-        publications
-            .answer(
-                old_id,
-                target.clone(),
-                RelayAnswer::Accepted {
-                    message: "stored".into(),
-                    at: accepted_at,
-                },
-            )
-            .unwrap();
-        let accepted = publications.publication(old_id).unwrap();
-        assert_eq!(
-            accepted.record.relays().get(&target),
-            Some(&Some(accepted_at))
-        );
-        assert_eq!(
-            accepted.answers.get(&target),
-            Some(&RelayAnswer::Accepted {
-                message: "stored".into(),
-                at: accepted_at,
-            })
-        );
     }
 
     #[tokio::test]
