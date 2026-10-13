@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/fava-accounts",
     "crates/fava-event-model",
+    "crates/fava-event-store",
+    "crates/fava-event-store-sqlite",
     "crates/fava-events",
     "crates/fava-live",
     "crates/fava-routing",
@@ -18,11 +20,16 @@ license = "MIT"
 
 [workspace.dependencies]
 nostr = { version = "=0.45.3", default-features = false, features = ["std", "os-rng"] }
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
+serde = { version = "=1.0.229", features = ["derive", "rc"] }
+serde_json = "=1.0.151"
 tokio = { version = "=1.53.1", features = ["macros", "rt", "rt-multi-thread", "sync", "time", "net", "io-util"] }
 tokio-util = { version = "=0.7.19", features = ["rt"] }
 
 fava-accounts = { path = "crates/fava-accounts" }
 fava-event-model = { path = "crates/fava-event-model" }
+fava-event-store = { path = "crates/fava-event-store" }
+fava-event-store-sqlite = { path = "crates/fava-event-store-sqlite" }
 fava-events = { path = "crates/fava-events" }
 fava-live = { path = "crates/fava-live" }
 fava-routing = { path = "crates/fava-routing" }

@@ -7,12 +7,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use nostr::prelude::{
-    Coordinate, EventId, Filter, Kind, PublicKey, RelayUrl, Signature, Tags, Timestamp,
+    Coordinate, EventId, Filter, Kind, PublicKey, RelayUrl, Signature, SingleLetterTag, Tags,
+    Timestamp,
 };
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 /// A Nostr event. A locally created event may not have its signature yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub id: EventId,
     pub pubkey: PublicKey,
@@ -58,7 +60,7 @@ impl From<nostr::prelude::Event> for Event {
 }
 
 /// One event body and the relay facts known about it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventRecord {
     event: Arc<Event>,
     relays: BTreeMap<RelayUrl, Option<Timestamp>>,
@@ -137,6 +139,41 @@ pub fn expired(event: &Event, now: Timestamp) -> bool {
         .tags
         .expiration()
         .is_some_and(|expiration| expiration < now)
+}
+
+/// Returns whether an event matches one NIP-01 filter, ignoring its limit.
+pub fn matches_filter(event: &Event, filter: &Filter) -> bool {
+    filter
+        .ids
+        .as_ref()
+        .is_none_or(|ids| ids.is_empty() || ids.contains(&event.id))
+        && filter
+            .authors
+            .as_ref()
+            .is_none_or(|authors| authors.is_empty() || authors.contains(&event.pubkey))
+        && filter
+            .kinds
+            .as_ref()
+            .is_none_or(|kinds| kinds.is_empty() || kinds.contains(&event.kind))
+        && filter.since.is_none_or(|since| event.created_at >= since)
+        && filter.until.is_none_or(|until| event.created_at <= until)
+        && tags_match(event, filter)
+}
+
+fn tags_match(event: &Event, filter: &Filter) -> bool {
+    if filter.generic_tags.is_empty() {
+        return true;
+    }
+    let mut tags = BTreeMap::<SingleLetterTag, BTreeSet<&str>>::new();
+    for tag in event.tags.iter() {
+        if let (Some(letter), Some(content)) = (tag.single_letter_tag(), tag.content()) {
+            tags.entry(letter).or_default().insert(content);
+        }
+    }
+    filter.generic_tags.iter().all(|(letter, values)| {
+        tags.get(letter)
+            .is_some_and(|contents| values.iter().any(|value| contents.contains(value.as_str())))
+    })
 }
 
 /// Absolute wall clock and wait boundary shared by cache adapters.

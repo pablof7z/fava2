@@ -6,9 +6,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
-use fava_event_model::{Event, EventRecord, Names, Source, deletes, expired, supersedes};
+use fava_event_model::{
+    Event, EventRecord, Names, Source, deletes, expired, matches_filter, supersedes,
+};
 use fava_live::{Changes, Live, Value};
-use nostr::prelude::{Coordinate, EventId, Filter, Kind, RelayUrl, SingleLetterTag, Timestamp};
+use nostr::prelude::{Coordinate, EventId, Filter, Kind, RelayUrl, Timestamp};
 
 /// The owner of useful-event selection across all event sources.
 #[derive(Clone)]
@@ -451,7 +453,7 @@ fn apply_limits(records: Vec<EventRecord>, filters: &[Filter]) -> Vec<EventRecor
         included.extend(
             records
                 .iter()
-                .filter(|record| matches(record.event(), filter))
+                .filter(|record| matches_filter(record.event(), filter))
                 .take(filter.limit.unwrap_or(usize::MAX))
                 .map(EventRecord::id),
         );
@@ -496,41 +498,7 @@ fn event_order(left: &Event, right: &Event) -> Ordering {
 }
 
 fn matches_any(event: &Event, filters: &[Filter]) -> bool {
-    filters.iter().any(|filter| matches(event, filter))
-}
-
-fn matches(event: &Event, filter: &Filter) -> bool {
-    filter
-        .ids
-        .as_ref()
-        .is_none_or(|ids| ids.is_empty() || ids.contains(&event.id))
-        && filter
-            .authors
-            .as_ref()
-            .is_none_or(|authors| authors.is_empty() || authors.contains(&event.pubkey))
-        && filter
-            .kinds
-            .as_ref()
-            .is_none_or(|kinds| kinds.is_empty() || kinds.contains(&event.kind))
-        && filter.since.is_none_or(|since| event.created_at >= since)
-        && filter.until.is_none_or(|until| event.created_at <= until)
-        && tags_match(event, filter)
-}
-
-fn tags_match(event: &Event, filter: &Filter) -> bool {
-    if filter.generic_tags.is_empty() {
-        return true;
-    }
-    let mut tags = BTreeMap::<SingleLetterTag, BTreeSet<&str>>::new();
-    for tag in event.tags.iter() {
-        if let (Some(letter), Some(content)) = (tag.single_letter_tag(), tag.content()) {
-            tags.entry(letter).or_default().insert(content);
-        }
-    }
-    filter.generic_tags.iter().all(|(letter, values)| {
-        tags.get(letter)
-            .is_some_and(|contents| values.iter().any(|value| contents.contains(value.as_str())))
-    })
+    filters.iter().any(|filter| matches_filter(event, filter))
 }
 
 #[cfg(test)]

@@ -742,6 +742,13 @@ The user decided these; master does not do them.
   event is useful. The source-neutral behavior remains valuable. This does not approve r33's two
   independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
 
+- A29. **Physical-backend implementation decision (2026-10-13).** `StoreBackend` is below the
+  future cache/Events composition and returns its own ordinary errors. It writes and reads full
+  `EventRecord`s, reads named bodies and `Supporting` facts, and physically counts, contains and
+  removes current records. SQLite retains deletion events and coordinate versions as support facts
+  when their current record rows are retired; it makes no visibility, replacement, deletion,
+  validation or trust decision of its own.
+
 ## Design
 
 ### The contract
@@ -755,6 +762,19 @@ The contract names the `has_event_id`, `save`, `query` and `count` capabilities 
 Rust signatures are not settled here; in particular, `save` takes no `VerifiedEvent` or other type
 that carries a validation judgment (A5). `Source`, `EventRecord` and `Clock` come from
 `fava-event-model`, shared with [Events](events.md).
+
+### Current physical backend slice
+
+The first cache increment replaces the old `EventStore` contract above with `StoreBackend`. It has
+`write`, `read`, `read_named`, `count`, `contains` and `remove`; each adapter returns its own
+ordinary physical error. `read` returns physical candidate records, and `read_named` returns the
+named bodies and relay facts plus retained deletion and newest-coordinate facts Events needs for
+its one selection. The backend has no worker or observation policy.
+
+SQLite serializes the existing `EventRecord` and `Event` values directly. Candidate removal deletes
+only the record row; deletion and coordinate facts remain available to `read_named`. This preserves
+support when Events retires a body without creating a second Nostr usefulness or replacement
+reducer in the adapter.
 
 - **`has_event_id`** says exactly whether the store holds a visible event with that id (A6).
 - **`save`** stores a batch of admitted events received from one source (A4, A5). The store
