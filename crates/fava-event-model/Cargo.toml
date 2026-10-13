@@ -8,4 +8,5 @@ description = "Shared event-cache values, NIP-09 applicability, and clocks"
 
 [dependencies]
 nostr.workspace = true
+serde.workspace = true
 tokio.workspace = true

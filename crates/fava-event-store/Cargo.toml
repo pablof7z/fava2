@@ -1,0 +1,12 @@
+[package]
+name = "fava-event-store"
+autotests = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Physical storage contract for Fava event records"
+
+[dependencies]
+fava-event-model.workspace = true
+nostr.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "fava-event-store-sqlite"
+autotests = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "SQLite physical event-record storage for Fava"
+
+[dependencies]
+fava-event-model.workspace = true
+fava-event-store.workspace = true
+nostr.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true

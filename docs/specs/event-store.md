@@ -742,7 +742,30 @@ The user decided these; master does not do them.
   event is useful. The source-neutral behavior remains valuable. This does not approve r33's two
   independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
 
-## Design
+- A29. **Physical-backend implementation decision (2026-10-13).** `StoreBackend` is below the
+  future cache/Events composition and returns its own ordinary errors. It writes and reads full
+  `EventRecord`s, reads named bodies and `Supporting` facts, and physically counts, contains and
+  removes current records. SQLite retains deletion events and the coordinate fact last directed by
+  Events when their current record rows are retired; it makes no visibility, replacement, deletion,
+  validation or trust decision of its own.
+
+## Current physical backend slice
+
+`StoreBackend` has
+`write`, `read`, `read_named`, `count`, `contains` and `remove`; each adapter returns its own
+ordinary physical error. `read` returns physical candidate records, and `read_named` returns the
+named bodies and relay facts plus retained deletion and Events-directed coordinate facts. The
+backend has no worker or observation policy.
+
+SQLite serializes the existing `EventRecord` and `Event` values directly. Candidate removal deletes
+only the record row; deletion and coordinate facts remain available to `read_named`. This preserves
+support when Events retires a body without creating a second Nostr usefulness or replacement
+reducer in the adapter.
+
+## Superseded cache-store design (historical)
+
+The following earlier design assigned selection, expiry, and caller failure policy to the store.
+It is historical and does not constrain the current `StoreBackend` slice above.
 
 ### The contract
 
