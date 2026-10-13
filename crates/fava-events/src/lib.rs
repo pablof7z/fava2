@@ -20,16 +20,12 @@ pub struct Events {
 }
 
 struct Inner {
+    changes: Mutex<()>,
     direct: Mutex<Retained>,
     sources: Mutex<Vec<Arc<dyn Source>>>,
-    cache: Mutex<Option<Arc<Cache>>>,
+    cache: Mutex<Option<Arc<dyn EventCache>>>,
     observations: Mutex<Vec<Weak<ObservationInner>>>,
     expiry: Arc<Expiry>,
-}
-
-struct Cache {
-    source: Arc<dyn EventCache>,
-    retained: Mutex<Retained>,
 }
 
 #[derive(Clone, Default)]
@@ -56,6 +52,7 @@ impl Default for Events {
             changed: Condvar::new(),
         });
         let inner = Arc::new(Inner {
+            changes: Mutex::new(()),
             direct: Mutex::new(Retained::default()),
             sources: Mutex::new(Vec::new()),
             cache: Mutex::new(None),
@@ -93,26 +90,27 @@ impl Events {
         B: StoreBackend + Clone + Send + Sync + 'static,
     {
         let events = Self::new();
-        let cache = Arc::new(Cache {
-            source: Arc::new(store),
-            retained: Mutex::new(Retained::default()),
-        });
         *events
             .inner
             .cache
             .lock()
-            .expect("event cache lock poisoned") = Some(cache);
+            .expect("event cache lock poisoned") = Some(Arc::new(store));
         events
     }
 
     /// Adds a source to the one combined read path.
     pub fn add_source(&self, source: Arc<dyn Source>) {
+        let _changes = self
+            .inner
+            .changes
+            .lock()
+            .expect("event changes lock poisoned");
         self.inner
             .sources
             .lock()
             .expect("event sources lock poisoned")
             .push(source);
-        self.refresh_observations();
+        self.refresh_observations_locked();
     }
 
     /// Updates the record known directly by Events.
@@ -125,70 +123,61 @@ impl Events {
             return;
         }
 
-        let cache = self.cache();
-        let cached = cache
-            .as_ref()
-            .map(|cache| {
-                cache
-                    .retained
-                    .lock()
-                    .expect("event cache state lock poisoned")
-                    .clone()
-            })
-            .unwrap_or_default();
+        let _changes = self
+            .inner
+            .changes
+            .lock()
+            .expect("event changes lock poisoned");
+        let sources = self.sources();
+        let support = sources_support(&sources, &names_for(record.event()));
         let update = {
             let mut direct = self
                 .inner
                 .direct
                 .lock()
                 .expect("event records lock poisoned");
-            admit(&mut direct, &cached, record, Timestamp::now())
+            admit(&mut direct, &support, record, Timestamp::now())
         };
-        if let Some((stored, retired)) = update
-            && let Some(cache) = cache
-        {
-            apply(
-                &mut cache
-                    .retained
-                    .lock()
-                    .expect("event cache state lock poisoned"),
-                &stored,
-                &retired,
-            );
-            cache.source.persist(vec![stored], retired);
+        if let Some((stored, retired)) = update {
+            for observation in self.observations() {
+                observation.reduce(&stored, &retired);
+            }
+            if let Some(cache) = self.cache() {
+                cache.persist(vec![stored], retired);
+            }
         }
-        self.refresh_observations();
+        self.refresh_observations_locked();
     }
 
     /// Returns the current combined selection.
-    pub fn query(&self, filters: &[Filter], cache: bool) -> Vec<EventRecord> {
-        let selection_filters = without_limits(filters);
-        if cache {
-            self.seed_cache(&selection_filters);
-        }
-        self.select(filters, cache)
+    pub fn query(
+        &self,
+        filters: &[Filter],
+        cache: bool,
+        admitted_relays: Option<BTreeSet<RelayUrl>>,
+    ) -> Vec<EventRecord> {
+        let cached = self.read_cache(&without_limits(filters), cache);
+        let _changes = self
+            .inner
+            .changes
+            .lock()
+            .expect("event changes lock poisoned");
+        self.select(filters, &cached, admitted_relays.as_ref())
     }
 
-    fn select(&self, filters: &[Filter], cache: bool) -> Vec<EventRecord> {
-        let sources = self
-            .inner
-            .sources
-            .lock()
-            .expect("event sources lock poisoned")
-            .clone();
+    fn select(
+        &self,
+        filters: &[Filter],
+        cached: &Retained,
+        admitted_relays: Option<&BTreeSet<RelayUrl>>,
+    ) -> Vec<EventRecord> {
+        let sources = self.sources();
         let direct = self
             .inner
             .direct
             .lock()
             .expect("event records lock poisoned")
             .clone();
-        let cached = cache.then(|| self.cache()).flatten().map(|cache| {
-            cache
-                .retained
-                .lock()
-                .expect("event cache state lock poisoned")
-                .clone()
-        });
         let selection_filters = without_limits(filters);
         let mut candidates: Vec<_> = direct
             .records
@@ -199,15 +188,13 @@ impl Events {
         for source in &sources {
             candidates.extend(source.select(&selection_filters));
         }
-        if let Some(cached) = &cached {
-            candidates.extend(
-                cached
-                    .records
-                    .values()
-                    .filter(|record| matches_any(record.event(), &selection_filters))
-                    .cloned(),
-            );
-        }
+        candidates.extend(
+            cached
+                .records
+                .values()
+                .filter(|record| matches_any(record.event(), &selection_filters))
+                .cloned(),
+        );
 
         let names = Names {
             ids: candidates.iter().map(EventRecord::id).collect(),
@@ -223,14 +210,24 @@ impl Events {
                 .map(|source| source.support(&names))
                 .collect::<Vec<_>>(),
         );
-        if let Some(cached) = &cached {
-            support.push(support_for(cached, &names));
-        }
-        apply_limits(select(candidates, support, Timestamp::now()), filters)
+        support.push(support_for(cached, &names));
+        let records = select(candidates, support, Timestamp::now());
+        apply_limits(
+            records
+                .into_iter()
+                .filter(|record| admitted(record, admitted_relays))
+                .collect(),
+            filters,
+        )
     }
 
     /// Counts the current combined selection without each filter's read limit.
-    pub fn count(&self, filters: &[Filter], cache: bool) -> u64 {
+    pub fn count(
+        &self,
+        filters: &[Filter],
+        cache: bool,
+        admitted_relays: Option<BTreeSet<RelayUrl>>,
+    ) -> u64 {
         let filters: Vec<_> = filters
             .iter()
             .cloned()
@@ -239,25 +236,37 @@ impl Events {
                 filter
             })
             .collect();
-        self.query(&filters, cache).len() as u64
+        self.query(&filters, cache, admitted_relays).len() as u64
     }
 
     /// Starts a source-neutral observation of the combined selection.
-    pub fn observe(&self, filters: Vec<Filter>, cache: bool) -> Observation {
-        let records = Arc::<[EventRecord]>::from(self.query(&filters, cache));
+    pub fn observe(
+        &self,
+        filters: Vec<Filter>,
+        cache: bool,
+        admitted_relays: Option<BTreeSet<RelayUrl>>,
+    ) -> Observation {
+        let cached = self.read_cache(&without_limits(&filters), cache);
         let inner = Arc::new(ObservationInner {
             filters: Mutex::new(filters),
             cache: Mutex::new(cache),
-            records: Value::new(records),
+            admitted_relays: Mutex::new(admitted_relays),
+            cached: Mutex::new(cached),
+            records: Value::new(Arc::from([])),
             occurrences: Mutex::new(VecDeque::new()),
             occurrence_changes: Value::new(()),
         });
+        let _changes = self
+            .inner
+            .changes
+            .lock()
+            .expect("event changes lock poisoned");
         self.inner
             .observations
             .lock()
             .expect("event observations lock poisoned")
             .push(Arc::downgrade(&inner));
-        self.reschedule_expiry();
+        self.refresh_observations_locked();
         Observation {
             events: self.clone(),
             inner,
@@ -265,25 +274,30 @@ impl Events {
     }
 
     fn refresh_observations(&self) {
+        let _changes = self
+            .inner
+            .changes
+            .lock()
+            .expect("event changes lock poisoned");
+        self.refresh_observations_locked();
+    }
+
+    fn refresh_observations_locked(&self) {
         let observations = self.observations();
         for observation in observations {
-            let filters = observation
-                .filters
-                .lock()
-                .expect("observation filters lock poisoned")
-                .clone();
-            let cache = *observation
-                .cache
-                .lock()
-                .expect("observation cache lock poisoned");
+            let (filters, cached, admitted_relays) = observation.selection();
             let _ = observation
                 .records
-                .set(Arc::<[EventRecord]>::from(self.select(&filters, cache)));
+                .set(Arc::<[EventRecord]>::from(self.select(
+                    &filters,
+                    &cached,
+                    admitted_relays.as_ref(),
+                )));
         }
         self.reschedule_expiry();
     }
 
-    fn cache(&self) -> Option<Arc<Cache>> {
+    fn cache(&self) -> Option<Arc<dyn EventCache>> {
         self.inner
             .cache
             .lock()
@@ -292,21 +306,23 @@ impl Events {
             .cloned()
     }
 
-    fn seed_cache(&self, filters: &[Filter]) {
-        let Some(cache) = self.cache() else {
-            return;
-        };
-        let read = cache.source.read(filters);
-        merge_cache_read(
-            &mut cache
-                .retained
-                .lock()
-                .expect("event cache state lock poisoned"),
-            read,
-        );
+    fn read_cache(&self, filters: &[Filter], enabled: bool) -> Retained {
+        if !enabled {
+            return Retained::default();
+        }
+        let mut cached = Retained::default();
+        if let Some(cache) = self.cache() {
+            merge_cache_read(&mut cached, cache.read(filters));
+        }
+        cached
     }
 
     fn expire(&self) {
+        let _changes = self
+            .inner
+            .changes
+            .lock()
+            .expect("event changes lock poisoned");
         let now = Timestamp::now();
         let mut retired = self
             .inner
@@ -314,29 +330,27 @@ impl Events {
             .lock()
             .expect("event records lock poisoned")
             .remove_expired(now);
-        if let Some(cache) = self.cache() {
-            retired.extend(
-                cache
-                    .retained
-                    .lock()
-                    .expect("event cache state lock poisoned")
-                    .remove_expired(now),
-            );
-            if !retired.is_empty() {
-                cache.source.persist(Vec::new(), retired);
-            }
+        for observation in self.observations() {
+            retired.extend(observation.expire(now));
+        }
+        if let Some(cache) = self.cache()
+            && !retired.is_empty()
+        {
+            cache.persist(Vec::new(), retired);
         }
     }
 
     fn deliver_occurrence(&self, record: EventRecord) {
+        let _changes = self
+            .inner
+            .changes
+            .lock()
+            .expect("event changes lock poisoned");
         let observations = self.observations();
         for observation in observations {
-            let filters = observation
-                .filters
-                .lock()
-                .expect("observation filters lock poisoned")
-                .clone();
-            if matches_any(record.event(), &filters) {
+            let (filters, _, admitted_relays) = observation.selection();
+            if matches_any(record.event(), &filters) && admitted(&record, admitted_relays.as_ref())
+            {
                 observation
                     .occurrences
                     .lock()
@@ -355,6 +369,14 @@ impl Events {
             .expect("event observations lock poisoned");
         observations.retain(|observation| observation.strong_count() != 0);
         observations.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    fn sources(&self) -> Vec<Arc<dyn Source>> {
+        self.inner
+            .sources
+            .lock()
+            .expect("event sources lock poisoned")
+            .clone()
     }
 
     fn reschedule_expiry(&self) {
@@ -433,6 +455,8 @@ pub struct Observation {
 struct ObservationInner {
     filters: Mutex<Vec<Filter>>,
     cache: Mutex<bool>,
+    admitted_relays: Mutex<Option<BTreeSet<RelayUrl>>>,
+    cached: Mutex<Retained>,
     records: Value<Arc<[EventRecord]>>,
     occurrences: Mutex<VecDeque<EventRecord>>,
     occurrence_changes: Value<()>,
@@ -450,10 +474,19 @@ impl Observation {
         }
     }
 
-    pub fn refilter(&self, filters: Vec<Filter>, cache: bool) {
-        if cache {
-            self.events.seed_cache(&without_limits(&filters));
-        }
+    pub fn refilter(
+        &self,
+        filters: Vec<Filter>,
+        cache: bool,
+        admitted_relays: Option<BTreeSet<RelayUrl>>,
+    ) {
+        let cached = self.events.read_cache(&without_limits(&filters), cache);
+        let _changes = self
+            .events
+            .inner
+            .changes
+            .lock()
+            .expect("event changes lock poisoned");
         *self
             .inner
             .filters
@@ -464,7 +497,17 @@ impl Observation {
             .cache
             .lock()
             .expect("observation cache lock poisoned") = cache;
-        self.events.refresh_observations();
+        *self
+            .inner
+            .admitted_relays
+            .lock()
+            .expect("observation admission lock poisoned") = admitted_relays;
+        *self
+            .inner
+            .cached
+            .lock()
+            .expect("observation cache snapshot lock poisoned") = cached;
+        self.events.refresh_observations_locked();
     }
 
     pub fn close(self) {}
@@ -489,6 +532,51 @@ impl Occurrences {
     }
 }
 
+impl ObservationInner {
+    fn selection(&self) -> (Vec<Filter>, Retained, Option<BTreeSet<RelayUrl>>) {
+        let filters = self
+            .filters
+            .lock()
+            .expect("observation filters lock poisoned")
+            .clone();
+        let cache = *self.cache.lock().expect("observation cache lock poisoned");
+        let cached = if cache {
+            self.cached
+                .lock()
+                .expect("observation cache snapshot lock poisoned")
+                .clone()
+        } else {
+            Retained::default()
+        };
+        let admitted_relays = self
+            .admitted_relays
+            .lock()
+            .expect("observation admission lock poisoned")
+            .clone();
+        (filters, cached, admitted_relays)
+    }
+
+    fn reduce(&self, record: &EventRecord, retired: &BTreeSet<EventId>) {
+        if *self.cache.lock().expect("observation cache lock poisoned") {
+            reduce(
+                &mut self
+                    .cached
+                    .lock()
+                    .expect("observation cache snapshot lock poisoned"),
+                record,
+                retired,
+            );
+        }
+    }
+
+    fn expire(&self, now: Timestamp) -> BTreeSet<EventId> {
+        self.cached
+            .lock()
+            .expect("observation cache snapshot lock poisoned")
+            .remove_expired(now)
+    }
+}
+
 impl Retained {
     fn remove_expired(&mut self, now: Timestamp) -> BTreeSet<EventId> {
         let retired: BTreeSet<_> = self
@@ -502,60 +590,59 @@ impl Retained {
         self.support
             .relays
             .retain(|id, _| self.records.contains_key(id));
-        self.support.deletions.retain(|event| !expired(event, now));
-        self.support.newest.retain(|_, event| !expired(event, now));
         retired
     }
 }
 
 fn admit(
     direct: &mut Retained,
-    cached: &Retained,
+    source_support: &Supporting,
     incoming: EventRecord,
     now: Timestamp,
 ) -> Option<(EventRecord, BTreeSet<EventId>)> {
     let mut stored = incoming;
-    for retained in [cached, &*direct] {
-        if let Some(known) = retained.records.get(&stored.id()) {
-            merge_record(&mut stored, known);
-        }
+    if let Some(known) = direct.records.get(&stored.id()) {
+        merge_record(&mut stored, known);
     }
+    merge_support_record(&mut stored, source_support);
     if expired(stored.event(), now)
-        || is_deleted(stored.event(), direct, cached)
-        || is_superseded(stored.event(), direct, cached)
+        || is_deleted(stored.event(), direct, source_support)
+        || is_superseded(stored.event(), direct, source_support)
     {
         return None;
     }
 
-    let retired = retired_by(&stored, direct, cached);
+    let retired = retired_by(&stored, direct);
     apply(direct, &stored, &retired);
     Some((stored, retired))
 }
 
-fn is_deleted(event: &Event, direct: &Retained, cached: &Retained) -> bool {
-    [direct, cached]
-        .into_iter()
-        .flat_map(|retained| retained.support.deletions.iter())
+fn is_deleted(event: &Event, direct: &Retained, source_support: &Supporting) -> bool {
+    direct
+        .support
+        .deletions
+        .iter()
+        .chain(source_support.deletions.iter())
         .any(|deletion| deletes(deletion, event))
 }
 
-fn is_superseded(event: &Event, direct: &Retained, cached: &Retained) -> bool {
+fn is_superseded(event: &Event, direct: &Retained, source_support: &Supporting) -> bool {
     let Some(coordinate) = event.coordinate() else {
         return false;
     };
-    [direct, cached].into_iter().any(|retained| {
-        retained
-            .support
-            .newest
-            .get(&coordinate)
-            .is_some_and(|newest| supersedes(newest, event))
-    })
+    [
+        direct.support.newest.get(&coordinate),
+        source_support.newest.get(&coordinate),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|newest| supersedes(newest, event))
 }
 
-fn retired_by(record: &EventRecord, direct: &Retained, cached: &Retained) -> BTreeSet<EventId> {
-    [direct, cached]
-        .into_iter()
-        .flat_map(|retained| retained.records.values())
+fn retired_by(record: &EventRecord, direct: &Retained) -> BTreeSet<EventId> {
+    direct
+        .records
+        .values()
         .filter(|held| {
             held.id() != record.id()
                 && (deletes(record.event(), held.event())
@@ -573,6 +660,44 @@ fn apply(retained: &mut Retained, record: &EventRecord, retired: &BTreeSet<Event
         .or_insert_with(|| record.clone());
     retain_support(retained, record);
     retained.records.retain(|id, _| !retired.contains(id));
+}
+
+fn reduce(retained: &mut Retained, record: &EventRecord, retired: &BTreeSet<EventId>) {
+    retain_support(retained, record);
+    retained.records.retain(|id, _| !retired.contains(id));
+}
+
+fn merge_support_record(record: &mut EventRecord, support: &Supporting) {
+    if let Some(event) = support.events.get(&record.id()) {
+        merge_body(record, Arc::clone(event));
+    }
+    if let Some(relays) = support.relays.get(&record.id()) {
+        merge_relays(record, relays);
+    }
+}
+
+fn names_for(event: &Event) -> Names {
+    Names {
+        ids: BTreeSet::from([event.id]),
+        addresses: event.coordinate().into_iter().collect(),
+    }
+}
+
+fn sources_support(sources: &[Arc<dyn Source>], names: &Names) -> Supporting {
+    let mut retained = Retained::default();
+    for source in sources {
+        merge_support(&mut retained, source.support(names));
+    }
+    retained.support
+}
+
+fn admitted(record: &EventRecord, admitted_relays: Option<&BTreeSet<RelayUrl>>) -> bool {
+    admitted_relays.is_none_or(|admitted_relays| {
+        record
+            .relays()
+            .keys()
+            .any(|relay| admitted_relays.contains(relay))
+    })
 }
 
 fn retain_support(retained: &mut Retained, record: &EventRecord) {
@@ -814,6 +939,7 @@ mod tests {
     use super::*;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Tag};
     use std::convert::Infallible;
+    use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
@@ -937,6 +1063,83 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct FirstReadOnlyBackend {
+        record: EventRecord,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl StoreBackend for FirstReadOnlyBackend {
+        type Error = io::Error;
+
+        fn write(&self, _: &[EventRecord]) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
+            if self.reads.fetch_add(1, Ordering::Relaxed) == 0 {
+                Ok(matches_any(self.record.event(), filters)
+                    .then(|| self.record.clone())
+                    .into_iter()
+                    .collect())
+            } else {
+                Err(io::Error::other("read failed"))
+            }
+        }
+
+        fn read_named(&self, _: &Names) -> Result<Supporting, Self::Error> {
+            Ok(Default::default())
+        }
+
+        fn count(&self) -> Result<u64, Self::Error> {
+            Ok(0)
+        }
+
+        fn contains(&self, _: &EventId) -> Result<bool, Self::Error> {
+            Ok(false)
+        }
+
+        fn remove(&self, _: &BTreeSet<EventId>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[derive(Clone)]
+    struct BlockingReadBackend {
+        entered: mpsc::Sender<()>,
+        release: Arc<Mutex<mpsc::Receiver<()>>>,
+    }
+
+    impl StoreBackend for BlockingReadBackend {
+        type Error = Infallible;
+
+        fn write(&self, _: &[EventRecord]) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn read(&self, _: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            Ok(Vec::new())
+        }
+
+        fn read_named(&self, _: &Names) -> Result<Supporting, Self::Error> {
+            Ok(Default::default())
+        }
+
+        fn count(&self) -> Result<u64, Self::Error> {
+            Ok(0)
+        }
+
+        fn contains(&self, _: &EventId) -> Result<bool, Self::Error> {
+            Ok(false)
+        }
+
+        fn remove(&self, _: &BTreeSet<EventId>) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn signed_update_keeps_the_same_id_and_accumulates_relay_observation() {
         let events = Events::new();
@@ -948,7 +1151,7 @@ mod tests {
         events.update(record(unsigned, None));
         events.update(record(signed.clone(), Some(Timestamp::from_secs(2))));
 
-        let records = events.query(&[Filter::new().id(signed.id)], false);
+        let records = events.query(&[Filter::new().id(signed.id)], false, None);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].event().sig, signed.sig);
         assert_eq!(
@@ -997,10 +1200,10 @@ mod tests {
 
         assert!(
             events
-                .query(std::slice::from_ref(&filter), false)
+                .query(std::slice::from_ref(&filter), false, None)
                 .is_empty()
         );
-        let observation = events.observe(vec![filter.clone()], true);
+        let observation = events.observe(vec![filter.clone()], true, None);
         assert_eq!(
             observation.records().snapshot().as_ref().as_ref(),
             &[cached.clone()]
@@ -1012,10 +1215,49 @@ mod tests {
         assert_eq!(reads.load(Ordering::Relaxed), 1);
         assert!(
             events
-                .query(std::slice::from_ref(&filter), false)
+                .query(std::slice::from_ref(&filter), false, None)
                 .is_empty()
         );
-        assert_eq!(events.query(&[filter], true), vec![cached]);
+        assert_eq!(events.query(&[filter], true, None), vec![cached]);
+    }
+
+    #[test]
+    fn failed_cache_snapshot_does_not_reuse_another_observations_records() {
+        let cached = record(event(&Keys::generate(), Kind::TextNote, 1), None);
+        let events = Events::with_store(EventStore::new(FirstReadOnlyBackend {
+            record: cached.clone(),
+            reads: Arc::new(AtomicUsize::new(0)),
+        }));
+        let filter = Filter::new().kind(Kind::TextNote);
+
+        let first = events.observe(vec![filter.clone()], true, None);
+        let second = events.observe(vec![filter], true, None);
+
+        assert_eq!(first.records().snapshot().as_ref().as_ref(), &[cached]);
+        assert!(second.records().snapshot().is_empty());
+    }
+
+    #[test]
+    fn opening_after_an_input_keeps_that_input_in_the_initial_observation() {
+        let (entered, waiting) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let events = Events::with_store(EventStore::new(BlockingReadBackend {
+            entered,
+            release: Arc::new(Mutex::new(resume)),
+        }));
+        let opening = {
+            let events = events.clone();
+            std::thread::spawn(move || {
+                events.observe(vec![Filter::new().kind(Kind::TextNote)], true, None)
+            })
+        };
+        waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+        let input = record(event(&Keys::generate(), Kind::TextNote, 1), None);
+        events.update(input.clone());
+        release.send(()).unwrap();
+
+        let observation = opening.join().unwrap();
+        assert_eq!(observation.records().snapshot().as_ref().as_ref(), &[input]);
     }
 
     #[test]
@@ -1026,9 +1268,9 @@ mod tests {
             record: cached.clone(),
             reads: Arc::clone(&reads),
         }));
-        let observation = events.observe(vec![Filter::new().kind(Kind::Metadata)], false);
+        let observation = events.observe(vec![Filter::new().kind(Kind::Metadata)], false, None);
 
-        observation.refilter(vec![Filter::new().kind(Kind::TextNote)], true);
+        observation.refilter(vec![Filter::new().kind(Kind::TextNote)], true, None);
 
         assert_eq!(
             observation.records().snapshot().as_ref().as_ref(),
@@ -1038,7 +1280,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_body_and_relay_facts_merge_into_a_later_input() {
+    fn observation_snapshot_merges_cache_facts_with_later_input() {
         let keys = Keys::generate();
         let signed = event(&keys, Kind::TextNote, 1);
         let cached = record(signed.clone(), None);
@@ -1056,13 +1298,10 @@ mod tests {
         }));
         let filter = Filter::new().id(signed.id);
 
-        assert_eq!(
-            events.query(std::slice::from_ref(&filter), true),
-            vec![cached]
-        );
+        let observation = events.observe(vec![filter], true, None);
         events.update(incoming);
 
-        let records = events.query(&[filter], false);
+        let records = observation.records().snapshot();
         assert_eq!(records[0].event().sig, signed.sig);
         assert_eq!(
             records[0].relays().get(&relay),
@@ -1137,19 +1376,130 @@ mod tests {
         events.add_source(Arc::new(Current(new.clone())));
 
         assert_eq!(
-            events.query(&[Filter::new().id(old.id())], false),
+            events.query(&[Filter::new().id(old.id())], false, None),
             Vec::<EventRecord>::new()
         );
         assert_eq!(
-            events.query(&[Filter::new().id(new.id())], false),
+            events.query(&[Filter::new().id(new.id())], false, None),
             vec![new]
         );
     }
 
     #[test]
+    fn source_deletion_and_newest_facts_reject_useless_input() {
+        struct Facts(Supporting);
+
+        impl Source for Facts {
+            fn select(&self, _: &[Filter]) -> Vec<EventRecord> {
+                Vec::new()
+            }
+
+            fn support(&self, _: &Names) -> Supporting {
+                self.0.clone()
+            }
+        }
+
+        let keys = Keys::generate();
+        let old = record(event(&keys, Kind::Metadata, 1), None);
+        let newer = event(&keys, Kind::Metadata, 2);
+        let deletion = event_with_tags(&keys, Kind::EventDeletion, 3, [Tag::event(old.id())]);
+        let (operations, received) = mpsc::channel();
+        let events = Events::with_store(EventStore::new(RecordingBackend { operations }));
+        events.add_source(Arc::new(Facts(Supporting {
+            deletions: vec![Arc::new(deletion)],
+            newest: BTreeMap::from([(newer.coordinate().unwrap(), Arc::new(newer))]),
+            ..Default::default()
+        })));
+
+        events.update(old.clone());
+
+        assert!(
+            events
+                .query(&[Filter::new().id(old.id())], false, None)
+                .is_empty()
+        );
+        assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
+    }
+
+    #[test]
+    fn scope_admission_uses_combined_relay_facts_for_records_and_occurrences() {
+        struct RelayFact {
+            id: EventId,
+            relay: RelayUrl,
+        }
+
+        impl Source for RelayFact {
+            fn select(&self, _: &[Filter]) -> Vec<EventRecord> {
+                Vec::new()
+            }
+
+            fn support(&self, names: &Names) -> Supporting {
+                names
+                    .ids
+                    .contains(&self.id)
+                    .then(|| Supporting {
+                        relays: BTreeMap::from([(
+                            self.id,
+                            BTreeMap::from([(self.relay.clone(), None)]),
+                        )]),
+                        ..Default::default()
+                    })
+                    .unwrap_or_default()
+            }
+        }
+
+        let events = Events::new();
+        let record = record(event(&Keys::generate(), Kind::TextNote, 1), None);
+        let admitted_relay = RelayUrl::parse("wss://admitted.example").unwrap();
+        events.add_source(Arc::new(RelayFact {
+            id: record.id(),
+            relay: admitted_relay.clone(),
+        }));
+        events.update(record.clone());
+        let admitted = Some(BTreeSet::from([admitted_relay.clone()]));
+
+        assert_eq!(
+            events.query(&[Filter::new().id(record.id())], false, admitted.clone()),
+            vec![EventRecord::new(
+                Arc::clone(record.event()),
+                BTreeMap::from([
+                    (RelayUrl::parse("wss://relay.example").unwrap(), None),
+                    (admitted_relay.clone(), None),
+                ]),
+            )]
+        );
+        assert_eq!(
+            events.count(&[Filter::new().id(record.id())], false, admitted.clone()),
+            1
+        );
+        let bare = EventRecord::new(
+            Arc::new(event(&Keys::generate(), Kind::TextNote, 2)),
+            BTreeMap::new(),
+        );
+        events.update(bare.clone());
+        assert!(
+            events
+                .query(&[Filter::new().id(bare.id())], false, admitted.clone())
+                .is_empty()
+        );
+
+        let observation = events.observe(
+            vec![Filter::new().kind(Kind::Custom(20_001))],
+            false,
+            admitted,
+        );
+        let transient = EventRecord::new(
+            Arc::new(event(&Keys::generate(), Kind::Custom(20_001), 2)),
+            BTreeMap::from([(admitted_relay, None)]),
+        );
+        events.update(transient.clone());
+        assert_eq!(observation.occurrences().next(), Some(transient));
+    }
+
+    #[test]
     fn observation_refreshes_through_the_same_selection_as_query() {
         let events = Events::new();
-        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false);
+        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
         let note = event(&Keys::generate(), Kind::TextNote, 1);
         events.update(record(note.clone(), None));
 
@@ -1177,17 +1527,71 @@ mod tests {
 
         assert!(
             events
-                .query(&[Filter::new().id(old.id())], false)
+                .query(&[Filter::new().id(old.id())], false, None)
                 .is_empty()
         );
         assert!(
             events
-                .query(&[Filter::new().id(note.id())], false)
+                .query(&[Filter::new().id(note.id())], false, None)
                 .is_empty()
         );
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::Metadata)], false),
+            events.query(&[Filter::new().kind(Kind::Metadata)], false, None),
             vec![new]
+        );
+    }
+
+    #[test]
+    fn expiry_removes_bodies_without_forgetting_deletion_or_replacement_facts() {
+        let keys = Keys::generate();
+        let old = record(
+            event_with_tags(
+                &keys,
+                Kind::Metadata,
+                1,
+                [Tag::expiration(Timestamp::from_secs(1))],
+            ),
+            None,
+        );
+        let newer = record(
+            event_with_tags(
+                &keys,
+                Kind::Metadata,
+                2,
+                [Tag::expiration(Timestamp::from_secs(1))],
+            ),
+            None,
+        );
+        let deleted = record(
+            event_with_tags(
+                &keys,
+                Kind::EventDeletion,
+                3,
+                [
+                    Tag::event(old.id()),
+                    Tag::expiration(Timestamp::from_secs(1)),
+                ],
+            ),
+            None,
+        );
+        let mut retained = Retained::default();
+        apply(&mut retained, &old, &BTreeSet::new());
+        apply(&mut retained, &newer, &BTreeSet::from([old.id()]));
+        apply(&mut retained, &deleted, &BTreeSet::new());
+
+        retained.remove_expired(Timestamp::from_secs(u64::MAX));
+
+        assert!(retained.records.is_empty());
+        assert_eq!(
+            retained.support.deletions,
+            vec![Arc::clone(deleted.event())]
+        );
+        assert_eq!(
+            retained
+                .support
+                .newest
+                .get(&newer.event().coordinate().unwrap()),
+            Some(newer.event())
         );
     }
 
@@ -1220,7 +1624,7 @@ mod tests {
         events.add_source(Arc::new(Limited(second.clone())));
 
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::TextNote).limit(1)], false),
+            events.query(&[Filter::new().kind(Kind::TextNote).limit(1)], false, None),
             vec![second]
         );
     }
@@ -1228,14 +1632,15 @@ mod tests {
     #[test]
     fn ephemeral_events_are_occurrences_not_retained_records() {
         let events = Events::new();
-        let observation = events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false);
+        let observation =
+            events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
         let ephemeral = record(event(&Keys::generate(), Kind::Custom(20_001), 1), None);
 
         events.update(ephemeral.clone());
 
         assert!(
             events
-                .query(&[Filter::new().kind(Kind::Custom(20_001))], false)
+                .query(&[Filter::new().kind(Kind::Custom(20_001))], false, None)
                 .is_empty()
         );
         assert!(observation.records().snapshot().is_empty());
@@ -1257,7 +1662,7 @@ mod tests {
             None,
         );
         events.update(record);
-        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false);
+        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
         let records = observation.records();
         let revision = records.revision();
 
@@ -1295,7 +1700,7 @@ mod tests {
             ),
             None,
         ))));
-        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false);
+        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
         let records = observation.records();
         let revision = records.revision();
 
@@ -1308,7 +1713,7 @@ mod tests {
     #[test]
     fn repeated_expiring_updates_schedule_one_owner_refresh() {
         let events = Events::new();
-        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false);
+        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
         let records = observation.records();
         let expiration = Timestamp::from_secs(Timestamp::now().as_secs() + 1);
         let signed = event_with_tags(

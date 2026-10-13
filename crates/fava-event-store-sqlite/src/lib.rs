@@ -83,13 +83,24 @@ impl StoreBackend for SqliteStoreBackend {
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         for record in records {
+            let existing = transaction
+                .query_row(
+                    "SELECT record FROM records WHERE id = ?1",
+                    [record.id().as_bytes().as_slice()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            let record = match existing {
+                Some(existing) => merge_record(serde_json::from_str(&existing)?, record),
+                None => record.clone(),
+            };
             let event = record.event();
             transaction.execute(
                 "INSERT INTO records (id, record) VALUES (?1, ?2) \
                  ON CONFLICT(id) DO UPDATE SET record = excluded.record",
                 params![
                     record.id().as_bytes().as_slice(),
-                    serde_json::to_string(record)?
+                    serde_json::to_string(&record)?
                 ],
             )?;
             if event.kind == Kind::EventDeletion {
@@ -214,6 +225,26 @@ impl StoreBackend for SqliteStoreBackend {
     }
 }
 
+fn merge_record(held: EventRecord, incoming: &EventRecord) -> EventRecord {
+    let event = if held.event().sig.is_none() && incoming.event().sig.is_some() {
+        Arc::clone(incoming.event())
+    } else {
+        Arc::clone(held.event())
+    };
+    let mut relays = held.relays().clone();
+    for (relay, incoming) in incoming.relays() {
+        relays
+            .entry(relay.clone())
+            .and_modify(|known| {
+                if incoming > known {
+                    *known = *incoming;
+                }
+            })
+            .or_insert(*incoming);
+    }
+    EventRecord::new(event, relays)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +331,41 @@ mod tests {
         store.remove(&BTreeSet::from([record.id()])).unwrap();
         assert_eq!(store.count().unwrap(), 0);
         assert!(!store.contains(&record.id()).unwrap());
+    }
+
+    #[test]
+    fn writing_a_known_id_keeps_its_signed_body_and_relay_facts() {
+        let store = SqliteStoreBackend::open(":memory:").unwrap();
+        let signed = event(&Keys::generate(), Kind::TextNote, 1, []);
+        let signed_record = record(signed.clone());
+        let additional = RelayUrl::parse("wss://additional.example").unwrap();
+        let unsigned_record = EventRecord::new(
+            Arc::new(Event {
+                sig: None,
+                ..signed
+            }),
+            BTreeMap::from([(additional.clone(), Some(Timestamp::from_secs(3)))]),
+        );
+
+        store.write(std::slice::from_ref(&signed_record)).unwrap();
+        store.write(std::slice::from_ref(&unsigned_record)).unwrap();
+
+        let stored = store
+            .read(&[Filter::new().id(signed_record.id())])
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(stored.event().sig, signed_record.event().sig);
+        assert_eq!(
+            stored.relays().get(&additional),
+            Some(&Some(Timestamp::from_secs(3)))
+        );
+        assert!(
+            signed_record
+                .relays()
+                .iter()
+                .all(|(relay, seen)| stored.relays().get(relay) == Some(seen))
+        );
     }
 
     #[test]
