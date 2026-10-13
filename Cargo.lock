@@ -384,10 +384,15 @@ dependencies = [
 name = "fava-publications"
 version = "0.1.0"
 dependencies = [
+ "fava-accounts",
  "fava-event-model",
+ "fava-relay",
+ "fava-routing",
  "fava-scope",
+ "fava-signer-local",
  "nostr",
  "serde",
+ "tokio",
 ]
 
 [[package]]

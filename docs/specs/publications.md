@@ -1430,6 +1430,11 @@ publication's cache-read setting grants no write exclusion.
   `EventRecord`s with the resolved scope that directed each intent. It is a `Source` of those
   retained records; signing and relay delivery remain independent producers and do not call a
   concrete Events instance.
+- A31. **Producer execution decision (2026-10-14).** Opening Publications with its assembled
+  signing, routing and relay producers resumes saved intents immediately. The saved scope supplies
+  explicit targets and routing adds targets as it resolves; observed relay facts are never made
+  into targets. A completed signature replaces the retained body, and an accepted relay answer
+  records its observation time in that full record.
 
 ## Design
 

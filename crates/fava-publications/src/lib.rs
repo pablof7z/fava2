@@ -1,13 +1,16 @@
 //! Durable publication intents and their retained event records.
 #![doc = include_str!("../README.md")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fava_event_model::{EventRecord, Names, Source, Supporting, matches_filter, supersedes};
+use fava_accounts::Accounts;
+use fava_event_model::{Event, EventRecord, Names, Source, Supporting, matches_filter, supersedes};
+use fava_relay::{Relay, Sent};
+use fava_routing::{RouteRequest, Routing};
 use fava_scope::ResolvedScope;
 use nostr::prelude::{Filter, Kind, RelayUrl, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -49,14 +52,14 @@ pub struct PublicationRecord {
     pub id: PublicationId,
     pub record: EventRecord,
     pub scope: ResolvedScope,
+    pub targets: BTreeSet<RelayUrl>,
     pub answers: BTreeMap<RelayUrl, RelayAnswer>,
     pub stopped: bool,
 }
 
 impl PublicationRecord {
     pub fn unanswered_relays(&self) -> impl Iterator<Item = &RelayUrl> {
-        self.scope
-            .work_relays()
+        self.targets
             .iter()
             .filter(|relay| !self.answers.contains_key(*relay))
     }
@@ -86,6 +89,28 @@ pub trait PublicationStore: Send + Sync + 'static {
     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure>;
 }
 
+/// The assembled producers that advance saved publication intents.
+#[derive(Clone)]
+pub struct PublicationDelivery {
+    accounts: Accounts,
+    routing: Routing,
+    relay: Arc<dyn Fn(RelayUrl) -> Relay + Send + Sync>,
+}
+
+impl PublicationDelivery {
+    pub fn new(
+        accounts: Accounts,
+        routing: Routing,
+        relay: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            accounts,
+            routing,
+            relay: Arc::new(relay),
+        }
+    }
+}
+
 /// A publication could not be admitted.
 #[derive(Debug)]
 pub enum PublishError {
@@ -109,6 +134,8 @@ impl std::error::Error for PublishError {}
 pub struct Publications {
     store: Arc<dyn PublicationStore>,
     records: Arc<Mutex<BTreeMap<PublicationId, PublicationRecord>>>,
+    delivery: Option<PublicationDelivery>,
+    running: Arc<Mutex<BTreeSet<PublicationId>>>,
 }
 
 impl Publications {
@@ -122,7 +149,39 @@ impl Publications {
         Ok(Self {
             store,
             records: Arc::new(Mutex::new(records)),
+            delivery: None,
+            running: Arc::new(Mutex::new(BTreeSet::new())),
         })
+    }
+
+    /// Opens stored intents and resumes their signing, routing, and sends.
+    pub fn open_with_delivery(
+        store: impl PublicationStore,
+        delivery: PublicationDelivery,
+    ) -> Result<Self, StoreFailure> {
+        let store = Arc::new(store);
+        let records: BTreeMap<_, _> = store
+            .load()?
+            .into_iter()
+            .map(|record| (record.id, record))
+            .collect();
+        let publications = Self {
+            store,
+            records: Arc::new(Mutex::new(records)),
+            delivery: Some(delivery),
+            running: Arc::new(Mutex::new(BTreeSet::new())),
+        };
+        let ids = publications
+            .records
+            .lock()
+            .expect("publication records lock poisoned")
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        for id in ids {
+            publications.resume(id);
+        }
+        Ok(publications)
     }
 
     /// Retains one full record and the resolved scope that directed it.
@@ -135,13 +194,15 @@ impl Publications {
             return Err(PublishError::NoDeliveryPath);
         }
         let mut relays = record.relays().clone();
-        for relay in scope.work_relays() {
+        let targets = scope.work_relays().clone();
+        for relay in &targets {
             relays.entry(relay.clone()).or_insert(None);
         }
         let publication = PublicationRecord {
             id: PublicationId::new(),
             record: EventRecord::new(Arc::clone(record.event()), relays),
             scope,
+            targets,
             answers: BTreeMap::new(),
             stopped: false,
         };
@@ -151,6 +212,7 @@ impl Publications {
             .lock()
             .expect("publication records lock poisoned")
             .insert(id, publication);
+        self.resume(id);
         Ok(id)
     }
 
@@ -203,6 +265,143 @@ impl Publications {
         change(&mut publication);
         self.store.save(&publication)?;
         records.insert(id, publication);
+        Ok(())
+    }
+
+    fn resume(&self, id: PublicationId) {
+        let Some(delivery) = self.delivery.clone() else {
+            return;
+        };
+        if !self
+            .running
+            .lock()
+            .expect("publication runners lock poisoned")
+            .insert(id)
+        {
+            return;
+        }
+        let publications = self.clone();
+        tokio::spawn(async move {
+            publications.deliver(id, delivery).await;
+            publications
+                .running
+                .lock()
+                .expect("publication runners lock poisoned")
+                .remove(&id);
+        });
+    }
+
+    async fn deliver(&self, id: PublicationId, delivery: PublicationDelivery) {
+        let Some(record) = self.publication(id) else {
+            return;
+        };
+        if record.stopped {
+            return;
+        }
+        let Some(event) = self.signed_event(id, &delivery, &record).await else {
+            return;
+        };
+        let route = record.scope.uses_routers().then(|| {
+            delivery
+                .routing
+                .route(RouteRequest::publication(event.clone()))
+        });
+        loop {
+            if let Some(route) = &route {
+                let snapshot = route.snapshot();
+                let destinations = snapshot
+                    .destinations()
+                    .iter()
+                    .map(|destination| destination.relay().clone());
+                if self.add_targets(id, destinations).is_err() {
+                    return;
+                }
+            }
+            if self
+                .send_pending(id, &delivery, event.clone())
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let Some(route) = &route else {
+                return;
+            };
+            if route.snapshot().finished() || route.live().changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn signed_event(
+        &self,
+        id: PublicationId,
+        delivery: &PublicationDelivery,
+        record: &PublicationRecord,
+    ) -> Option<nostr::prelude::Event> {
+        if let Some(event) = record.record.event().signed() {
+            return Some(event);
+        }
+        let body = record.record.event();
+        let builder = nostr::prelude::EventBuilder::new(body.kind, body.content.clone())
+            .tags(body.tags.clone())
+            .custom_created_at(body.created_at);
+        let author = record.scope.account().unwrap_or(body.pubkey);
+        let mut signing = delivery.accounts.wait_and_sign(builder, author).live();
+        loop {
+            if let Some(result) = signing.snapshot().as_ref() {
+                let signed = result.as_ref().ok()?.clone();
+                let event: Event = signed.clone().into();
+                self.change(id, |publication| {
+                    publication.record =
+                        EventRecord::new(Arc::new(event), publication.record.relays().clone());
+                })
+                .ok()?;
+                return Some(signed);
+            }
+            signing.changed().await.ok()?;
+        }
+    }
+
+    fn add_targets(
+        &self,
+        id: PublicationId,
+        targets: impl IntoIterator<Item = RelayUrl>,
+    ) -> Result<(), StoreFailure> {
+        self.change(id, |publication| {
+            let mut relays = publication.record.relays().clone();
+            for relay in targets {
+                publication.targets.insert(relay.clone());
+                relays.entry(relay).or_insert(None);
+            }
+            publication.record = EventRecord::new(Arc::clone(publication.record.event()), relays);
+        })
+    }
+
+    async fn send_pending(
+        &self,
+        id: PublicationId,
+        delivery: &PublicationDelivery,
+        event: nostr::prelude::Event,
+    ) -> Result<(), StoreFailure> {
+        let Some(record) = self.publication(id) else {
+            return Ok(());
+        };
+        let mut sends = tokio::task::JoinSet::new();
+        for relay in record.unanswered_relays().cloned() {
+            let send = (delivery.relay)(relay.clone()).send(event.clone());
+            sends.spawn(async move { (relay, send.await) });
+        }
+        while let Some(Ok((relay, sent))) = sends.join_next().await {
+            let answer = match sent {
+                Sent::Accepted { message } => RelayAnswer::Accepted {
+                    message,
+                    at: Timestamp::now(),
+                },
+                Sent::Refused { message } => RelayAnswer::Refused { message },
+            };
+            self.answer(id, relay, answer)?;
+        }
         Ok(())
     }
 }
@@ -266,12 +465,18 @@ impl Source for Publications {
 mod tests {
     use super::*;
     use fava_event_model::Event;
-    use fava_scope::{Scope, Sources};
+    use fava_relay::{
+        BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+        TransportWriter,
+    };
+    use fava_scope::{Scope, Sources, Update};
+    use fava_signer_local::LocalSigner;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
     use std::collections::BTreeSet;
+    use tokio::sync::{mpsc, oneshot};
 
-    #[derive(Default)]
-    struct MemoryStore(Mutex<Vec<PublicationRecord>>);
+    #[derive(Clone, Default)]
+    struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
 
     impl PublicationStore for MemoryStore {
         fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
@@ -283,6 +488,33 @@ mod tests {
             records.retain(|record| record.id != publication.id);
             records.push(publication.clone());
             Ok(())
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestTransport(mpsc::UnboundedSender<oneshot::Sender<TransportSession>>);
+
+    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+
+    impl TransportWriter for TestWriter {
+        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(frame);
+            Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
+        }
+    }
+
+    impl Transport for TestTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let connects = self.0.clone();
+            Box::pin(async move {
+                let (session, received) = oneshot::channel();
+                connects
+                    .send(session)
+                    .map_err(|_| TransportError::new("test transport stopped"))?;
+                received
+                    .await
+                    .map_err(|_| TransportError::new("test connection refused"))
+            })
         }
     }
 
@@ -431,5 +663,89 @@ mod tests {
                 at: accepted_at,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn reopens_signs_and_sends_a_saved_intent() {
+        let keys = Keys::generate();
+        let signed = EventBuilder::new(Kind::TextNote, "saved")
+            .finalize(&keys)
+            .unwrap();
+        let unsigned = Event {
+            sig: None,
+            ..signed.clone().into()
+        };
+        let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
+        let scope = ResolvedScope::from(Scope {
+            account: Update::set(Some(keys.public_key())),
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
+                ..Default::default()
+            },
+        });
+        let store = MemoryStore::default();
+        let saved = Publications::open(store.clone()).unwrap();
+        let id = saved
+            .publish(EventRecord::new(Arc::new(unsigned), BTreeMap::new()), scope)
+            .unwrap();
+        drop(saved);
+
+        let accounts = Accounts::new();
+        accounts
+            .add_signer(Arc::new(LocalSigner::new(keys)))
+            .unwrap();
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport(connects));
+        let (records, _) = mpsc::unbounded_channel();
+        let relay = Relay::new(relay_url.clone(), transport, records);
+        let publications = Publications::open_with_delivery(
+            store,
+            PublicationDelivery::new(accounts, Routing::new(), move |_| relay.clone()),
+        )
+        .unwrap();
+
+        let request = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (writes, mut written) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(2);
+        assert!(
+            request
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(writes)),
+                    incoming: received,
+                })
+                .is_ok()
+        );
+        let event = match written.recv().await.unwrap() {
+            OutboundFrame::Event(event) => event,
+            _ => panic!("publication wrote a non-event"),
+        };
+        assert_eq!(event.id, signed.id);
+        incoming
+            .send(Ok(InboundFrame::Ok {
+                event_id: event.id,
+                accepted: true,
+                message: Some("stored".into()),
+            }))
+            .await
+            .unwrap();
+        let publication = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                let publication = publications.publication(id).unwrap();
+                if publication.answers.contains_key(&relay_url) {
+                    return publication;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(publication.record.event().sig.is_some());
+        assert!(matches!(
+            publication.answers.get(&relay_url),
+            Some(RelayAnswer::Accepted { message, .. }) if message == "stored"
+        ));
     }
 }
