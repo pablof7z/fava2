@@ -720,6 +720,11 @@ approving an entire replacement API.
   intended relay represented by `None`. Occurrences use their observation's same rule. Direct and
   ordinary Source supporting deletion/newest facts decide whether incoming input is useful; only
   Events makes that decision.
+- A34. **Occurrence admission implementation decision (2026-10-14).** Before an ephemeral input
+  is matched to an observation, Events combines same-id ordinary Source body and relay facts with
+  it. The observation then applies its existing admission set to that combined relay map, so either
+  an intended (`None`) or observed relay fact qualifies the occurrence. Ephemeral inputs remain
+  unretained, and this composition does not read the optional cache.
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
 - A2. Events receives events that their input already admitted. Its entrypoint neither checks an id

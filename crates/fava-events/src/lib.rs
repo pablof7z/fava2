@@ -346,6 +346,10 @@ impl Events {
             .changes
             .lock()
             .expect("event changes lock poisoned");
+        let sources = self.sources();
+        let support = sources_support(&sources, &names_for(record.event()));
+        let mut record = record;
+        merge_support_record(&mut record, &support);
         let observations = self.observations();
         for observation in observations {
             let (filters, _, admitted_relays) = observation.selection();
@@ -1646,6 +1650,73 @@ mod tests {
         assert!(observation.records().snapshot().is_empty());
         assert_eq!(observation.occurrences().next(), Some(ephemeral));
         assert_eq!(observation.occurrences().next(), None);
+    }
+
+    #[test]
+    fn occurrence_admission_combines_intended_and_observed_source_relays() {
+        struct EphemeralFacts {
+            record: EventRecord,
+        }
+
+        impl Source for EphemeralFacts {
+            fn select(&self, _: &[Filter]) -> Vec<EventRecord> {
+                Vec::new()
+            }
+
+            fn support(&self, names: &Names) -> Supporting {
+                names
+                    .ids
+                    .contains(&self.record.id())
+                    .then(|| Supporting {
+                        events: BTreeMap::from([(
+                            self.record.id(),
+                            Arc::clone(self.record.event()),
+                        )]),
+                        relays: BTreeMap::from([(self.record.id(), self.record.relays().clone())]),
+                        ..Default::default()
+                    })
+                    .unwrap_or_default()
+            }
+        }
+
+        let event = event(&Keys::generate(), Kind::Custom(20_001), 1);
+        let intended = RelayUrl::parse("wss://intended.example").unwrap();
+        let observed = RelayUrl::parse("wss://observed.example").unwrap();
+        let sourced = EventRecord::new(
+            Arc::new(event.clone()),
+            BTreeMap::from([
+                (intended.clone(), None),
+                (observed.clone(), Some(Timestamp::from_secs(2))),
+            ]),
+        );
+        let incoming = EventRecord::new(Arc::new(event), BTreeMap::new());
+        let events = Events::new();
+        events.add_source(Arc::new(EphemeralFacts {
+            record: sourced.clone(),
+        }));
+        let intended_observation = events.observe(
+            vec![Filter::new().kind(Kind::Custom(20_001))],
+            false,
+            Some(BTreeSet::from([intended])),
+        );
+        let observed_observation = events.observe(
+            vec![Filter::new().kind(Kind::Custom(20_001))],
+            false,
+            Some(BTreeSet::from([observed])),
+        );
+
+        events.update(incoming);
+
+        assert_eq!(
+            intended_observation.occurrences().next(),
+            Some(sourced.clone())
+        );
+        assert_eq!(observed_observation.occurrences().next(), Some(sourced));
+        assert!(
+            events
+                .query(&[Filter::new().kind(Kind::Custom(20_001))], false, None)
+                .is_empty()
+        );
     }
 
     #[test]
