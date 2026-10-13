@@ -129,33 +129,41 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         .await
         .unwrap();
 
-    tokio::time::timeout(Duration::from_secs(1), changes.changed())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(records.snapshot().as_ref()[0].id(), signed.id);
-    assert_eq!(
-        fava.default().query(&[filter]),
-        records.snapshot().as_ref().to_vec()
-    );
-
-    tokio::time::timeout(Duration::from_secs(1), async {
+    let accepted = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let saved = store.load().unwrap();
-            if saved.iter().any(|publication| {
-                publication.id == id
-                    && matches!(
-                        publication.answers.get(&relay),
-                        Some(RelayAnswer::Accepted { .. })
-                    )
-            }) {
-                return;
+            let publication = fava.default().publication(id).unwrap();
+            if matches!(
+                publication.answers.get(&relay),
+                Some(RelayAnswer::Accepted { .. })
+            ) {
+                return publication;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
+    assert!(matches!(
+        accepted.record.relays().get(&relay),
+        Some(Some(_))
+    ));
+
+    let visible = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let records = fava.default().query(&[filter.clone()]);
+            if matches!(
+                records.as_slice(),
+                [record] if matches!(record.relays().get(&relay), Some(Some(_)))
+            ) {
+                return records;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    changes.changed().await.unwrap();
+    assert_eq!(records.snapshot().as_ref().to_vec(), visible);
 
     drop(subscription);
     drop(fava);
@@ -166,13 +174,8 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         }),
     )
     .unwrap();
-    drop(reopened);
-    let saved = store.load().unwrap();
-    assert!(saved.iter().any(|publication| {
-        publication.id == id
-            && matches!(
-                publication.answers.get(&relay),
-                Some(RelayAnswer::Accepted { .. })
-            )
-    }));
+    let reopened_publication = reopened.default().publication(id).unwrap();
+    assert_eq!(reopened_publication, accepted);
+    let reopened_records = reopened.default().query(&[filter]);
+    assert_eq!(reopened_records, visible);
 }

@@ -7,7 +7,7 @@ use fava_accounts::Accounts;
 use fava_event_model::EventRecord;
 use fava_events::Events;
 use fava_publications::{
-    PublicationId, PublicationStore, Publications, PublishError, StoreFailure,
+    PublicationId, PublicationRecord, PublicationStore, Publications, PublishError, StoreFailure,
 };
 use fava_relay::{Relay, Transport};
 use fava_routing::Routing;
@@ -74,14 +74,6 @@ impl Fava {
             records,
             defaults: Mutex::new(ResolvedScope::default()),
         });
-        std::thread::spawn({
-            let events = events.clone();
-            move || {
-                while let Some(record) = incoming.blocking_recv() {
-                    events.update(record);
-                }
-            }
-        });
         let relay_owner = {
             let inner = Arc::downgrade(&inner);
             Arc::new(move |url: &RelayUrl, account| {
@@ -90,7 +82,7 @@ impl Fava {
                     .map(|inner| relay(&inner, url.clone(), account))
             })
         };
-        let subscriptions = Subscriptions::new(events, inner.routing.clone(), relay_owner);
+        let subscriptions = Subscriptions::new(events.clone(), inner.routing.clone(), relay_owner);
         let relay_owner = {
             let inner = Arc::downgrade(&inner);
             move |url, account| {
@@ -110,6 +102,14 @@ impl Fava {
             relay_owner,
             inner.records.clone(),
         )?;
+        while let Ok(record) = incoming.try_recv() {
+            events.update(record);
+        }
+        std::thread::spawn(move || {
+            while let Some(record) = incoming.blocking_recv() {
+                events.update(record);
+            }
+        });
         Ok(Self {
             inner,
             subscriptions,
@@ -266,6 +266,9 @@ impl Scoped {
     }
     pub fn publish(&self, record: EventRecord) -> Result<PublicationId, PublishError> {
         self.publications.publish(record, self.scope.clone())
+    }
+    pub fn publication(&self, id: PublicationId) -> Option<PublicationRecord> {
+        self.publications.publication(id)
     }
 }
 

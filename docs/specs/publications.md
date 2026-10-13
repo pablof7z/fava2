@@ -1274,6 +1274,9 @@ publication's cache-read setting grants no write exclusion.
   drain forwards that record to Events; Publications neither calls Events nor becomes an Events
   source in that assembly. Each initial edge still decides any checks before it supplies a record;
   no validation classification is needed.
+- A8a. **Agent assumption (2026-10-14).** Opening retained publications emits each stored full
+  record through that same sender before delivery resumes. This restores Events' direct selection
+  after Fava reopens without making Publications an Events source.
 - A9. A publication owns its destinations and each destination's answer, `Sent::Accepted { message }`
   or `Sent::Refused { message }`, with the relay's exact message. A destination with no answer is
   waiting. These per-intent answers remain separate from the full-event relay observations it
@@ -1375,15 +1378,13 @@ publication's cache-read setting grants no write exclusion.
   The 2026-10-10 ruling removes a separate admission-proof/restoration classification: neither the
   builder's id nor our own signer's signature is rechecked to restore observation. The replacement
   observation interface remains unapproved; no signing request itself is persisted.
-- A21. Every retained publication's event, signed or not, is part of the one event level that all
-  reads use through Publications' source, for as long as the publication is retained; an
-  exclusive read admits it only with matching retained destination intent or actual relay
-  provenance ([Scope](scope.md) A6, the 2026-09-30 correction). Signing,
-  failure, answers and stop do not remove it. [Subscriptions](subscriptions.md) reads it from
-  Publications; a concrete Events handoff is not part of this producer owner. The user described
-  the unsigned event being handed to Events' `accept` before its signature (2026-09-15); the
-  2026-10-14 direction supersedes that coupling for this implementation.
-  Publications does not depend on the event cache keeping an event (see Unsourced).
+- A21. **Superseded source mechanism.** The earlier mechanism made Publications an event source
+  for reads. Under A8 and A8a, admission, every record change, and restoration instead hand the
+  full retained record to Events through Fava's one drain. Events retains all of those bodies and
+  their causal facts, and is the sole owner of usefulness selection. An exclusive read admits a
+  record only with matching retained destination intent or actual relay provenance
+  ([Scope](scope.md) A6, the 2026-09-30 correction). Publications does not depend on the event
+  cache keeping an event (see Unsourced).
 - A22. Tagging and derived builders live in `fava-publications` and return ordinary
   `nostr::EventBuilder` values. `EventBuilderExt::tag_value` adds the tags of a `TagValue`: a `Tag`
   as it is, a `PublicKey` as `p`, an `EventReference` as `e` and `p` plus `a` for a replaceable or

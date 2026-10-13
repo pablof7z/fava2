@@ -412,6 +412,8 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   Subscription demand and Publications delivery both acquire a relay with the retained scope
   account. Fava keys a runtime by relay URL and that account, so work as Alice never reuses a URL
   runtime acquired as Bob.
+- A17. **Agent assumption (2026-10-14).** `Scoped::publication(id)` is a direct inspection of the
+  Publications-owned record. The facade does not retain or reconstruct a second publication view.
 
 ## Design
 
