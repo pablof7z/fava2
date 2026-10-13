@@ -14,7 +14,7 @@ use fava_routing::Routing;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
 use fava_subscriptions::Subscriptions;
 pub use fava_subscriptions::{Demand, Request, Subscription};
-use nostr::prelude::{Filter, RelayUrl};
+use nostr::prelude::{Filter, PublicKey, RelayUrl};
 use tokio::sync::mpsc;
 
 struct Inner {
@@ -22,7 +22,7 @@ struct Inner {
     events: Events,
     routing: Routing,
     transport: Arc<dyn Transport>,
-    relays: Mutex<BTreeMap<RelayUrl, Relay>>,
+    relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>,
     records: mpsc::UnboundedSender<EventRecord>,
     defaults: Mutex<ResolvedScope>,
 }
@@ -42,7 +42,7 @@ impl Fava {
         let subscriptions = Subscriptions::new(
             events.clone(),
             Routing::new(),
-            Arc::new(|_: &RelayUrl| None),
+            Arc::new(|_: &RelayUrl, _: Option<PublicKey>| None),
         );
         let defaults = ResolvedScope::from(Scope {
             sources: Sources {
@@ -84,7 +84,11 @@ impl Fava {
         });
         let relay_owner = {
             let inner = Arc::downgrade(&inner);
-            Arc::new(move |url: &RelayUrl| inner.upgrade().map(|inner| relay(&inner, url.clone())))
+            Arc::new(move |url: &RelayUrl, account| {
+                inner
+                    .upgrade()
+                    .map(|inner| relay(&inner, url.clone(), account))
+            })
         };
         let subscriptions = Subscriptions::new(events, inner.routing.clone(), relay_owner);
         let relay_owner = {
@@ -95,6 +99,7 @@ impl Fava {
                         .upgrade()
                         .expect("publication delivery outlived its Fava owner"),
                     url,
+                    None,
                 )
             }
         };
@@ -157,10 +162,10 @@ impl Fava {
     }
 }
 
-fn relay(inner: &Arc<Inner>, url: RelayUrl) -> Relay {
+fn relay(inner: &Arc<Inner>, url: RelayUrl, account: Option<PublicKey>) -> Relay {
     let mut relays = inner.relays.lock().expect("Fava relays lock poisoned");
     relays
-        .entry(url.clone())
+        .entry((url.clone(), account))
         .or_insert_with(|| Relay::new(url, Arc::clone(&inner.transport), inner.records.clone()))
         .clone()
 }
@@ -360,6 +365,19 @@ mod tests {
         let demands = subscription.demands();
         assert_eq!(demands.len(), 1);
         assert_eq!(demands[0].relay, relay);
+    }
+
+    #[tokio::test]
+    async fn relay_registry_keeps_accounts_separate_at_one_url() {
+        let fava = Fava::new(MemoryStore::default(), Arc::new(UnavailableTransport)).unwrap();
+        let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
+        let first = Keys::generate().public_key();
+        let second = Keys::generate().public_key();
+
+        relay(&fava.inner, relay_url.clone(), Some(first));
+        relay(&fava.inner, relay_url, Some(second));
+
+        assert_eq!(fava.inner.relays.lock().unwrap().len(), 2);
     }
 
     #[test]
