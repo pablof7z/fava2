@@ -47,7 +47,14 @@ impl Drop for Send {
             false
         };
         if empty {
-            pending.remove(&self.event_id);
+            if pending
+                .get(&self.event_id)
+                .is_some_and(|pending| pending.sent_on == 0)
+            {
+                pending.remove(&self.event_id);
+            } else if let Some(pending) = pending.get_mut(&self.event_id) {
+                pending.cancelled = true;
+            }
             self.inner.wake.notify_one();
         }
     }
@@ -57,6 +64,7 @@ struct Pending {
     event: NostrEvent,
     answers: Vec<oneshot::Sender<Sent>>,
     sent_on: u64,
+    cancelled: bool,
 }
 
 struct Inner {
@@ -98,7 +106,12 @@ impl Relay {
                 event,
                 answers: Vec::new(),
                 sent_on: 0,
+                cancelled: false,
             })
+            .cancelled = false;
+        pending
+            .get_mut(&event_id)
+            .expect("pending event was inserted")
             .answers
             .push(answer);
         drop(pending);
@@ -114,7 +127,8 @@ impl Relay {
 async fn run(inner: Arc<Inner>) {
     let mut connection = 0;
     loop {
-        if !has_pending(&inner) {
+        discard_cancelled(&inner);
+        if !has_demand(&inner) {
             inner.wake.notified().await;
             continue;
         }
@@ -126,13 +140,13 @@ async fn run(inner: Arc<Inner>) {
         if write_pending(&inner, &session.writer, connection)
             .await
             .is_err()
-            || !has_pending(&inner)
+            || !has_session_work(&inner, connection)
         {
             continue;
         }
         loop {
             tokio::select! {
-                _ = inner.wake.notified() => if write_pending(&inner, &session.writer, connection).await.is_err() || !has_pending(&inner) { break; },
+                _ = inner.wake.notified() => if write_pending(&inner, &session.writer, connection).await.is_err() || !has_session_work(&inner, connection) { break; },
                 frame = session.incoming.recv() => match frame {
                     Some(Ok(frame)) => if !receive(&inner, frame) { break; },
                     Some(Err(_)) | None => break,
@@ -142,12 +156,30 @@ async fn run(inner: Arc<Inner>) {
     }
 }
 
-fn has_pending(inner: &Inner) -> bool {
-    !inner
+fn discard_cancelled(inner: &Inner) {
+    inner
         .pending
         .lock()
         .expect("relay pending lock poisoned")
-        .is_empty()
+        .retain(|_, pending| !pending.cancelled);
+}
+
+fn has_demand(inner: &Inner) -> bool {
+    inner
+        .pending
+        .lock()
+        .expect("relay pending lock poisoned")
+        .values()
+        .any(|pending| !pending.cancelled)
+}
+
+fn has_session_work(inner: &Inner, connection: u64) -> bool {
+    inner
+        .pending
+        .lock()
+        .expect("relay pending lock poisoned")
+        .values()
+        .any(|pending| !pending.cancelled || pending.sent_on == connection)
 }
 
 async fn write_pending(
@@ -160,7 +192,7 @@ async fn write_pending(
         .lock()
         .expect("relay pending lock poisoned")
         .iter()
-        .filter(|(_, pending)| pending.sent_on != connection)
+        .filter(|(_, pending)| !pending.cancelled && pending.sent_on != connection)
         .map(|(id, pending)| (*id, pending.event.clone()))
         .collect::<Vec<_>>();
     for (id, event) in events {
@@ -213,7 +245,7 @@ fn receive(inner: &Inner, frame: InboundFrame) -> bool {
         }
         _ => {}
     }
-    has_pending(inner)
+    has_demand(inner)
 }
 
 fn emit(inner: &Inner, event: NostrEvent) {
@@ -386,6 +418,43 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>(),
             std::collections::BTreeSet::from([first.id, second.id])
         );
+        drop(incoming);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), requested.recv())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn released_written_send_keeps_only_its_current_socket_answer() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport { connects });
+        let (records, mut received) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            transport,
+            records,
+        );
+        let event = event("late answer");
+        let send = relay.send(event.clone());
+        let request = requested.recv().await.unwrap();
+        let (mut writes, incoming, session) = session();
+        assert!(request.send(session).is_ok());
+        assert!(
+            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id)
+        );
+
+        drop(send);
+        incoming
+            .send(Ok(InboundFrame::Ok {
+                event_id: event.id,
+                accepted: true,
+                message: Some("stored".into()),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(received.recv().await.unwrap().id(), event.id);
         drop(incoming);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), requested.recv())

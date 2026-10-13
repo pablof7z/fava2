@@ -15,6 +15,7 @@ fava-scope.workspace = true
 nostr.workspace = true
 serde.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
 fava-signer-local.workspace = true

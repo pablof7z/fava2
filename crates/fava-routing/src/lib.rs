@@ -6,10 +6,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
+use fava_event_model::Event;
 use fava_live::{Changes, Live, Value};
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::RelayUrl;
-use nostr::prelude::{Event, Filter, PublicKey};
+use nostr::prelude::{Filter, PublicKey};
 use tokio_util::task::TaskTracker;
 
 /// Immutable input for one retained route, passed to every router untouched.
@@ -37,8 +38,8 @@ impl RouteRequest {
     }
 
     /// The retained event at route opening, shared unchanged with routers.
-    pub fn publication(event: Event) -> Self {
-        Self::Publication(Arc::new(event))
+    pub fn publication(event: impl Into<Event>) -> Self {
+        Self::Publication(Arc::new(event.into()))
     }
 
     pub fn as_read(&self) -> Option<&ReadRouteRequest> {

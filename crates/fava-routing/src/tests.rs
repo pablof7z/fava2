@@ -315,7 +315,7 @@ fn publication_recipients_keep_tolerant_public_key_parsing() {
         .finalize(&keys)
         .unwrap();
     assert_eq!(
-        recipients(&event),
+        recipients(&event.into()),
         BTreeSet::from([recipient, hex_recipient])
     );
 }

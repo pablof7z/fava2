@@ -393,6 +393,7 @@ dependencies = [
  "nostr",
  "serde",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -420,6 +421,7 @@ dependencies = [
 name = "fava-routing"
 version = "0.1.0"
 dependencies = [
+ "fava-event-model",
  "fava-live",
  "nostr",
  "tokio",
