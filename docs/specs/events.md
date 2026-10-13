@@ -670,6 +670,15 @@ approving an entire replacement API.
   it makes one combined selection for `query`, `count`, and `observe`. Cache and Publications will
   become Sources in their own later slices, so no cache write API is introduced here.
 
+- A29. **Current event-core correction (2026-10-13).** Direct retained records supply the same
+  deletion and newest-coordinate support as read-only Sources, even when their bodies do not match
+  the requested filters; a combined result applies each filter's limit only after every source has
+  contributed. An ordinary replaceable coordinate is `(kind, pubkey)` and ignores `d`; an
+  addressable coordinate also includes `d`. Ephemeral direct input is delivered only through an
+  observation's occurrence queue, never retained or selected. Events schedules refresh at a
+  retained record's expiry, so an open records view changes without later input. This supersedes
+  A8 and A11's old watch/store delivery mechanics and A23's claim that Events reads no clock.
+
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
 - A2. Events receives events that their input already admitted. Its entrypoint neither checks an id
   or signature nor exposes a validation/trust result. The batch shape and non-validation errors are
@@ -786,7 +795,10 @@ records, then support the selected ids and coordinates with bodies, relay facts,
 newest coordinate versions. Events applies expiry, deletion, and replacement once to that combined
 material. A source's newer version can exclude an older candidate without making an unrequested
 newer id appear in an id-specific result. Observations refresh from that same selection after a
-direct update or source addition.
+direct update, source addition, or retained expiry. Direct retained records provide the same
+support facts. Selection is unbounded while sources are combined; each requested filter's limit is
+then applied to that one result. Ephemeral direct input goes only to matching observation
+occurrences and never enters retained records or query results.
 
 This slice intentionally introduces no cache persistence or producer integration. A cache's
 eligibility and writes remain its own later adapter concern; a read scope will control whether that

@@ -1781,6 +1781,12 @@ writes:
   committed and merged to master frequently; compilation, tests and proof resume once the new work
   makes sense (2026-10-10, current conversation). This is an interim refactoring direction, not a
   withdrawal of the product's eventual proof requirements.
+- On 2026-10-13, correcting the first event-core increment before cache work, the user required:
+  "Direct updates lack deletion/newest support"; "Combined filter limits ignored"; "Ordinary
+  replaceable coordinates must ignore d; only addressable coordinates include d"; "Ephemerals
+  inserted into retained records; must be occurrence-only, not snapshots/query entries"; and
+  "Open observations don't react to expiry without later activity." The requested repair belongs
+  to the event owner, not caller polling or a cache slice.
 - Test fixtures do not go inside production code behind a feature flag (2026-08-15, as a rejection).
 - Running the real app end to end against a live relay, and test data carrying no security guards,
   are in End-to-end apps (see End-to-end apps).
