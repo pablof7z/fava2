@@ -43,6 +43,19 @@ impl Event {
                 })
             })
     }
+
+    /// Returns the Nostr wire event once this body has a signature.
+    pub fn signed(&self) -> Option<nostr::prelude::Event> {
+        Some(nostr::prelude::Event::new(
+            self.id,
+            self.pubkey,
+            self.created_at,
+            self.kind,
+            self.tags.clone(),
+            self.content.clone(),
+            self.sig?,
+        ))
+    }
 }
 
 impl From<nostr::prelude::Event> for Event {
@@ -274,6 +287,8 @@ mod tests {
 
         assert_eq!(unsigned.id, signed.id);
         assert!(signed.sig.is_some());
+        assert_eq!(unsigned.signed(), None);
+        assert_eq!(signed.signed().unwrap().id, signed.id);
     }
 
     #[test]

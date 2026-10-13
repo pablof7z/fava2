@@ -4,9 +4,10 @@
 use std::collections::BTreeSet;
 
 use nostr::prelude::{PublicKey, RelayUrl};
+use serde::{Deserialize, Serialize};
 
 /// One partial field update.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Update<T> {
     /// Keep the value from the outer scope or current defaults.
     #[default]
@@ -29,7 +30,7 @@ impl<T> Update<T> {
 }
 
 /// Partial source configuration.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sources {
     /// Whether the operation creates relay REQs or publication deliveries.
     pub relays: Option<bool>,
@@ -43,7 +44,7 @@ pub struct Sources {
 }
 
 /// Partial operation context.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     /// Account override. Update::Set(None) clears an existing override.
     pub account: Update<Option<PublicKey>>,
@@ -81,7 +82,7 @@ fn choose<T: Clone>(outer: &Update<T>, inner: &Update<T>) -> Update<T> {
 }
 
 /// One fully resolved operation context.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ResolvedScope {
     account: Option<PublicKey>,
     relays: bool,

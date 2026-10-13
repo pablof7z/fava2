@@ -1269,12 +1269,11 @@ publication's cache-read setting grants no write exclusion.
   the publication with `PublicationError::Signing(message)`. The old returned-event comparison
   is superseded by the 2026-10-01 ruling. The signing contract's exact return type remains a
   design choice in [Accounts](accounts.md), not a requirement to return a second event body.
-- A8. A signed event is given to Events with `Source::Local` before any send. A store failure
-  there ends the publication with `PublicationError::Event(message)`, and nothing is sent. The
-  2026-10-10 ruling settles that a locally constructed event enters without a redundant check.
-  Events makes no trust or validation judgment for this input or external input; each receiving
-  edge decides any check before it passes an event into the system ([Events](events.md)). No second
-  consumer-ingest API or validation classification is needed.
+- A8. **Superseded producer integration.** The earlier design gave a signed event directly to a
+  concrete Events owner before any send. The 2026-10-14 producer direction replaces that coupling:
+  Publications is its own `Source` of ordinary full records, while any Events composition remains
+  outside this owner. Each initial edge still decides any checks before it supplies a record; no
+  validation classification is needed.
 - A9. A publication owns its destinations and each destination's answer, `Sent::Accepted { message }`
   or `Sent::Refused { message }`, with the relay's exact message. A destination with no answer is
   waiting. These per-intent answers remain separate from the full-event relay observations it
@@ -1376,14 +1375,13 @@ publication's cache-read setting grants no write exclusion.
   builder's id nor our own signer's signature is rechecked to restore observation. The replacement
   observation interface remains unapproved; no signing request itself is persisted.
 - A21. Every retained publication's event, signed or not, is part of the one event level that all
-  reads use, as a record with `Source::Local`, for as long as the publication is retained; an
+  reads use through Publications' source, for as long as the publication is retained; an
   exclusive read admits it only with matching retained destination intent or actual relay
   provenance ([Scope](scope.md) A6, the 2026-09-30 correction). Signing,
   failure, answers and stop do not remove it. [Subscriptions](subscriptions.md) reads it from
-  Publications; Events stores only the verified signed copy. The user described the unsigned
-  event being handed to Events' `accept` before its signature (2026-09-15); the one-event-level
-  design the user agreed to (2026-09-19) does not say which path, and master reads it from Publications.
-  Open: whether the unsigned event goes through `fava-events` ([Events](events.md) A19).
+  Publications; a concrete Events handoff is not part of this producer owner. The user described
+  the unsigned event being handed to Events' `accept` before its signature (2026-09-15); the
+  2026-10-14 direction supersedes that coupling for this implementation.
   Publications does not depend on the event cache keeping an event (see Unsourced).
 - A22. Tagging and derived builders live in `fava-publications` and return ordinary
   `nostr::EventBuilder` values. `EventBuilderExt::tag_value` adds the tags of a `TagValue`: a `Tag`
@@ -1428,6 +1426,15 @@ publication's cache-read setting grants no write exclusion.
   time. No time means the relay is an intended destination; an accepted answer updates the same
   facts with the observation time. There is no redundant intended bool and no id-only
   `Intended`/`Observed` update: the cache needs the event when that relay fact first arrives.
+- A30. **Producer implementation decision (2026-10-14).** Publications retains ordinary full
+  `EventRecord`s with the resolved scope that directed each intent. It is a `Source` of those
+  retained records; signing and relay delivery remain independent producers and do not call a
+  concrete Events instance.
+- A31. **Producer execution decision (2026-10-14).** Opening Publications with its assembled
+  signing, routing and relay producers resumes saved intents immediately. The saved scope supplies
+  explicit targets and routing adds targets as it resolves; observed relay facts are never made
+  into targets. A completed signature replaces the retained body, and an accepted relay answer
+  records its observation time in that full record.
 
 ## Design
 
@@ -1466,9 +1473,9 @@ the runtime observation exposes the deliberate getters above rather than mutable
 
 For a builder or all-zero event, Publications asks `Accounts::wait_and_sign` and keeps waiting
 while the signer is unavailable (A6). Its signature completes the fixed payload (A7). The
-signed event goes to Events; only an accepted event is sent (A8). An event already signed at
-admission skips signing (A5). Each completion advances its own publication
-(A26).
+retained full record is updated in Publications; relay delivery and any Events composition consume
+that producer independently. An event already signed at admission skips signing (A5). Each
+completion advances its own publication (A26).
 
 ### Visibility
 
@@ -1536,9 +1543,9 @@ them ([Protocols](protocols.md), [Scope](scope.md)).
 
 ### Crates
 
-Among fava crates, `fava-publications` depends on `fava-accounts`, `fava-events`, `fava-event-model`, `fava-live`,
-`fava-relay`, `fava-relay-pools` and `fava-routing`; `Fava::builder(..).build()` gives it the relay
-pool and the routing engine (A27).
+Among fava crates, `fava-publications` owns durable intents over `fava-event-model` and
+`fava-scope`. Relay delivery, accounts, routing and Events consume the owner without becoming a
+concrete dependency of it.
 
 ### Requested, not met by master
 
