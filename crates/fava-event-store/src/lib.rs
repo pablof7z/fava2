@@ -23,8 +23,18 @@ pub trait StoreBackend {
 
 /// The cache path Events can use without taking ownership of physical storage.
 pub trait EventCache: Source {
+    /// Reads one complete cache contribution for a selection.
+    fn read(&self, filters: &[Filter]) -> CacheRead;
+
     /// Queues Events' already-decided records and retirements for physical storage.
     fn persist(&self, records: Vec<EventRecord>, retired: BTreeSet<EventId>);
+}
+
+/// Candidate records and supporting facts from one complete cache read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CacheRead {
+    pub records: Vec<EventRecord>,
+    pub support: Supporting,
 }
 
 /// Owner-local visibility of physical cache failures.
@@ -120,6 +130,31 @@ impl<B> EventCache for EventStore<B>
 where
     B: StoreBackend + Clone + Send + Sync + 'static,
 {
+    fn read(&self, filters: &[Filter]) -> CacheRead {
+        let records = match self.backend.read(filters) {
+            Ok(records) => records,
+            Err(_) => {
+                self.status.read_failures.fetch_add(1, Ordering::Relaxed);
+                return CacheRead::default();
+            }
+        };
+        let names = Names {
+            ids: records.iter().map(EventRecord::id).collect(),
+            addresses: records
+                .iter()
+                .filter_map(|record| record.event().coordinate())
+                .collect(),
+        };
+        let support = match self.backend.read_named(&names) {
+            Ok(support) => support,
+            Err(_) => {
+                self.status.read_failures.fetch_add(1, Ordering::Relaxed);
+                return CacheRead::default();
+            }
+        };
+        CacheRead { records, support }
+    }
+
     fn persist(&self, records: Vec<EventRecord>, retired: BTreeSet<EventId>) {
         let _ = self.sender.send(Write::Records { records, retired });
     }
@@ -144,8 +179,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::fmt;
+    use std::sync::Arc;
     use std::time::Duration;
+
+    use fava_event_model::Event;
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
     #[derive(Clone, Debug)]
     struct Failed;
@@ -189,6 +229,37 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct CandidateThenFailedSupport(EventRecord);
+
+    impl StoreBackend for CandidateThenFailedSupport {
+        type Error = Failed;
+
+        fn write(&self, _: &[EventRecord]) -> Result<(), Self::Error> {
+            Err(Failed)
+        }
+
+        fn read(&self, _: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
+            Ok(vec![self.0.clone()])
+        }
+
+        fn read_named(&self, _: &Names) -> Result<Supporting, Self::Error> {
+            Err(Failed)
+        }
+
+        fn count(&self) -> Result<u64, Self::Error> {
+            Err(Failed)
+        }
+
+        fn contains(&self, _: &EventId) -> Result<bool, Self::Error> {
+            Err(Failed)
+        }
+
+        fn remove(&self, _: &BTreeSet<EventId>) -> Result<(), Self::Error> {
+            Err(Failed)
+        }
+    }
+
     #[test]
     fn failed_reads_are_empty_and_only_change_cache_status() {
         let store = EventStore::new(FailingBackend);
@@ -202,6 +273,23 @@ mod tests {
                 write_failures: 0,
             }
         );
+    }
+
+    #[test]
+    fn a_failed_support_read_discards_its_candidate_read() {
+        let event: Event = EventBuilder::new(Kind::TextNote, "")
+            .custom_created_at(Timestamp::from_secs(1))
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let record = EventRecord::new(
+            Arc::new(event),
+            BTreeMap::from([(RelayUrl::parse("wss://relay.example").unwrap(), None)]),
+        );
+        let store = EventStore::new(CandidateThenFailedSupport(record));
+
+        assert_eq!(store.read(&[Filter::new()]), CacheRead::default());
+        assert_eq!(store.status().read_failures, 1);
     }
 
     #[test]

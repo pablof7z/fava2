@@ -762,6 +762,10 @@ The user decided these; master does not do them.
   count. It queues Events-selected full records and retired ids in order; a failed write skips that
   command's retirements. The runtime does not forward `count`, expose a physical error through an
   event read, or decide replacement, deletion, visibility, trust or eligibility.
+- A31. **Cache-read implementation decision (2026-10-14).** One `EventStore::read` first obtains
+  candidates and then their named support. If either physical call fails, its entire cache
+  contribution is empty and only the store status changes. This is separate from the infallible
+  `Source` methods retained for ordinary source composition; Events uses the complete cache read.
 
 ## Current cache runtime and physical backend
 
@@ -775,6 +779,10 @@ backend has no worker or observation policy.
 and has one background writer for `write` then `remove`; the cache owner's status counts physical
 read and write failures. It gives neither queries nor observations a failure path. `count` remains
 an adapter operation and is not proxied by the runtime.
+
+The runtime's complete cache read is candidate records plus their support as one contribution. A
+failure in either physical read contributes neither part, so partially-read cache data never reaches
+selection.
 
 SQLite serializes the existing `EventRecord` and `Event` values directly. Candidate removal deletes
 only the record row; deletion and coordinate facts remain available to `read_named`. This preserves
