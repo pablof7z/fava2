@@ -396,8 +396,8 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
 - A16. **Thin restored assembly decision (2026-10-14).** `Fava::new(publication_store,
   transport)` explicitly starts Accounts, Events, Routing, Publications and the internal
-  full-record relay drain. It gives Publications the existing Accounts, Routing and relay
-  constructor, then adds Publications as an Events source. Apps take operation handles only
+  full-record drain. It gives Publications the existing Accounts, Routing, relay constructor and
+  that drain's ordinary `EventRecord` sender. Apps take operation handles only
   through `fava.scoped(scope)` or `fava.default()`; each handle carries a resolved scope to its
   owner: signing to Accounts, publishing to Publications, and reads/subscriptions to Events.
   The read handles pass that scope's cache choice and admitted-relay projection directly to Events;
@@ -410,8 +410,7 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   Fava does only `EventRecord -> Events::update`; it has no event matcher, domain forwarding, app
   callback or app-owned worker contract.
   Subscription relay acquisition keys a runtime by both relay URL and the resolved scope account,
-  so a read as Alice never reuses a URL runtime acquired as Bob. Publication relay acquisition is
-  separately awaiting its owner accepting that retained scope account.
+  so a read as Alice never reuses a URL runtime acquired as Bob.
 
 ## Design
 

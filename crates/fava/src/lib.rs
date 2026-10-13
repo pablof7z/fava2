@@ -108,8 +108,8 @@ impl Fava {
             inner.accounts.clone(),
             inner.routing.clone(),
             relay_owner,
+            inner.records.clone(),
         )?;
-        inner.events.add_source(Arc::new(publications.clone()));
         Ok(Self {
             inner,
             subscriptions,
