@@ -26,11 +26,20 @@ pub struct Event {
 impl Event {
     /// The replaceable or addressable coordinate this event belongs to.
     pub fn coordinate(&self) -> Option<Coordinate> {
-        (self.kind.is_replaceable() || self.kind.is_addressable()).then(|| Coordinate {
-            kind: self.kind,
-            public_key: self.pubkey,
-            identifier: self.tags.identifier().unwrap_or_default(),
-        })
+        self.kind
+            .is_replaceable()
+            .then(|| Coordinate {
+                kind: self.kind,
+                public_key: self.pubkey,
+                identifier: String::new(),
+            })
+            .or_else(|| {
+                self.kind.is_addressable().then(|| Coordinate {
+                    kind: self.kind,
+                    public_key: self.pubkey,
+                    identifier: self.tags.identifier().unwrap_or_default(),
+                })
+            })
     }
 }
 
@@ -249,5 +258,15 @@ mod tests {
 
         assert!(supersedes(&new, &old));
         assert!(!supersedes(&old, &new));
+    }
+
+    #[test]
+    fn ordinary_replaceable_coordinates_ignore_an_incidental_d_tag() {
+        let keys = Keys::generate();
+        let old = event(&keys, Kind::Metadata, 1, [Tag::identifier("old")]);
+        let new = event(&keys, Kind::Metadata, 2, [Tag::identifier("new")]);
+
+        assert_eq!(old.coordinate(), new.coordinate());
+        assert!(supersedes(&new, &old));
     }
 }

@@ -2,11 +2,12 @@
 #![doc = include_str!("../README.md")]
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use fava_event_model::{Event, EventRecord, Names, Source, deletes, expired, supersedes};
-use fava_live::{Live, Value};
+use fava_live::{Changes, Live, Value};
 use nostr::prelude::{Coordinate, EventId, Filter, Kind, RelayUrl, SingleLetterTag, Timestamp};
 
 /// The owner of useful-event selection across all event sources.
@@ -42,6 +43,12 @@ impl Events {
     /// A later body for the same id replaces the earlier body; relay facts are
     /// accumulated, so an intended relay never erases an observation.
     pub fn update(&self, record: EventRecord) {
+        if record.event().kind.is_ephemeral() {
+            self.deliver_occurrence(record);
+            return;
+        }
+
+        let expiration = record.event().tags.expiration();
         self.inner
             .records
             .lock()
@@ -50,6 +57,9 @@ impl Events {
             .and_modify(|held| merge_record(held, &record))
             .or_insert(record);
         self.refresh_observations();
+        if let Some(expiration) = expiration {
+            self.refresh_at(expiration);
+        }
     }
 
     /// Returns the current combined selection.
@@ -60,17 +70,18 @@ impl Events {
             .lock()
             .expect("event sources lock poisoned")
             .clone();
+        let selection_filters = without_limits(filters);
         let mut candidates: Vec<_> = self
             .inner
             .records
             .lock()
             .expect("event records lock poisoned")
             .values()
-            .filter(|record| matches_any(record.event(), filters))
+            .filter(|record| matches_any(record.event(), &selection_filters))
             .cloned()
             .collect();
         for source in &sources {
-            candidates.extend(source.select(filters));
+            candidates.extend(source.select(&selection_filters));
         }
 
         let names = Names {
@@ -80,11 +91,14 @@ impl Events {
                 .filter_map(|record| record.event().coordinate())
                 .collect(),
         };
-        let support: Vec<_> = sources
-            .iter()
-            .map(|source| source.support(&names))
-            .collect();
-        select(candidates, support, Timestamp::now())
+        let mut support = vec![self.direct_support(&names)];
+        support.extend(
+            sources
+                .iter()
+                .map(|source| source.support(&names))
+                .collect::<Vec<_>>(),
+        );
+        apply_limits(select(candidates, support, Timestamp::now()), filters)
     }
 
     /// Counts the current combined selection without each filter's read limit.
@@ -106,6 +120,8 @@ impl Events {
         let inner = Arc::new(ObservationInner {
             filters: Mutex::new(filters),
             records: Value::new(records),
+            occurrences: Mutex::new(VecDeque::new()),
+            occurrence_changes: Value::new(()),
         });
         self.inner
             .observations
@@ -137,11 +153,87 @@ impl Events {
                 .lock()
                 .expect("observation filters lock poisoned")
                 .clone();
-            observation
+            let _ = observation
                 .records
-                .replace(Arc::<[EventRecord]>::from(self.query(&filters)))
-                .ok();
+                .set(Arc::<[EventRecord]>::from(self.query(&filters)));
         }
+    }
+
+    fn direct_support(&self, names: &Names) -> fava_event_model::Supporting {
+        let records = self
+            .inner
+            .records
+            .lock()
+            .expect("event records lock poisoned");
+        let mut support = fava_event_model::Supporting::default();
+        for record in records.values() {
+            let event = record.event();
+            if names.ids.contains(&record.id()) {
+                support.events.insert(record.id(), Arc::clone(event));
+                support.relays.insert(record.id(), record.relays().clone());
+            }
+            if event.kind == Kind::EventDeletion {
+                support.deletions.push(Arc::clone(event));
+            }
+            if let Some(coordinate) = event
+                .coordinate()
+                .filter(|coordinate| names.addresses.contains(coordinate))
+            {
+                support
+                    .newest
+                    .entry(coordinate)
+                    .and_modify(|held| {
+                        if supersedes(event, held) {
+                            *held = Arc::clone(event);
+                        }
+                    })
+                    .or_insert_with(|| Arc::clone(event));
+            }
+        }
+        support
+    }
+
+    fn deliver_occurrence(&self, record: EventRecord) {
+        let observations = self.observations();
+        for observation in observations {
+            let filters = observation
+                .filters
+                .lock()
+                .expect("observation filters lock poisoned")
+                .clone();
+            if matches_any(record.event(), &filters) {
+                observation
+                    .occurrences
+                    .lock()
+                    .expect("observation occurrences lock poisoned")
+                    .push_back(record.clone());
+                let _ = observation.occurrence_changes.set(());
+            }
+        }
+    }
+
+    fn observations(&self) -> Vec<Arc<ObservationInner>> {
+        let mut observations = self
+            .inner
+            .observations
+            .lock()
+            .expect("event observations lock poisoned");
+        observations.retain(|observation| observation.strong_count() != 0);
+        observations.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    fn refresh_at(&self, expiration: Timestamp) {
+        let inner = Arc::downgrade(&self.inner);
+        std::thread::spawn(move || {
+            let deadline = Timestamp::from_secs(expiration.as_secs().saturating_add(1));
+            let now = Timestamp::now();
+            if deadline > now {
+                std::thread::sleep(Duration::from_secs(deadline.as_secs() - now.as_secs()));
+            }
+            if let Some(inner) = inner.upgrade() {
+                Events { inner }.refresh_observations();
+            }
+        });
     }
 }
 
@@ -154,11 +246,20 @@ pub struct Observation {
 struct ObservationInner {
     filters: Mutex<Vec<Filter>>,
     records: Value<Arc<[EventRecord]>>,
+    occurrences: Mutex<VecDeque<EventRecord>>,
+    occurrence_changes: Value<()>,
 }
 
 impl Observation {
     pub fn records(&self) -> Live<Arc<[EventRecord]>> {
         self.inner.records.live()
+    }
+
+    /// Drains transient matching events that never enter the retained selection.
+    pub fn occurrences(&self) -> Occurrences {
+        Occurrences {
+            inner: Arc::clone(&self.inner),
+        }
     }
 
     pub fn refilter(&self, filters: Vec<Filter>) {
@@ -173,6 +274,25 @@ impl Observation {
     pub fn close(self) {}
 }
 
+/// The transient matching events of one observation.
+pub struct Occurrences {
+    inner: Arc<ObservationInner>,
+}
+
+impl Occurrences {
+    pub fn next(&self) -> Option<EventRecord> {
+        self.inner
+            .occurrences
+            .lock()
+            .expect("observation occurrences lock poisoned")
+            .pop_front()
+    }
+
+    pub fn changes(&self) -> Changes {
+        self.inner.occurrence_changes.live().changes()
+    }
+}
+
 fn select(
     candidates: Vec<EventRecord>,
     support: Vec<fava_event_model::Supporting>,
@@ -183,6 +303,9 @@ fn select(
     let mut deletions = Vec::new();
 
     for candidate in candidates {
+        if candidate.event().kind.is_ephemeral() {
+            continue;
+        }
         if candidate.event().kind == Kind::EventDeletion {
             deletions.push(Arc::clone(candidate.event()));
         }
@@ -229,6 +352,34 @@ fn select(
     let mut records: Vec<_> = records.into_values().collect();
     records.sort_by(|left, right| event_order(left.event(), right.event()));
     records
+}
+
+fn without_limits(filters: &[Filter]) -> Vec<Filter> {
+    filters
+        .iter()
+        .cloned()
+        .map(|mut filter| {
+            filter.limit = None;
+            filter
+        })
+        .collect()
+}
+
+fn apply_limits(records: Vec<EventRecord>, filters: &[Filter]) -> Vec<EventRecord> {
+    let mut included = BTreeSet::new();
+    for filter in filters {
+        included.extend(
+            records
+                .iter()
+                .filter(|record| matches(record.event(), filter))
+                .take(filter.limit.unwrap_or(usize::MAX))
+                .map(EventRecord::id),
+        );
+    }
+    records
+        .into_iter()
+        .filter(|record| included.contains(&record.id()))
+        .collect()
 }
 
 fn merge_record(held: &mut EventRecord, incoming: &EventRecord) {
@@ -305,10 +456,24 @@ fn tags_match(event: &Event, filter: &Filter) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Tag};
 
     fn event(keys: &Keys, kind: Kind, created_at: u64) -> Event {
         EventBuilder::new(kind, "")
+            .custom_created_at(Timestamp::from_secs(created_at))
+            .finalize(keys)
+            .unwrap()
+            .into()
+    }
+
+    fn event_with_tags(
+        keys: &Keys,
+        kind: Kind,
+        created_at: u64,
+        tags: impl IntoIterator<Item = Tag>,
+    ) -> Event {
+        EventBuilder::new(kind, "")
+            .tags(tags)
             .custom_created_at(Timestamp::from_secs(created_at))
             .finalize(keys)
             .unwrap()
@@ -399,5 +564,105 @@ mod tests {
             observation.records().snapshot().as_ref().as_ref(),
             &[record(note, None)]
         );
+    }
+
+    #[test]
+    fn direct_newest_and_deletions_support_selected_records() {
+        let keys = Keys::generate();
+        let old = record(event(&keys, Kind::Metadata, 1), None);
+        let new = record(event(&keys, Kind::Metadata, 2), None);
+        let note = record(event(&keys, Kind::TextNote, 3), None);
+        let deletion = record(
+            event_with_tags(&keys, Kind::EventDeletion, 4, [Tag::event(note.id())]),
+            None,
+        );
+        let events = Events::new();
+        events.update(old.clone());
+        events.update(new.clone());
+        events.update(note.clone());
+        events.update(deletion);
+
+        assert!(events.query(&[Filter::new().id(old.id())]).is_empty());
+        assert!(events.query(&[Filter::new().id(note.id())]).is_empty());
+        assert_eq!(
+            events.query(&[Filter::new().kind(Kind::Metadata)]),
+            vec![new]
+        );
+    }
+
+    #[test]
+    fn filter_limits_apply_after_sources_are_combined() {
+        struct Limited(EventRecord);
+
+        impl Source for Limited {
+            fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
+                let limit = filters
+                    .iter()
+                    .find_map(|filter| filter.limit)
+                    .unwrap_or(usize::MAX);
+                matches_any(self.0.event(), filters)
+                    .then(|| self.0.clone())
+                    .into_iter()
+                    .take(limit)
+                    .collect()
+            }
+
+            fn support(&self, _: &Names) -> fava_event_model::Supporting {
+                Default::default()
+            }
+        }
+
+        let first = record(event(&Keys::generate(), Kind::TextNote, 1), None);
+        let second = record(event(&Keys::generate(), Kind::TextNote, 2), None);
+        let events = Events::new();
+        events.add_source(Arc::new(Limited(first)));
+        events.add_source(Arc::new(Limited(second.clone())));
+
+        assert_eq!(
+            events.query(&[Filter::new().kind(Kind::TextNote).limit(1)]),
+            vec![second]
+        );
+    }
+
+    #[test]
+    fn ephemeral_events_are_occurrences_not_retained_records() {
+        let events = Events::new();
+        let observation = events.observe(vec![Filter::new().kind(Kind::Custom(20_001))]);
+        let ephemeral = record(event(&Keys::generate(), Kind::Custom(20_001), 1), None);
+
+        events.update(ephemeral.clone());
+
+        assert!(
+            events
+                .query(&[Filter::new().kind(Kind::Custom(20_001))])
+                .is_empty()
+        );
+        assert!(observation.records().snapshot().is_empty());
+        assert_eq!(observation.occurrences().next(), Some(ephemeral));
+        assert_eq!(observation.occurrences().next(), None);
+    }
+
+    #[test]
+    fn expiry_refreshes_open_records_without_a_later_update() {
+        let events = Events::new();
+        let expiration = Timestamp::from_secs(Timestamp::now().as_secs() + 1);
+        let record = record(
+            event_with_tags(
+                &Keys::generate(),
+                Kind::TextNote,
+                1,
+                [Tag::expiration(expiration)],
+            ),
+            None,
+        );
+        events.update(record);
+        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)]);
+        let records = observation.records();
+        let revision = records.revision();
+
+        std::thread::sleep(Duration::from_secs(3));
+
+        assert!(records.revision() > revision);
+        assert!(records.snapshot().is_empty());
     }
 }

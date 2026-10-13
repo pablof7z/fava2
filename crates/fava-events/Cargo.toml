@@ -11,5 +11,3 @@ description = "Combined selection and observations over ordinary event sources"
 fava-event-model.workspace = true
 fava-live.workspace = true
 nostr.workspace = true
-
-[dev-dependencies]
