@@ -6,6 +6,9 @@ use std::sync::{Arc, Mutex};
 use fava_accounts::Accounts;
 use fava_event_model::EventRecord;
 use fava_events::Events;
+use fava_publications::{
+    PublicationId, PublicationStore, Publications, PublishError, StoreFailure,
+};
 use fava_relay::{Relay, Transport};
 use fava_routing::Routing;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
@@ -18,6 +21,7 @@ struct Inner {
     accounts: Accounts,
     events: Events,
     routing: Routing,
+    transport: Arc<dyn Transport>,
     relays: Mutex<BTreeMap<RelayUrl, Relay>>,
     records: mpsc::UnboundedSender<EventRecord>,
     defaults: Mutex<ResolvedScope>,
@@ -28,24 +32,44 @@ struct Inner {
 pub struct Fava {
     inner: Arc<Inner>,
     subscriptions: Subscriptions,
-}
-
-impl Default for Fava {
-    fn default() -> Self {
-        Self::new()
-    }
+    publications: Publications,
 }
 
 impl Fava {
-    /// Starts the owners needed for event-only use. Relays start only when the
-    /// app installs one and a scoped subscription demands it.
-    pub fn new() -> Self {
+    /// Assembles the read-only owners for applications with no signing or publication work.
+    pub fn event_only() -> EventOnly {
+        let events = Events::new();
+        let subscriptions = Subscriptions::new(
+            events.clone(),
+            Routing::new(),
+            Arc::new(|_: &RelayUrl| None),
+        );
+        let defaults = ResolvedScope::from(Scope {
+            sources: Sources {
+                relays: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        EventOnly {
+            events,
+            subscriptions,
+            defaults: Arc::new(Mutex::new(defaults)),
+        }
+    }
+
+    /// Assembles the owners behind scoped reads, signing and publication.
+    pub fn new(
+        publication_store: impl PublicationStore,
+        transport: Arc<dyn Transport>,
+    ) -> Result<Self, StoreFailure> {
         let (records, mut incoming) = mpsc::unbounded_channel();
         let events = Events::new();
         let inner = Arc::new(Inner {
             accounts: Accounts::new(),
             events: events.clone(),
             routing: Routing::new(),
+            transport,
             relays: Mutex::new(BTreeMap::new()),
             records,
             defaults: Mutex::new(ResolvedScope::default()),
@@ -72,19 +96,34 @@ impl Fava {
             })
         };
         let subscriptions = Subscriptions::new(events, inner.routing.clone(), relay_owner);
-        Self {
+        let relay_owner = {
+            let inner = Arc::downgrade(&inner);
+            move |url| {
+                relay(
+                    &inner
+                        .upgrade()
+                        .expect("publication delivery outlived its Fava owner"),
+                    url,
+                )
+            }
+        };
+        let publications = Publications::open_with_delivery(
+            publication_store,
+            inner.accounts.clone(),
+            inner.routing.clone(),
+            relay_owner,
+        )?;
+        inner.events.add_source(Arc::new(publications.clone()));
+        Ok(Self {
             inner,
             subscriptions,
-        }
+            publications,
+        })
     }
 
     /// Installs one relay owner. Its full records enter Fava's one Events drain.
-    pub fn relay(&self, url: RelayUrl, transport: Arc<dyn Transport>) -> Relay {
-        let mut relays = self.inner.relays.lock().expect("Fava relays lock poisoned");
-        relays
-            .entry(url.clone())
-            .or_insert_with(|| Relay::new(url, transport, self.inner.records.clone()))
-            .clone()
+    pub fn relay(&self, url: RelayUrl) -> Relay {
+        relay(&self.inner, url)
     }
 
     pub fn accounts(&self) -> Accounts {
@@ -111,6 +150,8 @@ impl Fava {
         Scoped {
             subscriptions: self.subscriptions.clone(),
             events: self.inner.events.clone(),
+            accounts: self.accounts(),
+            publications: self.publications.clone(),
             scope: resolved,
         }
     }
@@ -118,6 +159,8 @@ impl Fava {
         Scoped {
             subscriptions: self.subscriptions.clone(),
             events: self.inner.events.clone(),
+            accounts: self.accounts(),
+            publications: self.publications.clone(),
             scope: self
                 .inner
                 .defaults
@@ -128,11 +171,86 @@ impl Fava {
     }
 }
 
+fn relay(inner: &Arc<Inner>, url: RelayUrl) -> Relay {
+    let mut relays = inner.relays.lock().expect("Fava relays lock poisoned");
+    relays
+        .entry(url.clone())
+        .or_insert_with(|| Relay::new(url, Arc::clone(&inner.transport), inner.records.clone()))
+        .clone()
+}
+
+/// Read-only assembly with the same scoped/default operation path as [`Fava`].
+#[derive(Clone)]
+pub struct EventOnly {
+    events: Events,
+    subscriptions: Subscriptions,
+    defaults: Arc<Mutex<ResolvedScope>>,
+}
+
+impl EventOnly {
+    pub fn apply(&self, scope: Scope) {
+        self.defaults
+            .lock()
+            .expect("Fava event-only defaults lock poisoned")
+            .apply(&scope);
+    }
+
+    pub fn scoped(&self, scope: Scope) -> EventScoped {
+        let mut resolved = self
+            .defaults
+            .lock()
+            .expect("Fava event-only defaults lock poisoned")
+            .clone();
+        resolved.apply(&scope);
+        EventScoped {
+            subscriptions: self.subscriptions.clone(),
+            events: self.events.clone(),
+            scope: resolved,
+        }
+    }
+
+    pub fn default(&self) -> EventScoped {
+        EventScoped {
+            subscriptions: self.subscriptions.clone(),
+            events: self.events.clone(),
+            scope: self
+                .defaults
+                .lock()
+                .expect("Fava event-only defaults lock poisoned")
+                .clone(),
+        }
+    }
+}
+
+/// Read-only scoped operations from [`EventOnly`].
+#[derive(Clone)]
+pub struct EventScoped {
+    subscriptions: Subscriptions,
+    events: Events,
+    scope: ResolvedScope,
+}
+
+impl EventScoped {
+    pub fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
+        self.events.query(filters, self.scope.cache())
+    }
+
+    pub fn count(&self, filters: &[Filter]) -> u64 {
+        self.events.count(filters, self.scope.cache())
+    }
+
+    pub fn subscribe(&self, request: impl Into<Request>) -> Subscription {
+        self.subscriptions.subscribe(request, self.scope.clone())
+    }
+}
+
 /// A snapshot of configured operation context. All app operations enter here.
 #[derive(Clone)]
 pub struct Scoped {
     subscriptions: Subscriptions,
     events: Events,
+    accounts: Accounts,
+    publications: Publications,
     scope: ResolvedScope,
 }
 impl Scoped {
@@ -144,5 +262,93 @@ impl Scoped {
     }
     pub fn subscribe(&self, request: impl Into<Request>) -> Subscription {
         self.subscriptions.subscribe(request, self.scope.clone())
+    }
+    pub fn sign(
+        &self,
+        event: nostr::prelude::EventBuilder,
+    ) -> Result<nostr::prelude::Event, fava_accounts::SignError> {
+        self.accounts.sign(event, self.scope.account())
+    }
+    pub fn publish(&self, record: EventRecord) -> Result<PublicationId, PublishError> {
+        self.publications.publish(record, self.scope.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fava_accounts::Signer;
+    use fava_event_model::Event;
+    use fava_publications::PublicationRecord;
+    use fava_relay::{BoxFuture, TransportError, TransportSession};
+    use fava_signer_local::LocalSigner;
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[derive(Clone, Default)]
+    struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
+
+    impl PublicationStore for MemoryStore {
+        fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+            let mut records = self.0.lock().unwrap();
+            records.retain(|record| record.id != publication.id);
+            records.push(publication.clone());
+            Ok(())
+        }
+    }
+
+    struct UnavailableTransport;
+
+    impl Transport for UnavailableTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            Box::pin(async { Err(TransportError::new("no test connection")) })
+        }
+    }
+
+    #[test]
+    fn scoped_signing_uses_the_assembled_accounts_owner() {
+        let fava = Fava::new(MemoryStore, Arc::new(UnavailableTransport)).unwrap();
+        let signer = Arc::new(LocalSigner::new(Keys::generate()));
+        let public_key = signer.public_key();
+        fava.accounts().add_signer(signer).unwrap();
+        fava.accounts().select_account(public_key).unwrap();
+
+        let event = fava
+            .default()
+            .sign(EventBuilder::new(Kind::TextNote, "hello"))
+            .unwrap();
+
+        assert_eq!(event.pubkey, public_key);
+    }
+
+    #[tokio::test]
+    async fn scoped_publish_uses_the_assembled_publications_owner() {
+        let store = MemoryStore::default();
+        let fava = Fava::new(store.clone(), Arc::new(UnavailableTransport)).unwrap();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let event: Event = EventBuilder::new(Kind::TextNote, "hello")
+            .custom_created_at(Timestamp::from_secs(1))
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let id = fava
+            .scoped(Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .publish(EventRecord::new(Arc::new(event), BTreeMap::new()))
+            .unwrap();
+
+        let stored = store.0.lock().unwrap().clone();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, id);
+        assert_eq!(stored[0].targets, BTreeSet::from([relay]));
     }
 }
