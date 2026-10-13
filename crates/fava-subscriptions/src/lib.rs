@@ -1,0 +1,212 @@
+//! One retained Events observation and its relay demand.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use fava_event_model::EventRecord;
+use fava_events::{Events, Observation, Occurrences};
+use fava_live::{Changes, Live};
+use fava_relay::{Relay, Req, ReqProgress};
+use fava_routing::{Route, RouteRequest, Routing};
+use fava_scope::ResolvedScope;
+use nostr::prelude::{Filter, RelayUrl};
+
+/// The filters of one read. A live request changes its existing observation
+/// and relay demand; it does not create a second read path.
+#[derive(Clone)]
+pub enum Request {
+    Fixed(Arc<[Filter]>),
+    Live(Live<Vec<Filter>>),
+}
+
+impl Request {
+    pub fn live(filters: Live<Vec<Filter>>) -> Self {
+        Self::Live(filters)
+    }
+    fn filters(&self) -> Vec<Filter> {
+        match self {
+            Self::Fixed(filters) => filters.to_vec(),
+            Self::Live(filters) => (*filters.snapshot()).clone(),
+        }
+    }
+    fn changes(&self) -> Option<Changes> {
+        match self {
+            Self::Fixed(_) => None,
+            Self::Live(filters) => Some(filters.changes()),
+        }
+    }
+}
+
+impl From<Filter> for Request {
+    fn from(filter: Filter) -> Self {
+        Self::Fixed(Arc::from([filter]))
+    }
+}
+impl From<Vec<Filter>> for Request {
+    fn from(filters: Vec<Filter>) -> Self {
+        Self::Fixed(Arc::from(filters))
+    }
+}
+impl<const N: usize> From<[Filter; N]> for Request {
+    fn from(filters: [Filter; N]) -> Self {
+        Self::Fixed(Arc::from(filters))
+    }
+}
+
+/// A relay demand currently held by a subscription.
+pub struct Demand {
+    pub relay: RelayUrl,
+    pub filters: Arc<[Filter]>,
+    pub progress: Live<ReqProgress>,
+}
+
+type RelayFor = dyn Fn(&RelayUrl) -> Option<Relay> + Send + Sync;
+
+struct HeldDemand {
+    filters: Arc<[Filter]>,
+    request: Req,
+}
+
+#[derive(Clone)]
+pub struct Subscriptions {
+    events: Events,
+    routing: Routing,
+    relay_for: Arc<RelayFor>,
+}
+
+impl Subscriptions {
+    pub fn new(events: Events, routing: Routing, relay_for: Arc<RelayFor>) -> Self {
+        Self {
+            events,
+            routing,
+            relay_for,
+        }
+    }
+
+    pub fn subscribe(&self, request: impl Into<Request>, scope: ResolvedScope) -> Subscription {
+        let request = request.into();
+        let observation = Arc::new(self.events.observe(request.filters(), scope.cache()));
+        let route = scope.uses_routers().then(|| {
+            self.routing
+                .route(RouteRequest::read(request.filters(), []))
+        });
+        let demands = Arc::new(Mutex::new(BTreeMap::new()));
+        refresh(
+            &request,
+            observation.as_ref(),
+            &scope,
+            route.as_ref(),
+            &self.relay_for,
+            &demands,
+        );
+        let task = (request.changes().is_some() || route.is_some()).then(|| {
+            let request = request.clone();
+            let scope = scope.clone();
+            let observation = Arc::clone(&observation);
+            let mut route = route.clone();
+            let routing = self.routing.clone();
+            let relay_for = Arc::clone(&self.relay_for);
+            let demands = Arc::clone(&demands);
+            tokio::spawn(async move {
+                let mut request_changes = request.changes();
+                let mut route_changes = route.as_ref().map(|route| route.live().changes());
+                loop {
+                    let inputs_changed = tokio::select! {
+                        result = async { match &mut request_changes { Some(changes) => changes.changed().await, None => std::future::pending().await } } => if result.is_err() { return; } else { true },
+                        result = async { match &mut route_changes { Some(changes) => changes.changed().await, None => std::future::pending().await } } => if result.is_err() { return; } else { false },
+                    };
+                    if inputs_changed && scope.uses_routers() {
+                        route = Some(routing.route(RouteRequest::read(request.filters(), [])));
+                        route_changes = route.as_ref().map(|route| route.live().changes());
+                    }
+                    refresh(&request, observation.as_ref(), &scope, route.as_ref(), &relay_for, &demands);
+                }
+            })
+        });
+        Subscription {
+            observation,
+            demands,
+            task,
+        }
+    }
+}
+
+fn refresh(
+    request: &Request,
+    observation: &Observation,
+    scope: &ResolvedScope,
+    route: Option<&Route>,
+    relay_for: &Arc<RelayFor>,
+    demands: &Arc<Mutex<BTreeMap<RelayUrl, HeldDemand>>>,
+) {
+    let filters = request.filters();
+    observation.refilter(filters.clone());
+    let mut wanted = BTreeMap::<RelayUrl, Vec<Filter>>::new();
+    if scope.relays() {
+        for relay in scope.work_relays() {
+            wanted.insert(relay.clone(), filters.clone());
+        }
+        if scope.uses_routers() {
+            if let Some(route) = route {
+                for destination in route.snapshot().destinations() {
+                    wanted.insert(destination.relay().clone(), destination.filters().to_vec());
+                }
+            }
+        }
+    }
+    let mut held = demands.lock().expect("subscription demands lock poisoned");
+    held.retain(|relay, _| wanted.contains_key(relay));
+    for (relay, filters) in wanted {
+        match held.get_mut(&relay) {
+            Some(held) => {
+                held.request.filters(filters.clone());
+                held.filters = Arc::from(filters);
+            }
+            None => {
+                if let Some(owner) = relay_for(&relay) {
+                    held.insert(
+                        relay,
+                        HeldDemand {
+                            filters: Arc::from(filters.clone()),
+                            request: owner.request(filters),
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+pub struct Subscription {
+    observation: Arc<Observation>,
+    demands: Arc<Mutex<BTreeMap<RelayUrl, HeldDemand>>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Subscription {
+    pub fn records(&self) -> Live<Arc<[EventRecord]>> {
+        self.observation.records()
+    }
+    pub fn occurrences(&self) -> Occurrences {
+        self.observation.occurrences()
+    }
+    pub fn demands(&self) -> Vec<Demand> {
+        self.demands
+            .lock()
+            .expect("subscription demands lock poisoned")
+            .iter()
+            .map(|(relay, held)| Demand {
+                relay: relay.clone(),
+                filters: Arc::clone(&held.filters),
+                progress: held.request.progress(),
+            })
+            .collect()
+    }
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}

@@ -328,6 +328,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "fava"
+version = "0.1.0"
+dependencies = [
+ "fava-accounts",
+ "fava-event-model",
+ "fava-events",
+ "fava-relay",
+ "fava-routing",
+ "fava-scope",
+ "fava-subscriptions",
+ "nostr",
+ "tokio",
+]
+
+[[package]]
 name = "fava-accounts"
 version = "0.1.0"
 dependencies = [
@@ -412,6 +427,7 @@ name = "fava-relay"
 version = "0.1.0"
 dependencies = [
  "fava-event-model",
+ "fava-live",
  "nostr",
  "serde_json",
  "tokio",
@@ -441,6 +457,20 @@ version = "0.1.0"
 dependencies = [
  "fava-accounts",
  "nostr",
+]
+
+[[package]]
+name = "fava-subscriptions"
+version = "0.1.0"
+dependencies = [
+ "fava-event-model",
+ "fava-events",
+ "fava-live",
+ "fava-relay",
+ "fava-routing",
+ "fava-scope",
+ "nostr",
+ "tokio",
 ]
 
 [[package]]

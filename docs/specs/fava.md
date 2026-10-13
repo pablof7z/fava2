@@ -394,6 +394,12 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   know about and coordinate with an optional cache, and may centrally decide whether an incoming
   event is useful without making source handling product-visible. This does not approve r33's two
   independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
+- A16. **Thin restored assembly decision (2026-10-14).** `Fava::new()` starts Accounts, Events,
+  Routing and the internal full-record drain needed by installed relays. Apps take operation
+  handles only through `fava.scoped(scope)` or `fava.default()`; each handle carries a resolved
+  scope to the owning operation. Fava installs a relay with its ordinary record sender, then does
+  only `EventRecord -> Events::update`; it has no event matcher, domain forwarding, app callback
+  or app-owned worker contract. Event-only use starts no relay work.
 
 ## Design
 
