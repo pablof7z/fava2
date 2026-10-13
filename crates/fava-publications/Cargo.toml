@@ -18,4 +18,5 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+fava-live.workspace = true
 fava-signer-local.workspace = true

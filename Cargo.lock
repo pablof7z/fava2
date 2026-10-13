@@ -404,6 +404,7 @@ version = "0.1.0"
 dependencies = [
  "fava-accounts",
  "fava-event-model",
+ "fava-live",
  "fava-relay",
  "fava-routing",
  "fava-scope",
@@ -423,6 +424,7 @@ dependencies = [
  "fava-scope",
  "nostr",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

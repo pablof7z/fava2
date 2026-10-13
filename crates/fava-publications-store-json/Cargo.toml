@@ -14,3 +14,4 @@ serde_json.workspace = true
 fava-event-model.workspace = true
 fava-scope.workspace = true
 nostr.workspace = true
+tokio.workspace = true

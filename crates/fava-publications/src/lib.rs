@@ -14,6 +14,7 @@ use fava_routing::{RouteRequest, Routing};
 use fava_scope::ResolvedScope;
 use nostr::prelude::{Filter, Kind, RelayUrl, Timestamp};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// Stable identity allocated for one publication intent.
@@ -136,12 +137,16 @@ impl std::error::Error for PublishError {}
 pub struct Publications {
     store: Arc<dyn PublicationStore>,
     records: Arc<Mutex<BTreeMap<PublicationId, PublicationRecord>>>,
+    emitted: mpsc::UnboundedSender<EventRecord>,
     delivery: Option<Delivery>,
     running: Arc<Mutex<BTreeMap<PublicationId, CancellationToken>>>,
 }
 
 impl Publications {
-    pub fn open(store: impl PublicationStore) -> Result<Self, StoreFailure> {
+    pub fn open(
+        store: impl PublicationStore,
+        emitted: mpsc::UnboundedSender<EventRecord>,
+    ) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
         let records = store
             .load()?
@@ -151,6 +156,7 @@ impl Publications {
         Ok(Self {
             store,
             records: Arc::new(Mutex::new(records)),
+            emitted,
             delivery: None,
             running: Arc::new(Mutex::new(BTreeMap::new())),
         })
@@ -162,6 +168,7 @@ impl Publications {
         accounts: Accounts,
         routing: Routing,
         relay: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
+        emitted: mpsc::UnboundedSender<EventRecord>,
     ) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
         let records: BTreeMap<_, _> = store
@@ -172,6 +179,7 @@ impl Publications {
         let publications = Self {
             store,
             records: Arc::new(Mutex::new(records)),
+            emitted,
             delivery: Some(Delivery::new(accounts, routing, relay)),
             running: Arc::new(Mutex::new(BTreeMap::new())),
         };
@@ -217,7 +225,8 @@ impl Publications {
         self.records
             .lock()
             .expect("publication records lock poisoned")
-            .insert(id, publication);
+            .insert(id, publication.clone());
+        let _ = self.emitted.send(publication.record.clone());
         self.resume(id);
         Ok(id)
     }
@@ -280,6 +289,13 @@ impl Publications {
         change(&mut publication);
         self.store.save(&publication)?;
         records.insert(id, publication);
+        let record = records
+            .get(&id)
+            .expect("stored publication record missing")
+            .record
+            .clone();
+        drop(records);
+        let _ = self.emitted.send(record);
         Ok(())
     }
 
@@ -325,14 +341,17 @@ impl Publications {
                 .routing
                 .route(RouteRequest::publication((**record.record.event()).clone()))
         });
+        let mut route_progress = route.as_ref().map(|route| route.live());
         if let Some(current) = &route {
             match self.apply_route(id, current) {
-                Ok(true) => route = None,
+                Ok(true) => {
+                    route = None;
+                    route_progress = None;
+                }
                 Ok(false) => {}
                 Err(_) => return,
             }
         }
-        let mut route_progress = route.as_ref().map(|route| route.live());
         let signing = self.signed_event(id, &delivery, &record);
         tokio::pin!(signing);
         let mut event = None;
@@ -533,6 +552,7 @@ impl Source for Publications {
 mod tests {
     use super::*;
     use fava_event_model::Event;
+    use fava_live::{Changes, Value};
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,
@@ -542,7 +562,8 @@ mod tests {
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
     use std::collections::BTreeSet;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Condvar;
     use tokio::sync::{mpsc, oneshot};
 
     #[derive(Clone, Default)]
@@ -622,6 +643,116 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct RacingRouter {
+        observation: Value<RouterObservation>,
+        passes: Arc<(Mutex<usize>, Condvar)>,
+    }
+
+    impl Router for RacingRouter {
+        fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
+            Box::new(RacingWork {
+                observation: self.observation.clone(),
+                passes: Arc::clone(&self.passes),
+            })
+        }
+    }
+
+    struct RacingWork {
+        observation: Value<RouterObservation>,
+        passes: Arc<(Mutex<usize>, Condvar)>,
+    }
+
+    impl RouterWork for RacingWork {
+        fn routes(&self, _: &[Destination]) -> RouterObservation {
+            let observation = self.observation.snapshot().as_ref().clone();
+            let (passes, wake) = &*self.passes;
+            *passes.lock().unwrap() += 1;
+            wake.notify_all();
+            observation
+        }
+
+        fn changes(&self) -> Option<Changes> {
+            Some(self.observation.live().changes())
+        }
+    }
+
+    #[derive(Clone)]
+    struct RacingStore {
+        records: Arc<Mutex<Vec<PublicationRecord>>>,
+        saves: Arc<AtomicUsize>,
+        triggered: Arc<AtomicBool>,
+        final_observation: Value<RouterObservation>,
+        final_state: RouterObservation,
+        passes: Arc<(Mutex<usize>, Condvar)>,
+    }
+
+    impl PublicationStore for RacingStore {
+        fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+            Ok(self.records.lock().unwrap().clone())
+        }
+
+        fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+            let mut records = self.records.lock().unwrap();
+            records.retain(|record| record.id != publication.id);
+            records.push(publication.clone());
+            drop(records);
+            if self.saves.fetch_add(1, Ordering::SeqCst) == 1
+                && !self.triggered.swap(true, Ordering::SeqCst)
+            {
+                self.final_observation.set(self.final_state.clone()).unwrap();
+                let (passes, wake) = &*self.passes;
+                tokio::task::block_in_place(|| {
+                    let mut passes = passes.lock().unwrap();
+                    while *passes < 2 {
+                        passes = wake.wait(passes).unwrap();
+                    }
+                });
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn emits_full_records_after_retained_creation_and_answer_changes() {
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let event: Event = EventBuilder::new(Kind::TextNote, "emit")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let (emitted, mut records) = mpsc::unbounded_channel();
+        let publications = Publications::open(MemoryStore::default(), emitted).unwrap();
+        let id = publications
+            .publish(
+                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        on_relays: Some(BTreeSet::from([relay.clone()])),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(records.try_recv().unwrap().relays().get(&relay), Some(&None));
+
+        let accepted_at = Timestamp::from_secs(7);
+        publications
+            .answer(
+                id,
+                relay.clone(),
+                RelayAnswer::Accepted {
+                    message: "stored".into(),
+                    at: accepted_at,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            records.try_recv().unwrap().relays().get(&relay),
+            Some(&Some(accepted_at))
+        );
+    }
+
     #[test]
     fn retains_a_full_record_scope_and_intended_relay() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -630,7 +761,7 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap()
             .into();
-        let publications = Publications::open(MemoryStore::default()).unwrap();
+        let publications = Publications::open(MemoryStore::default(), mpsc::unbounded_channel().0).unwrap();
         let scope = ResolvedScope::from(Scope {
             sources: Sources {
                 on_relays: Some(BTreeSet::from([relay.clone()])),
@@ -684,7 +815,7 @@ mod tests {
         let new = make(&keys, Kind::Metadata, 2, []);
         let note = make(&keys, Kind::TextNote, 3, []);
         let deletion = make(&keys, Kind::EventDeletion, 4, [Tag::event(note.id)]);
-        let publications = Publications::open(MemoryStore::default()).unwrap();
+        let publications = Publications::open(MemoryStore::default(), mpsc::unbounded_channel().0).unwrap();
         let old_id = publications
             .publish(
                 EventRecord::new(Arc::new(old.clone()), BTreeMap::new()),
@@ -788,7 +919,7 @@ mod tests {
             },
         });
         let store = MemoryStore::default();
-        let saved = Publications::open(store.clone()).unwrap();
+        let saved = Publications::open(store.clone(), mpsc::unbounded_channel().0).unwrap();
         let id = saved
             .publish(EventRecord::new(Arc::new(unsigned), BTreeMap::new()), scope)
             .unwrap();
@@ -805,7 +936,7 @@ mod tests {
         let publications =
             Publications::open_with_delivery(store, accounts, Routing::new(), move |_| {
                 relay.clone()
-            })
+            }, mpsc::unbounded_channel().0)
             .unwrap();
 
         let request = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
@@ -875,6 +1006,7 @@ mod tests {
             Accounts::new(),
             routing.clone(),
             move |_| first_runtime.clone(),
+            mpsc::unbounded_channel().0,
         )
         .unwrap();
         let id = publications
@@ -908,10 +1040,123 @@ mod tests {
             Accounts::new(),
             reopened_routing,
             move |_| runtime.clone(),
+            mpsc::unbounded_channel().0,
         )
         .unwrap();
         tokio::task::yield_now().await;
         assert_eq!(opens.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn route_update_during_initial_application_survives_signing_and_answering() {
+        let keys = Keys::generate();
+        let signed = EventBuilder::new(Kind::TextNote, "route race")
+            .finalize(&keys)
+            .unwrap();
+        let unsigned = Event {
+            sig: None,
+            ..signed.into()
+        };
+        let direct = RelayUrl::parse("wss://direct.example").unwrap();
+        let first = RelayUrl::parse("wss://first.example").unwrap();
+        let final_relay = RelayUrl::parse("wss://final.example").unwrap();
+        let destination = |relay: RelayUrl| Destination {
+            relay,
+            filters: Vec::new(),
+            covers: BTreeSet::new(),
+        };
+        let initial = RouterObservation {
+            destinations: vec![destination(first)],
+            finished: false,
+        };
+        let final_state = RouterObservation {
+            destinations: vec![destination(final_relay.clone())],
+            finished: true,
+        };
+        let observation = Value::new(initial);
+        let passes = Arc::new((Mutex::new(0), Condvar::new()));
+        let routing = Routing::new();
+        routing.install(Routers::new().with(RacingRouter {
+            observation: observation.clone(),
+            passes: Arc::clone(&passes),
+        }));
+        let store = RacingStore {
+            records: Arc::default(),
+            saves: Arc::new(AtomicUsize::new(0)),
+            triggered: Arc::new(AtomicBool::new(false)),
+            final_observation: observation,
+            final_state,
+            passes,
+        };
+        let author = keys.public_key();
+        let accounts = Accounts::new();
+        accounts
+            .add_signer(Arc::new(LocalSigner::new(keys)))
+            .unwrap();
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport(connects));
+        let (records, _) = mpsc::unbounded_channel();
+        let runtime = Relay::new(direct.clone(), transport, records);
+        let publications = Publications::open_with_delivery(
+            store,
+            accounts,
+            routing,
+            move |_| runtime.clone(),
+            mpsc::unbounded_channel().0,
+        )
+        .unwrap();
+        let id = publications
+            .publish(
+                EventRecord::new(Arc::new(unsigned), BTreeMap::new()),
+                ResolvedScope::from(Scope {
+                    account: Update::set(Some(author)),
+                    sources: Sources {
+                        on_relays: Some(BTreeSet::from([direct.clone()])),
+                        ..Default::default()
+                    },
+                }),
+            )
+            .unwrap();
+
+        let connect = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (writes, mut written) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(2);
+        assert!(connect.send(TransportSession {
+            writer: Arc::new(TestWriter(writes)),
+            incoming: received,
+        }).is_ok());
+        let event = match written.recv().await.unwrap() {
+            OutboundFrame::Event(event) => event,
+            frame => panic!("expected EVENT, got {frame:?}"),
+        };
+        incoming
+            .send(Ok(InboundFrame::Ok {
+                event_id: event.id,
+                accepted: true,
+                message: Some("stored".into()),
+            }))
+            .await
+            .unwrap();
+        let publication = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                let publication = publications.publication(id).unwrap();
+                if publication.routing_finished
+                    && publication.targets.contains(&final_relay)
+                    && publication.answers.contains_key(&direct)
+                    && publication.record.event().sig.is_some()
+                {
+                    return publication;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(publication.targets.contains(&direct));
+        assert!(matches!(publication.answers.get(&direct), Some(RelayAnswer::Accepted { .. })));
     }
 
     #[tokio::test]
@@ -942,6 +1187,7 @@ mod tests {
                     })
                     .clone()
             },
+            mpsc::unbounded_channel().0,
         )
         .unwrap();
         publications
@@ -1001,6 +1247,7 @@ mod tests {
             accounts.clone(),
             Routing::new(),
             move |_| relay.clone(),
+            mpsc::unbounded_channel().0,
         )
         .unwrap();
         let id = publications

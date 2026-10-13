@@ -64,6 +64,7 @@ mod tests {
     use fava_publications::Publications;
     use fava_scope::{ResolvedScope, Scope, Sources};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+    use tokio::sync::mpsc;
 
     use super::JsonPublicationStore;
 
@@ -85,7 +86,7 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap()
             .into();
-        let publications = Publications::open(JsonPublicationStore::new(&directory)).unwrap();
+        let publications = Publications::open(JsonPublicationStore::new(&directory), mpsc::unbounded_channel().0).unwrap();
         let id = publications
             .publish(
                 EventRecord::new(Arc::new(event), BTreeMap::new()),
@@ -94,7 +95,7 @@ mod tests {
             .unwrap();
         drop(publications);
 
-        let reopened = Publications::open(JsonPublicationStore::new(&directory)).unwrap();
+        let reopened = Publications::open(JsonPublicationStore::new(&directory), mpsc::unbounded_channel().0).unwrap();
         let publication = reopened.publication(id).unwrap();
         assert_eq!(publication.scope, scope);
         assert_eq!(publication.record.relays().get(&relay), Some(&None));

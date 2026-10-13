@@ -742,7 +742,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn equal_requests_share_a_wire_id_and_refilter_closes_the_old_one() {
+    async fn refiltering_one_shared_request_keeps_the_other_on_its_old_wire_id() {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport { connects });
         let (records, _received) = mpsc::unbounded_channel();
@@ -762,12 +762,12 @@ mod tests {
         };
         assert!(tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv()).await.is_err());
 
-        drop(second);
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv()).await.is_err());
         first.filters(vec![Filter::new().kind(Kind::Metadata)]);
 
-        assert!(matches!(writes.recv().await, Some(OutboundFrame::Close { subscription_id }) if subscription_id == old_id));
         assert!(matches!(writes.recv().await, Some(OutboundFrame::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::Metadata)]));
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv()).await.is_err());
+        drop(second);
+        assert!(matches!(writes.recv().await, Some(OutboundFrame::Close { subscription_id }) if subscription_id == old_id));
     }
 
     #[tokio::test]
