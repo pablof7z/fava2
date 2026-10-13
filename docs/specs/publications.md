@@ -1435,6 +1435,11 @@ publication's cache-read setting grants no write exclusion.
   explicit targets and routing adds targets as it resolves; observed relay facts are never made
   into targets. A completed signature replaces the retained body, and an accepted relay answer
   records its observation time in that full record.
+- A32. **Producer runtime decision (2026-10-14).** Routing opens from the retained ordinary body
+  before signing completes and saves each target as it is found. Each target sends independently,
+  so one offline relay cannot hold a later route. A finished route is saved and not reopened after
+  restart. Stopping an intent cancels its unfinished signing, route and send work without clearing
+  its record or refusing a later factual relay answer.
 
 ## Design
 

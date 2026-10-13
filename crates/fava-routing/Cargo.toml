@@ -10,6 +10,7 @@ description = "Retained resource-owned relay routing for Fava"
 path = "src/lib.rs"
 
 [dependencies]
+fava-event-model.workspace = true
 fava-live.workspace = true
 nostr.workspace = true
 tokio.workspace = true
