@@ -394,12 +394,19 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   know about and coordinate with an optional cache, and may centrally decide whether an incoming
   event is useful without making source handling product-visible. This does not approve r33's two
   independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
-- A16. **Thin restored assembly decision (2026-10-14).** `Fava::new()` starts Accounts, Events,
-  Routing and the internal full-record drain needed by installed relays. Apps take operation
-  handles only through `fava.scoped(scope)` or `fava.default()`; each handle carries a resolved
-  scope to the owning operation. Fava installs a relay with its ordinary record sender, then does
-  only `EventRecord -> Events::update`; it has no event matcher, domain forwarding, app callback
-  or app-owned worker contract. Event-only use starts no relay work.
+- A16. **Thin restored assembly decision (2026-10-14).** `Fava::new(publication_store,
+  transport)` explicitly starts Accounts, Events, Routing, Publications and the internal
+  full-record relay drain. It gives Publications the existing Accounts, Routing and relay
+  constructor, then adds Publications as an Events source. Apps take operation handles only
+  through `fava.scoped(scope)` or `fava.default()`; each handle carries a resolved scope to its
+  owner: signing to Accounts, publishing to Publications, and reads/subscriptions to Events.
+  `Fava::event_only()` is the distinct event-only consumer facade: it starts only Events, Routing
+  and Subscriptions, defaults relay work off, and exposes only `scoped`/`default` read and
+  subscription operations. It has no unavailable publishing door. Scoped subscription demand and
+  Publications delivery acquire a relay from Fava's configured transport; no preinstalled-relay
+  callback or public installation door remains. Each relay has an ordinary record sender, and
+  Fava does only `EventRecord -> Events::update`; it has no event matcher, domain forwarding, app
+  callback or app-owned worker contract.
 
 ## Design
 
