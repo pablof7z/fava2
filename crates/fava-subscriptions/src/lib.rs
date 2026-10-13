@@ -163,8 +163,10 @@ fn refresh(
             }
         }
     }
-    let mut held = demands.lock().expect("subscription demands lock poisoned");
+    let mut demands = demands.lock().expect("subscription demands lock poisoned");
+    let mut held = std::mem::take(&mut *demands);
     let mut next = BTreeMap::new();
+    let mut displaced = Vec::new();
     for (relay, filters) in wanted {
         match held.remove(&relay) {
             Some(existing) if existing.filters.as_ref() == filters.as_slice() => {
@@ -180,6 +182,7 @@ fn refresh(
                             request: owner.request(filters),
                         },
                     );
+                    displaced.push(existing);
                 } else {
                     next.insert(relay, existing);
                 }
@@ -197,9 +200,9 @@ fn refresh(
             }
         }
     }
-    // The remaining entries are no longer wanted. They drop only after every
-    // replacement demand above has been acquired.
-    *held = next;
+    // Both displaced and no-longer-wanted demands stay alive until every
+    // desired replacement or addition has been acquired.
+    *demands = next;
 }
 
 fn add_filters(
