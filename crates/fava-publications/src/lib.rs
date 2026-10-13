@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fava_event_model::{EventRecord, Names, Source, Supporting, matches_filter};
+use fava_event_model::{EventRecord, Names, Source, Supporting, matches_filter, supersedes};
 use fava_scope::ResolvedScope;
-use nostr::prelude::{Filter, RelayUrl};
+use nostr::prelude::{Filter, Kind, RelayUrl, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// Stable identity allocated for one publication intent.
@@ -39,7 +39,7 @@ impl fmt::Display for PublicationId {
 /// A relay's first answer for one publication intent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RelayAnswer {
-    Accepted { message: String },
+    Accepted { message: String, at: Timestamp },
     Refused { message: String },
 }
 
@@ -55,9 +55,9 @@ pub struct PublicationRecord {
 
 impl PublicationRecord {
     pub fn unanswered_relays(&self) -> impl Iterator<Item = &RelayUrl> {
-        self.record
-            .relays()
-            .keys()
+        self.scope
+            .work_relays()
+            .iter()
             .filter(|relay| !self.answers.contains_key(*relay))
     }
 }
@@ -169,7 +169,17 @@ impl Publications {
         answer: RelayAnswer,
     ) -> Result<(), StoreFailure> {
         self.change(id, |publication| {
-            publication.answers.entry(relay).or_insert(answer);
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                publication.answers.entry(relay.clone())
+            {
+                if let RelayAnswer::Accepted { at, .. } = &answer {
+                    let mut relays = publication.record.relays().clone();
+                    relays.insert(relay.clone(), Some(*at));
+                    publication.record =
+                        EventRecord::new(Arc::clone(publication.record.event()), relays);
+                }
+                entry.insert(answer);
+            }
         })
     }
 
@@ -229,6 +239,24 @@ impl Source for Publications {
                     .relays
                     .insert(publication.record.id(), publication.record.relays().clone());
             }
+            let event = publication.record.event();
+            if event.kind == Kind::EventDeletion {
+                support.deletions.push(Arc::clone(event));
+            }
+            if let Some(coordinate) = event
+                .coordinate()
+                .filter(|coordinate| names.addresses.contains(coordinate))
+            {
+                support
+                    .newest
+                    .entry(coordinate)
+                    .and_modify(|held| {
+                        if supersedes(event, held) {
+                            *held = Arc::clone(event);
+                        }
+                    })
+                    .or_insert_with(|| Arc::clone(event));
+            }
         }
         support
     }
@@ -239,7 +267,7 @@ mod tests {
     use super::*;
     use fava_event_model::Event;
     use fava_scope::{Scope, Sources};
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
     use std::collections::BTreeSet;
 
     #[derive(Default)]
@@ -288,6 +316,120 @@ mod tests {
         assert_eq!(
             publications.select(&[Filter::new()]),
             vec![publication.record]
+        );
+    }
+
+    #[test]
+    fn support_and_answers_keep_facts_separate_from_delivery_targets() {
+        let keys = Keys::generate();
+        let observed = RelayUrl::parse("wss://observed.example").unwrap();
+        let target = RelayUrl::parse("wss://target.example").unwrap();
+        let scope = ResolvedScope::from(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([target.clone()])),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        fn make(
+            keys: &Keys,
+            kind: Kind,
+            created_at: u64,
+            tags: impl IntoIterator<Item = Tag>,
+        ) -> Event {
+            EventBuilder::new(kind, "")
+                .tags(tags)
+                .custom_created_at(Timestamp::from_secs(created_at))
+                .finalize(keys)
+                .unwrap()
+                .into()
+        }
+        let old = make(&keys, Kind::Metadata, 1, []);
+        let new = make(&keys, Kind::Metadata, 2, []);
+        let note = make(&keys, Kind::TextNote, 3, []);
+        let deletion = make(&keys, Kind::EventDeletion, 4, [Tag::event(note.id)]);
+        let publications = Publications::open(MemoryStore::default()).unwrap();
+        let old_id = publications
+            .publish(
+                EventRecord::new(Arc::new(old.clone()), BTreeMap::new()),
+                scope.clone(),
+            )
+            .unwrap();
+        publications
+            .publish(
+                EventRecord::new(Arc::new(new.clone()), BTreeMap::new()),
+                scope.clone(),
+            )
+            .unwrap();
+        publications
+            .publish(
+                EventRecord::new(Arc::new(note.clone()), BTreeMap::new()),
+                scope.clone(),
+            )
+            .unwrap();
+        publications
+            .publish(
+                EventRecord::new(Arc::new(deletion.clone()), BTreeMap::new()),
+                scope.clone(),
+            )
+            .unwrap();
+
+        let support = publications.support(&Names {
+            ids: BTreeSet::from([note.id]),
+            addresses: BTreeSet::from([old.coordinate().unwrap()]),
+        });
+        assert_eq!(support.events.get(&note.id), Some(&Arc::new(note)));
+        assert_eq!(
+            support.newest.get(&old.coordinate().unwrap()),
+            Some(&Arc::new(new))
+        );
+        assert_eq!(support.deletions, vec![Arc::new(deletion)]);
+
+        let incoming: Event = EventBuilder::new(Kind::TextNote, "incoming")
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        let incoming_id = publications
+            .publish(
+                EventRecord::new(
+                    Arc::new(incoming),
+                    BTreeMap::from([(observed.clone(), Some(Timestamp::from_secs(5)))]),
+                ),
+                scope,
+            )
+            .unwrap();
+        assert_eq!(
+            publications
+                .publication(incoming_id)
+                .unwrap()
+                .unanswered_relays()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![target.clone()]
+        );
+
+        let accepted_at = Timestamp::from_secs(6);
+        publications
+            .answer(
+                old_id,
+                target.clone(),
+                RelayAnswer::Accepted {
+                    message: "stored".into(),
+                    at: accepted_at,
+                },
+            )
+            .unwrap();
+        let accepted = publications.publication(old_id).unwrap();
+        assert_eq!(
+            accepted.record.relays().get(&target),
+            Some(&Some(accepted_at))
+        );
+        assert_eq!(
+            accepted.answers.get(&target),
+            Some(&RelayAnswer::Accepted {
+                message: "stored".into(),
+                at: accepted_at,
+            })
         );
     }
 }

@@ -133,13 +133,7 @@ pub fn decode(text: &str) -> Result<Option<InboundFrame>, WireError> {
                     .get(),
             )
             .map_err(|_| WireError::new("OK accepted field is not a bool"))?,
-            message: values
-                .get(3)
-                .map(|value| {
-                    serde_json::from_str(value.get())
-                        .map_err(|_| WireError::new("OK message is not a string"))
-                })
-                .transpose()?,
+            message: Some(string(3)?),
         },
         "NOTICE" => InboundFrame::Notice {
             message: string(1)?,
@@ -165,6 +159,16 @@ mod tests {
         assert_eq!(
             decode(r#"["OK","0000000000000000000000000000000000000000000000000000000000000000",true,"saved"]"#).unwrap(),
             Some(InboundFrame::Ok { event_id: EventId::from_byte_array([0; 32]), accepted: true, message: Some("saved".into()) })
+        );
+    }
+
+    #[test]
+    fn rejects_an_ok_without_the_required_message() {
+        assert!(
+            decode(
+                r#"["OK","0000000000000000000000000000000000000000000000000000000000000000",true]"#
+            )
+            .is_err()
         );
     }
 }
