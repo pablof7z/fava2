@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use fava_event_model::{Event, EventRecord};
-use nostr::prelude::{Event as NostrEvent, EventId, RelayUrl, Timestamp};
+use fava_live::{Live, Value};
+use nostr::prelude::{Event as NostrEvent, EventId, Filter, RelayUrl, Timestamp};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::{InboundFrame, OutboundFrame, Transport};
@@ -14,6 +16,58 @@ use crate::{InboundFrame, OutboundFrame, Transport};
 pub enum Sent {
     Accepted { message: String },
     Refused { message: String },
+}
+
+/// A relay REQ's current wire progress. EOSE is progress only: holding a REQ
+/// continues to ask for later matching events.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReqProgress {
+    pub state: ReqState,
+    pub eose: bool,
+}
+
+/// Whether a retained REQ is currently on the relay connection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ReqState {
+    #[default]
+    Pending,
+    Active,
+    Closed(String),
+}
+
+/// One retained relay demand. Dropping it sends CLOSE when the relay is connected.
+pub struct Req {
+    subscription_id: String,
+    inner: Arc<Inner>,
+    progress: Value<ReqProgress>,
+}
+
+impl Req {
+    pub fn progress(&self) -> Live<ReqProgress> {
+        self.progress.live()
+    }
+
+    pub fn filters(&self, filters: Vec<Filter>) {
+        let mut requests = self.inner.requests.lock().expect("relay requests lock poisoned");
+        if let Some(request) = requests.get_mut(&self.subscription_id) {
+            request.filters = filters;
+            request.sent_on = 0;
+            let _ = request.progress.set(ReqProgress::default());
+        }
+        drop(requests);
+        self.inner.wake.notify_one();
+    }
+}
+
+impl Drop for Req {
+    fn drop(&mut self) {
+        self.inner
+            .requests
+            .lock()
+            .expect("relay requests lock poisoned")
+            .remove(&self.subscription_id);
+        self.inner.wake.notify_one();
+    }
 }
 
 pub struct Send {
@@ -59,11 +113,19 @@ struct Pending {
     sent_on: u64,
 }
 
+struct Request {
+    filters: Vec<Filter>,
+    sent_on: u64,
+    progress: Value<ReqProgress>,
+}
+
 struct Inner {
     relay: RelayUrl,
     transport: Arc<dyn Transport>,
     records: mpsc::UnboundedSender<EventRecord>,
     pending: Mutex<BTreeMap<EventId, Pending>>,
+    requests: Mutex<BTreeMap<String, Request>>,
+    next_request: AtomicU64,
     wake: Notify,
 }
 
@@ -82,6 +144,8 @@ impl Relay {
             transport,
             records,
             pending: Mutex::new(BTreeMap::new()),
+            requests: Mutex::new(BTreeMap::new()),
+            next_request: AtomicU64::new(1),
             wake: Notify::new(),
         }));
         tokio::spawn(run(Arc::clone(&relay.0)));
@@ -109,12 +173,25 @@ impl Relay {
             inner: Arc::clone(&self.0),
         }
     }
+
+    /// Retains one ordinary Nostr REQ. Events remain ordinary full records on
+    /// the relay's record channel; EOSE never completes this demand.
+    pub fn request(&self, filters: Vec<Filter>) -> Req {
+        let subscription_id = format!("fava-{}", self.0.next_request.fetch_add(1, Ordering::Relaxed));
+        let progress = Value::new(ReqProgress::default());
+        self.0.requests.lock().expect("relay requests lock poisoned").insert(
+            subscription_id.clone(),
+            Request { filters, sent_on: 0, progress: progress.clone() },
+        );
+        self.0.wake.notify_one();
+        Req { subscription_id, inner: Arc::clone(&self.0), progress }
+    }
 }
 
 async fn run(inner: Arc<Inner>) {
     let mut connection = 0;
     loop {
-        if !has_pending(&inner) {
+        if !has_work(&inner) {
             inner.wake.notified().await;
             continue;
         }
@@ -126,13 +203,13 @@ async fn run(inner: Arc<Inner>) {
         if write_pending(&inner, &session.writer, connection)
             .await
             .is_err()
-            || !has_pending(&inner)
+            || !has_work(&inner)
         {
             continue;
         }
         loop {
             tokio::select! {
-                _ = inner.wake.notified() => if write_pending(&inner, &session.writer, connection).await.is_err() || !has_pending(&inner) { break; },
+                _ = inner.wake.notified() => if write_pending(&inner, &session.writer, connection).await.is_err() || !has_work(&inner) { break; },
                 frame = session.incoming.recv() => match frame {
                     Some(Ok(frame)) => if !receive(&inner, frame) { break; },
                     Some(Err(_)) | None => break,
@@ -142,12 +219,13 @@ async fn run(inner: Arc<Inner>) {
     }
 }
 
-fn has_pending(inner: &Inner) -> bool {
+fn has_work(inner: &Inner) -> bool {
     !inner
         .pending
         .lock()
         .expect("relay pending lock poisoned")
         .is_empty()
+        || !inner.requests.lock().expect("relay requests lock poisoned").is_empty()
 }
 
 async fn write_pending(
@@ -177,12 +255,38 @@ async fn write_pending(
             pending.sent_on = connection;
         }
     }
+    let requests = inner
+        .requests
+        .lock()
+        .expect("relay requests lock poisoned")
+        .iter()
+        .filter(|(_, request)| request.sent_on != connection)
+        .map(|(id, request)| (id.clone(), request.filters.clone()))
+        .collect::<Vec<_>>();
+    for (subscription_id, filters) in requests {
+        writer.write(OutboundFrame::Req { subscription_id: subscription_id.clone(), filters }).await.map_err(|_| ())?;
+        if let Some(request) = inner.requests.lock().expect("relay requests lock poisoned").get_mut(&subscription_id) {
+            request.sent_on = connection;
+            let _ = request.progress.set(ReqProgress { state: ReqState::Active, eose: false });
+        }
+    }
     Ok(())
 }
 
 fn receive(inner: &Inner, frame: InboundFrame) -> bool {
     match frame {
         InboundFrame::Event { event, .. } if event.verify().is_ok() => emit(inner, event),
+        InboundFrame::Eose { subscription_id } => {
+            if let Some(request) = inner.requests.lock().expect("relay requests lock poisoned").get(&subscription_id) {
+                let _ = request.progress.set(ReqProgress { state: ReqState::Active, eose: true });
+            }
+        }
+        InboundFrame::Closed { subscription_id, message } => {
+            if let Some(request) = inner.requests.lock().expect("relay requests lock poisoned").get_mut(&subscription_id) {
+                request.sent_on = 0;
+                let _ = request.progress.set(ReqProgress { state: ReqState::Closed(message), eose: false });
+            }
+        }
         InboundFrame::Ok {
             event_id,
             accepted,
@@ -213,7 +317,7 @@ fn receive(inner: &Inner, frame: InboundFrame) -> bool {
         }
         _ => {}
     }
-    has_pending(inner)
+    has_work(inner)
 }
 
 fn emit(inner: &Inner, event: NostrEvent) {
@@ -392,5 +496,45 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn request_stays_open_after_eose_and_reports_progress() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport { connects });
+        let (records, _received) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            transport,
+            records,
+        );
+        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let connect = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (mut writes, incoming, session) = session();
+        assert!(connect.send(session).is_ok());
+        let subscription_id = match writes.recv().await.unwrap() {
+            OutboundFrame::Req { subscription_id, .. } => subscription_id,
+            frame => panic!("expected REQ, got {frame:?}"),
+        };
+        assert_eq!(request.progress().snapshot().state, ReqState::Active);
+        incoming
+            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                if request.progress().snapshot().eose {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(request.progress().snapshot().state, ReqState::Active));
+        drop(request);
     }
 }

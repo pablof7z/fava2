@@ -885,6 +885,13 @@ The user decided these; master does not do them.
 
 ## Assumptions
 
+- A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters)` is the
+  relay owner's real read demand. It exposes one live `ReqProgress` with Pending, Active or
+  Closed state plus an `eose` fact. The relay rewrites that REQ after reconnect and emits matching
+  full `EventRecord`s on its ordinary record channel. EOSE changes progress only: it neither
+  releases nor completes the request. Dropping the handle releases that demand. Filter replacement
+  reopens the same demand; sharing, covering and batching are deliberately not restored here.
+
 - A1. Three crates share the relay work. `fava-relay` is one relay: its connection while it is
   needed, its REQs, counts, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
   frames and their codec, and the `Transport` contract. `fava-transport-websocket` does the

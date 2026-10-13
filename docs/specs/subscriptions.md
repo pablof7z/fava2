@@ -819,6 +819,13 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
 
 ## Assumptions
 
+- A28. **Restored thin-subscription decision (2026-10-14).** One subscription owns one Events
+  observation, its current request inputs, its retained route, and its retained relay request
+  handles. Changing inputs refilters that same observation and recomputes only relay demand.
+  Relay EOSE stays a per-relay progress fact and never completes or barriers the observation.
+  This replaces the removed pre-event-core consumer state machine; no matcher or domain forwarding
+  path is restored.
+
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
   (both through `Subscriptions`). `query` and `count` take fixed `&[Filter]` and return at once;
   only `watch` and `subscribe` take a `Request` with live fields and stay open.
