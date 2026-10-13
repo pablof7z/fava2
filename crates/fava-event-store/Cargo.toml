@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Physical storage contract for Fava event records"
+description = "Event-cache runtime over physical Fava event-record storage"
 
 [dependencies]
 fava-event-model.workspace = true

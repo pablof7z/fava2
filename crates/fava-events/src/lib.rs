@@ -9,6 +9,7 @@ use std::time::Duration;
 use fava_event_model::{
     Event, EventRecord, Names, Source, deletes, expired, matches_filter, supersedes,
 };
+use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_live::{Changes, Live, Value};
 use nostr::prelude::{Coordinate, EventId, Filter, Kind, RelayUrl, Timestamp};
 
@@ -21,6 +22,7 @@ pub struct Events {
 struct Inner {
     records: Mutex<BTreeMap<EventId, EventRecord>>,
     sources: Mutex<Vec<Arc<dyn Source>>>,
+    cache: Mutex<Option<Arc<dyn EventCache>>>,
     observations: Mutex<Vec<Weak<ObservationInner>>>,
     expiry: Arc<Expiry>,
 }
@@ -45,6 +47,7 @@ impl Default for Events {
         let inner = Arc::new(Inner {
             records: Mutex::new(BTreeMap::new()),
             sources: Mutex::new(Vec::new()),
+            cache: Mutex::new(None),
             observations: Mutex::new(Vec::new()),
             expiry: Arc::clone(&expiry),
         });
@@ -73,6 +76,21 @@ impl Events {
         Self::default()
     }
 
+    /// Builds Events with its optional concrete event cache attached to reads and writes.
+    pub fn with_store<B>(store: EventStore<B>) -> Self
+    where
+        B: StoreBackend + Clone + Send + Sync + 'static,
+    {
+        let events = Self::new();
+        let store: Arc<dyn EventCache> = Arc::new(store);
+        *events
+            .inner
+            .cache
+            .lock()
+            .expect("event cache lock poisoned") = Some(store);
+        events
+    }
+
     /// Adds a source to the one combined read path.
     pub fn add_source(&self, source: Arc<dyn Source>) {
         self.inner
@@ -93,13 +111,42 @@ impl Events {
             return;
         }
 
-        self.inner
-            .records
+        let id = record.id();
+        let (stored, retired) = {
+            let mut records = self
+                .inner
+                .records
+                .lock()
+                .expect("event records lock poisoned");
+            records
+                .entry(id)
+                .and_modify(|held| merge_record(held, &record))
+                .or_insert(record);
+            let stored = records
+                .get(&id)
+                .expect("inserted event record missing")
+                .clone();
+            let retired = records
+                .values()
+                .filter(|held| {
+                    held.id() != stored.id()
+                        && (deletes(stored.event(), held.event())
+                            || supersedes(stored.event(), held.event()))
+                })
+                .map(EventRecord::id)
+                .collect();
+            (stored, retired)
+        };
+        if let Some(cache) = self
+            .inner
+            .cache
             .lock()
-            .expect("event records lock poisoned")
-            .entry(record.id())
-            .and_modify(|held| merge_record(held, &record))
-            .or_insert(record);
+            .expect("event cache lock poisoned")
+            .as_ref()
+            .cloned()
+        {
+            cache.persist(vec![stored], retired);
+        }
         self.refresh_observations();
     }
 
@@ -111,6 +158,13 @@ impl Events {
             .lock()
             .expect("event sources lock poisoned")
             .clone();
+        let cache = self
+            .inner
+            .cache
+            .lock()
+            .expect("event cache lock poisoned")
+            .as_ref()
+            .cloned();
         let selection_filters = without_limits(filters);
         let mut candidates: Vec<_> = self
             .inner
@@ -123,6 +177,9 @@ impl Events {
             .collect();
         for source in &sources {
             candidates.extend(source.select(&selection_filters));
+        }
+        if let Some(cache) = &cache {
+            candidates.extend(cache.select(&selection_filters));
         }
 
         let names = Names {
@@ -139,6 +196,9 @@ impl Events {
                 .map(|source| source.support(&names))
                 .collect::<Vec<_>>(),
         );
+        if let Some(cache) = &cache {
+            support.push(cache.support(&names));
+        }
         apply_limits(select(candidates, support, Timestamp::now()), filters)
     }
 
@@ -505,6 +565,8 @@ fn matches_any(event: &Event, filters: &[Filter]) -> bool {
 mod tests {
     use super::*;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Tag};
+    use std::convert::Infallible;
+    use std::sync::mpsc;
 
     fn event(keys: &Keys, kind: Kind, created_at: u64) -> Event {
         EventBuilder::new(kind, "")
@@ -535,6 +597,51 @@ mod tests {
         )
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    enum CacheOperation {
+        Write(Vec<EventRecord>),
+        Remove(BTreeSet<EventId>),
+    }
+
+    #[derive(Clone)]
+    struct RecordingBackend {
+        operations: mpsc::Sender<CacheOperation>,
+    }
+
+    impl StoreBackend for RecordingBackend {
+        type Error = Infallible;
+
+        fn write(&self, records: &[EventRecord]) -> Result<(), Self::Error> {
+            self.operations
+                .send(CacheOperation::Write(records.to_vec()))
+                .unwrap();
+            Ok(())
+        }
+
+        fn read(&self, _: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
+            Ok(Vec::new())
+        }
+
+        fn read_named(&self, _: &Names) -> Result<fava_event_model::Supporting, Self::Error> {
+            Ok(Default::default())
+        }
+
+        fn count(&self) -> Result<u64, Self::Error> {
+            Ok(0)
+        }
+
+        fn contains(&self, _: &EventId) -> Result<bool, Self::Error> {
+            Ok(false)
+        }
+
+        fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
+            self.operations
+                .send(CacheOperation::Remove(ids.clone()))
+                .unwrap();
+            Ok(())
+        }
+    }
+
     #[test]
     fn signed_update_keeps_the_same_id_and_accumulates_relay_observation() {
         let events = Events::new();
@@ -552,6 +659,34 @@ mod tests {
         assert_eq!(
             records[0].relays().values().next(),
             Some(&Some(Timestamp::from_secs(2)))
+        );
+    }
+
+    #[test]
+    fn cache_receives_events_selected_records_and_retirements() {
+        let (operations, received) = mpsc::channel();
+        let events = Events::with_store(EventStore::new(RecordingBackend { operations }));
+        let keys = Keys::generate();
+        let old = record(event(&keys, Kind::Metadata, 1), None);
+        let new = record(
+            event(&keys, Kind::Metadata, 2),
+            Some(Timestamp::from_secs(2)),
+        );
+
+        events.update(old.clone());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Write(vec![old.clone()])
+        );
+
+        events.update(new.clone());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Write(vec![new])
+        );
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Remove(BTreeSet::from([old.id()]))
         );
     }
 

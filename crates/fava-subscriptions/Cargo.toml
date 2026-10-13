@@ -1,0 +1,17 @@
+[package]
+name = "fava-subscriptions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Thin retained read demand over Events and relays"
+
+[dependencies]
+fava-events.workspace = true
+fava-event-model.workspace = true
+fava-live.workspace = true
+fava-relay.workspace = true
+fava-routing.workspace = true
+fava-scope.workspace = true
+nostr.workspace = true
+tokio.workspace = true
