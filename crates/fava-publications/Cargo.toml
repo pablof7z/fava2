@@ -1,0 +1,13 @@
+[package]
+name = "fava-publications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Durable publication intents and their retained event records"
+
+[dependencies]
+fava-event-model.workspace = true
+fava-scope.workspace = true
+nostr.workspace = true
+serde.workspace = true

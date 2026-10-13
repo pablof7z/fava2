@@ -1,0 +1,16 @@
+[package]
+name = "fava-publications-store-json"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "JSON persistence for Fava publication intents"
+
+[dependencies]
+fava-publications.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+fava-event-model.workspace = true
+fava-scope.workspace = true
+nostr.workspace = true

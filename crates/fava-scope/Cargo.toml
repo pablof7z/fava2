@@ -8,3 +8,4 @@ description = "Immutable operation policy composition for Fava"
 
 [dependencies]
 nostr.workspace = true
+serde.workspace = true

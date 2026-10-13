@@ -939,6 +939,11 @@ migrated only to keep a build green while a change lands.
 2026-09-19 09:13, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. The agent had paused a change
 because a task depended on another change.
 
+> nothing can continue just because of a single decision about a specific one little cache thing? seriously? NOTHING else can proceed????!
+
+2026-10-14, current conversation. This corrects the earlier pause: an unresolved local cache-I/O
+decision does not halt independent authorized work. It does not approve a cache-I/O policy.
+
 ### Architecture and implementation
 
 > and even broader; let's send a bunch (5? 10? 20?) subagents to review all corners of nmp to

@@ -1838,6 +1838,10 @@ as directions on how agents work with the user.
 
 ### Asking and deciding
 
+> nothing can continue just because of a single decision about a specific one little cache thing? seriously? NOTHING else can proceed????!
+
+2026-10-14, current conversation. One unresolved local cache decision does not halt independent authorized work.
+
 - Lean on what the user already settled over asking "10000 questions"; ask through spoken
   (text-to-speech) messages when a question needs the user (2026-07-14).
 - Never ask the user to decide something without its context: "you give me zero context and you tell

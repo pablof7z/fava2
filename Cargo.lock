@@ -288,6 +288,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-publications"
+version = "0.1.0"
+dependencies = [
+ "fava-event-model",
+ "fava-scope",
+ "nostr",
+ "serde",
+]
+
+[[package]]
+name = "fava-publications-store-json"
+version = "0.1.0"
+dependencies = [
+ "fava-event-model",
+ "fava-publications",
+ "fava-scope",
+ "nostr",
+ "serde_json",
+]
+
+[[package]]
 name = "fava-routing"
 version = "0.1.0"
 dependencies = [
@@ -302,6 +323,7 @@ name = "fava-scope"
 version = "0.1.0"
 dependencies = [
  "nostr",
+ "serde",
 ]
 
 [[package]]
