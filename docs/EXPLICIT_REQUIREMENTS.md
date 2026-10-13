@@ -619,6 +619,15 @@ explanations of the other three proposals:
   important AT ALL", and "the database is just a fucking cache for the most part.., thats why fault
   tolerance is not important". Offline-first publishing stays important; "faulty disk protection"
   does not. The later statements hold.
+- The user answered the earlier question "what happens when cache IO fails?":
+
+  > no errors surface anywhere on queries, observer, etc, nothing like that; only whatever mechanism exists to stats and status of the cache surface errors; but queries and stuff like that just returns empty when there are errors on the event cache
+  >
+  > KISS
+
+  Current conversation; exact timestamp/session provenance is unavailable. Cache-read failure supplies
+  empty cache data. It does not add an error result or error channel to queries or observers; physical
+  backend failures remain internal to the cache owner except through its cache stats/status.
 - An agent answered the user's question about NMP storage: no particular engine or schema is needed,
   but an embedded ACID store with transactions and crash durability is, with atomic, crash-safe
   acceptance; the user agreed ("good answer. Yes.", 2026-08-19). On 2026-09-11 the user made

@@ -652,6 +652,14 @@ or replacement mechanism (A27).
 exclusion. The last paragraph is a proposed simplification direction: it approves neither an
 optional-cache API nor a replacement mechanism.
 
+> no errors surface anywhere on queries, observer, etc, nothing like that; only whatever mechanism exists to stats and status of the cache surface errors; but queries and stuff like that just returns empty when there are errors on the event cache
+>
+> KISS
+
+Current conversation; exact timestamp/session provenance is unavailable. A cache IO failure supplies
+empty cache data and leaves Events' direct data and every other source usable. It does not add a
+query, observation or Source error channel.
+
 > 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
 > 2. this `Report` thing is kind of a clusterfuck imo:
 > * Intended -> not needed, just call passing the event, the relay and observed_at: null, when it is accepted call again with observed_at: now()
@@ -683,6 +691,14 @@ approving an entire replacement API.
   worker and one next deadline, calculated from the retained snapshots of its open observations.
   Direct and Source-provided visible records therefore use the same expiry refresh. Repeated full
   record updates replace that deadline; they do not create another sleeping worker.
+
+- A31. **Cache-runtime implementation decision (2026-10-14).** `Events::new()` has no cache;
+  `Events::with_store(EventStore<B>)` attaches one optional concrete cache to its ordinary combined
+  reads. After Events merges an admitted non-ephemeral record, it decides the full record and ids
+  retired by its own deletion/replacement rules, queues them to that cache, and immediately refreshes
+  observations. Cache IO cannot gate delivery or create a second semantic reducer. Writes receive no
+  scope; `cache: false` remains a read choice. Repeated full records preserve actual event bodies and
+  relay observation values, including a later relay confirmation for a body Events already knows.
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
 - A2. Events receives events that their input already admitted. Its entrypoint neither checks an id
