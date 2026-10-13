@@ -400,6 +400,8 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   constructor, then adds Publications as an Events source. Apps take operation handles only
   through `fava.scoped(scope)` or `fava.default()`; each handle carries a resolved scope to its
   owner: signing to Accounts, publishing to Publications, and reads/subscriptions to Events.
+  The read handles pass that scope's cache choice and admitted-relay projection directly to Events;
+  Fava adds no selection or admission rule.
   `Fava::event_only()` is the distinct event-only consumer facade: it starts only Events, Routing
   and Subscriptions, defaults relay work off, and exposes only `scoped`/`default` read and
   subscription operations. It has no unavailable publishing door. Scoped subscription demand and

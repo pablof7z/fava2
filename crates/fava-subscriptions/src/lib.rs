@@ -85,7 +85,11 @@ impl Subscriptions {
 
     pub fn subscribe(&self, request: impl Into<Request>, scope: ResolvedScope) -> Subscription {
         let request = request.into();
-        let observation = Arc::new(self.events.observe(request.filters(), scope.cache()));
+        let observation = Arc::new(self.events.observe(
+            request.filters(),
+            scope.cache(),
+            scope.admitted_relays(),
+        ));
         let route = scope.uses_routers().then(|| {
             self.routing
                 .route(RouteRequest::read(request.filters(), []))
@@ -141,7 +145,7 @@ fn refresh(
     demands: &Arc<Mutex<BTreeMap<RelayUrl, HeldDemand>>>,
 ) {
     let filters = request.filters();
-    observation.refilter(filters.clone(), scope.cache());
+    observation.refilter(filters.clone(), scope.cache(), scope.admitted_relays());
     let mut wanted = BTreeMap::<RelayUrl, Vec<Filter>>::new();
     if scope.relays() {
         for relay in scope.work_relays() {
