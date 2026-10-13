@@ -663,6 +663,13 @@ approving an entire replacement API.
 
 ## Assumptions
 
+- A28. `begin` authorizes the first event-core implementation slice, not every sketch method or a
+  cache integration. It supersedes A1 and A4-A27, which describe the removed one-store `accept` and
+  `Watch` design. A2 and A3 remain the input-edge boundary: Events receives an ordinary admitted
+  event and performs no validation. The new slice keeps direct event records plus read-only Sources;
+  it makes one combined selection for `query`, `count`, and `observe`. Cache and Publications will
+  become Sources in their own later slices, so no cache write API is introduced here.
+
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
 - A2. Events receives events that their input already admitted. Its entrypoint neither checks an id
   or signature nor exposes a validation/trust result. The batch shape and non-validation errors are
@@ -767,7 +774,27 @@ approving an entire replacement API.
 
 ## Design
 
-`fava-events` owns admitted Nostr events and delivery to watches. The receiver that brings an event
+`fava-events` owns useful-event selection and observations. The receiver that brings an event into
+fava2 decides any input checks before it hands on an ordinary `Event`; Events makes no trust or
+validation judgment. `EventRecord` shares the immutable body and has one relay map: an absent relay
+is unknown, `None` is intended, and `Some(timestamp)` is observed. Combining records never lets an
+intention erase an observation, and a later signed body replaces the same-id unsigned body.
+
+`Events::update` receives direct full records. `Events::add_source` adds a read-only source, and
+`query`, `count`, and `observe` all use the same combined selection. Sources first select matching
+records, then support the selected ids and coordinates with bodies, relay facts, deletions, and
+newest coordinate versions. Events applies expiry, deletion, and replacement once to that combined
+material. A source's newer version can exclude an older candidate without making an unrequested
+newer id appear in an id-specific result. Observations refresh from that same selection after a
+direct update or source addition.
+
+This slice intentionally introduces no cache persistence or producer integration. A cache's
+eligibility and writes remain its own later adapter concern; a read scope will control whether that
+adapter participates, not whether a relay-confirmed full event may be cached.
+
+### Superseded one-store implementation
+
+`fava-events` previously owned admitted Nostr events and delivery to watches. The receiver that brings an event
 into fava2 decides any input checks before it hands the ordinary event on; Events makes no trust or
 validation judgment. A relay-facing receiver is a likely example for wire input, not a fixed crate
 assignment. A locally constructed event enters without a redundant check. Nothing reads relay

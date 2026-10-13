@@ -704,6 +704,8 @@ explanations of the other three proposals:
 
 ## Events
 
+- On 2026-10-13 the user said: "begin". It authorizes implementation of the approved event-core
+  direction; it does not approve every illustrative method name or future cache integration.
 - Every event from a relay is validated on the way in, so a forged event never reaches anything, for
   any kind (2026-07-12).
 - Ideally the app is able to peek into which relays each event came from; any REQ needs to be able

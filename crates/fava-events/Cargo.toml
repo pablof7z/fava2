@@ -5,37 +5,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Accepted Nostr event ownership and semantic event persistence"
+description = "Combined selection and observations over ordinary event sources"
 
 [dependencies]
 fava-event-model.workspace = true
-fava-event-store.workspace = true
 fava-live.workspace = true
-imbl.workspace = true
-lru.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]
-fava-event-store-sqlite.workspace = true
-rand.workspace = true
-tokio.workspace = true
-
-[[test]]
-name = "ingest"
-path = "tests/ingest.rs"
-
-[[test]]
-name = "watch"
-path = "tests/watch.rs"
-
-[[test]]
-name = "batch"
-path = "tests/batch.rs"
-
-[[test]]
-name = "workload"
-path = "tests/support/workload.rs"
-
-[[test]]
-name = "ingest_bench"
-path = "tests/ingest_bench.rs"
