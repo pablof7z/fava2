@@ -37,7 +37,7 @@ pub enum ReqState {
 
 /// One retained relay demand. Dropping it sends CLOSE when the relay is connected.
 pub struct Req {
-    subscription_id: String,
+    demand: u64,
     inner: Arc<Inner>,
     progress: Value<ReqProgress>,
 }
@@ -48,24 +48,14 @@ impl Req {
     }
 
     pub fn filters(&self, filters: Vec<Filter>) {
-        let mut requests = self.inner.requests.lock().expect("relay requests lock poisoned");
-        if let Some(request) = requests.get_mut(&self.subscription_id) {
-            request.filters = filters;
-            request.sent_on = 0;
-            let _ = request.progress.set(ReqProgress::default());
-        }
-        drop(requests);
+        move_demand(&self.inner, self.demand, self.progress.clone(), filters);
         self.inner.wake.notify_one();
     }
 }
 
 impl Drop for Req {
     fn drop(&mut self) {
-        self.inner
-            .requests
-            .lock()
-            .expect("relay requests lock poisoned")
-            .remove(&self.subscription_id);
+        detach_demand(&self.inner, self.demand);
         self.inner.wake.notify_one();
     }
 }
@@ -124,7 +114,8 @@ struct Pending {
 struct Request {
     filters: Vec<Filter>,
     sent_on: u64,
-    progress: Value<ReqProgress>,
+    progress: ReqProgress,
+    demands: BTreeMap<u64, Value<ReqProgress>>,
 }
 
 struct Inner {
@@ -134,6 +125,7 @@ struct Inner {
     pending: Mutex<BTreeMap<EventId, Pending>>,
     requests: Mutex<BTreeMap<String, Request>>,
     next_request: AtomicU64,
+    next_demand: AtomicU64,
     wake: Notify,
 }
 
@@ -154,6 +146,7 @@ impl Relay {
             pending: Mutex::new(BTreeMap::new()),
             requests: Mutex::new(BTreeMap::new()),
             next_request: AtomicU64::new(1),
+            next_demand: AtomicU64::new(1),
             wake: Notify::new(),
         }));
         tokio::spawn(run(Arc::clone(&relay.0)));
@@ -190,14 +183,56 @@ impl Relay {
     /// Retains one ordinary Nostr REQ. Events remain ordinary full records on
     /// the relay's record channel; EOSE never completes this demand.
     pub fn request(&self, filters: Vec<Filter>) -> Req {
-        let subscription_id = format!("fava-{}", self.0.next_request.fetch_add(1, Ordering::Relaxed));
+        let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
         let progress = Value::new(ReqProgress::default());
-        self.0.requests.lock().expect("relay requests lock poisoned").insert(
-            subscription_id.clone(),
-            Request { filters, sent_on: 0, progress: progress.clone() },
-        );
+        move_demand(&self.0, demand, progress.clone(), filters);
         self.0.wake.notify_one();
-        Req { subscription_id, inner: Arc::clone(&self.0), progress }
+        Req { demand, inner: Arc::clone(&self.0), progress }
+    }
+}
+
+fn detach_demand(inner: &Inner, demand: u64) {
+    let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+    for request in requests.values_mut() {
+        request.demands.remove(&demand);
+    }
+}
+
+fn move_demand(inner: &Inner, demand: u64, progress: Value<ReqProgress>, filters: Vec<Filter>) {
+    let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+    if requests.values().any(|request| {
+        request.demands.contains_key(&demand) && request.filters == filters
+    }) {
+        return;
+    }
+    for request in requests.values_mut() {
+        request.demands.remove(&demand);
+    }
+    let subscription_id = requests
+        .iter()
+        .find_map(|(id, request)| {
+            (!request.demands.is_empty() && request.filters == filters).then(|| id.clone())
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "fava-{}",
+                inner.next_request.fetch_add(1, Ordering::Relaxed)
+            )
+        });
+    let request = requests.entry(subscription_id).or_insert_with(|| Request {
+        filters,
+        sent_on: 0,
+        progress: ReqProgress::default(),
+        demands: BTreeMap::new(),
+    });
+    let _ = progress.set(request.progress.clone());
+    request.demands.insert(demand, progress);
+}
+
+fn set_progress(request: &mut Request, progress: ReqProgress) {
+    request.progress = progress.clone();
+    for demand in request.demands.values() {
+        let _ = demand.set(progress.clone());
     }
 }
 
@@ -219,17 +254,19 @@ async fn run(inner: Arc<Inner>) {
             .is_err()
             || !has_session_work(&inner, connection)
         {
+            disconnect_requests(&inner);
             continue;
         }
         loop {
             tokio::select! {
                 _ = inner.wake.notified() => if write_pending(&inner, &session.writer, connection).await.is_err() || !has_session_work(&inner, connection) { break; },
                 frame = session.incoming.recv() => match frame {
-                    Some(Ok(frame)) => if !receive(&inner, frame) { break; },
+                    Some(Ok(frame)) => if !receive(&inner, frame, connection) { break; },
                     Some(Err(_)) | None => break,
                 }
             }
         }
+        disconnect_requests(&inner);
     }
 }
 
@@ -248,7 +285,12 @@ fn has_demand(inner: &Inner) -> bool {
         .expect("relay pending lock poisoned")
         .values()
         .any(|pending| !pending.cancelled)
-        || !inner.requests.lock().expect("relay requests lock poisoned").is_empty()
+        || inner
+            .requests
+            .lock()
+            .expect("relay requests lock poisoned")
+            .values()
+            .any(|request| !request.demands.is_empty() && !matches!(request.progress.state, ReqState::Closed(_)))
 }
 
 fn has_session_work(inner: &Inner, connection: u64) -> bool {
@@ -258,7 +300,27 @@ fn has_session_work(inner: &Inner, connection: u64) -> bool {
         .expect("relay pending lock poisoned")
         .values()
         .any(|pending| !pending.cancelled || pending.sent_on == connection)
-        || !inner.requests.lock().expect("relay requests lock poisoned").is_empty()
+        || inner
+            .requests
+            .lock()
+            .expect("relay requests lock poisoned")
+            .values()
+            .any(|request| {
+                !request.demands.is_empty()
+                    || (request.demands.is_empty() && request.sent_on == connection)
+            })
+}
+
+fn disconnect_requests(inner: &Inner) {
+    let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+    requests.retain(|_, request| {
+        if request.demands.is_empty() {
+            return false;
+        }
+        request.sent_on = 0;
+        set_progress(request, ReqProgress::default());
+        true
+    });
 }
 
 async fn write_pending(
@@ -288,36 +350,61 @@ async fn write_pending(
             pending.sent_on = connection;
         }
     }
-    let requests = inner
-        .requests
-        .lock()
-        .expect("relay requests lock poisoned")
-        .iter()
-        .filter(|(_, request)| request.sent_on != connection)
-        .map(|(id, request)| (id.clone(), request.filters.clone()))
-        .collect::<Vec<_>>();
+    let requests = {
+        let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+        requests.retain(|_, request| !request.demands.is_empty() || request.sent_on == connection);
+        requests
+            .iter()
+            .filter_map(|(id, request)| {
+                if request.demands.is_empty() {
+                    Some((id.clone(), None))
+                } else if request.sent_on != connection
+                    && !matches!(request.progress.state, ReqState::Closed(_))
+                {
+                    Some((id.clone(), Some(request.filters.clone())))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    };
     for (subscription_id, filters) in requests {
-        writer.write(OutboundFrame::Req { subscription_id: subscription_id.clone(), filters }).await.map_err(|_| ())?;
-        if let Some(request) = inner.requests.lock().expect("relay requests lock poisoned").get_mut(&subscription_id) {
+        let closing = filters.is_none();
+        let frame = match filters {
+            Some(filters) => OutboundFrame::Req { subscription_id: subscription_id.clone(), filters },
+            None => OutboundFrame::Close { subscription_id: subscription_id.clone() },
+        };
+        writer.write(frame).await.map_err(|_| ())?;
+        let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+        let Some(request) = requests.get_mut(&subscription_id) else {
+            continue;
+        };
+        if closing && request.demands.is_empty() {
+            requests.remove(&subscription_id);
+        } else if closing {
+            request.sent_on = 0;
+            set_progress(request, ReqProgress::default());
+        } else {
             request.sent_on = connection;
-            let _ = request.progress.set(ReqProgress { state: ReqState::Active, eose: false });
+            if !request.demands.is_empty() && !matches!(request.progress.state, ReqState::Closed(_)) {
+                set_progress(request, ReqProgress { state: ReqState::Active, eose: false });
+            }
         }
     }
     Ok(())
 }
 
-fn receive(inner: &Inner, frame: InboundFrame) -> bool {
+fn receive(inner: &Inner, frame: InboundFrame, connection: u64) -> bool {
     match frame {
         InboundFrame::Event { event, .. } if event.verify().is_ok() => emit(inner, event),
         InboundFrame::Eose { subscription_id } => {
-            if let Some(request) = inner.requests.lock().expect("relay requests lock poisoned").get(&subscription_id) {
-                let _ = request.progress.set(ReqProgress { state: ReqState::Active, eose: true });
+            if let Some(request) = inner.requests.lock().expect("relay requests lock poisoned").get_mut(&subscription_id) {
+                set_progress(request, ReqProgress { state: ReqState::Active, eose: true });
             }
         }
         InboundFrame::Closed { subscription_id, message } => {
             if let Some(request) = inner.requests.lock().expect("relay requests lock poisoned").get_mut(&subscription_id) {
-                request.sent_on = 0;
-                let _ = request.progress.set(ReqProgress { state: ReqState::Closed(message), eose: false });
+                set_progress(request, ReqProgress { state: ReqState::Closed(message), eose: false });
             }
         }
         InboundFrame::Ok {
@@ -350,7 +437,7 @@ fn receive(inner: &Inner, frame: InboundFrame) -> bool {
         }
         _ => {}
     }
-    has_demand(inner)
+    has_session_work(inner, connection)
 }
 
 fn emit(inner: &Inner, event: NostrEvent) {
@@ -374,10 +461,33 @@ mod tests {
 
     struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
 
+    struct GateWriter {
+        writes: mpsc::UnboundedSender<OutboundFrame>,
+        permits: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>>,
+    }
+
     impl TransportWriter for TestWriter {
         fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
             let sent = self.0.send(frame);
             Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
+        }
+    }
+
+    impl TransportWriter for GateWriter {
+        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let writes = self.writes.clone();
+            let permits = Arc::clone(&self.permits);
+            Box::pin(async move {
+                writes
+                    .send(frame)
+                    .map_err(|_| TransportError::new("test connection closed"))?;
+                permits
+                    .lock()
+                    .await
+                    .recv()
+                    .await
+                    .ok_or_else(|| TransportError::new("test connection closed"))
+            })
         }
     }
 
@@ -414,6 +524,29 @@ mod tests {
             incoming,
             TransportSession {
                 writer: Arc::new(TestWriter(writes)),
+                incoming: received,
+            },
+        )
+    }
+
+    fn gated_session() -> (
+        mpsc::UnboundedReceiver<OutboundFrame>,
+        mpsc::UnboundedSender<()>,
+        mpsc::Sender<Result<InboundFrame, TransportError>>,
+        TransportSession,
+    ) {
+        let (writes, written) = mpsc::unbounded_channel();
+        let (permits, permitted) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(8);
+        (
+            written,
+            permits,
+            incoming,
+            TransportSession {
+                writer: Arc::new(GateWriter {
+                    writes,
+                    permits: Arc::new(tokio::sync::Mutex::new(permitted)),
+                }),
                 incoming: received,
             },
         )
@@ -606,5 +739,145 @@ mod tests {
         .unwrap();
         assert!(matches!(request.progress().snapshot().state, ReqState::Active));
         drop(request);
+    }
+
+    #[tokio::test]
+    async fn equal_requests_share_a_wire_id_and_refilter_closes_the_old_one() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport { connects });
+        let (records, _received) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            transport,
+            records,
+        );
+        let first = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let second = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let connect = requested.recv().await.unwrap();
+        let (mut writes, _incoming, session) = session();
+        assert!(connect.send(session).is_ok());
+        let old_id = match writes.recv().await.unwrap() {
+            OutboundFrame::Req { subscription_id, .. } => subscription_id,
+            frame => panic!("expected REQ, got {frame:?}"),
+        };
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv()).await.is_err());
+
+        drop(second);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv()).await.is_err());
+        first.filters(vec![Filter::new().kind(Kind::Metadata)]);
+
+        assert!(matches!(writes.recv().await, Some(OutboundFrame::Close { subscription_id }) if subscription_id == old_id));
+        assert!(matches!(writes.recv().await, Some(OutboundFrame::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::Metadata)]));
+    }
+
+    #[tokio::test]
+    async fn closed_request_is_not_restarted_by_an_unrelated_send() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport { connects });
+        let (records, _received) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            transport,
+            records,
+        );
+        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let connect = requested.recv().await.unwrap();
+        let (mut writes, incoming, session) = session();
+        assert!(connect.send(session).is_ok());
+        let subscription_id = match writes.recv().await.unwrap() {
+            OutboundFrame::Req { subscription_id, .. } => subscription_id,
+            frame => panic!("expected REQ, got {frame:?}"),
+        };
+        incoming
+            .send(Ok(InboundFrame::Closed {
+                subscription_id,
+                message: "closed".into(),
+            }))
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(matches!(request.progress().snapshot().state, ReqState::Closed(_)));
+
+        let sent = relay.send(event("other work"));
+        assert!(matches!(writes.recv().await, Some(OutboundFrame::Event(_))));
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv()).await.is_err());
+        drop(sent);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_last_request_writes_close_while_an_event_keeps_the_socket_open() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport { connects });
+        let (records, _received) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            transport,
+            records,
+        );
+        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let connect = requested.recv().await.unwrap();
+        let (mut writes, _incoming, session) = session();
+        assert!(connect.send(session).is_ok());
+        let subscription_id = match writes.recv().await.unwrap() {
+            OutboundFrame::Req { subscription_id, .. } => subscription_id,
+            frame => panic!("expected REQ, got {frame:?}"),
+        };
+        let send = relay.send(event("keeps socket open"));
+        assert!(matches!(writes.recv().await, Some(OutboundFrame::Event(_))));
+        drop(request);
+        assert!(matches!(writes.recv().await, Some(OutboundFrame::Close { subscription_id: closed }) if closed == subscription_id));
+        drop(send);
+    }
+
+    #[tokio::test]
+    async fn refilter_during_a_write_closes_the_written_old_request_then_sends_the_new_one() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport { connects });
+        let (records, _received) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            transport,
+            records,
+        );
+        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let connect = requested.recv().await.unwrap();
+        let (mut writes, permits, _incoming, session) = gated_session();
+        assert!(connect.send(session).is_ok());
+        let old_id = match writes.recv().await.unwrap() {
+            OutboundFrame::Req { subscription_id, .. } => subscription_id,
+            frame => panic!("expected REQ, got {frame:?}"),
+        };
+        request.filters(vec![Filter::new().kind(Kind::Metadata)]);
+        permits.send(()).unwrap();
+        assert!(matches!(writes.recv().await, Some(OutboundFrame::Close { subscription_id }) if subscription_id == old_id));
+        permits.send(()).unwrap();
+        assert!(matches!(writes.recv().await, Some(OutboundFrame::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::Metadata)]));
+        permits.send(()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn disconnect_resets_active_eose_to_pending() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport { connects });
+        let (records, _received) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            transport,
+            records,
+        );
+        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let connect = requested.recv().await.unwrap();
+        let (mut writes, incoming, session) = session();
+        assert!(connect.send(session).is_ok());
+        let subscription_id = match writes.recv().await.unwrap() {
+            OutboundFrame::Req { subscription_id, .. } => subscription_id,
+            frame => panic!("expected REQ, got {frame:?}"),
+        };
+        incoming.send(Ok(InboundFrame::Eose { subscription_id })).await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(request.progress().snapshot().eose);
+        drop(incoming);
+        requested.recv().await.unwrap();
+        assert_eq!(*request.progress().snapshot(), ReqProgress::default());
     }
 }

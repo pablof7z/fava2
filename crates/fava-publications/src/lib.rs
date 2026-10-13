@@ -332,6 +332,7 @@ impl Publications {
                 Err(_) => return,
             }
         }
+        let mut route_progress = route.as_ref().map(|route| route.live());
         let signing = self.signed_event(id, &delivery, &record);
         tokio::pin!(signing);
         let mut event = None;
@@ -354,8 +355,8 @@ impl Publications {
                     event = Some(signed);
                 }
                 changed = async {
-                    match &route {
-                        Some(route) => route.live().changed().await.is_ok(),
+                    match &mut route_progress {
+                        Some(progress) => progress.changed().await.is_ok(),
                         None => std::future::pending().await,
                     }
                 }, if route.is_some() => {
@@ -364,7 +365,10 @@ impl Publications {
                     }
                     if let Some(current) = &route {
                         match self.apply_route(id, current) {
-                            Ok(true) => route = None,
+                            Ok(true) => {
+                                route = None;
+                                route_progress = None;
+                            }
                             Ok(false) => {},
                             Err(_) => return,
                         }
