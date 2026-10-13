@@ -123,11 +123,12 @@ impl Subscriptions {
                 }
             })
         });
-        Subscription {
+        let owner = Arc::new(SubscriptionOwner {
             observation,
             demands,
-            task,
-        }
+            task: Mutex::new(task),
+        });
+        Subscription { owner }
     }
 }
 
@@ -177,36 +178,96 @@ fn refresh(
     }
 }
 
-pub struct Subscription {
+struct SubscriptionOwner {
     observation: Arc<Observation>,
     demands: Arc<Mutex<BTreeMap<RelayUrl, HeldDemand>>>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Drop for SubscriptionOwner {
+    fn drop(&mut self) {
+        if let Some(task) = self
+            .task
+            .lock()
+            .expect("subscription task lock poisoned")
+            .take()
+        {
+            task.abort();
+        }
+    }
+}
+
+pub struct Subscription {
+    owner: Arc<SubscriptionOwner>,
 }
 
 impl Subscription {
     pub fn records(&self) -> Live<Arc<[EventRecord]>> {
-        self.observation.records()
+        self.owner
+            .observation
+            .records()
+            .retain_registration(Arc::clone(&self.owner))
     }
     pub fn occurrences(&self) -> Occurrences {
-        self.observation.occurrences()
+        self.owner.observation.occurrences()
     }
     pub fn demands(&self) -> Vec<Demand> {
-        self.demands
+        self.owner
+            .demands
             .lock()
             .expect("subscription demands lock poisoned")
             .iter()
             .map(|(relay, held)| Demand {
                 relay: relay.clone(),
                 filters: Arc::clone(&held.filters),
-                progress: held.request.progress(),
+                progress: held
+                    .request
+                    .progress()
+                    .retain_registration(Arc::clone(&self.owner)),
             })
             .collect()
     }
 }
-impl Drop for Subscription {
-    fn drop(&mut self) {
-        if let Some(task) = &self.task {
-            task.abort();
-        }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use fava_event_model::{Event, EventRecord};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+
+    use fava_scope::{Scope, Sources};
+
+    use super::{Events, ResolvedScope, Routing, Subscriptions};
+
+    #[test]
+    fn records_keep_the_subscription_open_after_its_handle_drops() {
+        let events = Events::new();
+        let subscriptions = Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_| None));
+        let subscription = subscriptions.subscribe(
+            nostr::prelude::Filter::new().kind(Kind::TextNote),
+            ResolvedScope::from(Scope {
+                sources: Sources {
+                    relays: Some(false),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        );
+        let records = subscription.records();
+        drop(subscription);
+
+        let event: Event = EventBuilder::new(Kind::TextNote, "retained")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        events.update(EventRecord::new(Arc::new(event.clone()), BTreeMap::new()));
+
+        let snapshot = records.snapshot();
+        assert_eq!(
+            snapshot.as_ref().as_ref(),
+            &[EventRecord::new(Arc::new(event), BTreeMap::new())]
+        );
     }
 }
