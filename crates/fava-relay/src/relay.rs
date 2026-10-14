@@ -218,6 +218,7 @@ struct Inner {
     document: Value<DocumentState>,
     document_requested: AtomicBool,
     document_fetch_order: Mutex<u64>,
+    connected: Value<bool>,
     wake: Notify,
     #[cfg(test)]
     before_idle_wait: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -248,6 +249,7 @@ impl Relay {
             document: Value::new(None),
             document_requested: AtomicBool::new(false),
             document_fetch_order: Mutex::new(0),
+            connected: Value::new(false),
             wake: Notify::new(),
             #[cfg(test)]
             before_idle_wait: Mutex::new(None),
@@ -348,6 +350,14 @@ impl Relay {
         }
     }
 
+    /// Whether an actual transport session is open: true from the moment one
+    /// is acquired until its physical completion, including a completion
+    /// reached through a failed initial write, a stop, no work, or a read
+    /// failure. Observing it opens no connection.
+    pub fn connected(&self) -> Live<bool> {
+        self.0.connected.live()
+    }
+
     /// The NIP-11 document, fetched once on first observation and again when
     /// a later connection opens. Observing it does not open a connection.
     pub fn nip11(&self) -> Live<DocumentState> {
@@ -432,10 +442,11 @@ impl Relay {
                         .lock()
                         .expect("relay document tasks lock poisoned"),
                 );
-                (complete, Some((done, runtime, documents)))
+                let connected = self.0.connected.clone();
+                (complete, Some((done, runtime, documents, connected)))
             }
         };
-        if let Some((done, runtime, documents)) = work {
+        if let Some((done, runtime, documents, connected)) = work {
             let task = tokio::spawn(async move {
                 if let Some(runtime) = runtime {
                     let _ = runtime.await;
@@ -444,6 +455,11 @@ impl Relay {
                     document.abort();
                     let _ = document.await;
                 }
+                // The run loop above has already returned, so any acquired
+                // transport session has already reached its physical
+                // completion and published `false`; closing here cannot
+                // precede that publish.
+                connected.close();
                 done.send_replace(true);
             });
             *self
@@ -463,7 +479,7 @@ impl Relay {
     }
 }
 
-fn connected(inner: &Arc<Inner>) {
+fn note_connection_opened(inner: &Arc<Inner>) {
     if inner.document_requested.load(Ordering::Acquire) {
         fetch_document(Arc::clone(inner));
     }
@@ -622,7 +638,8 @@ async fn run(inner: Arc<Inner>) {
             completion,
         } = session;
         connection += 1;
-        connected(&inner);
+        let _ = inner.connected.set(true);
+        note_connection_opened(&inner);
         if write_pending_until_stopped(&inner, &writer, connection, &mut stopping)
             .await
             .is_ok()
@@ -651,6 +668,7 @@ async fn run(inner: Arc<Inner>) {
             }
         }
         completion.await;
+        let _ = inner.connected.set(false);
         disconnect_pending(&inner, connection);
         disconnect_requests(&inner);
     }
@@ -1808,5 +1826,175 @@ mod tests {
         drop(incoming);
         requested.recv().await.unwrap();
         assert_eq!(*request.progress().snapshot(), ReqProgress::default());
+    }
+
+    #[tokio::test]
+    async fn connected_stays_false_while_merely_observed_with_no_demand() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+
+        let connected = relay.connected();
+
+        assert!(!*connected.snapshot());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), requested.recv())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn connected_becomes_true_once_a_session_is_acquired_and_false_only_after_its_physical_completion()
+     {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let mut connected = relay.connected();
+        assert!(!*connected.snapshot());
+
+        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let session = requested.recv().await.unwrap();
+        let (writes, mut written) = mpsc::unbounded_channel();
+        let (_incoming, received) = mpsc::channel(1);
+        let (completion_started, started) = oneshot::channel();
+        let (completed, completion) = oneshot::channel();
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(writes)),
+                    incoming: received,
+                    completion: Box::pin(async move {
+                        let _ = completion_started.send(());
+                        let _ = completion.await;
+                    }),
+                })
+                .is_ok()
+        );
+
+        connected.changed().await.unwrap();
+        assert!(*connected.snapshot());
+        assert!(matches!(
+            written.recv().await,
+            Some(OutboundFrame::Req { .. })
+        ));
+
+        drop(request);
+        assert!(matches!(
+            written.recv().await,
+            Some(OutboundFrame::Close { .. })
+        ));
+        started.await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), connected.changed())
+                .await
+                .is_err(),
+            "connected must stay true until the acquired session's physical completion"
+        );
+        assert!(*connected.snapshot());
+
+        completed.send(()).unwrap();
+        connected.changed().await.unwrap();
+        assert!(!*connected.snapshot());
+    }
+
+    #[tokio::test]
+    async fn connected_toggles_true_false_true_across_a_reconnect() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let mut connected = relay.connected();
+
+        let first = requested.recv().await.unwrap();
+        let (_writes, incoming, first_session) = session();
+        assert!(first.send(first_session).is_ok());
+        connected.changed().await.unwrap();
+        assert!(*connected.snapshot());
+
+        drop(incoming);
+        connected.changed().await.unwrap();
+        assert!(!*connected.snapshot());
+
+        let second = requested.recv().await.unwrap();
+        let (_writes, _incoming, second_session) = session();
+        assert!(second.send(second_session).is_ok());
+        connected.changed().await.unwrap();
+        assert!(*connected.snapshot());
+
+        drop(request);
+    }
+
+    #[tokio::test]
+    async fn shutdown_does_not_close_connected_synchronously_and_publishes_false_from_physical_completion()
+     {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let _request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let session = requested.recv().await.unwrap();
+        let (writes, mut written) = mpsc::unbounded_channel();
+        let (_permits, permitted) = mpsc::unbounded_channel();
+        let (_incoming, received) = mpsc::channel(1);
+        let (completion_started, started) = oneshot::channel();
+        let (completed, completion) = oneshot::channel();
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(GateWriter {
+                        writes,
+                        permits: Arc::new(tokio::sync::Mutex::new(permitted)),
+                    }),
+                    incoming: received,
+                    completion: Box::pin(async move {
+                        let _ = completion_started.send(());
+                        let _ = completion.await;
+                    }),
+                })
+                .is_ok()
+        );
+        assert!(matches!(
+            written.recv().await,
+            Some(OutboundFrame::Req { .. })
+        ));
+
+        let connected = relay.connected();
+        assert!(*connected.snapshot());
+
+        let shutdown = relay.shutdown();
+        tokio::pin!(shutdown);
+        started.await.unwrap();
+
+        // Shutdown admission closes retained REQs synchronously (asserted
+        // elsewhere), but must not falsify or close the physical connection
+        // fact before the acquired session actually, physically completes.
+        assert!(*relay.connected().snapshot());
+        assert!(!connected.is_closed());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut shutdown)
+                .await
+                .is_err()
+        );
+        assert!(*connected.snapshot());
+
+        completed.send(()).unwrap();
+        shutdown.await;
+
+        assert!(connected.is_closed());
+        assert!(!*connected.snapshot());
+        assert!(relay.connected().is_closed());
+        assert!(!*relay.connected().snapshot());
     }
 }
