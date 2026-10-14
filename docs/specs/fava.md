@@ -339,10 +339,10 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   `Fava::builder(stores)` and follow-up configuration methods. The direct constructor in A1 and
   A16 replaces that builder; there is no `Stores` wrapper or compatibility constructor. The
   user's policy-chain sketch remains historical Requested context, not a current builder API.
-- A3. Routers are listed with `routers(|fava| Routers::new().with(..))`, a closure that receives
-  the otherwise complete `Fava`, so a router is built with the same `Fava` an app uses. It is
-  called once; a second call panics. The user asked for `.routers([..])` at construction; the
-  closure replaces the list because a router needs `Fava` before `Fava` is finished.
+- A3. After `Fava::new(..)`, an app installs routers once through
+  `fava.routing().install(Routers::new().with(..))`. A router is built with the same ordinary
+  `Fava` an app uses. `Routing::install` panics on a second call. No Fava wrapper or special
+  router construction boundary exists.
 - A4. The builder's defaults are the WebSocket transport and a policy that declines every AUTH
   challenge; `transport` and `auth_policy` replace them. `fava-relay` builds the AUTH event; an adapter inside
   `fava` signs that builder as the required account through Accounts and waits for the
