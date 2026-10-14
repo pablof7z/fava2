@@ -727,7 +727,7 @@ Each run is recorded with the conditions it ran under (A11).
 
 These pre-reconciliation results ran on a 14-core machine with
 `tmp/bench/signed-1m.jsonl`. They are historical evidence, not a statement about current master.
-The release command was:
+The final combined run used:
 
 ```sh
 FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
@@ -735,11 +735,20 @@ FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
   --ignored --nocapture observer_latency
 ```
 
-The 10 ms batch-head p99 ceiling did not hold consistently: the final combined run measured
-16.575 ms over 100 trials, and a fresh-process isolation run with 500 trials measured 12.302 ms.
-A separate fresh 100-trial row measured 8.757 ms. The isolation result rules out a combined-run-only
-explanation; no threshold was changed and no further investigation was recorded. The benchmark
-record therefore preserves a known historical limit rather than an acceptance result.
+Its 100-trial batch-head row measured p50 1.912 ms, p99 16.575 ms and max 16.867 ms. The
+fresh-process isolation run used 500 trials:
+
+```sh
+FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
+  FAVA_BENCH_BATCH_HEAD_TRIALS=500 \
+  tools/cargow test -p fava --release --test multiplexing --locked --offline -- \
+  --ignored --nocapture observer_latency
+```
+
+It measured p50 1.881 ms, p99 12.302 ms and max 20.809 ms. A separate fresh 100-trial row
+measured p50 1.595 ms, p99 8.757 ms and max 9.162 ms. The isolation result rules out a
+combined-run-only explanation; no threshold was changed and no further investigation was recorded.
+The benchmark record therefore preserves a known historical limit rather than an acceptance result.
 
 ### Correctness checks beyond unit tests
 
