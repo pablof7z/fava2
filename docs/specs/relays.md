@@ -1015,10 +1015,9 @@ The user decided these; master does not do them.
   over-validate and artificially limit shit"); a 404 means no document.
   A WebSocket close, socket read error or ended stream ends the session with a transport error;
   a text decoding error does not (A21). `channel_transport` is the test transport.
-- A24. `Relay::shutdown` and `fava.shutdown()` close every REQ's state,
-  end open counts with `Err("fava shut down")` and sends with `None`, and resolve once every relay
-  task has finished. After fava shutdown `Fava::relay` panics;
-  a REQ made on a shut-down relay has a closed state.
+- A24. Whole-Fava shutdown is separately tracked. It is not implemented by the current managed
+  account-keyed relay registry; do not imply a `Relay::shutdown`, `Fava::shutdown`, or registry
+  shutdown API.
 - A25. Relays are named by `nostr::RelayUrl` everywhere; there is no separate type for relays
   read from and relays written to.
 - A26. A relay does not filter local or private addresses, has no blocklist gate, keeps no score
@@ -1068,8 +1067,8 @@ The user decided these; master does not do them.
 
 `fava-relay` is one relay and `fava-transport-websocket` talks to the network (A1). `fava` keeps
 the `(URL, required account)` registry and gives its existing `Relay` out as
-`Fava::relay(url, required_account)`. It re-exports `Relay`, `Req`, `ReqPhase`, `ReqState`,
-`Count`, `Sent` and `RelayDocument`.
+`Fava::relay(url, required_account)`. `Relay` remains provided by `fava-relay`; `fava` does not
+re-export it.
 
 ```rust,ignore
 let relay = fava.relay("wss://relay.example".parse()?, None);
@@ -1147,8 +1146,8 @@ transport error (A18, A21, A23). The relay owns reconnection and protocol execut
 
 ### Shutdown
 
-`fava.shutdown()` shuts the pool down; every relay ends its REQs, counts and sends and its tasks
-finish before the future resolves (A24).
+Whole-Fava shutdown is separately tracked; the current managed account-keyed relay registry has
+no shutdown API (A24).
 
 ### Not part of relays
 

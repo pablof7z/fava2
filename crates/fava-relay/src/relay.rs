@@ -205,7 +205,7 @@ struct Inner {
     next_demand: AtomicU64,
     document: Value<DocumentState>,
     document_requested: AtomicBool,
-    document_generation: Mutex<u64>,
+    document_fetch_order: Mutex<u64>,
     wake: Notify,
 }
 
@@ -229,7 +229,7 @@ impl Relay {
             next_demand: AtomicU64::new(1),
             document: Value::new(None),
             document_requested: AtomicBool::new(false),
-            document_generation: Mutex::new(0),
+            document_fetch_order: Mutex::new(0),
             wake: Notify::new(),
         }));
         tokio::spawn(run(Arc::clone(&relay.0)));
@@ -302,11 +302,11 @@ fn connected(inner: &Arc<Inner>) {
 }
 
 fn fetch_document(inner: Arc<Inner>) {
-    let generation = {
+    let fetch_order = {
         let mut latest = inner
-            .document_generation
+            .document_fetch_order
             .lock()
-            .expect("relay document generation lock poisoned");
+            .expect("relay document fetch order lock poisoned");
         *latest += 1;
         *latest
     };
@@ -315,10 +315,10 @@ fn fetch_document(inner: Arc<Inner>) {
     tokio::spawn(async move {
         let result = transport.document(relay).await;
         let latest = inner
-            .document_generation
+            .document_fetch_order
             .lock()
-            .expect("relay document generation lock poisoned");
-        if *latest != generation {
+            .expect("relay document fetch order lock poisoned");
+        if *latest != fetch_order {
             return;
         }
         let state = match result {
