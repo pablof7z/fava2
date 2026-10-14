@@ -681,8 +681,9 @@ The user decided these; master does not do them.
   the exact-event check stay: the read shows exactly the one event the relay sent.
 - A34. The `relay-query-routing-explorer` app is the REPL of reading, on the ordinary fixture
   profile. `/relay document <url>` waits for the NIP-11 document and returns its name; `/relay
-  sent <url> [--id|--kind|--author|--within-seconds|--limit]` is `sent_by` and lists each event
-  with the relays the cache saw it on. `/query open --relay <url> --direct <key> --live <key>
+  sent <url> [--id|--kind|--author|--within-seconds|--limit]` holds an exact-relay
+  subscription and lists each event with the relays the cache saw it on. `/query open --relay
+  <url> --direct <key> --live <key>
   --viewer <key>` keeps one subscription on that relay whose authors are three branches of one
   live set (a fixed key, a settable key, the keys the viewer's kind-3 list follows); `/query
   wait <n> --event <id>...` waits until the relay sent EOSE and the notes shown are exactly those

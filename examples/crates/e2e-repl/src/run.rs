@@ -17,6 +17,7 @@ use clap::error::ErrorKind;
 use clap::{Command, FromArgMatches, Subcommand};
 use e2e_support::MemoryPublicationStore;
 use fava::Fava;
+use fava_event_store::EventCache;
 use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::ToBech32;
 
@@ -35,6 +36,13 @@ pub trait Commands: Subcommand + Send + 'static {
     /// setup do it here; the default keeps the assembled `Fava` unchanged.
     fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
         Ok(fava)
+    }
+
+    /// The optional physical event cache shared with the session's Fava.
+    /// Apps retain this same public cache when an output must inspect physical
+    /// persistence rather than Fava's combined event selection.
+    fn event_cache() -> Result<Option<std::sync::Arc<dyn EventCache>>, Box<dyn Error>> {
+        Ok(None)
     }
 }
 
@@ -60,6 +68,7 @@ impl States {
 /// One REPL session: the app's `Fava` and its own state.
 pub struct Session {
     fava: Fava,
+    event_cache: Option<std::sync::Arc<dyn EventCache>>,
     /// One value per type, made on first use.
     state: States,
 }
@@ -67,14 +76,16 @@ pub struct Session {
 impl Session {
     /// Assembles the session's `Fava` through its current public construction path.
     pub(crate) fn new<C: Commands>() -> Result<Self, Box<dyn Error>> {
+        let event_cache = C::event_cache()?;
         let fava = Fava::new(
             MemoryPublicationStore::new(),
-            None,
+            event_cache.clone(),
             std::sync::Arc::new(WebSocketTransport::new()),
         )?;
         let fava = C::configure(fava)?;
         Ok(Self {
             fava,
+            event_cache,
             state: States::default(),
         })
     }
@@ -82,6 +93,11 @@ impl Session {
     /// The app's `Fava`.
     pub fn fava(&self) -> &Fava {
         &self.fava
+    }
+
+    /// The public physical cache supplied while assembling this session.
+    pub fn event_cache(&self) -> Option<&std::sync::Arc<dyn EventCache>> {
+        self.event_cache.as_ref()
     }
 
     /// The app's own state of type `T`, kept across lines and made with

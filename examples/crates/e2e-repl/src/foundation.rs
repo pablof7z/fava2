@@ -124,41 +124,12 @@ pub fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<Request>) -
 
 /// Waits for every current relay demand to reach EOSE, failing on CLOSED.
 pub async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandError> {
-    for demand in subscription.demands() {
-        let mut progress = demand.progress;
-        loop {
-            let current = progress.snapshot();
-            match &current.state {
-                ReqState::Closed(message) => {
-                    return Err(CommandError::new(format!(
-                        "{} closed the query: {message}",
-                        demand.relay
-                    )));
-                }
-                _ if current.eose => break,
-                _ => progress
-                    .changed()
-                    .await
-                    .map_err(|_| CommandError::new("the relay request closed"))?,
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Waits for the currently retained demands to reach EOSE and for the record
-/// observation to satisfy `done`. EOSE says the relay caught up; it does not
-/// prove that a later accepted relay occurrence has reached the observation.
-pub async fn wait_for_records(
-    subscription: &Subscription,
-    records: &mut Live<Arc<[EventRecord]>>,
-    mut done: impl FnMut(&[EventRecord]) -> bool,
-) -> Result<Level<Arc<[EventRecord]>>, CommandError> {
+    let mut demands = subscription.demands();
     loop {
-        let level = records.level();
-        let demands = subscription.demands();
-        let mut complete = !demands.is_empty();
-        for demand in &demands {
+        let current = demands.level();
+        let mut complete = !current.value().is_empty();
+        let mut progress_changes = FuturesUnordered::new();
+        for demand in current.value().iter() {
             let progress = demand.progress.snapshot();
             match &progress.state {
                 ReqState::Closed(message) => {
@@ -170,21 +141,55 @@ pub async fn wait_for_records(
                 _ if progress.eose => {}
                 _ => complete = false,
             }
+            let mut progress = demand.progress.clone();
+            progress_changes.push(async move { progress.changed().await });
+        }
+        if complete {
+            return Ok(());
+        }
+        tokio::select! {
+            changed = demands.changed() => changed.map_err(|_| CommandError::new("the demand observation closed"))?,
+            _ = progress_changes.next(), if !progress_changes.is_empty() => {}
+        }
+    }
+}
+
+/// Waits for every current relay demand to reach EOSE and for the record
+/// observation to satisfy `done`. EOSE says the relay caught up; it does not
+/// prove that a later accepted relay occurrence has reached the observation.
+pub async fn wait_for_records(
+    subscription: &Subscription,
+    records: &mut Live<Arc<[EventRecord]>>,
+    mut done: impl FnMut(&[EventRecord]) -> bool,
+) -> Result<Level<Arc<[EventRecord]>>, CommandError> {
+    let mut demands = subscription.demands();
+    loop {
+        let level = records.level();
+        let current_demands = demands.level();
+        let mut complete = !current_demands.value().is_empty();
+        let mut progress_changes = FuturesUnordered::new();
+        for demand in current_demands.value().iter() {
+            let current = demand.progress.snapshot();
+            match &current.state {
+                ReqState::Closed(message) => {
+                    return Err(CommandError::new(format!(
+                        "{} closed the query: {message}",
+                        demand.relay
+                    )));
+                }
+                _ if current.eose => {}
+                _ => complete = false,
+            }
+            let mut progress = demand.progress.clone();
+            progress_changes.push(async move { progress.changed().await });
         }
         if complete && done(level.value().as_ref()) {
             return Ok(level);
         }
-
-        let mut progress_changes = FuturesUnordered::new();
-        for demand in demands {
-            let mut progress = demand.progress;
-            progress_changes.push(async move { progress.changed().await });
-        }
         tokio::select! {
             changed = records.changed() => changed.map_err(|_| CommandError::new("the record observation closed"))?,
-            changed = progress_changes.next(), if !progress_changes.is_empty() => {
-                changed.expect("non-empty demand changes").map_err(|_| CommandError::new("the relay request closed"))?;
-            }
+            changed = demands.changed() => changed.map_err(|_| CommandError::new("the demand observation closed"))?,
+            _ = progress_changes.next(), if !progress_changes.is_empty() => {}
         }
     }
 }
@@ -199,13 +204,16 @@ pub fn live_author_request(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> Re
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use e2e_support::MemoryPublicationStore;
+    use fava_live::Value;
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,
     };
+    use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys};
     use tokio::sync::{mpsc, oneshot};
 
@@ -247,6 +255,27 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct ChangingRouter(Value<RouterObservation>);
+
+    impl Router for ChangingRouter {
+        fn open(&self, _: &fava_routing::RouteRequest) -> Box<dyn RouterWork> {
+            Box::new(ChangingWork(self.0.live()))
+        }
+    }
+
+    struct ChangingWork(Live<RouterObservation>);
+
+    impl RouterWork for ChangingWork {
+        fn routes(&self, _: &[Destination]) -> RouterObservation {
+            self.0.snapshot().as_ref().clone()
+        }
+
+        fn changes(&self) -> Option<fava_live::Changes> {
+            Some(self.0.changes())
+        }
+    }
+
     #[tokio::test]
     async fn live_authors_refilter_one_relay_subscription_after_eose() {
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
@@ -265,7 +294,7 @@ mod tests {
             relay,
             live_author_request(Kind::TextNote, authors.live()),
         );
-        let records = subscription.records();
+        let mut records = subscription.records();
         let mut changes = records.changes();
 
         let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
@@ -318,6 +347,9 @@ mod tests {
             .unwrap();
         assert_eq!(records.snapshot().as_ref()[0].event().id, event.id);
 
+        let mut waited = Box::pin(wait_for_records(&subscription, &mut records, |records| {
+            records.is_empty()
+        }));
         authors
             .set(BTreeSet::from([replacement.public_key()]))
             .unwrap();
@@ -325,7 +357,34 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(records.snapshot().is_empty());
+        let replacement_id = loop {
+            match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                OutboundFrame::Req {
+                    subscription_id, ..
+                } => break subscription_id,
+                OutboundFrame::Close { .. } => {}
+                frame => panic!("expected replacement query request, got {frame:?}"),
+            }
+        };
+        tokio::select! {
+            _ = &mut waited => panic!("replaced request completed from the old EOSE"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: replacement_id,
+            }))
+            .await
+            .unwrap();
+        let level = tokio::time::timeout(Duration::from_secs(1), &mut waited)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(level.value().is_empty());
     }
 
     #[tokio::test]
@@ -405,6 +464,119 @@ mod tests {
             level.value().as_ref()[0].relays().get(&relay),
             Some(Some(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn waits_for_an_added_route_eose_without_a_record() {
+        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryPublicationStore::new(),
+            None,
+            Arc::new(TestTransport { connects }),
+        )
+        .unwrap();
+        let first = RelayUrl::parse("wss://first.example").unwrap();
+        let second = RelayUrl::parse("wss://second.example").unwrap();
+        let router = ChangingRouter(Value::new(RouterObservation {
+            destinations: vec![Destination {
+                relay: first.clone(),
+                filters: vec![Filter::new().kind(Kind::TextNote)],
+                covers: BTreeSet::new(),
+            }],
+            finished: false,
+        }));
+        fava.routing().install(Routers::new().with(router.clone()));
+        let subscription = fava.default().subscribe(Filter::new().kind(Kind::TextNote));
+        let mut records = subscription.records();
+        let route_added = Arc::new(AtomicBool::new(false));
+        let waiting_for_route = Arc::clone(&route_added);
+        let mut waited = Box::pin(wait_for_records(&subscription, &mut records, move |_| {
+            waiting_for_route.load(Ordering::SeqCst)
+        }));
+
+        let first_session =
+            tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        let (first_written, mut first_outbound) = mpsc::unbounded_channel();
+        let (first_incoming, first_received) = mpsc::channel(1);
+        assert!(
+            first_session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(first_written)),
+                    incoming: first_received,
+                })
+                .is_ok()
+        );
+        let first_request = match first_outbound.recv().await.unwrap() {
+            OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id,
+            frame => panic!("expected first route request, got {frame:?}"),
+        };
+        first_incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: first_request,
+            }))
+            .await
+            .unwrap();
+
+        router
+            .0
+            .set(RouterObservation {
+                destinations: vec![
+                    Destination {
+                        relay: first,
+                        filters: vec![Filter::new().kind(Kind::TextNote)],
+                        covers: BTreeSet::new(),
+                    },
+                    Destination {
+                        relay: second,
+                        filters: vec![Filter::new().kind(Kind::TextNote)],
+                        covers: BTreeSet::new(),
+                    },
+                ],
+                finished: false,
+            })
+            .unwrap();
+        route_added.store(true, Ordering::SeqCst);
+
+        let second_session =
+            tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        let (second_written, mut second_outbound) = mpsc::unbounded_channel();
+        let (second_incoming, second_received) = mpsc::channel(1);
+        assert!(
+            second_session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(second_written)),
+                    incoming: second_received,
+                })
+                .is_ok()
+        );
+        let second_request = match second_outbound.recv().await.unwrap() {
+            OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id,
+            frame => panic!("expected added route request, got {frame:?}"),
+        };
+        tokio::select! {
+            _ = &mut waited => panic!("added route completed before its EOSE"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        second_incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: second_request,
+            }))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), &mut waited)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[test]

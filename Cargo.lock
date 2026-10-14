@@ -503,8 +503,10 @@ dependencies = [
  "e2e-support",
  "fava",
  "fava-event-model",
+ "fava-event-store",
  "fava-live",
  "fava-relay",
+ "fava-routing",
  "fava-signer-local",
  "fava-transport-websocket",
  "futures-util",
@@ -794,6 +796,8 @@ dependencies = [
  "e2e-support",
  "fava",
  "fava-event-model",
+ "fava-event-store",
+ "fava-event-store-sqlite",
  "fava-follows",
  "fava-live",
  "fava-relay",
@@ -802,6 +806,7 @@ dependencies = [
  "fava-routing",
  "fava-transport-websocket",
  "nostr",
+ "tokio",
 ]
 
 [[package]]

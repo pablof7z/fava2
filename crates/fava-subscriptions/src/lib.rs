@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use fava_event_model::EventRecord;
 use fava_events::{Events, Observation, Occurrences as EventOccurrences};
-use fava_live::{Changes, Live};
+use fava_live::{Changes, Live, Value};
 use fava_relay::{Relay, Req, ReqProgress};
 use fava_routing::{Route, RouteRequest, Routing};
 use fava_scope::ResolvedScope;
@@ -55,6 +55,7 @@ impl<const N: usize> From<[Filter; N]> for Request {
 }
 
 /// A relay demand currently held by a subscription.
+#[derive(Clone)]
 pub struct Demand {
     pub relay: RelayUrl,
     pub filters: Arc<[Filter]>,
@@ -66,6 +67,11 @@ type RelayFor = dyn Fn(&RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + S
 struct HeldDemand {
     filters: Arc<[Filter]>,
     request: Req,
+}
+
+struct Demands {
+    held: Mutex<BTreeMap<RelayUrl, HeldDemand>>,
+    live: Value<Arc<[Demand]>>,
 }
 
 #[derive(Clone)]
@@ -119,7 +125,10 @@ impl Subscriptions {
         ));
         let route = (scope.uses_routers() && !filters.is_empty())
             .then(|| self.routing.route(RouteRequest::read(filters, [])));
-        let demands = Arc::new(Mutex::new(BTreeMap::new()));
+        let demands = Arc::new(Demands {
+            held: Mutex::new(BTreeMap::new()),
+            live: Value::new(Arc::from([])),
+        });
         let closed = self
             .owner
             .state
@@ -221,7 +230,7 @@ fn refresh(
     scope: &ResolvedScope,
     route: Option<&Route>,
     relay_for: &Arc<RelayFor>,
-    demands: &Arc<Mutex<BTreeMap<RelayUrl, HeldDemand>>>,
+    demand_set: &Arc<Demands>,
 ) {
     let filters = request.filters();
     observation.refilter(filters.clone(), scope.cache(), scope.admitted_relays());
@@ -242,7 +251,10 @@ fn refresh(
             }
         }
     }
-    let mut demands = demands.lock().expect("subscription demands lock poisoned");
+    let mut demands = demand_set
+        .held
+        .lock()
+        .expect("subscription demands lock poisoned");
     let mut held = std::mem::take(&mut *demands);
     let mut next = BTreeMap::new();
     let mut displaced = Vec::new();
@@ -282,6 +294,16 @@ fn refresh(
     // Both displaced and no-longer-wanted demands stay alive until every
     // desired replacement or addition has been acquired.
     *demands = next;
+    let current = demands
+        .iter()
+        .map(|(relay, held)| Demand {
+            relay: relay.clone(),
+            filters: Arc::clone(&held.filters),
+            progress: held.request.progress(),
+        })
+        .collect::<Arc<[_]>>();
+    drop(demands);
+    let _ = demand_set.live.set(current);
 }
 
 fn add_filters(
@@ -299,7 +321,7 @@ fn add_filters(
 
 struct SubscriptionOwner {
     observation: Arc<Observation>,
-    demands: Arc<Mutex<BTreeMap<RelayUrl, HeldDemand>>>,
+    demands: Arc<Demands>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -320,9 +342,11 @@ impl SubscriptionOwner {
             task.abort();
         }
         self.demands
+            .held
             .lock()
             .expect("subscription demands lock poisoned")
             .clear();
+        self.demands.live.close();
         self.observation.close();
     }
 }
@@ -344,21 +368,14 @@ impl Subscription {
             _owner: Arc::clone(&self.owner),
         }
     }
-    pub fn demands(&self) -> Vec<Demand> {
+    /// The current relay demands. A live request or route update replaces this
+    /// value before releasing displaced REQs, so consumers can resample it.
+    pub fn demands(&self) -> Live<Arc<[Demand]>> {
         self.owner
             .demands
-            .lock()
-            .expect("subscription demands lock poisoned")
-            .iter()
-            .map(|(relay, held)| Demand {
-                relay: relay.clone(),
-                filters: Arc::clone(&held.filters),
-                progress: held
-                    .request
-                    .progress()
-                    .retain_registration(Arc::clone(&self.owner)),
-            })
-            .collect()
+            .live
+            .live()
+            .retain_registration(Arc::clone(&self.owner))
     }
 }
 

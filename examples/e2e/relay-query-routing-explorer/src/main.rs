@@ -6,6 +6,7 @@ use std::error::Error;
 use std::io;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use e2e_repl::{
@@ -15,6 +16,8 @@ use e2e_repl::{
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, Scope, Sources, Subscription, Update};
 use fava_event_model::EventRecord;
+use fava_event_store::{EventCache, EventStore};
+use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_follows::follows;
 use fava_live::{Live, Value};
 use fava_relay::ReqState;
@@ -142,6 +145,17 @@ impl Commands for ExplorerApp {
             .install(Routers::new().with(outbox).with(fallback));
         Ok(fava)
     }
+
+    fn event_cache() -> Result<Option<Arc<dyn EventCache>>, Box<dyn Error>> {
+        let path = std::env::temp_dir().join(format!(
+            "fava2-relay-query-routing-explorer-{}-{}.db",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
+        ));
+        Ok(Some(Arc::new(EventStore::new(SqliteStoreBackend::open(
+            path,
+        )?))))
+    }
 }
 
 fn fixture_url(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
@@ -196,10 +210,31 @@ fn event_ids(records: &[EventRecord]) -> BTreeSet<EventId> {
     records.iter().map(EventRecord::id).collect()
 }
 
+/// Waits within the REPL command deadline for the public physical cache to
+/// contain exactly the named records. This is test-harness observation only;
+/// Fava's cache writes remain asynchronous and non-gating.
+async fn cached_notes(
+    cache: &dyn EventCache,
+    expected: &BTreeSet<EventId>,
+) -> Result<u64, CommandError> {
+    let expected_filter = Filter::new().ids(expected.iter().copied());
+    loop {
+        let records = cache.read(&[expected_filter.clone()]).records;
+        if event_ids(&records) == *expected {
+            return Ok(cache
+                .read(&[Filter::new().kind(Kind::TextNote)])
+                .records
+                .len() as u64);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 fn demand_replies(subscription: &Subscription) -> Vec<(RelayUrl, &'static str)> {
     subscription
         .demands()
-        .into_iter()
+        .snapshot()
+        .iter()
         .map(|demand| {
             let progress = demand.progress.snapshot();
             let name = match &progress.state {
@@ -208,7 +243,7 @@ fn demand_replies(subscription: &Subscription) -> Vec<(RelayUrl, &'static str)> 
                 ReqState::Active => "active",
                 ReqState::Closed(_) => "closed",
             };
-            (demand.relay, name)
+            (demand.relay.clone(), name)
         })
         .collect()
 }
@@ -558,8 +593,9 @@ enum RouteCommand {
 fn asked_relays(subscription: &Subscription) -> BTreeSet<RelayUrl> {
     subscription
         .demands()
-        .into_iter()
-        .map(|demand| demand.relay)
+        .snapshot()
+        .iter()
+        .map(|demand| demand.relay.clone())
         .collect()
 }
 
@@ -595,6 +631,10 @@ impl RouteCommand {
             } => {
                 let asked: BTreeSet<RelayUrl> = asked.into_iter().collect();
                 let expected: BTreeSet<EventId> = events.into_iter().collect();
+                let cache = session
+                    .event_cache()
+                    .cloned()
+                    .ok_or_else(|| CommandError::new("the explorer has no physical event cache"))?;
                 let subscription = route
                     .checked_sub(1)
                     .and_then(|index| session.state::<Reads>().routes.get(index))
@@ -604,17 +644,7 @@ impl RouteCommand {
                     asked_relays(subscription) == asked && event_ids(records) == expected
                 })
                 .await?;
-                let cached_notes = fava
-                    .scoped(Scope {
-                        sources: Sources {
-                            relays: Some(false),
-                            on_relays: Some(BTreeSet::new()),
-                            exclusive_relays: Update::set(None),
-                            ..Sources::default()
-                        },
-                        ..Scope::default()
-                    })
-                    .count(&[Filter::new().kind(Kind::TextNote)]);
+                let cached_notes = cached_notes(cache.as_ref(), &expected).await?;
                 Ok(Output::record([
                     ("route", (route as u64).into()),
                     (
