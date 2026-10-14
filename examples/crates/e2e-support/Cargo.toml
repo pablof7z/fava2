@@ -5,6 +5,11 @@ edition = "2024"
 rust-version = "1.90"
 publish = false
 
+[[bin]]
+name = "nip01_wire"
+path = "src/bin/nip01_wire.rs"
+test = false
+
 [dependencies]
 fava-publications.workspace = true
 nostr = { version = "=0.45.3", default-features = false, features = ["os-rng", "std"] }

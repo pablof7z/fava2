@@ -75,10 +75,10 @@ impl AccountCommand {
     }
 }
 
-/// `/scope`, the shared default operation scope.
+/// `/scope`, the shared additive default operation scope.
 #[derive(Subcommand)]
 pub enum ScopeCommand {
-    /// Makes later operations use exactly these relays unless they name their own.
+    /// Adds relays later operations ask unless they name their own.
     Apply {
         #[arg(long = "relay", required = true)]
         relays: Vec<RelayUrl>,
@@ -89,18 +89,21 @@ impl ScopeCommand {
     pub async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
         let Self::Apply { relays } = self;
         let relays: BTreeSet<_> = relays.into_iter().collect();
-        session.fava().apply(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::new()),
-                exclusive_relays: Update::set(Some(relays.clone())),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        session.fava().apply(default_relay_scope(relays.clone()));
         Ok(Output::record([(
             "relays",
             Output::List(relays.iter().map(Into::into).collect()),
         )]))
+    }
+}
+
+fn default_relay_scope(relays: BTreeSet<RelayUrl>) -> Scope {
+    Scope {
+        sources: Sources {
+            on_relays: Some(relays),
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -271,5 +274,18 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(records.snapshot().is_empty());
+    }
+
+    #[test]
+    fn default_scope_adds_its_relays_without_making_them_exclusive() {
+        let first = RelayUrl::parse("wss://first.example").unwrap();
+        let second = RelayUrl::parse("wss://second.example").unwrap();
+        let scope = default_relay_scope(BTreeSet::from([first.clone(), second.clone()]));
+
+        assert_eq!(
+            scope.sources.on_relays,
+            Some(BTreeSet::from([first, second]))
+        );
+        assert_eq!(scope.sources.exclusive_relays, Update::Inherit);
     }
 }

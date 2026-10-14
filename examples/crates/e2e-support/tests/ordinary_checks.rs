@@ -36,10 +36,7 @@ fn verifier() -> PathBuf {
     if std::env::var_os("TEST_SRCDIR").is_some() {
         return runfile("examples/crates/e2e-support/nip01-wire");
     }
-    PathBuf::from(
-        std::env::var_os("FAVA_E2E_NIP01_WIRE_BIN")
-            .expect("Cargo requires the prepared FAVA_E2E_NIP01_WIRE_BIN input"),
-    )
+    PathBuf::from(env!("CARGO_BIN_EXE_nip01_wire"))
 }
 
 fn temporary() -> PathBuf {

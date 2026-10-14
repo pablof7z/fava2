@@ -62,7 +62,6 @@ pub struct Session {
     fava: Fava,
     /// One value per type, made on first use.
     state: States,
-    shut_down: bool,
 }
 
 impl Session {
@@ -77,7 +76,6 @@ impl Session {
         Ok(Self {
             fava,
             state: States::default(),
-            shut_down: false,
         })
     }
 
@@ -103,18 +101,10 @@ impl Session {
             .map_or_else(|| "fava".to_owned(), |npub| format!("{}…", &npub[..12]))
     }
 
-    async fn shutdown(&mut self) {
-        if !self.shut_down {
-            self.shut_down = true;
-            self.fava.routing().shutdown().await;
-        }
-    }
-
-    /// Ends the session: drops every watch, then shuts `Fava` down unless
-    /// `/shutdown` already did.
+    /// Ends the session and drops app-owned state. Full Fava lifecycle shutdown
+    /// belongs to Fava and is not yet exposed by its public API.
     async fn finish(mut self) {
         self.state.clear();
-        self.shutdown().await;
     }
 }
 
@@ -306,10 +296,9 @@ impl<C: Commands> Repl<C> {
                 Any::Builtin(Builtin::ExpectFailure { .. }) => {
                     unreachable!("`/expect-failure` is run before its words are parsed")
                 }
-                Any::Builtin(Builtin::Shutdown) => {
-                    self.session.shutdown().await;
-                    Ok(Output::Null)
-                }
+                Any::Builtin(Builtin::Shutdown) => Err(CommandError::new(
+                    "full Fava shutdown is not available from the current public API",
+                )),
                 Any::App(command) => command.run(&mut self.session).await,
             }
         })
