@@ -349,7 +349,9 @@ name = "fava-accounts"
 version = "0.1.0"
 dependencies = [
  "fava-live",
+ "fava-signer-local",
  "nostr",
+ "tokio",
 ]
 
 [[package]]
