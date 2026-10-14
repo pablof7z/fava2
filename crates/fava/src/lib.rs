@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use fava_accounts::Accounts;
 use fava_event_model::EventRecord;
+use fava_event_store::EventCache;
 use fava_events::Events;
 use fava_publications::{
     PublicationId, PublicationRecord, PublicationStore, Publications, PublishError, StoreFailure,
@@ -36,35 +37,14 @@ pub struct Fava {
 }
 
 impl Fava {
-    /// Assembles the read-only owners for applications with no signing or publication work.
-    pub fn event_only() -> EventOnly {
-        let events = Events::new();
-        let subscriptions = Subscriptions::new(
-            events.clone(),
-            Routing::new(),
-            Arc::new(|_: &RelayUrl, _: Option<PublicKey>| None),
-        );
-        let defaults = ResolvedScope::from(Scope {
-            sources: Sources {
-                relays: Some(false),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        EventOnly {
-            events,
-            subscriptions,
-            defaults: Arc::new(Mutex::new(defaults)),
-        }
-    }
-
     /// Assembles the owners behind scoped reads, signing and publication.
     pub fn new(
         publication_store: impl PublicationStore,
+        event_cache: Option<Arc<dyn EventCache>>,
         transport: Arc<dyn Transport>,
     ) -> Result<Self, StoreFailure> {
         let (records, mut incoming) = mpsc::unbounded_channel();
-        let events = Events::new();
+        let events = Events::new(event_cache);
         let inner = Arc::new(Inner {
             accounts: Accounts::new(),
             events: events.clone(),
@@ -170,73 +150,6 @@ fn relay(inner: &Arc<Inner>, url: RelayUrl, account: Option<PublicKey>) -> Relay
         .clone()
 }
 
-/// Read-only assembly with the same scoped/default operation path as [`Fava`].
-#[derive(Clone)]
-pub struct EventOnly {
-    events: Events,
-    subscriptions: Subscriptions,
-    defaults: Arc<Mutex<ResolvedScope>>,
-}
-
-impl EventOnly {
-    pub fn apply(&self, scope: Scope) {
-        self.defaults
-            .lock()
-            .expect("Fava event-only defaults lock poisoned")
-            .apply(&scope);
-    }
-
-    pub fn scoped(&self, scope: Scope) -> EventScoped {
-        let mut resolved = self
-            .defaults
-            .lock()
-            .expect("Fava event-only defaults lock poisoned")
-            .clone();
-        resolved.apply(&scope);
-        EventScoped {
-            subscriptions: self.subscriptions.clone(),
-            events: self.events.clone(),
-            scope: resolved,
-        }
-    }
-
-    pub fn default(&self) -> EventScoped {
-        EventScoped {
-            subscriptions: self.subscriptions.clone(),
-            events: self.events.clone(),
-            scope: self
-                .defaults
-                .lock()
-                .expect("Fava event-only defaults lock poisoned")
-                .clone(),
-        }
-    }
-}
-
-/// Read-only scoped operations from [`EventOnly`].
-#[derive(Clone)]
-pub struct EventScoped {
-    subscriptions: Subscriptions,
-    events: Events,
-    scope: ResolvedScope,
-}
-
-impl EventScoped {
-    pub fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
-        self.events
-            .query(filters, self.scope.cache(), self.scope.admitted_relays())
-    }
-
-    pub fn count(&self, filters: &[Filter]) -> u64 {
-        self.events
-            .count(filters, self.scope.cache(), self.scope.admitted_relays())
-    }
-
-    pub fn subscribe(&self, request: impl Into<Request>) -> Subscription {
-        self.subscriptions.subscribe(request, self.scope.clone())
-    }
-}
-
 /// A snapshot of configured operation context. All app operations enter here.
 #[derive(Clone)]
 pub struct Scoped {
@@ -309,7 +222,7 @@ mod tests {
 
     #[test]
     fn scoped_signing_uses_the_assembled_accounts_owner() {
-        let fava = Fava::new(MemoryStore::default(), Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(MemoryStore::default(), None, Arc::new(UnavailableTransport)).unwrap();
         let signer = Arc::new(LocalSigner::new(Keys::generate()));
         let public_key = signer.public_key();
         fava.accounts().add_signer(signer).unwrap();
@@ -326,7 +239,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_publish_uses_the_assembled_publications_owner() {
         let store = MemoryStore::default();
-        let fava = Fava::new(store.clone(), Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(store.clone(), None, Arc::new(UnavailableTransport)).unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event: Event = EventBuilder::new(Kind::TextNote, "hello")
             .custom_created_at(Timestamp::from_secs(1))
@@ -352,7 +265,7 @@ mod tests {
 
     #[tokio::test]
     async fn scoped_subscription_acquires_its_relay_without_installation() {
-        let fava = Fava::new(MemoryStore::default(), Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(MemoryStore::default(), None, Arc::new(UnavailableTransport)).unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
         let subscription = fava
@@ -372,7 +285,7 @@ mod tests {
 
     #[tokio::test]
     async fn relay_registry_keeps_accounts_separate_at_one_url() {
-        let fava = Fava::new(MemoryStore::default(), Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(MemoryStore::default(), None, Arc::new(UnavailableTransport)).unwrap();
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
         let first = Keys::generate().public_key();
         let second = Keys::generate().public_key();
@@ -381,10 +294,5 @@ mod tests {
         relay(&fava.inner, relay_url, Some(second));
 
         assert_eq!(fava.inner.relays.lock().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn event_only_keeps_reads_on_the_scoped_path() {
-        assert_eq!(Fava::event_only().default().count(&[]), 0);
     }
 }

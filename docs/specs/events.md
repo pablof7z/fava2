@@ -692,9 +692,9 @@ approving an entire replacement API.
   Direct and Source-provided visible records therefore use the same expiry refresh. Repeated full
   record updates replace that deadline; they do not create another sleeping worker.
 
-- A31. **Cache-runtime implementation decision (2026-10-14).** `Events::new()` has no cache;
-  `Events::with_store(EventStore<B>)` attaches one optional concrete cache to its ordinary combined
-  reads. After Events merges an admitted non-ephemeral record, it decides the full record and ids
+- A31. **Cache-runtime assembly decision (2026-10-14).** `Events::new(cache)` receives
+  `Option<Arc<dyn EventCache>>`; the existing `fava_event_store::EventCache` is the only cache
+  boundary. After Events merges an admitted non-ephemeral record, it decides the full record and ids
   retired by its own deletion/replacement rules, queues them to that cache, and immediately refreshes
   observations. Cache IO cannot gate delivery or create a second semantic reducer. Writes receive no
   scope; `cache: false` remains a read choice. Repeated full records preserve actual event bodies and
