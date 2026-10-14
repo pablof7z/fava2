@@ -15,6 +15,10 @@ are not quoted again; the strongest statement and every change of direction are.
 
 ### Asking and deciding
 
+> how the fuck could I possibly make a decision when for most of those there's literally a couple of fucking words referring to some obsucre shit I have no idea what it means? each fucking decision needs to have the stuff I need to make a fucking decision
+
+2026-10-14, current conversation; exact UTC time and session attribution unavailable.
+
 > … Ask questions using $tts whenever you have a question that needs me.
 >
 > …
@@ -1615,9 +1619,11 @@ confirms them.
   of work, tooling, deletions the user already asked for, and merges; they bring to the user only
   subjective product or architecture choices that earlier decisions do not answer, the cost of a
   feature the user floated, and any new architectural boundary such as a new crate. Such a question
-  goes on the pad with context, examples and a code sample. The user's words pull both ways
-  ("stop asking mechanical stupid questions that YOU should decide"; "a new architectural boundary
-  should require EXPLICIT checking with me"); this line is the agent's reading of them.
+  goes on the pad as a decision request: it explains the problem and needed terms in plain language,
+  gives concrete examples and a code sample where that clarifies the choice, lays out the
+  alternatives and their trade-offs, and states the agent's recommendation. The user's words pull
+  both ways ("stop asking mechanical stupid questions that YOU should decide"; "a new architectural
+  boundary should require EXPLICIT checking with me"); this line is the agent's reading of them.
 - A4. Agents commit and merge finished work to `master` themselves. The repository has no git
   remote configured, so nothing is pushed; the user allowed pushing (2026-08-25), and on 2026-09-05,
   asked how fava2 should be pinned as a dependency, chose "Keep the local path for now" over pushing
@@ -1642,8 +1648,8 @@ confirms them.
 
 Agents working on fava2:
 
-- ask the user only what A3 leaves to the user, with context, examples and a code sample, on the
-  pad; decide everything else, including deleting what the user asked to
+- ask the user only what A3 leaves to the user, in A3's decision-request form; decide everything
+  else, including deleting what the user asked to
   delete and removing dead code;
 - report in the user's laconic mode: result first, plain words, no internal names or change slugs
   without saying what they are, no apologies, no narration of their own process, code samples and

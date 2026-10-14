@@ -61,6 +61,9 @@ section to section.
 - Decisions that belong to the user and are still undecided are listed as open under
   Assumptions in the spec that needs them. Close them in the spec when they are decided, and
   record the user's decision in the ledger.
+- A1. An open entry preserves an undecided product fact; it is not a prompt for a human decision.
+  A human-facing request uses the decision-request form in [Miscellaneous](../misc.md#assumptions)
+  A3.
 - Design describes only what holds now. The history of how it got there lives in Requested.
 - Refer to nothing that no longer exists. A quote that names a retired document elides the name
   with `…`.
