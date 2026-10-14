@@ -924,8 +924,8 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   the kind of what it posts to a group, since no content kind is special there (2026-08-28), and
   may add any tag of its own.
 - A24. Malformed rows in a list stay visible in the raw list events, which the app reads through
-  `follow_lists` or its own kind-10009 subscription; `saved_by` and `followed_keys` skip them in
-  their typed results, and there is no per-row report type (nothing was asked for one beyond the
+  its own scoped kind-3 or kind-10009 query; `saved_by` and `followed_keys` skip them in their
+  typed results, and there is no per-row report type (nothing was asked for one beyond the
   2026-08-12 "YES", and the raw event is the diagnostic).
 - A25. `follows(&Scoped, authors)` opens one ordinary scoped kind-3 subscription and maps its
   selected records to readable `p` keys. An empty author set becomes the existing zero-filter
