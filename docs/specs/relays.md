@@ -1015,9 +1015,11 @@ The user decided these; master does not do them.
   over-validate and artificially limit shit"); a 404 means no document.
   A WebSocket close, socket read error or ended stream ends the session with a transport error;
   a text decoding error does not (A21). `channel_transport` is the test transport.
-- A24. Whole-Fava shutdown is separately tracked. It is not implemented by the current managed
-  account-keyed relay registry; do not imply a `Relay::shutdown`, `Fava::shutdown`, or registry
-  shutdown API.
+- A24. Whole-Fava shutdown is separately tracked and not implemented by the current managed
+  account-keyed relay registry. When it is implemented, it stops admission at once; every relay
+  closes its REQ state, ends open counts with `Err("fava shut down")` and sends with `None`; and
+  it resolves only after every owner task has finished. After shutdown, `Fava::relay` panics and a
+  REQ made on a shut-down relay has a closed state. No current shutdown API exists.
 - A25. Relays are named by `nostr::RelayUrl` everywhere; there is no separate type for relays
   read from and relays written to.
 - A26. A relay does not filter local or private addresses, has no blocklist gate, keeps no score
@@ -1146,8 +1148,9 @@ transport error (A18, A21, A23). The relay owns reconnection and protocol execut
 
 ### Shutdown
 
-Whole-Fava shutdown is separately tracked; the current managed account-keyed relay registry has
-no shutdown API (A24).
+Whole-Fava shutdown is separately tracked: when implemented, it stops admission at once and
+resolves only after every owner task has finished (A24). The current managed account-keyed relay
+registry has no shutdown API.
 
 ### Not part of relays
 
