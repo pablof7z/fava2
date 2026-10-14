@@ -817,14 +817,6 @@ The user decided these; master does not do them.
   NMP). Firm. Master's `saved_by` returns the groups only. (The diagnostics half of that "YES" is
   met by the raw list events, A24.)
 
-> Restore minimum existing specified follows protocol helper needed by actual relay-query-routing-explorer live three-branch query.
->
-> Events remains sole matcher/reducer/selector; protocol helper interprets follow data, not parallel event domain or Subscriptions lifetime.
->
-> Use current Fava/Scoped/Live APIs; no old builder/Stores/Results wrappers, no unrelated protocols or speculative feature expansion.
-
-2026-10-14, current Codex conversation. The initial goal is one supported explorer vertical, not a whole protocol-package rebuild.
-
 > Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
 
 > Exclusive relays win; remove the rejection (Recommended)
