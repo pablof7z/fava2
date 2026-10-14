@@ -660,11 +660,6 @@ Current conversation; exact timestamp/session provenance is unavailable. A cache
 empty cache data and leaves Events' direct data and every other source usable. It does not add a
 query, observation or Source error channel.
 
-> expired body notselected, causality stays.
-
-2026-10-14, current conversation. An expired body is not a selected result; its deletion or
-replacement fact remains effective so replay cannot resurrect what it retires.
-
 > 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
 > 2. this `Report` thing is kind of a clusterfuck imo:
 > * Intended -> not needed, just call passing the event, the relay and observed_at: null, when it is accepted call again with observed_at: now()
