@@ -612,11 +612,9 @@ replaced. It does not withdraw eventual user-facing proof.
   `observer_latency` p99 at most 10 ms.
 - A10. Store, ingest and subscription-sync benchmarks are secondary measures. The store benchmark
   runs at 10k, 100k and 1M events, the realistic size the user asked for (2026-07-13).
-- A11. A measurement is recorded with its commands, corpus size, machine core count, every threshold
-  result, and any cell that could not be measured, in a `benchmarks.md` beside the design record
-  of the change that ran it; the SQLite store's numbers (`after-numbers.md`) are in git history, at
-  commit `cacb8b0^`. Open: where measurement records live once the design-record process is settled
-  ([Miscellaneous](misc.md)).
+- A11. A measurement record lives in the owning supported spec. It gives its commands, corpus size,
+  machine core count, every threshold result and any cell that could not be measured. Git holds
+  superseded records.
 - A12. The event store's behavior is checked by one conformance suite
   (`crates/fava-event-store/tests/conformance.rs`) written against the `EventStore` trait. SQLite is
   the only implementation since the user deleted the redb and memory stores (2026-09-14), so no
@@ -724,6 +722,33 @@ produces the data: `fetch-events` collects real verified events from Damus and P
   events (A10).
 
 Each run is recorded with the conditions it ran under (A11).
+
+#### Historical event-ingest matching measurements (2026-09-24)
+
+These pre-reconciliation results ran on a 14-core machine with
+`tmp/bench/signed-1m.jsonl`. They are historical evidence, not a statement about current master.
+The final combined run used:
+
+```sh
+FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
+  tools/cargow test -p fava --release --test multiplexing --locked --offline -- \
+  --ignored --nocapture observer_latency
+```
+
+Its 100-trial batch-head row measured p50 1.912 ms, p99 16.575 ms and max 16.867 ms. The
+fresh-process isolation run used 500 trials:
+
+```sh
+FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
+  FAVA_BENCH_BATCH_HEAD_TRIALS=500 \
+  tools/cargow test -p fava --release --test multiplexing --locked --offline -- \
+  --ignored --nocapture observer_latency
+```
+
+It measured p50 1.881 ms, p99 12.302 ms and max 20.809 ms. A separate fresh 100-trial row
+measured p50 1.595 ms, p99 8.757 ms and max 9.162 ms. The isolation result rules out a
+combined-run-only explanation; no threshold was changed and no further investigation was recorded.
+The benchmark record therefore preserves a known historical limit rather than an acceptance result.
 
 ### Correctness checks beyond unit tests
 

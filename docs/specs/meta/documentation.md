@@ -38,20 +38,6 @@ Each `docs/specs/<area>.md` has these sections, in this order:
 Quote the user's words when the request is made. Reconstructing them later from transcripts loses
 some.
 
-## Writing proposals
-
-A proposal argues for a design before it is a spec. It is organized by crate, not by cross-cutting
-scenario: one section per crate the change affects — not every crate in the system — states what
-that crate owns, what state transitions it causes, what public interfaces it provides, and what
-public interfaces of other crates it consumes, and actually proposes those public interfaces —
-meaningful inputs, results and shapes, not just ownership prose or method names — enough to judge
-the direction; it need not be exhaustive. A crate's own local algorithms, flags and corner
-cases are deferred to that crate's own design once its external contract is settled; they do not
-belong in the proposal. Current implementation, tests or code carry no authority over what a
-proposal proposes. Each crate's section states its contract positively and compactly: no preamble
-describing the document itself, no catalogue of what the crate is not, and no boilerplate repeated
-section to section.
-
 ## Writing specs
 
 - Specs state what fava2 is and does. Keep exclusions brief.

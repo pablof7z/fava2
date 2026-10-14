@@ -1548,11 +1548,15 @@ items.
 end is cut off in the transcript). This changes how fava2 records requirements and design: the
 ledger and the per-area specs described in [Requirements](meta/requirements.md) and
 [Documentation](meta/documentation.md). The user's words behind those two documents' rules were
-typed in the DigDig repository and are quoted there. It does not mention OpenSpec. OpenSpec was in
-daily use until then: the user adopted it on 2026-09-04 (above), drove changes with it through 2026-09-19,
-complained on 2026-09-14 that the changes grew and nothing was built, and still referred to "stuff
-with openspec" on 2026-09-23. DigDig keeps no OpenSpec. Whether "do exactly the same" retires it is
-not stated; see A6.
+typed in the DigDig repository and are quoted there. The 2026-10-14 selection below retires the
+earlier separate workflow.
+
+> about openspec: option A
+
+2026-10-14, current Codex conversation; exact UTC time and session attribution unavailable. The
+native + loose-ends workflow brief r29 presented options for recording material product changes.
+Option A was direct review in the owning area spec before or with code, with the ledger retaining
+the user's words. The user selected it.
 
 > do send a subagent to work on the transport issue.
 >
@@ -1601,11 +1605,6 @@ confirms them.
   (2026-08-28, 2026-08-30 20:07, above), asked "is the subagent actually working or is it stuck?"
   (2026-09-15), and had idle agents closed (2026-08-25 19:52, above). Searched in the predecessors
   too: "idle" there means agents left unused.
-- OpenSpec mechanics: validation with `openspec validate <name> --strict`, and tasks marked done
-  only when their verification command passes. The user asked for drafts to pass validation: "why
-  do the drafts dont pass validation? why dont you fix them then?" (2026-09-07); the `--strict` flag
-  and the task rule have no words of the user's. The user's other words on OpenSpec are quoted
-  above.
 
 ## Assumptions
 
@@ -1632,12 +1631,9 @@ confirms them.
   work in progress (2026-08-24), and on a change branch whose callers are about to be deleted
   (2026-09-14, in fava2). That it does not extend to leaving gates red once work has landed is the
   agent's reading; the user has not said so.
-- A6. Open: whether OpenSpec stays now that the ledger and `docs/specs/` record requirements and
-  design. The user's words point both ways: the user approved OpenSpec (2026-09-04), used it heavily through
-  2026-09-19 and set its done criteria (2026-09-17), but also said "these openspecs keep growing and
-  growing in scope and no one wants to actually build fucking anything" (2026-09-14); on 2026-09-24
-  the user asked fava2 to "do exactly the same" as DigDig, which has no OpenSpec, without naming it. The user
-  never said whether OpenSpec goes; until the user does, `openspec/` stays as it is.
+- A6. Material product changes are reviewed directly in the owning area spec before or with code.
+  The ledger retains the user's words. There is no separate proposal, delta, sync or archive
+  workflow; the 2026-10-14 Option A selection in Requested settled this.
 - A7. The Symbol Gate policy is kept although no build step runs it: the user wanted the list of
   public symbols and signing "no limits in terms of CI" (2026-09-06).
 - A8. The loops' periods (hourly anti-stall, two-hourly client-capability and DX notes, three-hourly
@@ -1683,8 +1679,8 @@ authentication.
 The record of what the user asked for is the ledger `docs/EXPLICIT_REQUIREMENTS.md`; the design is
 in `docs/specs/`. Both are kept as [Requirements](meta/requirements.md) and
 [Documentation](meta/documentation.md) describe. Specs state the target design, not a changelog;
-open questions are marked in them. OpenSpec change folders remain under `openspec/` (A6). This
-file holds the demands no area spec covers.
+open questions are marked in them. Material product changes are reviewed in their owning area spec
+before or with code (A6). This file holds the demands no area spec covers.
 
 Names are reviewed and signed by the user through Symbol Gate ([Product](product.md)). The policy
 on `master` (`.symbol-gate/policy.toml`) covers all 21 current library crates;
