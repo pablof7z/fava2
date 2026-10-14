@@ -1246,6 +1246,11 @@ relay refusal or an intent-wide failure. The local live send work counts real re
 attempts, rather than route wakes or polling; the count is not persisted. Admission still reports a
 failed first save; later saves are best effort so the in-memory intent keeps advancing.
 
+> GaveUp{attempts} remains inside factual RelayAnswer and serialized PublicationRecord, persisting runtime-local counter; answer() only vacant-entry means local give-up prevents late factual Accepted/Refused. Correct this concrete boundary: count-free local give-up stops retries but is not a relay answer and must not freeze later facts. Keep attempt counts runtime-local; simplest owner-local representation, no new policy.
+
+2026-10-14, current conversation. Give-up leaves no `RelayAnswer` or durable state. It only ends
+that destination's current live send, so a later factual relay answer remains recordable.
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1284,9 +1289,9 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
 - A8a. **Agent assumption (2026-10-14).** Opening retained publications emits each stored full
   record through that same sender before delivery resumes. This restores Events' direct selection
   after Fava reopens without making Publications an Events source.
-- A9. A publication owns its destinations and each destination's settled result: `Accepted` or
-  `Refused` with the relay's exact message, or `GaveUp { attempts }`. A destination with no result
-  is waiting. `GaveUp` is Publications' own result, never a fabricated relay refusal. These
+- A9. A publication owns its destinations and each destination's factual relay result: `Accepted`
+  or `Refused` with the relay's exact message. A destination with no relay result remains
+  unanswered, including when its current owner has given up retrying it locally. These factual
   per-intent results remain separate from the full-event relay observations it
   emits (A29). For each send, Publications supplies the retained scope account to the assembly's
   relay factory, so delivery uses the same account-specific relay runtime as other scoped work.
@@ -1295,18 +1300,18 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   observes, keeping a relay that a later level omits. A destination is sent to as soon as the
   event is accepted and the destination is committed, even while routing is unfinished. Discovery
   of another recipient's relays never gates those sends.
-- A11. A destination's first answer settles it: the event is not sent to that relay again, and a
-  later answer changes nothing (see Unsourced).
-- A12. Each unsettled destination of an accepted, unstopped publication holds one `Relay::send`
-  future, which keeps that relay wanted and connected; its `OK`, give-up or a stop releases it.
-  An explicit `OK false` records `Refused` and settles that destination. Relay exposes the count of
-  actual connection attempts made while that send is retained; another intent's send of the same
-  event has its own count. Publications records
-  `GaveUp { attempts }` for an unreachable destination only after an `Accepted` result exists
-  for another destination of the same intent and the retained send has made at least 20 attempts. Wakes,
-  polls and router observations do not count. There is no deadline, invented refusal, intent-wide
-  failure or relay retry policy here. The live count is discarded with the active send; only the
-  resulting settled destination is saved.
+- A11. A destination's first factual relay answer settles it: the event is not sent to that relay
+  again, and a later factual answer changes nothing (see Unsourced). Local give-up is not an
+  answer, so it cannot occupy this fact.
+- A12. Each destination without a factual answer starts one `Relay::send` while the accepted,
+  unstopped owner is live, keeping that relay wanted and connected. An explicit `OK false` records
+  `Refused` and settles that destination. Relay exposes the count of actual connection attempts
+  made while that send is retained; another intent's send of the same event has its own count.
+  After another destination of the same intent has `Accepted`, a send that has made at least 20
+  attempts is given up locally: the owner releases it and does not retry that destination in that
+  run. Wakes, polls and router observations do not count. Give-up records no result, no count and
+  no durable state; a later factual `Accepted` or `Refused` remains the destination's first answer.
+  There is no deadline, invented refusal, intent-wide failure or relay retry policy here.
 - A13. A stopped or failed publication is terminal immediately and releases signing, routing and
   unsettled sends. Normal completion is terminal when the event is accepted, every destination
   has settled and the destination set is closed. A routed
@@ -1525,9 +1530,10 @@ destination is updated with the full event, relay and no observation time; accep
 same full-event relay fact with its observation time. Successful acceptance also puts that full
 event in the event cache, regardless of the publication scope's cache flag (A29). The first relay
 answer is recorded with its exact message and settles that destination (A11). A destination with
-no relay answer is given up only when another destination accepted the intent and its active send
-has made 20 real connection attempts (A12); it becomes `GaveUp`, not `Refused`. Its intended relay
-fact stays unchanged. Otherwise it remains waiting.
+no relay answer is given up locally only when another destination accepted the intent and its active
+send has made 20 real connection attempts (A12). It records neither a result nor an attempt count;
+its intended relay fact stays unchanged and a later factual answer remains recordable. Otherwise it
+remains waiting.
 
 ### Stop, wait and list
 
