@@ -142,7 +142,7 @@ impl Outbox {
         }
         drop(entries);
 
-        let demands = lookup._indexer.demands();
+        let demands = lookup._indexer.demands().snapshot().as_ref().to_vec();
         let shared = Arc::clone(&self.shared);
         let keys = unknown;
         let eose = self

@@ -482,7 +482,7 @@ mod tests {
             })
             .subscribe(Filter::new().kind(Kind::TextNote));
 
-        let demands = subscription.demands();
+        let demands = subscription.demands().snapshot();
         assert_eq!(demands.len(), 1);
         assert_eq!(demands[0].relay, relay);
     }

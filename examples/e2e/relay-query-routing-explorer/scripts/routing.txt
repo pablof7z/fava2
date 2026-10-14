@@ -16,21 +16,19 @@ $empty_note = /seed "routing empty discovery" --kind 1 --secret-key $empty.secre
 # With an accepted relay list on the indexer: the route opens asking the fallback alone, since
 # Outbox knows no list yet and Fallback does not wait for discovery. Then Outbox adds the listed
 # relay and the fallback stays, because routes only grow. The note was seen on the ordinary
-# relay only, and it is the only note the cache holds.
+# relay only.
 $first = /route open $ordinary.public_key_hex
 /expect $first.asked_count 1
 /expect $first.asked.0 $env.FAVA_E2E_FALLBACK_URL
 $ordinary_read = /route wait $first.route --asked $env.FAVA_E2E_FALLBACK_URL --asked $env.FAVA_E2E_RELAY_URL --event $ordinary_note.event_id
 /expect $ordinary_read.events.0.occurrence_count 1
 /expect $ordinary_read.events.0.occurrences.0 $env.FAVA_E2E_RELAY_URL
-/expect $ordinary_read.cached_notes 1
 
-# With no relay list anywhere, only the fallback ever covers the author. The cache now holds this
-# note beside the first one, and no relay sent a note by anyone else.
+# With no relay list anywhere, only the fallback ever covers the author, and no relay sent a note
+# by anyone else.
 $second = /route open $empty.public_key_hex
 /expect $second.asked_count 1
 /expect $second.asked.0 $env.FAVA_E2E_FALLBACK_URL
 $empty_read = /route wait $second.route --asked $env.FAVA_E2E_FALLBACK_URL --event $empty_note.event_id
 /expect $empty_read.events.0.occurrence_count 1
 /expect $empty_read.events.0.occurrences.0 $env.FAVA_E2E_FALLBACK_URL
-/expect $empty_read.cached_notes 2

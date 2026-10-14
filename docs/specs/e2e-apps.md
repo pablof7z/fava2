@@ -681,15 +681,18 @@ The user decided these; master does not do them.
   the exact-event check stay: the read shows exactly the one event the relay sent.
 - A34. The `relay-query-routing-explorer` app is the REPL of reading, on the ordinary fixture
   profile. `/relay document <url>` waits for the NIP-11 document and returns its name; `/relay
-  sent <url> [--id|--kind|--author|--within-seconds|--limit]` is `sent_by` and lists each event
-  with the relays the cache saw it on. `/query open --relay <url> --direct <key> --live <key>
+  sent <url> [--id|--kind|--author|--within-seconds|--limit]` holds an exact-relay
+  subscription and lists each event with the relays the cache saw it on. `/query open --relay
+  <url> --direct <key> --live <key>
   --viewer <key>` keeps one subscription on that relay whose authors are three branches of one
   live set (a fixed key, a settable key, the keys the viewer's kind-3 list follows); `/query
   wait <n> --event <id>...` waits until the relay sent EOSE and the notes shown are exactly those
   named, and `/query author <n> <key>` sets the settable key. `/route open <author>` reads one
   author's notes with no relay named and returns the relays first asked; `/route wait <n>
   --asked <url>... --event <id>...` waits until exactly those relays are asked, all sent EOSE and
-  the notes are those named, and returns how many notes the cache holds. `Commands::configure`
+  the notes are those named. The app assembles its real SQLite cache through `Fava::new`, but no
+  command observes persistence completion; a focused test waits for a real SQLite write and then
+  reads it through `EventCache`, including a cache-off scoped read. `Commands::configure`
   installs Outbox over the indexer, then Fallback. `/seed` publishes one event signed by a given
   secret key through a second `Fava` of its own, because the session's `Fava` saves every event
   it publishes and Outbox reads relay lists from that cache: a relay list the session published
@@ -697,9 +700,7 @@ The user decided these; master does not do them.
   not exist. The seeder is the fixed app's own second `Fava`; no engine feature is added.
   `scripts/query.txt` and `scripts/routing.txt` run as separate processes, so each starts with
   an empty cache. Dropped from the fixed app, none kept by a script line: the fresh event store
-  for each routed case (the two cases share the session's cache, and the second's `cached_notes`
-  is 2, its own note and the first's, checked after the read settles, where the fixed app failed
-  during it); the unit tests of its constants and of its reply naming; the ten-second bounds
+  for each routed case; the unit tests of its constants and of its reply naming; the ten-second bounds
   (the engine's 30 seconds apply); the loopback check of each fixture URL and the omission of
   keys from output (A23); the `wss://`-only rule and the three-relay cap on a person's reads (A6).
   The fixed app's `QUERY-MILESTONE.md` and `ROUTING-MILESTONE.md` are gone: the scripts and the

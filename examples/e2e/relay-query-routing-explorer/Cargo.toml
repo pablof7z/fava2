@@ -20,11 +20,18 @@ e2e-support.workspace = true
 clap.workspace = true
 e2e-repl.workspace = true
 fava.workspace = true
+fava-event-model.workspace = true
+fava-event-store.workspace = true
 fava-event-store-sqlite.workspace = true
 fava-follows.workspace = true
 fava-live.workspace = true
-fava-publications.workspace = true
+fava-relay.workspace = true
 fava-router-fallback.workspace = true
 fava-router-outbox.workspace = true
 fava-routing.workspace = true
+fava-transport-websocket.workspace = true
 nostr.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

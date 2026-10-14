@@ -58,30 +58,39 @@ routing case starts from data the session never saw.
 A live query's authors are one `Live` set built from three branches, and the filter takes it:
 
 ```rust
-let followed = follows(&fava, Live::fixed(BTreeSet::from([viewer])))?;
+let scope = fava.scoped(Scope {
+    sources: Sources {
+        on_relays: Some(BTreeSet::new()),
+        exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+        ..Sources::default()
+    },
+    ..Scope::default()
+});
+let followed = follows(&scope, Live::fixed(BTreeSet::from([viewer])));
 let author = Value::new(live_author);                    // /query author sets it
 let authors = Live::fixed(BTreeSet::from([direct]))
     .zip(&author.live())
     .zip(&followed)
     .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
-let subscription = fava.scoped(Scope { sources: Sources { exclusive_relays: Update::set(Some(relays)), ..Sources::default() }, ..Scope::default() })
-    .subscribe(Request::new([LiveFilter::from(Filter::new().kind(Kind::TextNote)).authors(authors)]))?;
-let mut live = subscription.live();      // Live<Results>
+let subscription = scope.subscribe(live_author_request(Kind::TextNote, authors));
+let mut records = subscription.records();
+let records = wait_for_records(&subscription, &mut records, |records, _demands| {
+    /* every current demand reached EOSE and these records are expected */
+}).await?;
 ```
 
-Each reply is `Results`: `events`, `relays` (each asked relay's status and `eosed`), `eose` and
-`error`. The REPL waits with `e2e_repl::wait_until(&mut live, |results| …)`. Routing is installed
-once when the session's `Fava` is built (`Commands::configure`):
+`Subscription` owns the records and the current relay demands. The REPL reports an event only when
+its `EventRecord` records an observed relay timestamp; EOSE is relay progress, not a record
+completion boundary. Routing is installed once when the session's `Fava` is built
+(`Commands::configure`):
 
 ```rust
 let outbox = Outbox::new(&fava, [indexer], OutboxConfig::default());
-fava.routers(move |_| Routers::new().with(outbox).with(Fallback::new([fallback])))
+fava.routing().install(Routers::new().with(outbox).with(Fallback::new([fallback])));
 ```
 
-Public surface exercised includes `Fava::{builder, routers, scoped, subscribe, relays, shutdown}`,
-`FavaHandle::{publish, subscribe, query, count}`, `Scope`, `Sources`, `Routers::{new, with}`,
-`Outbox::new`, `Fallback::new`, `RelayPool::relay`, `Relay::nip11`, `Request::new`,
-`LiveFilter::{from, authors}`, `fava_follows::follows`, `Live::{fixed, zip, map, level, changed}`,
-`Value::{new, live, set}`, `Subscription::live`, `Results::{events, relays, eose, error}`,
-`RelayReply::{status, eosed}`, `RelayStatus`, `EventRecord::{event, sources}` and publication
-answers.
+Public surface exercised includes `Fava::{new, relay, routing, scoped, default}`, `Scoped::{sign,
+publish, subscribe}`, `Scope`, `Sources`, `EventCache`, `EventStore`, `SqliteStoreBackend`,
+`Routers::{new, with}`, `Outbox::new`, `Fallback::new`, `Relay::nip11`, `fava_follows::follows`,
+`Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::{records, demands, current}`,
+`Demand::progress`, and `EventRecord::{event, relays}`.
