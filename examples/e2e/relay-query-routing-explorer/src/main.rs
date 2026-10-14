@@ -102,13 +102,14 @@ impl EventCommand {
         scoped
             .publish(EventRecord::new(Arc::new(event.into()), BTreeMap::new()))
             .map_err(|error| fail(&error))?;
-        let received = e2e_repl::subscribe_on(&fava, publish.relay, Filter::new().id(event_id));
+        let relay = publish.relay;
+        let received = e2e_repl::subscribe_on(&fava, relay.clone(), Filter::new().id(event_id));
         wait_for_eose(&received).await?;
         let published = received
             .records()
             .snapshot()
             .iter()
-            .any(|record| record.event().id == event_id);
+            .any(|record| record.event().id == event_id && observed_on(record, &relay));
         Ok(Output::record([
             ("event_id", event_id.into()),
             ("published", published.into()),
@@ -151,6 +152,11 @@ fn fixture_url(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
 
 fn fail(error: &impl std::fmt::Debug) -> CommandError {
     CommandError::from_error(error)
+}
+
+/// A relay read is proof only when Fava recorded that relay's accepted occurrence.
+fn observed_on(record: &EventRecord, relay: &RelayUrl) -> bool {
+    matches!(record.relays().get(relay), Some(Some(_)))
 }
 
 /// The relays the cache saw each of `ids` on.
@@ -403,7 +409,7 @@ impl Seed {
             .records()
             .snapshot()
             .iter()
-            .any(|record| record.event().id == event_id)
+            .any(|record| record.event().id == event_id && observed_on(record, &self.relay))
         {
             return Err(CommandError::new(
                 "the relay did not return the seeded event",
