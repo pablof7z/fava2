@@ -123,8 +123,7 @@ Restated for fava2 on 2026-09-04 (below).
 
 2026-07-29 13:37, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Predecessor.* An
 agent proposed treating a relay's rejection as permanent; the user agreed and added that nothing is
-attempted forever. On master a refusal is final, but an unanswered destination is never given up
-(A12; [Requested, not met by master](#requested-not-met-by-master)).
+attempted forever. A refusal is final, and an unreachable destination is given up under A12.
 
 > "Route resolution parks and never abandons." => it's important that apps have very simple way of checking this kind of thing; anything in the durable publishable queue and acutally published events  should be able to be known
 
@@ -601,8 +600,8 @@ time, and each is sent to as it arrives (A10).
 
 > would it be better to have like a "Cancelled" state instead of GaveUp? it could be Cancelled + reason like "user cancelled" or "attempts exhausted" or "authentication user rejected" or "relay restricted" or something like that?
 
-2026-09-04 07:10, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An idea. Master has a
-reasonless stop (A14) and no attempt limit (A12).
+2026-09-04 07:10, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An idea. Publications has a
+reasonless stop (A14) and the destination-local threshold in A12.
 
 > the main thing I want to ensure with the overall architecture is that no single part of Fava can grow out of scope and derail things
 > …
@@ -1013,8 +1012,8 @@ the durable store is redb was open; closed 2026-09-30 (below, A18).
 
 > all those attempt tracking for publishing, most of that is completely yagni that doesn't need to be tracked either
 
-2026-08-19 08:50, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.* Master
-keeps no attempts (A9).
+2026-08-19 08:50, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.* The
+publication record keeps no attempt history; A12 uses only a live send's count for give-up.
 
 > ok, the only thing I'd push back is those malformed shape tests -- they a pretty pointless -- there's literally nothing to be migrated so what's the point of testing how they perform under seeing a schema that will never be seen? those tests and, if there is any, the code that ensures that seeing a wrong schema fails, is completely pointless code
 
@@ -1218,7 +1217,7 @@ and the copied owner options are removed ([Scope](scope.md) A18, A19).
 2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. A `Body`/`Body::Unsigned`
 type and a three-way restoration split are an unapproved draft's own proposal, not a requirement.
 On restart, load the saved event and progress and resume missing work: signing, routing or
-unanswered sends. The example adds no separate admission-proof phase or crash-position taxonomy.
+unsettled sends. The example adds no separate admission-proof phase or crash-position taxonomy.
 Offering a restored event for observation does not authorize rechecking the builder's id or our
 own signer's signature ([Events](events.md), [Accounts](accounts.md)). A20's historical admission
 wording must not be used to reintroduce that machinery; the replacement interface remains unapproved.
@@ -1238,6 +1237,14 @@ direction is a full-event relay update with optional observation time; it does n
 
 2026-10-12, current conversation. Successful relay publication caches the full event; the
 publication's cache-read setting grants no write exclusion.
+
+> 3. I really dont care about what happens when saving publication progress... whatever is simpler/requires less code... it's such a stupid mundane detail I dont care one way or the other
+> 4. per destination give-up. we give up on a destination when it has explicitly rejected the publishing (i.e. we were able to talk to the relay and the relay rejected the event), for relays we can't connect to we give up on that relay after a) the same publication worked on other relays (i.e. we were able to connect to other relays and publish to them) and we have attempted 20 times to publish to that relay. -- this should be a local concern anyway so we can refine the "give up on unreachable relays" later.
+
+2026-10-14, current conversation. Give-up is a Publications decision about one destination, not a
+relay refusal or an intent-wide failure. The local live send work counts real relay connection
+attempts, rather than route wakes or polling; the count is not persisted. Admission still reports a
+failed first save; later saves are best effort so the in-memory intent keeps advancing.
 
 ## Assumptions
 
@@ -1277,9 +1284,10 @@ publication's cache-read setting grants no write exclusion.
 - A8a. **Agent assumption (2026-10-14).** Opening retained publications emits each stored full
   record through that same sender before delivery resumes. This restores Events' direct selection
   after Fava reopens without making Publications an Events source.
-- A9. A publication owns its destinations and each destination's answer, `Sent::Accepted { message }`
-  or `Sent::Refused { message }`, with the relay's exact message. A destination with no answer is
-  waiting. These per-intent answers remain separate from the full-event relay observations it
+- A9. A publication owns its destinations and each destination's factual relay result: `Accepted`
+  or `Refused` with the relay's exact message. A destination with no relay result remains
+  unanswered, including when its current owner has given up retrying it locally. These factual
+  per-intent results remain separate from the full-event relay observations it
   emits (A29). For each send, Publications supplies the retained scope account to the assembly's
   relay factory, so delivery uses the same account-specific relay runtime as other scoped work.
 - A10. Destinations only grow. An exclusive publication's destinations are exactly its
@@ -1287,22 +1295,24 @@ publication's cache-read setting grants no write exclusion.
   observes, keeping a relay that a later level omits. A destination is sent to as soon as the
   event is accepted and the destination is committed, even while routing is unfinished. Discovery
   of another recipient's relays never gates those sends.
-- A11. A destination's first answer settles it: the event is not sent to that relay again, and a
-  later answer changes nothing (see Unsourced).
-- A12. Each unanswered destination of an accepted, unstopped publication holds one `Relay::send`
-  future, which keeps that relay wanted and connected; the answer or a stop releases it. The relay
-  writes the event again after a dropped connection or a reply timeout and settles only on `OK`
-  ([Relays](relays.md)). Publications keeps no attempt count, backoff or deadline, and never gives
-  a destination up. The user asked that nothing be attempted forever and that a failing relay
-  be given up "after a while" (predecessor, 2026-07-29, 2026-08-15 09:29 and 2026-08-18;
-  [Requested, not met by master](#requested-not-met-by-master)) and
-  floated a "kinda done" write (predecessor, 2026-08-15 11:24); for fava2 the user said a send the relay
-  never answered stays pending rather than stopped (2026-09-10 17:53). Open: when it is given up
-  and what the publication then shows; on master an unreachable destination waits until the
-  publication is stopped.
+- A11. A destination's first factual relay answer settles it: the event is not sent to that relay
+  again, and a later factual answer changes nothing (see Unsourced). Local give-up is not an
+  answer, so it cannot occupy this fact.
+- A12. Each destination without a factual answer starts one `Relay::send` while the accepted,
+  unstopped owner is live, keeping that relay wanted and connected. An explicit `OK false` records
+  `Refused` and settles that destination. Relay exposes the count of actual connection attempts
+  made while that send is retained; another intent's send of the same event has its own count.
+  After another destination of the same intent has `Accepted`, a send that has made at least 20
+  attempts is given up locally: the owner releases it and does not retry that destination in that
+  run. **Agent implementation assumption (2026-10-14):** the release retains only an answer
+  already able to arrive on the current relay connection; it creates neither a reconnect demand
+  nor another event write. Wakes, polls and router
+  observations do not count. Give-up records no result, no count and no durable state; a later
+  factual `Accepted` or `Refused` remains the destination's first answer. There is no deadline,
+  invented refusal, intent-wide failure or relay retry policy here.
 - A13. A stopped or failed publication is terminal immediately and releases signing, routing and
-  unanswered sends. Normal completion is terminal when the event is accepted, every destination
-  has answered and the destination set is closed. A routed
+  unsettled sends. Normal completion is terminal when the event is accepted, every destination
+  has settled and the destination set is closed. A routed
   publication's set closes when its route reports `finished()` ([Routing](routing.md), A27): the
   owner then adds the route's last destinations and clears `routing` in one commit, and drops the
   route, so `Publication::route()` returns `None` and a
@@ -1326,9 +1336,9 @@ publication's cache-read setting grants no write exclusion.
   `Fava::published()`: `fava.publications()` and `fava.publication(id)` return the states.
   `is_terminal()` stays: "nothing more will happen" is a different fact from "done". A finished
   routed publication whose routers found no relay is terminal and never published.
-- A14. `Publication::stop()` records the stopped fact, then ends signing, routing and unanswered
-  sends; stopping again changes nothing. The event, destinations and answers stay; an unanswered
-  destination stays unanswered, and an answer arriving after the stop is not recorded. A stop has
+- A14. `Publication::stop()` records the stopped fact, then ends signing, routing and unsettled
+  sends; stopping again changes nothing. The event, destinations and answers stay; an unsettled
+  destination stays unsettled, and an answer arriving after the stop is not recorded. A stop has
   no reason.
 - A15. `Publication::changed()` waits for that publication's next committed change, each clone
   tracking its own, and returns false once the owner has shut down and the handle has
@@ -1366,15 +1376,16 @@ publication's cache-read setting grants no write exclusion.
 - A19. Publications reports terminal transitions to the adapter; it does not choose an on-disk
   retention algorithm or filter a durable queue itself. Only unfinished work resumes. Terminal
   results remain in memory for the running process (A14, A21), and `published()` is not the
-  persistence cutoff. Terminal uses A13; when to give up an unanswered destination remains open
-  (A12). The user offered immediate deletion or periodic GC of terminal files. Immediate
+  persistence cutoff. Terminal uses A13 and destination give-up uses A12. The user offered
+  immediate deletion or periodic GC of terminal files. Immediate
   deletion is the chosen initial JSON-adapter policy because it needs no timer; this is an agent
   implementation decision within the alternatives the user authorized.
   If an adapter retains terminal records, they must not resurrect unfinished work on restart.
 - A20. On restart, `Publications::new` loads the saved event and publication progress and resumes
   missing work. A missing signature is requested from Accounts; unfinished routing is requested
-  again while keeping recorded destinations; events are sent again to unanswered destinations.
-  A saved answer prevents another send to that destination; an unsaved answer leaves it unanswered.
+  again while keeping recorded destinations; events are sent again to unsettled destinations.
+  A saved settled result prevents another send to that destination; an unsaved result leaves it
+  unsettled.
   The 2026-10-10 ruling removes a separate admission-proof/restoration classification: neither the
   builder's id nor our own signer's signature is rechecked to restore observation. The replacement
   observation interface remains unapproved; no signing request itself is persisted.
@@ -1441,7 +1452,8 @@ publication's cache-read setting grants no write exclusion.
   before signing completes and saves each target as it is found. Each target sends independently,
   so one offline relay cannot hold a later route. A finished route is saved and not reopened after
   restart. Stopping an intent cancels its unfinished signing, route and send work without clearing
-  its record or refusing a later factual relay answer.
+  its record or refusing a later factual relay answer. Stopping and giving up a destination retain
+  the event, intended destinations and independent relay provenance.
 
 ## Design
 
@@ -1508,15 +1520,18 @@ unfinished. Own write relays found immediately and Alice's selected read relays 
 used without waiting for Bob's slower relay-list lookup. His selected relays are added when
 found. Signing and acceptance still precede every send.
 
-For each destination without an answer, Publications holds `relays.relay(url).send(event)`, which
+For each destination without a settled result, Publications holds `relays.relay(url).send(event)`, which
 keeps the relay connected, writes the event again after a lost connection, handles AUTH through
 the app's policy, and completes with the relay's `OK` as `Sent::Accepted { message }` or
 `Sent::Refused { message }` ([Relays](relays.md), [Authentication](authentication.md)). An intended
 destination is updated with the full event, relay and no observation time; acceptance updates the
 same full-event relay fact with its observation time. Successful acceptance also puts that full
-event in the event cache, regardless of the publication scope's cache flag (A29). The first answer
-is recorded with its exact message and settles that destination (A11). A relay that never answers
-leaves its destination waiting (A12).
+event in the event cache, regardless of the publication scope's cache flag (A29). The first relay
+answer is recorded with its exact message and settles that destination (A11). A destination with
+no relay answer is given up locally only when another destination accepted the intent and its active
+send has made 20 real connection attempts (A12). It records neither a result nor an attempt count;
+its intended relay fact stays unchanged and a later factual answer remains recordable. Otherwise it
+remains waiting.
 
 ### Stop, wait and list
 
@@ -1535,8 +1550,8 @@ A19). The adapter owns its encoding, files and retention. The initial JSON adapt
 per publication in the directory the app supplies; it is separate from `fava-publications`.
 `PublicationStore::save` receives one canonical record, including terminal transitions; the JSON
 adapter deletes terminal files (A18, A19). Restart restores the event and progress needed to resume signing, acceptance, routing
-and unanswered sends (A20), rather than reconstructing intent from a status label. A store
-failure fails admission or loses a later write (A17). `shutdown()` ends work while preserving
+and unsettled sends (A20), rather than reconstructing intent from a status label. A store
+failure fails admission or loses a later write without stopping in-memory progress (A17). `shutdown()` ends work while preserving
 unfinished intent (A28). Runtime terminal results stay readable regardless of adapter deletion.
 
 ### Building events
@@ -1553,13 +1568,3 @@ them ([Protocols](protocols.md), [Scope](scope.md)).
 Among fava crates, `fava-publications` owns durable intents over `fava-event-model` and
 `fava-scope`. Relay delivery, accounts, routing and Events consume the owner without becoming a
 concrete dependency of it.
-
-### Requested, not met by master
-
-The user decided these; master does not do them.
-
-- A destination whose relay keeps failing is given up: "shouldn't be attempted forver!"
-  (2026-07-29 13:37, predecessor) and "yes, give up after a while" (2026-08-18 21:01, predecessor);
-  at 2026-08-15 09:35 the user made it "a follow up, not something we'll do in this effort". Firm, with no stated limit. Master
-  never gives a destination up (A12). The same item is in
-  [Relays](relays.md#requested-not-met-by-master).

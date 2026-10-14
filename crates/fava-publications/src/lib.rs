@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_accounts::Accounts;
 use fava_event_model::{Event, EventRecord};
-use fava_relay::{Relay, Sent};
+use fava_relay::{Relay, Send as RelaySend, SendReply, Sent};
 use fava_routing::{RouteRequest, Routing};
 use fava_scope::ResolvedScope;
 use nostr::prelude::{PublicKey, RelayUrl, Timestamp};
@@ -98,6 +98,11 @@ struct Delivery {
     accounts: Accounts,
     routing: Routing,
     relay: Arc<dyn Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
+}
+
+enum SendResult {
+    Answer(Sent),
+    GaveUp(SendReply),
 }
 
 impl Delivery {
@@ -291,13 +296,9 @@ impl Publications {
         };
         let mut publication = publication;
         change(&mut publication);
-        self.store.save(&publication)?;
-        records.insert(id, publication);
-        let record = records
-            .get(&id)
-            .expect("stored publication record missing")
-            .record
-            .clone();
+        let record = publication.record.clone();
+        records.insert(id, publication.clone());
+        let _ = self.store.save(&publication);
         drop(records);
         let _ = self.emitted.send(record);
         Ok(())
@@ -360,17 +361,33 @@ impl Publications {
         tokio::pin!(signing);
         let mut event = None;
         let mut sends = tokio::task::JoinSet::new();
+        let mut replies = tokio::task::JoinSet::new();
         let mut started = BTreeSet::new();
+        let accepted = tokio::sync::watch::channel(
+            record
+                .answers
+                .values()
+                .any(|answer| matches!(answer, RelayAnswer::Accepted { .. })),
+        )
+        .0;
         loop {
             if let Some(event) = &event {
-                self.start_sends(id, &delivery, event, &mut started, &mut sends);
+                self.start_sends(
+                    id,
+                    &delivery,
+                    event,
+                    &mut started,
+                    &mut sends,
+                    &accepted,
+                );
             }
-            if route.is_none() && event.is_some() && sends.is_empty() {
+            if route.is_none() && event.is_some() && sends.is_empty() && replies.is_empty() {
                 return;
             }
             tokio::select! {
                 _ = cancellation.cancelled() => {
                     sends.abort_all();
+                    replies.abort_all();
                     return;
                 }
                 signed = &mut signing, if event.is_none() => {
@@ -398,16 +415,78 @@ impl Publications {
                     }
                 }
                 answer = sends.join_next(), if !sends.is_empty() => {
-                    if let Some(Ok((relay, sent))) = answer {
-                        let answer = match sent {
-                            Sent::Accepted { message } => RelayAnswer::Accepted { message, at: Timestamp::now() },
-                            Sent::Refused { message } => RelayAnswer::Refused { message },
-                        };
-                        if self.answer(id, relay, answer).is_err() { return; }
+                    if let Some(Ok((relay, result))) = answer {
+                        match result {
+                            SendResult::Answer(Sent::Accepted { message }) => {
+                                if self
+                                    .record_relay_answer(
+                                        id,
+                                        relay,
+                                        Sent::Accepted { message },
+                                        &accepted,
+                                    )
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            SendResult::Answer(Sent::Refused { message }) => {
+                                if self
+                                    .record_relay_answer(
+                                        id,
+                                        relay,
+                                        Sent::Refused { message },
+                                        &accepted,
+                                    )
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            SendResult::GaveUp(reply) => {
+                                replies.spawn(async move { (relay, reply.await) });
+                            }
+                        }
+                    }
+                }
+                answer = replies.join_next(), if !replies.is_empty() => {
+                    if let Some(Ok((relay, Some(answer)))) = answer {
+                        if self
+                            .record_relay_answer(id, relay, answer, &accepted)
+                            .is_err()
+                        {
+                            return;
+                        }
                     }
                 }
             }
         }
+    }
+
+    fn record_relay_answer(
+        &self,
+        id: PublicationId,
+        relay: RelayUrl,
+        answer: Sent,
+        accepted: &tokio::sync::watch::Sender<bool>,
+    ) -> Result<(), StoreFailure> {
+        match answer {
+            Sent::Accepted { message } => {
+                self.answer(
+                    id,
+                    relay,
+                    RelayAnswer::Accepted {
+                        message,
+                        at: Timestamp::now(),
+                    },
+                )?;
+                accepted.send_replace(true);
+            }
+            Sent::Refused { message } => {
+                self.answer(id, relay, RelayAnswer::Refused { message })?;
+            }
+        }
+        Ok(())
     }
 
     async fn signed_event(
@@ -480,7 +559,8 @@ impl Publications {
         delivery: &Delivery,
         event: &nostr::prelude::Event,
         started: &mut BTreeSet<RelayUrl>,
-        sends: &mut tokio::task::JoinSet<(RelayUrl, Sent)>,
+        sends: &mut tokio::task::JoinSet<(RelayUrl, SendResult)>,
+        accepted: &tokio::sync::watch::Sender<bool>,
     ) {
         let Some(record) = self.publication(id) else {
             return;
@@ -492,7 +572,30 @@ impl Publications {
             if started.insert(relay.clone()) {
                 let send =
                     (delivery.relay)(relay.clone(), record.scope.account()).send(event.clone());
-                sends.spawn(async move { (relay, send.await) });
+                let accepted_elsewhere = accepted.subscribe();
+                sends.spawn(async move { (relay, wait_for_send(send, accepted_elsewhere).await) });
+            }
+        }
+    }
+}
+
+async fn wait_for_send(
+    mut send: RelaySend,
+    mut accepted_elsewhere: tokio::sync::watch::Receiver<bool>,
+) -> SendResult {
+    let mut progress = send.progress();
+    loop {
+        let attempts = progress.snapshot().attempts;
+        if attempts >= 20 && *accepted_elsewhere.borrow() {
+            return SendResult::GaveUp(send.release());
+        }
+        tokio::select! {
+            answer = &mut send => return SendResult::Answer(answer),
+            _ = progress.changed() => {},
+            changed = accepted_elsewhere.changed() => {
+                if changed.is_err() {
+                    return SendResult::Answer(send.await);
+                }
             }
         }
     }
@@ -510,10 +613,12 @@ mod tests {
     use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
     use fava_scope::{Scope, Sources, Update};
     use fava_signer_local::LocalSigner;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
+    use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc as std_mpsc;
     use std::sync::Condvar;
+    use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
 
     #[derive(Clone, Default)]
@@ -526,6 +631,89 @@ mod tests {
 
         fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
             let mut records = self.0.lock().unwrap();
+            records.retain(|record| record.id != publication.id);
+            records.push(publication.clone());
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct FailingUpdatesStore(Arc<AtomicUsize>);
+
+    impl PublicationStore for FailingUpdatesStore {
+        fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+            Ok(Vec::new())
+        }
+
+        fn save(&self, _: &PublicationRecord) -> Result<(), StoreFailure> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                Err(StoreFailure::new("disk unavailable"))
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct BlockingUpdateStore {
+        records: Arc<Mutex<Vec<PublicationRecord>>>,
+        saves: Arc<AtomicUsize>,
+        first_update_started: Arc<(Mutex<bool>, Condvar)>,
+        release_first_update: Arc<(Mutex<bool>, Condvar)>,
+        second_update_started: Arc<Mutex<Option<std_mpsc::Sender<()>>>>,
+    }
+
+    impl BlockingUpdateStore {
+        fn new(second_update_started: std_mpsc::Sender<()>) -> Self {
+            Self {
+                records: Arc::default(),
+                saves: Arc::new(AtomicUsize::new(0)),
+                first_update_started: Arc::new((Mutex::new(false), Condvar::new())),
+                release_first_update: Arc::new((Mutex::new(false), Condvar::new())),
+                second_update_started: Arc::new(Mutex::new(Some(second_update_started))),
+            }
+        }
+
+        fn wait_for_first_update(&self) {
+            let (started, wake) = &*self.first_update_started;
+            let mut started = started.lock().unwrap();
+            while !*started {
+                started = wake.wait(started).unwrap();
+            }
+        }
+
+        fn release_first_update(&self) {
+            let (released, wake) = &*self.release_first_update;
+            *released.lock().unwrap() = true;
+            wake.notify_all();
+        }
+    }
+
+    impl PublicationStore for BlockingUpdateStore {
+        fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+            Ok(self.records.lock().unwrap().clone())
+        }
+
+        fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+            match self.saves.fetch_add(1, Ordering::SeqCst) {
+                1 => {
+                    let (started, wake) = &*self.first_update_started;
+                    *started.lock().unwrap() = true;
+                    wake.notify_all();
+                    let (released, wake) = &*self.release_first_update;
+                    let mut released = released.lock().unwrap();
+                    while !*released {
+                        released = wake.wait(released).unwrap();
+                    }
+                }
+                2 => {
+                    if let Some(started) = self.second_update_started.lock().unwrap().take() {
+                        let _ = started.send(());
+                    }
+                }
+                _ => {}
+            }
+            let mut records = self.records.lock().unwrap();
             records.retain(|record| record.id != publication.id);
             records.push(publication.clone());
             Ok(())
@@ -730,6 +918,111 @@ mod tests {
         let publication = publications.publication(id).unwrap();
         assert_eq!(publication.scope, scope);
         assert_eq!(publication.record.relays().get(&relay), Some(&None));
+    }
+
+    #[test]
+    fn later_persistence_failure_does_not_stop_publication_progress() {
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let event: Event = EventBuilder::new(Kind::TextNote, "progress")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let publications = Publications::open(
+            FailingUpdatesStore::default(),
+            mpsc::unbounded_channel().0,
+        )
+        .unwrap();
+        let id = publications
+            .publish(
+                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        on_relays: Some(BTreeSet::from([relay.clone()])),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+
+        publications
+            .answer(
+                id,
+                relay.clone(),
+                RelayAnswer::Refused {
+                    message: "blocked".into(),
+                },
+            )
+            .unwrap();
+
+        assert!(matches!(
+            publications.publication(id).unwrap().answers.get(&relay),
+            Some(RelayAnswer::Refused { message }) if message == "blocked"
+        ));
+    }
+
+    #[test]
+    fn serializes_updates_before_saving_the_durable_record() {
+        let first_relay = RelayUrl::parse("wss://first.example").unwrap();
+        let second_relay = RelayUrl::parse("wss://second.example").unwrap();
+        let event: Event = EventBuilder::new(Kind::TextNote, "save order")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let (second_update_started, second_update_seen) = std_mpsc::channel();
+        let store = BlockingUpdateStore::new(second_update_started);
+        let publications = Publications::open(store.clone(), mpsc::unbounded_channel().0).unwrap();
+        let id = publications
+            .publish(
+                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        on_relays: Some(BTreeSet::from([
+                            first_relay.clone(),
+                            second_relay.clone(),
+                        ])),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+
+        let first_publications = publications.clone();
+        let first = std::thread::spawn(move || {
+            first_publications.answer(
+                id,
+                first_relay,
+                RelayAnswer::Refused {
+                    message: "first".into(),
+                },
+            )
+        });
+        store.wait_for_first_update();
+
+        let (second_call_started, second_call_seen) = std_mpsc::channel();
+        let second_publications = publications.clone();
+        let second = std::thread::spawn(move || {
+            second_call_started.send(()).unwrap();
+            second_publications.answer(
+                id,
+                second_relay,
+                RelayAnswer::Refused {
+                    message: "second".into(),
+                },
+            )
+        });
+        second_call_seen.recv().unwrap();
+        let overlapping_save = second_update_seen.recv_timeout(Duration::from_millis(100));
+        store.release_first_update();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+
+        assert!(overlapping_save.is_err());
+        let saved = store.load().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].answers.contains_key(&RelayUrl::parse("wss://first.example").unwrap()));
+        assert!(saved[0].answers.contains_key(&RelayUrl::parse("wss://second.example").unwrap()));
     }
 
     #[tokio::test]
@@ -1066,6 +1359,199 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn gives_up_locally_after_twenty_attempts_and_keeps_late_relay_facts() {
+        let event: Event = EventBuilder::new(Kind::TextNote, "give up")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let accepted_relay = RelayUrl::parse("wss://accepted.example").unwrap();
+        let unreachable_relay = RelayUrl::parse("wss://unreachable.example").unwrap();
+        let (accepted_connects, mut accepted_requested) = mpsc::unbounded_channel();
+        let (unreachable_connects, mut unreachable_requested) = mpsc::unbounded_channel();
+        let (records, _) = mpsc::unbounded_channel();
+        let accepted_runtime = Relay::new(
+            accepted_relay.clone(),
+            Arc::new(TestTransport(accepted_connects)),
+            records,
+        );
+        let (records, _) = mpsc::unbounded_channel();
+        let unreachable_runtime = Relay::new(
+            unreachable_relay.clone(),
+            Arc::new(TestTransport(unreachable_connects)),
+            records,
+        );
+        let accepted_for_delivery = accepted_relay.clone();
+        let unreachable_for_delivery = unreachable_runtime.clone();
+        let store = MemoryStore::default();
+        let publications = Publications::open_with_delivery(
+            store.clone(),
+            Accounts::new(),
+            Routing::new(),
+            move |relay, _| {
+                if relay == accepted_for_delivery {
+                    accepted_runtime.clone()
+                } else {
+                    unreachable_for_delivery.clone()
+                }
+            },
+            mpsc::unbounded_channel().0,
+        )
+        .unwrap();
+        let id = publications
+            .publish(
+                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        on_relays: Some(BTreeSet::from([
+                            accepted_relay.clone(),
+                            unreachable_relay.clone(),
+                        ])),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+
+        let keep_connection = unreachable_runtime.request(vec![Filter::new().kind(Kind::TextNote)]);
+
+        for attempt in 1..=20 {
+            let connection = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                unreachable_requested.recv(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let (writes, mut written) = mpsc::unbounded_channel();
+            let (incoming, received) = mpsc::channel(1);
+            assert!(connection
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(writes)),
+                    incoming: received,
+                })
+                .is_ok());
+            let mut sent_event = None;
+            for _ in 0..2 {
+                if let OutboundFrame::Event(event) = written.recv().await.unwrap() {
+                    sent_event = Some(event);
+                }
+            }
+            let event = sent_event.expect("unreachable relay did not receive EVENT");
+            if attempt < 20 {
+                drop(incoming);
+                continue;
+            }
+            let late_incoming = incoming;
+            assert!(!publications
+                .publication(id)
+                .unwrap()
+                .answers
+                .contains_key(&unreachable_relay));
+
+            let connection = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                accepted_requested.recv(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let (writes, mut written) = mpsc::unbounded_channel();
+            let (incoming, received) = mpsc::channel(1);
+            assert!(connection
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(writes)),
+                    incoming: received,
+                })
+                .is_ok());
+            let accepted_event = match written.recv().await.unwrap() {
+                OutboundFrame::Event(event) => event,
+                frame => panic!("expected EVENT, got {frame:?}"),
+            };
+            incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: accepted_event.id,
+                    accepted: true,
+                    message: Some("stored".into()),
+                }))
+                .await
+                .unwrap();
+
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                loop {
+                    if matches!(
+                        publications.publication(id).unwrap().answers.get(&accepted_relay),
+                        Some(RelayAnswer::Accepted { .. })
+                    ) {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+
+            assert!(!matches!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), written.recv()).await,
+                Ok(Some(OutboundFrame::Event(_)))
+            ));
+            late_incoming
+                .send(Ok(InboundFrame::Ok {
+                    event_id: event.id,
+                    accepted: true,
+                    message: Some("late stored".into()),
+                }))
+                .await
+                .unwrap();
+
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                loop {
+                    if matches!(
+                        publications.publication(id).unwrap().answers.get(&unreachable_relay),
+                        Some(RelayAnswer::Accepted { message, .. }) if message == "late stored"
+                    ) {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(matches!(
+                store.load().unwrap()[0].answers.get(&unreachable_relay),
+                Some(RelayAnswer::Accepted { message, .. }) if message == "late stored"
+            ));
+
+            drop(late_incoming);
+            let connection = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                unreachable_requested.recv(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let (writes, mut written) = mpsc::unbounded_channel();
+            let (incoming, received) = mpsc::channel(1);
+            assert!(connection
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(writes)),
+                    incoming: received,
+                })
+                .is_ok());
+            assert!(matches!(written.recv().await, Some(OutboundFrame::Req { .. })));
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), written.recv())
+                    .await
+                    .is_err()
+            );
+            drop(incoming);
+            drop(keep_connection);
+            return;
+        }
+        panic!("unreachable relay never made twenty attempts");
     }
 
     #[tokio::test]

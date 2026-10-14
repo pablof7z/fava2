@@ -5,6 +5,6 @@ mod relay;
 mod transport;
 mod wire;
 
-pub use relay::{Relay, Req, ReqProgress, ReqState, Send, Sent};
+pub use relay::{Relay, Req, ReqProgress, ReqState, Send, SendProgress, SendReply, Sent};
 pub use transport::{BoxFuture, Transport, TransportError, TransportSession, TransportWriter};
 pub use wire::{InboundFrame, OutboundFrame, WireError, decode, encode};

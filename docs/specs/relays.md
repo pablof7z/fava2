@@ -878,11 +878,6 @@ The user decided these; master does not do them.
   `generation`, against the user's ban on that word (2026-08-31 21:26, firm) and the same
   under-validate rule (firm as a rule; hedged as applied). Both are gone; see
   [Authentication](authentication.md#requested-not-met-by-master), which owns them.
-- A relay that keeps failing is given up on: "yes, give up after a while" (2026-08-18 21:01,
-  answering an agent's NMP design); a relay offline "shouldn't be attempted forver"
-  (2026-07-29 13:37, NMP). Firm, with no stated limit. Master reconnects and rewrites sends for as
-  long as something holds the relay (A4, A16).
-
 ## Assumptions
 
 - A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters)` is the
@@ -978,10 +973,15 @@ The user decided these; master does not do them.
   a constant, not settable.
 - A16. `Relay::send(event)` resolves only on the relay's `OK`: `Some(Sent::Accepted { message })`
   or `Some(Sent::Refused { message })`, with the relay's message. It gives `None` only if fava
-  shuts down first. The event is written again after a reconnect and after no answer within the
-  reply timeout, for as long as the future is held; dropping the future stops it. Two sends of
-  one event are two sends. Publications send on the relay without a required account; which
-  account answers AUTH for a send is [Authentication](authentication.md)'s.
+  shuts down first. Its `progress()` reports each actual connection attempt while that send is
+  held; it does not decide when a caller stops holding it. The event is written again after a
+  reconnect and after no answer within the reply timeout, for as long as the future is held;
+  dropping the future stops it. **Agent implementation assumption (2026-10-14):**
+  `Send::release()` stops those reconnects and writes but keeps an optional answer from the
+  current connection; it does not keep a connection open. Two sends of
+  one event are two sends, including independent progress counts when their wire work is shared.
+  Publications send on the relay without a required account; which account answers AUTH for a send
+  is [Authentication](authentication.md)'s.
 - A17. `Relay::nip11()` is a live `Option<Result<RelayDocument, String>>`: `None` while first
   fetched, the document (`fields` as sent and `self_key`, the relay's `self` key when it parses),
   or why there is none ("relay serves no NIP-11 document", or the fetch error). It is fetched the
@@ -1127,8 +1127,8 @@ connection do not change it (A13). Subscription ids are the relay's own (A10).
 
 `relay.count(filters)` asks NIP-45 `COUNT` and gives the count or the relay's reason (A14).
 `relay.send(event)` gives the relay's `OK` answer with its message; until then the event is
-written again after a reconnect and when no answer comes within the reply timeout (A15, A16).
-What a publication does with the answer is [Publications](publications.md)'.
+written again after a reconnect. `send.progress()` counts real connection attempts while that send
+is held; what a publication does with that count or the answer is [Publications](publications.md)'.
 
 ### NIP-11 and notices
 

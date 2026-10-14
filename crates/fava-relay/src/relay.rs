@@ -18,6 +18,12 @@ pub enum Sent {
     Refused { message: String },
 }
 
+/// Actual connection attempts made while this send is retained.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SendProgress {
+    pub attempts: u32,
+}
+
 /// A relay REQ's current wire progress. EOSE is progress only: holding a REQ
 /// continues to ask for later matching events.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -61,15 +67,50 @@ impl Drop for Req {
 }
 
 pub struct Send {
-    answer: oneshot::Receiver<Sent>,
+    answer: Option<oneshot::Receiver<Sent>>,
+    progress: Value<SendProgress>,
     event_id: EventId,
+    demand: u64,
     inner: Arc<Inner>,
+}
+
+impl Send {
+    pub fn progress(&self) -> Live<SendProgress> {
+        self.progress.live()
+    }
+
+    /// Stops reconnecting and rewriting this event, while retaining an answer
+    /// that may already arrive on the current connection.
+    pub fn release(mut self) -> SendReply {
+        release_send(&self.inner, self.event_id, self.demand);
+        SendReply {
+            answer: self.answer.take().expect("released send has no answer receiver"),
+        }
+    }
+}
+
+pub struct SendReply {
+    answer: oneshot::Receiver<Sent>,
+}
+
+impl Future for SendReply {
+    type Output = Option<Sent>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.answer).poll(cx).map(Result::ok)
+    }
 }
 
 impl Future for Send {
     type Output = Sent;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.answer).poll(cx).map(|answer| {
+        Pin::new(
+            self.answer
+                .as_mut()
+                .expect("released send cannot be awaited"),
+        )
+        .poll(cx)
+        .map(|answer| {
             answer.unwrap_or(Sent::Refused {
                 message: "relay stopped".into(),
             })
@@ -79,36 +120,62 @@ impl Future for Send {
 
 impl Drop for Send {
     fn drop(&mut self) {
+        if self.answer.is_none() {
+            return;
+        }
         let mut pending = self
             .inner
             .pending
             .lock()
             .expect("relay pending lock poisoned");
-        let empty = if let Some(pending) = pending.get_mut(&self.event_id) {
-            pending.answers.retain(|answer| !answer.is_closed());
-            pending.answers.is_empty()
-        } else {
-            false
+        let Some(pending_answer) = pending.get_mut(&self.event_id) else {
+            return;
         };
-        if empty {
-            if pending
-                .get(&self.event_id)
-                .is_some_and(|pending| pending.sent_on == 0)
-            {
-                pending.remove(&self.event_id);
-            } else if let Some(pending) = pending.get_mut(&self.event_id) {
-                pending.cancelled = true;
-            }
+        pending_answer
+            .answers
+            .retain(|answer| answer.demand != self.demand && !answer.sender.is_closed());
+        if pending_answer.answers.is_empty() && pending_answer.sent_on == 0 {
+            pending.remove(&self.event_id);
+        } else {
+            pending_answer.cancelled = !pending_answer.answers.iter().any(|answer| answer.active);
             self.inner.wake.notify_one();
         }
     }
 }
 
+fn release_send(inner: &Inner, event_id: EventId, demand: u64) {
+    let mut pending = inner.pending.lock().expect("relay pending lock poisoned");
+    let mut remove = false;
+    if let Some(pending) = pending.get_mut(&event_id) {
+        if let Some(answer) = pending.answers.iter_mut().find(|answer| answer.demand == demand) {
+            answer.active = false;
+            answer.reply_on = (pending.sent_on != 0).then_some(pending.sent_on);
+        }
+        if pending.sent_on == 0 {
+            pending.answers.retain(|answer| answer.demand != demand);
+        }
+        pending.cancelled = !pending.answers.iter().any(|answer| answer.active);
+        remove = pending.answers.is_empty();
+    }
+    if remove {
+        pending.remove(&event_id);
+    }
+    inner.wake.notify_one();
+}
+
 struct Pending {
     event: NostrEvent,
-    answers: Vec<oneshot::Sender<Sent>>,
+    answers: Vec<PendingAnswer>,
     sent_on: u64,
     cancelled: bool,
+}
+
+struct PendingAnswer {
+    demand: u64,
+    sender: oneshot::Sender<Sent>,
+    progress: Value<SendProgress>,
+    active: bool,
+    reply_on: Option<u64>,
 }
 
 struct Request {
@@ -156,26 +223,38 @@ impl Relay {
     pub fn send(&self, event: NostrEvent) -> Send {
         let (answer, receiver) = oneshot::channel();
         let event_id = event.id;
-        let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
-        pending
-            .entry(event.id)
-            .or_insert_with(|| Pending {
-                event,
-                answers: Vec::new(),
-                sent_on: 0,
-                cancelled: false,
-            })
-            .cancelled = false;
-        pending
-            .get_mut(&event_id)
-            .expect("pending event was inserted")
-            .answers
-            .push(answer);
-        drop(pending);
+        let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
+        let progress = Value::new(SendProgress::default());
+        let progress = {
+            let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
+            pending
+                .entry(event.id)
+                .or_insert_with(|| Pending {
+                    event,
+                    answers: Vec::new(),
+                    sent_on: 0,
+                    cancelled: false,
+                })
+                .cancelled = false;
+            let pending = pending
+                .get_mut(&event_id)
+                .expect("pending event was inserted");
+            pending.answers.retain(|answer| !answer.sender.is_closed());
+            pending.answers.push(PendingAnswer {
+                demand,
+                sender: answer,
+                progress: progress.clone(),
+                active: true,
+                reply_on: None,
+            });
+            progress
+        };
         self.0.wake.notify_one();
         Send {
-            answer: receiver,
+            answer: Some(receiver),
+            progress,
             event_id,
+            demand,
             inner: Arc::clone(&self.0),
         }
     }
@@ -244,6 +323,7 @@ async fn run(inner: Arc<Inner>) {
             inner.wake.notified().await;
             continue;
         }
+        note_send_attempt(&inner);
         let Ok(mut session) = inner.transport.connect(inner.relay.clone()).await else {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             continue;
@@ -254,6 +334,7 @@ async fn run(inner: Arc<Inner>) {
             .is_err()
             || !has_session_work(&inner, connection)
         {
+            disconnect_pending(&inner, connection);
             disconnect_requests(&inner);
             continue;
         }
@@ -266,7 +347,20 @@ async fn run(inner: Arc<Inner>) {
                 }
             }
         }
+        disconnect_pending(&inner, connection);
         disconnect_requests(&inner);
+    }
+}
+
+fn note_send_attempt(inner: &Inner) {
+    let pending = inner.pending.lock().expect("relay pending lock poisoned");
+    for pending in pending.values().filter(|pending| !pending.cancelled) {
+        for answer in pending.answers.iter().filter(|answer| answer.active) {
+            let attempts = answer.progress.snapshot().attempts;
+            let _ = answer.progress.set(SendProgress {
+                attempts: attempts + 1,
+            });
+        }
     }
 }
 
@@ -276,6 +370,23 @@ fn discard_cancelled(inner: &Inner) {
         .lock()
         .expect("relay pending lock poisoned")
         .retain(|_, pending| !pending.cancelled);
+}
+
+fn disconnect_pending(inner: &Inner, connection: u64) {
+    inner
+        .pending
+        .lock()
+        .expect("relay pending lock poisoned")
+        .retain(|_, pending| {
+            pending
+                .answers
+                .retain(|answer| answer.active || answer.reply_on != Some(connection));
+            if pending.sent_on == connection {
+                pending.sent_on = 0;
+            }
+            pending.cancelled = !pending.answers.iter().any(|answer| answer.active);
+            !pending.answers.is_empty()
+        });
 }
 
 fn has_demand(inner: &Inner) -> bool {
@@ -299,7 +410,7 @@ fn has_session_work(inner: &Inner, connection: u64) -> bool {
         .lock()
         .expect("relay pending lock poisoned")
         .values()
-        .any(|pending| !pending.cancelled || pending.sent_on == connection)
+        .any(|pending| !pending.cancelled)
         || inner
             .requests
             .lock()
@@ -427,8 +538,8 @@ fn receive(inner: &Inner, frame: InboundFrame, connection: u64) -> bool {
                         message: message.unwrap_or_default(),
                     }
                 };
-                for sender in pending.answers {
-                    let _ = sender.send(answer.clone());
+                for waiter in pending.answers {
+                    let _ = waiter.sender.send(answer.clone());
                 }
                 if accepted {
                     emit(inner, pending.event);
@@ -553,6 +664,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn send_progress_counts_connections_while_the_send_is_retained() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            mpsc::unbounded_channel().0,
+        );
+
+        let send = relay.send(event("count connections"));
+        let _connection = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(send.progress().snapshot().attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn shared_event_sends_keep_independent_attempt_counts() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            mpsc::unbounded_channel().0,
+        );
+
+        let event = event("shared event");
+        let first = relay.send(event.clone());
+        let _connection = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let second = relay.send(event);
+
+        assert_eq!(first.progress().snapshot().attempts, 1);
+        assert_eq!(second.progress().snapshot().attempts, 0);
+    }
+
+    #[tokio::test]
     async fn shares_demand_reconnects_and_emits_full_records() {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport { connects });
@@ -665,7 +815,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn released_written_send_keeps_only_its_current_socket_answer() {
+    async fn released_written_send_receives_an_answer_while_another_demand_keeps_the_socket_open() {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport { connects });
         let (records, mut received) = mpsc::unbounded_channel();
@@ -674,6 +824,7 @@ mod tests {
             transport,
             records,
         );
+        let demand = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
         let event = event("late answer");
         let send = relay.send(event.clone());
         let request = requested.recv().await.unwrap();
@@ -693,12 +844,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(received.recv().await.unwrap().id(), event.id);
+        drop(demand);
         drop(incoming);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), requested.recv())
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn released_same_event_reply_ends_on_disconnect_before_another_send_retries() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            mpsc::unbounded_channel().0,
+        );
+        let event = event("shared late answer");
+        let old = relay.send(event.clone());
+        let connect = requested.recv().await.unwrap();
+        let (mut writes, incoming, first_session) = session();
+        assert!(connect.send(first_session).is_ok());
+        assert!(
+            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id)
+        );
+
+        let other = relay.send(event.clone());
+        let old_reply = old.release();
+        drop(incoming);
+
+        let reconnect = requested.recv().await.unwrap();
+        let (mut writes, incoming, second_session) = session();
+        assert!(reconnect.send(second_session).is_ok());
+        assert!(
+            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id)
+        );
+        incoming
+            .send(Ok(InboundFrame::Ok {
+                event_id: event.id,
+                accepted: true,
+                message: Some("stored".into()),
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            other.await,
+            Sent::Accepted {
+                message: "stored".into()
+            }
+        );
+        assert_eq!(old_reply.await, None);
     }
 
     #[tokio::test]
