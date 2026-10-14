@@ -712,11 +712,11 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
   (`AppRelays`), `fava-router-hints` (`RelayHints`), `fava-router-outbox` (`Outbox`) and
   `fava-router-fallback` (`Fallback`). The user named the routers and asked for outbox naming; the
   crate and type names are agent choices.
-- A2. The app lists its routers once, right after `Fava::builder(..).build()`, with `Fava::routers(|fava| Routers::new().with(..))`.
-  The closure receives the otherwise complete `Fava`, so a router is built from ordinary fava
-  handles. A second call panics. `Routing::install` is the engine's door behind it; it panics too
-  when routers are already installed or the engine is shut down. The closure departs from the `.routers([ router1,
-  router2... ])` list the user settled on 2026-09-07; see [Fava](fava.md#requested-not-met-by-master).
+- A2. An app installs its routers once, after `Fava::new(..)`, through
+  `fava.routing().install(Routers::new().with(..))`. A router that needs fava is built from that
+  same ordinary `Fava` handle. `Routing::install` panics when routers are already installed or the
+  engine is shut down. The direct call is the current public boundary; no Fava router-installation
+  wrapper exists.
 - A3. A `Fava` built without routers routes nothing. A route opened before the routers are
   installed, such as one for a publication recovered from its store while `Fava` is being built,
   stays empty until they are, then fills like any other.
@@ -833,6 +833,10 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
   indexer that never sends EOSE keeps the route
   unfinished. `RelayHints` completes its cache lookup in `open`, so its first pass contains the
   entire fixed snapshot and reports finished at once.
+- A28. **Fallback restoration decision (2026-10-14).** `fava-router-fallback` owns the specified
+  last-plugin behavior in A18. It is an ordinary `Router` and `RouterWork`: it receives earlier
+  destinations only through `routes(earlier)`, owns no engine state, and adds no fallback branch,
+  completion barrier, or privileged engine role.
 
 ## Design
 
@@ -846,16 +850,16 @@ exist. Local and private relay URLs are routed like any other (A25).
 
 ### Routers
 
-The app lists its routers, in the order they run, while building `Fava` (A2):
+The app installs its routers, in the order they run, after building `Fava` (A2):
 
 ```rust
-let event_cache = stores.event_cache.clone();
-let fava = Fava::builder(stores).build()?.routers(|fava| {
+let routing = fava.routing();
+routing.install(
     Routers::new()
         .with(RelayHints::new(event_cache))
-        .with(Outbox::new(fava, [indexer], OutboxConfig::default()))
-        .with(Fallback::new([fallback]))
-});
+        .with(Outbox::new(&fava, [indexer], OutboxConfig::default()))
+        .with(Fallback::new([fallback])),
+);
 ```
 
 A router uses existing public owners, with no router-only lookup interface. Outbox uses `&Fava`
@@ -922,7 +926,9 @@ through `Publication::route()` when it is routed.
 | `Fallback::new(relays)` | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | never (reruns with the others) |
 
 `Fallback` is the last router, not a role: listed earlier, it covers everyone (A19). `AppRelays` and
-`RelayHints` cover no one, so they never stop `Fallback`.
+`RelayHints` cover no pubkeys, so they do not stop Fallback's uncovered-pubkey choices. Separately,
+any earlier destination carrying an authorless filter exactly suppresses Fallback for that filter;
+`AppRelays` carries every read filter.
 
 `Outbox` holds one bounded map from pubkey to its selected relay list or to "looked up, none found"
 (A14). Once a pubkey has an entry, routing reads only the map for it: no indexer request and no

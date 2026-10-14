@@ -1,0 +1,18 @@
+[package]
+name = "fava-router-fallback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Last-router relay policy for Fava"
+
+[dependencies]
+fava-routing.workspace = true
+nostr.workspace = true
+
+[dev-dependencies]
+fava.workspace = true
+fava-live.workspace = true
+fava-publications-store-json.workspace = true
+fava-relay.workspace = true
+tokio.workspace = true
