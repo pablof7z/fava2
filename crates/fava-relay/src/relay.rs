@@ -219,6 +219,8 @@ struct Inner {
     document_requested: AtomicBool,
     document_fetch_order: Mutex<u64>,
     wake: Notify,
+    #[cfg(test)]
+    before_idle_wait: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     admission: Mutex<()>,
     closed: AtomicBool,
     stopping: watch::Sender<bool>,
@@ -247,6 +249,8 @@ impl Relay {
             document_requested: AtomicBool::new(false),
             document_fetch_order: Mutex::new(0),
             wake: Notify::new(),
+            #[cfg(test)]
+            before_idle_wait: Mutex::new(None),
             admission: Mutex::new(()),
             closed: AtomicBool::new(false),
             stopping,
@@ -558,13 +562,28 @@ fn set_progress(request: &mut Request, progress: ReqProgress) {
 
 async fn run(inner: Arc<Inner>) {
     let mut connection = 0;
+    let mut stopping = inner.stopping.subscribe();
     loop {
-        if inner.closed.load(Ordering::Acquire) {
+        if inner.closed.load(Ordering::Acquire) || *stopping.borrow() {
             return;
         }
         discard_cancelled(&inner);
         if !has_demand(&inner) {
-            inner.wake.notified().await;
+            #[cfg(test)]
+            let before_idle_wait = inner
+                .before_idle_wait
+                .lock()
+                .expect("relay idle-wait test hook poisoned")
+                .take();
+            #[cfg(test)]
+            if let Some((reached, release)) = before_idle_wait {
+                let _ = reached.send(());
+                let _ = release.await;
+            }
+            tokio::select! {
+                _ = inner.wake.notified() => {}
+                _ = stopping.changed() => return,
+            }
             continue;
         }
         note_send_attempt(&inner);
@@ -572,6 +591,7 @@ async fn run(inner: Arc<Inner>) {
         tokio::pin!(connect);
         let result = loop {
             tokio::select! {
+                _ = stopping.changed() => return,
                 _ = inner.wake.notified() => {
                     if inner.closed.load(Ordering::Acquire) {
                         return;
@@ -584,7 +604,10 @@ async fn run(inner: Arc<Inner>) {
             if inner.closed.load(Ordering::Acquire) {
                 return;
             }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+                _ = stopping.changed() => return,
+            }
             continue;
         };
         let TransportSession {
@@ -594,16 +617,21 @@ async fn run(inner: Arc<Inner>) {
         } = session;
         connection += 1;
         connected(&inner);
-        if write_pending_until_stopped(&inner, &writer, connection)
+        if write_pending_until_stopped(&inner, &writer, connection, &mut stopping)
             .await
             .is_ok()
+            && !inner.closed.load(Ordering::Acquire)
             && has_session_work(&inner, connection)
         {
             loop {
+                if inner.closed.load(Ordering::Acquire) {
+                    break;
+                }
                 tokio::select! {
+                    _ = stopping.changed() => break,
                     _ = inner.wake.notified() => {
                         if inner.closed.load(Ordering::Acquire)
-                            || write_pending_until_stopped(&inner, &writer, connection).await.is_err()
+                            || write_pending_until_stopped(&inner, &writer, connection, &mut stopping).await.is_err()
                             || !has_session_work(&inner, connection)
                         {
                             break;
@@ -626,8 +654,8 @@ async fn write_pending_until_stopped(
     inner: &Inner,
     writer: &Arc<dyn crate::TransportWriter>,
     connection: u64,
+    stopping: &mut watch::Receiver<bool>,
 ) -> Result<(), ()> {
-    let mut stopping = inner.stopping.subscribe();
     if *stopping.borrow() {
         return Err(());
     }
@@ -1440,6 +1468,42 @@ mod tests {
         assert_eq!(relay.send(event("after shutdown")).await, None);
         assert!(document.changed().await.is_err());
         assert!(relay.nip11().changed().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn shutdown_survives_the_idle_check_to_wait_registration_handoff() {
+        let (connects, _requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let initial = relay
+            .0
+            .runtime
+            .lock()
+            .expect("relay runtime lock poisoned")
+            .take()
+            .unwrap();
+        initial.abort();
+        let _ = initial.await;
+
+        let (reached, handoff) = oneshot::channel();
+        let (release, continue_wait) = oneshot::channel();
+        *relay
+            .0
+            .before_idle_wait
+            .lock()
+            .expect("relay idle-wait test hook poisoned") = Some((reached, continue_wait));
+        let runtime = tokio::spawn(run(Arc::clone(&relay.0)));
+        *relay.0.runtime.lock().expect("relay runtime lock poisoned") = Some(runtime);
+        handoff.await.unwrap();
+
+        let shutdown = relay.shutdown();
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), shutdown)
+            .await
+            .expect("durable stop wakes an idle runtime after the notify handoff");
     }
 
     #[tokio::test]
