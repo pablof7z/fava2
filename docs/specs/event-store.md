@@ -771,6 +771,10 @@ The user decided these; master does not do them.
   physical fact preservation during `write`, not a usefulness, deletion, replacement or visibility
   decision. It lets fresh Events input remain asynchronous and read-free while a cache-only signed
   body or relay observation is not overwritten.
+- A33. **Expired causal-record implementation decision (2026-10-14).** When Events directs an
+  already-expired deletion or coordinate winner to the runtime, the backend receives that full
+  record and any retired ids in the ordinary queued write. It retains the physical support facts;
+  Events remains the only owner of whether the body is useful or visible.
 
 ## Current cache runtime and physical backend
 

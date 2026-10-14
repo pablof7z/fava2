@@ -609,14 +609,22 @@ fn admit(
         merge_record(&mut stored, known);
     }
     merge_support_record(&mut stored, source_support);
-    if expired(stored.event(), now)
-        || is_deleted(stored.event(), direct, source_support)
+    if is_deleted(stored.event(), direct, source_support)
         || is_superseded(stored.event(), direct, source_support)
     {
         return None;
     }
 
     let retired = retired_by(&stored, direct);
+    if expired(stored.event(), now) {
+        if stored.event().kind != Kind::EventDeletion && stored.event().coordinate().is_none() {
+            return None;
+        }
+        retain_support(direct, &stored);
+        direct.records.retain(|id, _| !retired.contains(id));
+        return Some((stored, retired));
+    }
+
     apply(direct, &stored, &retired);
     Some((stored, retired))
 }
@@ -1597,6 +1605,114 @@ mod tests {
                 .get(&newer.event().coordinate().unwrap()),
             Some(newer.event())
         );
+    }
+
+    #[test]
+    fn expired_causal_replay_keeps_views_closed_without_retaining_bodies() {
+        let keys = Keys::generate();
+        let deleted = record(event(&keys, Kind::TextNote, 1), None);
+        let older = record(event(&keys, Kind::Metadata, 1), None);
+        let deletion = record(
+            event_with_tags(
+                &keys,
+                Kind::EventDeletion,
+                3,
+                [
+                    Tag::event(deleted.id()),
+                    Tag::expiration(Timestamp::from_secs(1)),
+                ],
+            ),
+            None,
+        );
+        let newest = record(
+            event_with_tags(
+                &keys,
+                Kind::Metadata,
+                2,
+                [Tag::expiration(Timestamp::from_secs(1))],
+            ),
+            None,
+        );
+        let expired_body = record(
+            event_with_tags(
+                &keys,
+                Kind::TextNote,
+                4,
+                [Tag::expiration(Timestamp::from_secs(1))],
+            ),
+            None,
+        );
+        let (operations, received) = mpsc::channel();
+        let replayed = Events::with_store(EventStore::new(RecordingBackend { operations }));
+
+        replayed.update(deletion.clone());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Write(vec![deletion.clone()])
+        );
+        replayed.update(newest.clone());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Write(vec![newest.clone()])
+        );
+        replayed.update(expired_body.clone());
+        assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
+
+        replayed.update(deleted.clone());
+        replayed.update(older.clone());
+        assert!(
+            replayed
+                .query(&[Filter::new().id(deleted.id())], false, None)
+                .is_empty()
+        );
+        assert!(
+            replayed
+                .query(&[Filter::new().id(older.id())], false, None)
+                .is_empty()
+        );
+        assert!(
+            replayed
+                .query(&[Filter::new().id(expired_body.id())], false, None)
+                .is_empty()
+        );
+        assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
+
+        let (operations, received) = mpsc::channel();
+        let live = Events::with_store(EventStore::new(RecordingBackend { operations }));
+        live.update(deleted.clone());
+        live.update(older.clone());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Write(vec![deleted.clone()])
+        );
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Write(vec![older.clone()])
+        );
+        let deleted_view = live.observe(vec![Filter::new().id(deleted.id())], false, None);
+        let older_view = live.observe(vec![Filter::new().id(older.id())], false, None);
+
+        live.update(deletion.clone());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Write(vec![deletion])
+        );
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Remove(BTreeSet::from([deleted.id()]))
+        );
+        live.update(newest.clone());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Write(vec![newest])
+        );
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Remove(BTreeSet::from([older.id()]))
+        );
+
+        assert!(deleted_view.records().snapshot().is_empty());
+        assert!(older_view.records().snapshot().is_empty());
     }
 
     #[test]

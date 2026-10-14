@@ -660,6 +660,11 @@ Current conversation; exact timestamp/session provenance is unavailable. A cache
 empty cache data and leaves Events' direct data and every other source usable. It does not add a
 query, observation or Source error channel.
 
+> expired body notselected, causality stays.
+
+2026-10-14, current conversation. An expired body is not a selected result; its deletion or
+replacement fact remains effective so replay cannot resurrect what it retires.
+
 > 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
 > 2. this `Report` thing is kind of a clusterfuck imo:
 > * Intended -> not needed, just call passing the event, the relay and observed_at: null, when it is accepted call again with observed_at: now()
@@ -725,6 +730,11 @@ approving an entire replacement API.
   it. The observation then applies its existing admission set to that combined relay map, so either
   an intended (`None`) or observed relay fact qualifies the occurrence. Ephemeral inputs remain
   unretained, and this composition does not read the optional cache.
+- A35. **Expired causal-input implementation decision (2026-10-14).** Events rejects an expired
+  noncausal body. For an expired deletion or coordinate winner, it retains only the causal support,
+  retires affected held bodies, refreshes observations, and queues the full record plus retired ids
+  to the optional cache. This is the ordinary `update` path; it does not retain the expired body,
+  reread SQLite, or wait for a cache write.
 
 - A1. `Events::new(store)` takes exactly one `EventStore`; there is no Events without a store.
 - A2. Events receives events that their input already admitted. Its entrypoint neither checks an id
