@@ -1,0 +1,23 @@
+[package]
+name = "fava-router-outbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Outbox relay routing for Fava"
+
+[dependencies]
+fava.workspace = true
+fava-event-model.workspace = true
+fava-live.workspace = true
+fava-routing.workspace = true
+futures-util.workspace = true
+lru.workspace = true
+nostr.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+fava-publications.workspace = true
+fava-publications-store-json.workspace = true
+fava-relay.workspace = true
