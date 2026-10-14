@@ -1300,7 +1300,8 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
 - A12. Each unsettled destination of an accepted, unstopped publication holds one `Relay::send`
   future, which keeps that relay wanted and connected; its `OK`, give-up or a stop releases it.
   An explicit `OK false` records `Refused` and settles that destination. Relay exposes the count of
-  actual connection attempts made while that send is retained. Publications records
+  actual connection attempts made while that send is retained; another intent's send of the same
+  event has its own count. Publications records
   `GaveUp { attempts }` for an unreachable destination only after an `Accepted` result exists
   for another destination of the same intent and the retained send has made at least 20 attempts. Wakes,
   polls and router observations do not count. There is no deadline, invented refusal, intent-wide

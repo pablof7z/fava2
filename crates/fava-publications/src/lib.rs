@@ -297,15 +297,10 @@ impl Publications {
         };
         let mut publication = publication;
         change(&mut publication);
-        let record_to_save = publication.clone();
-        records.insert(id, publication);
-        let record = records
-            .get(&id)
-            .expect("stored publication record missing")
-            .record
-            .clone();
+        let record = publication.record.clone();
+        records.insert(id, publication.clone());
+        let _ = self.store.save(&publication);
         drop(records);
-        let _ = self.store.save(&record_to_save);
         let _ = self.emitted.send(record);
         Ok(())
     }
@@ -563,7 +558,9 @@ mod tests {
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc as std_mpsc;
     use std::sync::Condvar;
+    use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
 
     #[derive(Clone, Default)]
@@ -596,6 +593,72 @@ mod tests {
             } else {
                 Err(StoreFailure::new("disk unavailable"))
             }
+        }
+    }
+
+    #[derive(Clone)]
+    struct BlockingUpdateStore {
+        records: Arc<Mutex<Vec<PublicationRecord>>>,
+        saves: Arc<AtomicUsize>,
+        first_update_started: Arc<(Mutex<bool>, Condvar)>,
+        release_first_update: Arc<(Mutex<bool>, Condvar)>,
+        second_update_started: Arc<Mutex<Option<std_mpsc::Sender<()>>>>,
+    }
+
+    impl BlockingUpdateStore {
+        fn new(second_update_started: std_mpsc::Sender<()>) -> Self {
+            Self {
+                records: Arc::default(),
+                saves: Arc::new(AtomicUsize::new(0)),
+                first_update_started: Arc::new((Mutex::new(false), Condvar::new())),
+                release_first_update: Arc::new((Mutex::new(false), Condvar::new())),
+                second_update_started: Arc::new(Mutex::new(Some(second_update_started))),
+            }
+        }
+
+        fn wait_for_first_update(&self) {
+            let (started, wake) = &*self.first_update_started;
+            let mut started = started.lock().unwrap();
+            while !*started {
+                started = wake.wait(started).unwrap();
+            }
+        }
+
+        fn release_first_update(&self) {
+            let (released, wake) = &*self.release_first_update;
+            *released.lock().unwrap() = true;
+            wake.notify_all();
+        }
+    }
+
+    impl PublicationStore for BlockingUpdateStore {
+        fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+            Ok(self.records.lock().unwrap().clone())
+        }
+
+        fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+            match self.saves.fetch_add(1, Ordering::SeqCst) {
+                1 => {
+                    let (started, wake) = &*self.first_update_started;
+                    *started.lock().unwrap() = true;
+                    wake.notify_all();
+                    let (released, wake) = &*self.release_first_update;
+                    let mut released = released.lock().unwrap();
+                    while !*released {
+                        released = wake.wait(released).unwrap();
+                    }
+                }
+                2 => {
+                    if let Some(started) = self.second_update_started.lock().unwrap().take() {
+                        let _ = started.send(());
+                    }
+                }
+                _ => {}
+            }
+            let mut records = self.records.lock().unwrap();
+            records.retain(|record| record.id != publication.id);
+            records.push(publication.clone());
+            Ok(())
         }
     }
 
@@ -838,6 +901,70 @@ mod tests {
             publications.publication(id).unwrap().answers.get(&relay),
             Some(RelayAnswer::Refused { message }) if message == "blocked"
         ));
+    }
+
+    #[test]
+    fn serializes_updates_before_saving_the_durable_record() {
+        let first_relay = RelayUrl::parse("wss://first.example").unwrap();
+        let second_relay = RelayUrl::parse("wss://second.example").unwrap();
+        let event: Event = EventBuilder::new(Kind::TextNote, "save order")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let (second_update_started, second_update_seen) = std_mpsc::channel();
+        let store = BlockingUpdateStore::new(second_update_started);
+        let publications = Publications::open(store.clone(), mpsc::unbounded_channel().0).unwrap();
+        let id = publications
+            .publish(
+                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        on_relays: Some(BTreeSet::from([
+                            first_relay.clone(),
+                            second_relay.clone(),
+                        ])),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+
+        let first_publications = publications.clone();
+        let first = std::thread::spawn(move || {
+            first_publications.answer(
+                id,
+                first_relay,
+                RelayAnswer::Refused {
+                    message: "first".into(),
+                },
+            )
+        });
+        store.wait_for_first_update();
+
+        let (second_call_started, second_call_seen) = std_mpsc::channel();
+        let second_publications = publications.clone();
+        let second = std::thread::spawn(move || {
+            second_call_started.send(()).unwrap();
+            second_publications.answer(
+                id,
+                second_relay,
+                RelayAnswer::Refused {
+                    message: "second".into(),
+                },
+            )
+        });
+        second_call_seen.recv().unwrap();
+        let overlapping_save = second_update_seen.recv_timeout(Duration::from_millis(100));
+        store.release_first_update();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+
+        assert!(overlapping_save.is_err());
+        let saved = store.load().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].answers.contains_key(&RelayUrl::parse("wss://first.example").unwrap()));
+        assert!(saved[0].answers.contains_key(&RelayUrl::parse("wss://second.example").unwrap()));
     }
 
     #[tokio::test]

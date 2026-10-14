@@ -969,13 +969,16 @@ The user decided these; master does not do them.
   approximate })`, `Err(message)` on the relay's `CLOSED`, `Err("no answer")` when nothing comes
   within the reply timeout, or `Err("fava shut down")`. An open count is asked again on a new
   connection. Dropping the future stops it.
+- A15. The reply timeout for counts and sends is 30 s from the moment the frame is written; it is
+  a constant, not settable.
 - A16. `Relay::send(event)` resolves only on the relay's `OK`: `Some(Sent::Accepted { message })`
   or `Some(Sent::Refused { message })`, with the relay's message. It gives `None` only if fava
-  shuts down first. Its `progress()` reports each actual connection attempt while the send is held;
-  it does not decide when a caller stops holding it. The event is written again after a reconnect
-  for as long as the future is held; dropping the future stops it. Two sends of one event are two
-  sends. Publications send on the relay without a required account; which account answers AUTH for
-  a send is [Authentication](authentication.md)'s.
+  shuts down first. Its `progress()` reports each actual connection attempt while that send is
+  held; it does not decide when a caller stops holding it. The event is written again after a
+  reconnect and after no answer within the reply timeout, for as long as the future is held;
+  dropping the future stops it. Two sends of one event are two sends, including independent
+  progress counts when their wire work is shared. Publications send on the relay without a required
+  account; which account answers AUTH for a send is [Authentication](authentication.md)'s.
 - A17. `Relay::nip11()` is a live `Option<Result<RelayDocument, String>>`: `None` while first
   fetched, the document (`fields` as sent and `self_key`, the relay's `self` key when it parses),
   or why there is none ("relay serves no NIP-11 document", or the fetch error). It is fetched the
