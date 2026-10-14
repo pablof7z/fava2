@@ -692,6 +692,7 @@ mod tests {
                 .send(TransportSession {
                     writer: Arc::new(Writer(writes)),
                     incoming: receiver,
+                    completion: Box::pin(async {}),
                 })
                 .is_ok()
         );

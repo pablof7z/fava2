@@ -1,6 +1,6 @@
 //! The production WebSocket transport for [`fava_relay::Relay`].
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava_relay::{
@@ -22,19 +22,30 @@ enum Command {
 
 struct Writer {
     commands: mpsc::Sender<Command>,
+    session: Arc<Session>,
+}
+
+struct Session {
     shutdown: watch::Sender<bool>,
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+impl Session {
+    fn stop(&self) {
+        self.shutdown.send_replace(true);
+    }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        self.shutdown.send_replace(true);
+        self.session.stop();
     }
 }
 
 impl TransportWriter for Writer {
     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
         let commands = self.commands.clone();
-        let mut shutdown = self.shutdown.subscribe();
+        let mut shutdown = self.session.shutdown.subscribe();
         Box::pin(async move {
             let (completed, result) = oneshot::channel();
             tokio::select! {
@@ -76,35 +87,48 @@ impl Transport for WebSocketTransport {
             let (commands, mut command_rx) = mpsc::channel(32);
             let (incoming, incoming_rx) = mpsc::channel(32);
             let (shutdown, _) = watch::channel(false);
-
-            let writer_shutdown = shutdown.clone();
-            let mut writer_stopped = shutdown.subscribe();
-            tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        _ = writer_stopped.changed() => break,
-                        command = command_rx.recv() => match command {
-                            Some(Command::Write { frame, completed }) => {
-                                let result = match encode(&frame) {
-                                    Ok(text) => sink.send(Message::Text(text.into()))
-                                        .await
-                                        .map_err(|error| TransportError::new(error.to_string())),
-                                    Err(error) => Err(TransportError::new(error.to_string())),
-                                };
-                                let failed = result.is_err();
-                                let _ = completed.send(result);
-                                if failed { break; }
-                            }
-                            None => break,
-                        },
-                    }
-                }
-                writer_shutdown.send_replace(true);
+            let session = Arc::new(Session {
+                shutdown,
+                tasks: Mutex::new(Vec::new()),
             });
 
-            let reader_shutdown = shutdown.clone();
-            let mut reader_stopped = shutdown.subscribe();
-            tokio::spawn(async move {
+            let writer_shutdown = Arc::clone(&session);
+            let mut writer_stopped = session.shutdown.subscribe();
+            let writer_task = tokio::spawn(async move {
+                'writer: loop {
+                    let command = tokio::select! {
+                        _ = writer_stopped.changed() => break,
+                        command = command_rx.recv() => command,
+                    };
+                    let Some(Command::Write { frame, completed }) = command else {
+                        break;
+                    };
+                    let result = tokio::select! {
+                        _ = writer_stopped.changed() => {
+                            let _ = completed.send(Err(TransportError::new("WebSocket connection is closed")));
+                            break 'writer;
+                        }
+                        result = async {
+                            match encode(&frame) {
+                                Ok(text) => sink.send(Message::Text(text.into()))
+                                    .await
+                                    .map_err(|error| TransportError::new(error.to_string())),
+                                Err(error) => Err(TransportError::new(error.to_string())),
+                            }
+                        } => result,
+                    };
+                    let failed = result.is_err();
+                    let _ = completed.send(result);
+                    if failed {
+                        break;
+                    }
+                }
+                writer_shutdown.stop();
+            });
+
+            let reader_shutdown = Arc::clone(&session);
+            let mut reader_stopped = session.shutdown.subscribe();
+            let reader_task = tokio::spawn(async move {
                 loop {
                     let item = tokio::select! {
                         _ = reader_stopped.changed() => break,
@@ -127,20 +151,45 @@ impl Transport for WebSocketTransport {
                         break;
                     }
                 }
-                reader_shutdown.send_replace(true);
+                reader_shutdown.stop();
             });
+            session
+                .tasks
+                .lock()
+                .expect("WebSocket task lock poisoned")
+                .extend([writer_task, reader_task]);
 
+            let writer = Arc::new(Writer {
+                commands,
+                session: Arc::clone(&session),
+            });
+            let completion = Box::pin(async move {
+                session.stop();
+                let tasks = std::mem::take(
+                    &mut *session.tasks.lock().expect("WebSocket task lock poisoned"),
+                );
+                for task in tasks {
+                    let _ = task.await;
+                }
+            });
             Ok(TransportSession {
-                writer: Arc::new(Writer { commands, shutdown }),
+                writer,
                 incoming: incoming_rx,
+                completion,
             })
         })
     }
 
-    fn document(&self, relay: nostr::prelude::RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+    fn document(
+        &self,
+        relay: nostr::prelude::RelayUrl,
+    ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
         let client = self.documents.clone();
         Box::pin(async move {
-            let url = relay.as_str().replacen("wss://", "https://", 1).replacen("ws://", "http://", 1);
+            let url = relay
+                .as_str()
+                .replacen("wss://", "https://", 1)
+                .replacen("ws://", "http://", 1);
             let response = client
                 .get(url)
                 .header(reqwest::header::ACCEPT, "application/nostr+json")
@@ -152,9 +201,15 @@ impl Transport for WebSocketTransport {
                 return Ok(None);
             }
             if !response.status().is_success() {
-                return Err(TransportError::new(format!("NIP-11 HTTP status {}", response.status())));
+                return Err(TransportError::new(format!(
+                    "NIP-11 HTTP status {}",
+                    response.status()
+                )));
             }
-            let body = response.bytes().await.map_err(|error| TransportError::new(error.to_string()))?;
+            let body = response
+                .bytes()
+                .await
+                .map_err(|error| TransportError::new(error.to_string()))?;
             serde_json::from_slice(&body)
                 .map(Some)
                 .map_err(|error| TransportError::new(error.to_string()))
@@ -221,7 +276,10 @@ mod tests {
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/nostr+json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"name\":\"fixture\"}").await.unwrap();
         });
 
-        let document = WebSocketTransport::new().document(format!("ws://{address}").parse().unwrap()).await.unwrap();
+        let document = WebSocketTransport::new()
+            .document(format!("ws://{address}").parse().unwrap())
+            .await
+            .unwrap();
         assert_eq!(document, Some(serde_json::json!({"name": "fixture"})));
         server.await.unwrap();
 
@@ -231,9 +289,20 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0_u8; 2048];
             assert!(stream.read(&mut request).await.unwrap() > 0);
-            stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
         });
-        assert_eq!(WebSocketTransport::new().document(format!("ws://{address}").parse().unwrap()).await.unwrap(), None);
+        assert_eq!(
+            WebSocketTransport::new()
+                .document(format!("ws://{address}").parse().unwrap())
+                .await
+                .unwrap(),
+            None
+        );
         server.await.unwrap();
     }
 }

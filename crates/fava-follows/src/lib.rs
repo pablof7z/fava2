@@ -155,6 +155,7 @@ mod tests {
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(writes)),
                     incoming: received,
+                    completion: Box::pin(async {}),
                 })
                 .is_ok()
         );

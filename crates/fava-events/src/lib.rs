@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ struct Inner {
     cache: Mutex<Option<Arc<dyn EventCache>>>,
     observations: Mutex<Vec<Weak<ObservationInner>>>,
     expiry: Arc<Expiry>,
+    closed: AtomicBool,
 }
 
 #[derive(Clone, Default)]
@@ -37,6 +39,7 @@ struct Retained {
 struct Expiry {
     state: Mutex<ExpiryState>,
     changed: Condvar,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 #[derive(Default)]
@@ -52,6 +55,7 @@ impl Events {
         let expiry = Arc::new(Expiry {
             state: Mutex::new(ExpiryState::default()),
             changed: Condvar::new(),
+            worker: Mutex::new(None),
         });
         let inner = Arc::new(Inner {
             changes: Mutex::new(()),
@@ -60,11 +64,17 @@ impl Events {
             cache: Mutex::new(cache),
             observations: Mutex::new(Vec::new()),
             expiry: Arc::clone(&expiry),
+            closed: AtomicBool::new(false),
         });
-        std::thread::spawn({
+        let worker = std::thread::spawn({
             let inner = Arc::downgrade(&inner);
             move || expiry_worker(expiry, inner)
         });
+        *inner
+            .expiry
+            .worker
+            .lock()
+            .expect("event expiry worker lock poisoned") = Some(worker);
         Self { inner }
     }
 }
@@ -82,6 +92,42 @@ impl Drop for Inner {
 }
 
 impl Events {
+    /// Stops admission and closes retained observation signals. Their last
+    /// snapshots remain readable.
+    pub fn shutdown(&self) {
+        let _changes = self
+            .inner
+            .changes
+            .lock()
+            .expect("event changes lock poisoned");
+        if self.inner.closed.swap(true, AtomicOrdering::AcqRel) {
+            return;
+        }
+        {
+            let mut state = self
+                .inner
+                .expiry
+                .state
+                .lock()
+                .expect("event expiry lock poisoned");
+            state.closed = true;
+            self.inner.expiry.changed.notify_one();
+        }
+        for observation in self.observations() {
+            observation.close();
+        }
+        if let Some(worker) = self
+            .inner
+            .expiry
+            .worker
+            .lock()
+            .expect("event expiry worker lock poisoned")
+            .take()
+        {
+            worker.join().expect("event expiry worker panicked");
+        }
+    }
+
     /// Adds a source to the one combined read path.
     pub fn add_source(&self, source: Arc<dyn Source>) {
         let _changes = self
@@ -89,6 +135,9 @@ impl Events {
             .changes
             .lock()
             .expect("event changes lock poisoned");
+        if self.inner.closed.load(AtomicOrdering::Acquire) {
+            return;
+        }
         self.inner
             .sources
             .lock()
@@ -102,16 +151,18 @@ impl Events {
     /// A later body for the same id replaces the earlier body; relay facts are
     /// accumulated, so an intended relay never erases an observation.
     pub fn update(&self, record: EventRecord) {
-        if record.event().kind.is_ephemeral() {
-            self.deliver_occurrence(record);
-            return;
-        }
-
         let _changes = self
             .inner
             .changes
             .lock()
             .expect("event changes lock poisoned");
+        if self.inner.closed.load(AtomicOrdering::Acquire) {
+            return;
+        }
+        if record.event().kind.is_ephemeral() {
+            self.deliver_occurrence(record);
+            return;
+        }
         let sources = self.sources();
         let support = sources_support(&sources, &names_for(record.event()));
         let update = {
@@ -251,6 +302,9 @@ impl Events {
             .expect("event observations lock poisoned")
             .push(Arc::downgrade(&inner));
         self.refresh_observations_locked();
+        if self.inner.closed.load(AtomicOrdering::Acquire) {
+            inner.close();
+        }
         Observation {
             events: self.clone(),
             inner,
@@ -258,6 +312,9 @@ impl Events {
     }
 
     fn refresh_observations(&self) {
+        if self.inner.closed.load(AtomicOrdering::Acquire) {
+            return;
+        }
         let _changes = self
             .inner
             .changes
@@ -325,11 +382,6 @@ impl Events {
     }
 
     fn deliver_occurrence(&self, record: EventRecord) {
-        let _changes = self
-            .inner
-            .changes
-            .lock()
-            .expect("event changes lock poisoned");
         let sources = self.sources();
         let support = sources_support(&sources, &names_for(record.event()));
         let mut record = record;
@@ -468,6 +520,9 @@ impl Observation {
         cache: bool,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
     ) {
+        if self.events.inner.closed.load(AtomicOrdering::Acquire) {
+            return;
+        }
         let cached = self.events.read_cache(&without_limits(&filters), cache);
         let _changes = self
             .events
@@ -498,7 +553,9 @@ impl Observation {
         self.events.refresh_observations_locked();
     }
 
-    pub fn close(self) {}
+    pub fn close(&self) {
+        self.inner.close();
+    }
 }
 
 /// The transient matching events of one observation.
@@ -521,6 +578,10 @@ impl Occurrences {
 }
 
 impl ObservationInner {
+    fn close(&self) {
+        self.records.close();
+        self.occurrence_changes.close();
+    }
     fn selection(&self) -> (Vec<Filter>, Retained, Option<BTreeSet<RelayUrl>>) {
         let filters = self
             .filters

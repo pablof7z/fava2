@@ -162,6 +162,8 @@ impl std::error::Error for AccountError {}
 /// Failure while selecting a signer or attaching its signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignError {
+    /// Accounts was shut down; no signing is accepted.
+    Closed,
     NoCurrentAccount,
     UnknownAccount(PublicKey),
     SignerUnavailable(PublicKey),
@@ -171,6 +173,7 @@ pub enum SignError {
 impl fmt::Display for SignError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Closed => formatter.write_str("accounts are shut down"),
             Self::NoCurrentAccount => formatter.write_str("no current account"),
             Self::UnknownAccount(public_key) => write!(formatter, "unknown account {public_key}"),
             Self::SignerUnavailable(public_key) => {
@@ -597,6 +600,18 @@ impl Accounts {
         builder: EventBuilder,
         account: Option<PublicKey>,
     ) -> Result<Event, SignError> {
+        let admission = self
+            .owner
+            .runtime
+            .admission
+            .lock()
+            .expect("Accounts admission poisoned");
+        let work = self
+            .owner
+            .runtime
+            .work
+            .begin()
+            .ok_or(SignError::Closed)?;
         let (public_key, signer) = {
             let state = self
                 .owner
@@ -624,9 +639,12 @@ impl Accounts {
                 ),
             )
         };
+        drop(admission);
         let mut unsigned = builder.finalize_unsigned(public_key);
         unsigned.ensure_id();
-        Self::sign_with(signer, unsigned)
+        let signed = Self::sign_with(signer, unsigned);
+        drop(work);
+        signed
     }
 
     /// Starts an observable request for one exact builder and author.

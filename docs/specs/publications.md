@@ -1532,6 +1532,10 @@ no relay answer is given up locally only when another destination accepted the i
 send has made 20 real connection attempts (A12). It records neither a result nor an attempt count;
 its intended relay fact stays unchanged and a later factual answer remains recordable. Otherwise it
 remains waiting.
+- A33. **Shutdown implementation assumption (2026-10-14).** Shutdown cancels only transient
+  delivery runners. It does not call `stop(id)`, persist `stopped`, invent a relay refusal, or
+  remove the durable record. Consequently reopening the same store resumes every unfinished
+  publication normally.
 
 ### Stop, wait and list
 

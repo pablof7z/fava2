@@ -177,6 +177,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
             .send(TransportSession {
                 writer: Arc::new(TestWriter(written)),
                 incoming: received,
+                completion: Box::pin(async {}),
             })
             .is_ok()
     );
