@@ -103,6 +103,10 @@ impl Fava {
     pub fn routing(&self) -> Routing {
         self.inner.routing.clone()
     }
+    /// The relay identified by this exact URL and required account.
+    pub fn relay(&self, url: RelayUrl, required_account: Option<PublicKey>) -> Relay {
+        relay(&self.inner, url, required_account)
+    }
     pub fn apply(&self, scope: Scope) {
         self.inner
             .defaults
@@ -195,6 +199,7 @@ mod tests {
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
     use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[derive(Clone, Default)]
     struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -218,6 +223,39 @@ mod tests {
         fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
             Box::pin(async { Err(TransportError::new("no test connection")) })
         }
+
+        fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Err(TransportError::new("no test document")) })
+        }
+    }
+
+    struct DocumentCountingTransport(Arc<AtomicU64>);
+
+    impl Transport for DocumentCountingTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            Box::pin(async { Err(TransportError::new("no test connection")) })
+        }
+
+        fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            let documents = Arc::clone(&self.0);
+            Box::pin(async move {
+                documents.fetch_add(1, Ordering::Relaxed);
+                Err(TransportError::new("no test document"))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_keeps_required_account_in_its_identity() {
+        let documents = Arc::new(AtomicU64::new(0));
+        let fava = Fava::new(MemoryStore::default(), None, Arc::new(DocumentCountingTransport(Arc::clone(&documents)))).unwrap();
+        let url = RelayUrl::parse("wss://relay.example").unwrap();
+        let mut unscoped = fava.relay(url.clone(), None).nip11();
+        let mut required = fava.relay(url, Some(Keys::generate().public_key())).nip11();
+
+        unscoped.changed().await.unwrap();
+        required.changed().await.unwrap();
+        assert_eq!(documents.load(Ordering::Relaxed), 2);
     }
 
     #[test]

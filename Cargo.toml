@@ -35,6 +35,7 @@ tokio-util = { version = "=0.7.19", features = ["rt"] }
 futures-util = "=0.3.31"
 lru = "=0.18.5"
 tokio-tungstenite = { version = "=0.30.0", features = ["native-tls"] }
+reqwest = { version = "=0.13.4", default-features = false, features = ["native-tls"] }
 
 fava-accounts = { path = "crates/fava-accounts" }
 fava = { path = "crates/fava" }

@@ -15,6 +15,9 @@ indexers for kinds 0, 3, and 10000–19999.
 #     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
 #         Box::pin(async { Err(TransportError::new("offline doctest")) })
 #     }
+#     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+#         Box::pin(async { Err(TransportError::new("offline doctest")) })
+#     }
 # }
 # let indexer: RelayUrl = "wss://indexer.example".parse()?;
 # let fava = Fava::new(

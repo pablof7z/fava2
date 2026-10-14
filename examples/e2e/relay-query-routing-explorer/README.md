@@ -22,6 +22,8 @@ published to it.
 ```text
 > $me = /key generate
 > /account add-signer $me.secret_key
+> /relay document $env.FAVA_E2E_RELAY_URL
+{"relay":"ws://127.0.0.1:…","name":"…"}
 > $note = /event publish "hello" --kind 1 --as $me.public_key --relay $env.FAVA_E2E_RELAY_URL
 > /relay sent $env.FAVA_E2E_RELAY_URL --id $note.event_id --limit 1
 {"relay":"ws://127.0.0.1:…","count":1,"events":[{"id":"…","created_at":…,"occurrence_count":1,"occurrences":["ws://127.0.0.1:…"]}]}

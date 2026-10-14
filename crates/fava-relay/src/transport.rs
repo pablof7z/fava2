@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use nostr::prelude::RelayUrl;
+use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 
 use crate::{InboundFrame, OutboundFrame};
@@ -37,4 +38,7 @@ pub trait TransportWriter: Send + Sync + 'static {
 
 pub trait Transport: Send + Sync + 'static {
     fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>>;
+    /// Retrieves the relay's NIP-11 document without opening a WebSocket.
+    /// `None` is a relay that serves no document.
+    fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>>;
 }

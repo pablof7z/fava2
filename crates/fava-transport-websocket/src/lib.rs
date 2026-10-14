@@ -1,6 +1,7 @@
 //! The production WebSocket transport for [`fava_relay::Relay`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use fava_relay::{
     BoxFuture, OutboundFrame, Transport, TransportError, TransportSession, TransportWriter, decode,
@@ -9,6 +10,8 @@ use fava_relay::{
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
+
+const DOCUMENT_DEADLINE: Duration = Duration::from_secs(20);
 
 enum Command {
     Write {
@@ -50,11 +53,13 @@ impl TransportWriter for Writer {
 
 /// Concrete WebSocket transport injected by application assembly.
 #[derive(Clone, Default)]
-pub struct WebSocketTransport;
+pub struct WebSocketTransport {
+    documents: reqwest::Client,
+}
 
 impl WebSocketTransport {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -131,12 +136,37 @@ impl Transport for WebSocketTransport {
             })
         })
     }
+
+    fn document(&self, relay: nostr::prelude::RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+        let client = self.documents.clone();
+        Box::pin(async move {
+            let url = relay.as_str().replacen("wss://", "https://", 1).replacen("ws://", "http://", 1);
+            let response = client
+                .get(url)
+                .header(reqwest::header::ACCEPT, "application/nostr+json")
+                .timeout(DOCUMENT_DEADLINE)
+                .send()
+                .await
+                .map_err(|error| TransportError::new(error.to_string()))?;
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if !response.status().is_success() {
+                return Err(TransportError::new(format!("NIP-11 HTTP status {}", response.status())));
+            }
+            let body = response.bytes().await.map_err(|error| TransportError::new(error.to_string()))?;
+            serde_json::from_slice(&body)
+                .map(Some)
+                .map_err(|error| TransportError::new(error.to_string()))
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fava_relay::InboundFrame;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;
 
@@ -174,6 +204,36 @@ mod tests {
                 subscription_id: "records".into()
             }
         );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetches_nip11_from_a_real_loopback_http_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 2048];
+            let read = stream.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..read]).to_ascii_lowercase();
+            assert!(request.starts_with("get / http/1.1"));
+            assert!(request.contains("accept: application/nostr+json"));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/nostr+json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"name\":\"fixture\"}").await.unwrap();
+        });
+
+        let document = WebSocketTransport::new().document(format!("ws://{address}").parse().unwrap()).await.unwrap();
+        assert_eq!(document, Some(serde_json::json!({"name": "fixture"})));
+        server.await.unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 2048];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        });
+        assert_eq!(WebSocketTransport::new().document(format!("ws://{address}").parse().unwrap()).await.unwrap(), None);
         server.await.unwrap();
     }
 }

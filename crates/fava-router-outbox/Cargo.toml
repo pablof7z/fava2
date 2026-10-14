@@ -21,3 +21,4 @@ tokio-util.workspace = true
 fava-publications.workspace = true
 fava-publications-store-json.workspace = true
 fava-relay.workspace = true
+serde_json.workspace = true
