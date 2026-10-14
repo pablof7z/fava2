@@ -205,7 +205,7 @@ struct Inner {
     next_demand: AtomicU64,
     document: Value<DocumentState>,
     document_requested: AtomicBool,
-    connections: AtomicU64,
+    document_generation: Mutex<u64>,
     wake: Notify,
 }
 
@@ -229,7 +229,7 @@ impl Relay {
             next_demand: AtomicU64::new(1),
             document: Value::new(None),
             document_requested: AtomicBool::new(false),
-            connections: AtomicU64::new(0),
+            document_generation: Mutex::new(0),
             wake: Notify::new(),
         }));
         tokio::spawn(run(Arc::clone(&relay.0)));
@@ -296,17 +296,32 @@ impl Relay {
 }
 
 fn connected(inner: &Arc<Inner>) {
-    let earlier = inner.connections.fetch_add(1, Ordering::AcqRel);
-    if earlier > 0 && inner.document_requested.load(Ordering::Acquire) {
+    if inner.document_requested.load(Ordering::Acquire) {
         fetch_document(Arc::clone(inner));
     }
 }
 
 fn fetch_document(inner: Arc<Inner>) {
+    let generation = {
+        let mut latest = inner
+            .document_generation
+            .lock()
+            .expect("relay document generation lock poisoned");
+        *latest += 1;
+        *latest
+    };
     let transport = Arc::clone(&inner.transport);
     let relay = inner.relay.clone();
     tokio::spawn(async move {
-        let state = match transport.document(relay).await {
+        let result = transport.document(relay).await;
+        let latest = inner
+            .document_generation
+            .lock()
+            .expect("relay document generation lock poisoned");
+        if *latest != generation {
+            return;
+        }
+        let state = match result {
             Ok(Some(fields)) => {
                 let self_key = fields
                     .get("self")
@@ -731,7 +746,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nip11_refetches_when_a_later_connection_opens() {
+    async fn nip11_refreshes_on_its_first_connection_and_ignores_a_delayed_fetch() {
         let (connects, mut connection_requests) = mpsc::unbounded_channel();
         let (documents, mut document_requests) = mpsc::unbounded_channel();
         let relay = Relay::new(
@@ -740,21 +755,18 @@ mod tests {
             mpsc::unbounded_channel().0,
         );
         let mut document = relay.nip11();
-        document_requests.recv().await.unwrap().send(Ok(Some(serde_json::json!({"name": "first"})))).unwrap();
-        document.changed().await.unwrap();
+        let lazy = document_requests.recv().await.unwrap();
 
         let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
         let first = connection_requests.recv().await.unwrap();
-        let (_writes, incoming, first_session) = session();
+        let (_writes, _incoming, first_session) = session();
         assert!(first.send(first_session).is_ok());
-        drop(incoming);
-
-        let second = connection_requests.recv().await.unwrap();
-        let (_writes, _incoming, second_session) = session();
-        assert!(second.send(second_session).is_ok());
-        document_requests.recv().await.unwrap().send(Ok(Some(serde_json::json!({"name": "second"})))).unwrap();
+        let refresh = document_requests.recv().await.unwrap();
+        refresh.send(Ok(Some(serde_json::json!({"name": "connected"})))).unwrap();
         document.changed().await.unwrap();
-        assert_eq!(document.snapshot().as_ref().as_ref().unwrap().as_ref().unwrap().fields, serde_json::json!({"name": "second"}));
+        lazy.send(Ok(Some(serde_json::json!({"name": "lazy"})))).unwrap();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), document.changed()).await.is_err());
+        assert_eq!(document.snapshot().as_ref().as_ref().unwrap().as_ref().unwrap().fields, serde_json::json!({"name": "connected"}));
         drop(request);
     }
 

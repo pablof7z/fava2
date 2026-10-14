@@ -406,8 +406,9 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   publishing to Publications, and reads/subscriptions to Events. The read handles pass that
   scope's cache choice and admitted-relay projection directly to Events; Fava adds no selection or
   admission rule. Scoped subscription demand and Publications delivery acquire a relay with the
-  retained scope account. Fava keys a runtime by relay URL and that account, so work as Alice never
-  reuses a URL runtime acquired as Bob.
+  retained scope account. `Fava::relay(url, required_account)` is the app's same lookup: Fava keys
+  a runtime by relay URL and that account, so work as Alice never reuses a URL runtime acquired as
+  Bob.
 - A17. **Agent assumption (2026-10-14).** `Scoped::publication(id)` is a direct inspection of the
   Publications-owned record. The facade does not retain or reconstruct a second publication view.
 
@@ -445,9 +446,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The app chooses the optional cache and publication store at assembly (A1, A2, A16). `Fava::new`
-builds Accounts, Events, Routing, the relay pool, Publications and Subscriptions. The pool declines
-every AUTH challenge unless `auth_policy` gives one; AUTH events are signed through Accounts (A4).
-What a policy decides is in [Authentication](authentication.md).
+builds Accounts, Events, Routing, Publications and Subscriptions. Its relay registry creates one
+`Relay` for each `(URL, required account)` on `Fava::relay(url, required_account)`; the relay owns
+its own connection work. What a policy decides is in [Authentication](authentication.md).
 
 The app installs its routers on `fava.routing()` after construction. A router that reads, such as
 `Outbox`, receives `&Fava` and uses the same scoped subscriptions as an app
@@ -463,8 +464,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
   ([Publications](publications.md)).
 - Context: Fava holds the configured defaults. An app selects a handle with an explicit scope or
   `fava.default()` before operating. Later convenience methods remain out for now.
-- Relays: `relays()` returns the pool; a relay's own operations (REQ, COUNT, NIP-11) are on the
-  `Relay` it hands out ([Relays](relays.md)).
+- Relays: `relay(url, required_account)` returns that exact managed `Relay`; its own operations
+  (REQ, COUNT, NIP-11) stay on that `Relay` ([Relays](relays.md)).
 - Accounts: `accounts()` only (A6, A7; [Accounts](accounts.md)).
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`) and the
