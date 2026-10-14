@@ -2,30 +2,54 @@
 
 `fava-routing` owns the shared routing engine for routed reads and implicit publications. The app lists its routers in order; for each request the engine runs them in that order, gives each the whole request and the destinations earlier routers picked, and adds every pick to the `Route`. It has no fallback role, relay cap or request splitting, and imports no router crate, Subscriptions or Publications.
 
-```rust,no_run
-# use fava::{Fava, Stores};
-# use fava_event_store_sqlite::SqliteEventStore;
-# use fava_publications_store_json::JsonPublicationStore;
-# use nostr::prelude::RelayUrl;
-# #[tokio::main]
-# async fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let event_cache: SqliteEventStore = SqliteEventStore::create("events.sqlite", Default::default())?;
-# let publication_store = JsonPublicationStore::new("publications");
-# let primary: RelayUrl = "wss://app.example".parse()?;
-# let fallback: RelayUrl = "wss://fallback.example".parse()?;
-use fava_router_app::AppRelays;
-use fava_router_fallback::Fallback;
-use fava_routing::Routers;
+```rust
+use std::collections::BTreeSet;
 
-let fava = Fava::builder(Stores { event_cache, publication_store })
-    .build()?
-    .routers(|_| {
-        Routers::new()
-            .with(AppRelays::new([primary]))
-            .with(Fallback::new([fallback]))
-    });
-# Ok(())
-# }
+use fava_routing::{
+    Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
+};
+use nostr::prelude::{Filter, RelayUrl};
+
+struct AppRelay(RelayUrl);
+
+impl Router for AppRelay {
+    fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
+        Box::new(AppRelayWork {
+            relay: self.0.clone(),
+            filters: request
+                .as_read()
+                .map(|read| read.filters().to_vec())
+                .unwrap_or_default(),
+        })
+    }
+}
+
+struct AppRelayWork {
+    relay: RelayUrl,
+    filters: Vec<Filter>,
+}
+
+impl RouterWork for AppRelayWork {
+    fn routes(&self, _: &[Destination]) -> RouterObservation {
+        RouterObservation {
+            destinations: vec![Destination {
+                relay: self.relay.clone(),
+                filters: self.filters.clone(),
+                covers: BTreeSet::new(),
+            }],
+            finished: true,
+        }
+    }
+}
+
+let primary: RelayUrl = "wss://app.example".parse().expect("valid relay URL");
+let routing = Routing::new();
+routing.install(Routers::new().with(AppRelay(primary.clone())));
+
+let route = routing.route(RouteRequest::read([Filter::new()], []));
+let state = route.snapshot();
+assert_eq!(state.destinations()[0].relay(), &primary);
+assert!(state.finished());
 ```
 
 A read request is `RouteRequest::read(filters, event_references)`; the references are the read's NIP-19 event references. A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>`. `RouterWork::routes(earlier)` returns `RouterObservation { destinations, finished }` from one state read in memory. Each `Destination { relay, filters, covers }` names a pick; `covers` names the pubkeys served, and an empty set covers no one but is still included. `finished` says discovery is complete; the destinations are usable before then. `RouterWork::changes()` returns `Some(Changes)` to ask for another observation, or `None` if the answer never changes. `RouteState::finished()` is true once every router's observation says so.
