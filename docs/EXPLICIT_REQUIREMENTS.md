@@ -585,8 +585,18 @@ explanations of the other three proposals:
   chose volatile behind an adapter, deferring SQLite (2026-09-04). On 2026-09-11 the user asked for
   a SQLite store competing with redb, so the store is not coupled to one implementation. On
   2026-09-14 the user had the redb and memory stores deleted: "sqlite only for now, once things
-  prove to work we'll reintroduce other store engines". SQLite is the only engine now; it is called
-  the "SQLite event cache store", never "the only engine" (2026-09-15).
+  prove to work we'll reintroduce other store engines". It is called the "SQLite event cache store",
+  never "the only engine" (2026-09-15). On 2026-10-09 the user suggested an in-memory adapter:
+
+  > it might be useful to have a events cache adapter that's in memory just for testing stuff mostly? with like keeping events in a configurable LRU? thoughts?
+
+  The user then limited its scope:
+
+  > no, it only has an LRU, stop expanding the fucking scope! KISSS!
+
+  2026-10-09, current Codex conversation; exact UTC time and session attribution unavailable.
+  The later direction replaces the earlier temporary SQLite-only restriction for this proposed
+  adapter. On 2026-10-14 the user requested an OpenSpec proposal; implementation remains separate.
 - Whether a store is required, in order: the user first said that not providing a storage adapter
   for events "means no events can be stored" (2026-09-04). On 2026-09-14 the user removed the path
   for consumers without a store, a relay-side delivery: it "MUST be removed -- a store is required".

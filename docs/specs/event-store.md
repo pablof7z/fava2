@@ -647,6 +647,16 @@ Current conversation; exact timestamp/session provenance is unavailable. The use
 question of what happens when cache IO fails. The cache may expose those failures through its own
 stats/status, but no query, source or observer error path follows from them.
 
+> it might be useful to have a events cache adapter that's in memory just for testing stuff mostly? with like keeping events in a configurable LRU? thoughts?
+
+2026-10-09, current Codex conversation; exact UTC time and session attribution unavailable.
+
+> no, it only has an LRU, stop expanding the fucking scope! KISSS!
+
+2026-10-09, current Codex conversation; exact UTC time and session attribution unavailable.
+This correction limits the proposed in-memory adapter to its LRU and supersedes the temporary
+2026-09-14 SQLite-only direction for that adapter. It does not change SQLite's own retention.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -775,6 +785,12 @@ The user decided these; master does not do them.
   already-expired deletion or coordinate winner to the runtime, the backend receives that full
   record and any retired ids in the ordinary queued write. It retains the physical support facts;
   Events remains the only owner of whether the body is useful or visible.
+- A34. **In-memory adapter proposal (2026-10-14), not implemented.** The proposed
+  `fava-event-store-memory` implements the current `StoreBackend` with one configurable LRU of
+  full records. All support is derived from retained entries; eviction and removal forget entries
+  completely. Constructor names, entry-count capacity and recency policy are numbered proposals in
+  `openspec/changes/in-memory-lru-event-cache`, not additional user requirements. Historical A23's
+  unlimited retention describes the earlier file cache, not the proposed memory adapter.
 
 ## Current cache runtime and physical backend
 
