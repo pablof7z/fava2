@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "examples/crates/e2e-repl",
     "examples/crates/e2e-support",
+    "examples/e2e/relay-query-routing-explorer",
     "crates/fava",
     "crates/fava-accounts",
     "crates/fava-event-model",

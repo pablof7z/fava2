@@ -8,8 +8,8 @@ use fava::{Fava, Request, Scope, Sources, Subscription, Update};
 use fava_event_model::EventRecord;
 use fava_live::{Level, Live};
 use fava_relay::ReqState;
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use fava_signer_local::LocalSigner;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use nostr::prelude::{Filter, Keys, Kind, PublicKey, RelayUrl, ToBech32};
 
 use crate::{CommandError, Output, Session};
@@ -366,7 +366,9 @@ mod tests {
             .unwrap()
             .unwrap()
         {
-            OutboundFrame::Req { subscription_id, .. } => subscription_id,
+            OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id,
             frame => panic!("expected a query request, got {frame:?}"),
         };
         incoming
