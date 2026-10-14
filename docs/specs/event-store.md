@@ -776,6 +776,10 @@ The user decided these; master does not do them.
   candidates and then their named support. If either physical call fails, its entire cache
   contribution is empty and only the store status changes. This is separate from the infallible
   `Source` methods retained for ordinary source composition; Events uses the complete cache read.
+  The named support request carries no candidate ids: candidate bodies and relay facts already
+  came from the candidate read, so support only supplies what candidates cannot — deletion facts
+  and coordinate winners. The backend's named-id lookup remains available and unconditional for
+  ordinary `Source::support` callers that pass their own ids.
 - A32. **Same-id physical-record implementation decision (2026-10-14).** SQLite retains a known
   record's signed body and combines its relay map when a later full record has the same id. This is
   physical fact preservation during `write`, not a usefulness, deletion, replacement or visibility
@@ -807,7 +811,9 @@ an adapter operation and is not proxied by the runtime.
 
 The runtime's complete cache read is candidate records plus their support as one contribution. A
 failure in either physical read contributes neither part, so partially-read cache data never reaches
-selection.
+selection. The support call asks for no candidate ids, since candidate bodies and relay facts are
+already held from the candidate read; it still runs unconditionally for deletion facts and the
+candidates' coordinate winners.
 
 SQLite serializes the existing `EventRecord` and `Event` values directly. Candidate removal deletes
 only the record row; deletion and coordinate facts remain available to `read_named`. This preserves
