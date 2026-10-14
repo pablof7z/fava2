@@ -67,9 +67,10 @@ impl Drop for Req {
 }
 
 pub struct Send {
-    answer: oneshot::Receiver<Sent>,
+    answer: Option<oneshot::Receiver<Sent>>,
     progress: Value<SendProgress>,
     event_id: EventId,
+    demand: u64,
     inner: Arc<Inner>,
 }
 
@@ -77,12 +78,39 @@ impl Send {
     pub fn progress(&self) -> Live<SendProgress> {
         self.progress.live()
     }
+
+    /// Stops reconnecting and rewriting this event, while retaining an answer
+    /// that may already arrive on the current connection.
+    pub fn release(mut self) -> SendReply {
+        release_send(&self.inner, self.event_id, self.demand);
+        SendReply {
+            answer: self.answer.take().expect("released send has no answer receiver"),
+        }
+    }
+}
+
+pub struct SendReply {
+    answer: oneshot::Receiver<Sent>,
+}
+
+impl Future for SendReply {
+    type Output = Option<Sent>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.answer).poll(cx).map(Result::ok)
+    }
 }
 
 impl Future for Send {
     type Output = Sent;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.answer).poll(cx).map(|answer| {
+        Pin::new(
+            self.answer
+                .as_mut()
+                .expect("released send cannot be awaited"),
+        )
+        .poll(cx)
+        .map(|answer| {
             answer.unwrap_or(Sent::Refused {
                 message: "relay stopped".into(),
             })
@@ -92,28 +120,37 @@ impl Future for Send {
 
 impl Drop for Send {
     fn drop(&mut self) {
+        if self.answer.is_none() {
+            return;
+        }
         let mut pending = self
             .inner
             .pending
             .lock()
             .expect("relay pending lock poisoned");
-        let empty = if let Some(pending) = pending.get_mut(&self.event_id) {
-            pending.answers.retain(|answer| !answer.sender.is_closed());
-            pending.answers.is_empty()
-        } else {
-            false
+        let Some(pending_answer) = pending.get_mut(&self.event_id) else {
+            return;
         };
-        if empty {
-            if pending
-                .get(&self.event_id)
-                .is_some_and(|pending| pending.sent_on == 0)
-            {
-                pending.remove(&self.event_id);
-            } else if let Some(pending) = pending.get_mut(&self.event_id) {
-                pending.cancelled = true;
-            }
+        pending_answer
+            .answers
+            .retain(|answer| answer.demand != self.demand && !answer.sender.is_closed());
+        if pending_answer.answers.is_empty() && pending_answer.sent_on == 0 {
+            pending.remove(&self.event_id);
+        } else {
+            pending_answer.cancelled = !pending_answer.answers.iter().any(|answer| answer.active);
             self.inner.wake.notify_one();
         }
+    }
+}
+
+fn release_send(inner: &Inner, event_id: EventId, demand: u64) {
+    let mut pending = inner.pending.lock().expect("relay pending lock poisoned");
+    if let Some(pending) = pending.get_mut(&event_id) {
+        if let Some(answer) = pending.answers.iter_mut().find(|answer| answer.demand == demand) {
+            answer.active = false;
+        }
+        pending.cancelled = !pending.answers.iter().any(|answer| answer.active);
+        inner.wake.notify_one();
     }
 }
 
@@ -125,8 +162,10 @@ struct Pending {
 }
 
 struct PendingAnswer {
+    demand: u64,
     sender: oneshot::Sender<Sent>,
     progress: Value<SendProgress>,
+    active: bool,
 }
 
 struct Request {
@@ -174,6 +213,7 @@ impl Relay {
     pub fn send(&self, event: NostrEvent) -> Send {
         let (answer, receiver) = oneshot::channel();
         let event_id = event.id;
+        let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
         let progress = Value::new(SendProgress::default());
         let progress = {
             let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
@@ -189,17 +229,21 @@ impl Relay {
             let pending = pending
                 .get_mut(&event_id)
                 .expect("pending event was inserted");
+            pending.answers.retain(|answer| !answer.sender.is_closed());
             pending.answers.push(PendingAnswer {
+                demand,
                 sender: answer,
                 progress: progress.clone(),
+                active: true,
             });
             progress
         };
         self.0.wake.notify_one();
         Send {
-            answer: receiver,
+            answer: Some(receiver),
             progress,
             event_id,
+            demand,
             inner: Arc::clone(&self.0),
         }
     }
@@ -298,7 +342,7 @@ async fn run(inner: Arc<Inner>) {
 fn note_send_attempt(inner: &Inner) {
     let pending = inner.pending.lock().expect("relay pending lock poisoned");
     for pending in pending.values().filter(|pending| !pending.cancelled) {
-        for answer in &pending.answers {
+        for answer in pending.answers.iter().filter(|answer| answer.active) {
             let attempts = answer.progress.snapshot().attempts;
             let _ = answer.progress.set(SendProgress {
                 attempts: attempts + 1,
@@ -336,7 +380,7 @@ fn has_session_work(inner: &Inner, connection: u64) -> bool {
         .lock()
         .expect("relay pending lock poisoned")
         .values()
-        .any(|pending| !pending.cancelled || pending.sent_on == connection)
+        .any(|pending| !pending.cancelled)
         || inner
             .requests
             .lock()
@@ -741,7 +785,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn released_written_send_keeps_only_its_current_socket_answer() {
+    async fn released_written_send_receives_an_answer_while_another_demand_keeps_the_socket_open() {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport { connects });
         let (records, mut received) = mpsc::unbounded_channel();
@@ -750,6 +794,7 @@ mod tests {
             transport,
             records,
         );
+        let demand = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
         let event = event("late answer");
         let send = relay.send(event.clone());
         let request = requested.recv().await.unwrap();
@@ -769,6 +814,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(received.recv().await.unwrap().id(), event.id);
+        drop(demand);
         drop(incoming);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), requested.recv())

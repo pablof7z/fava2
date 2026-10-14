@@ -1374,11 +1374,6 @@ writes:
 > 3. I really dont care about what happens when saving publication progress... whatever is simpler/requires less code... it's such a stupid mundane detail I dont care one way or the other
 > 4. per destination give-up. we give up on a destination when it has explicitly rejected the publishing (i.e. we were able to talk to the relay and the relay rejected the event), for relays we can't connect to we give up on that relay after a) the same publication worked on other relays (i.e. we were able to connect to other relays and publish to them) and we have attempted 20 times to publish to that relay. -- this should be a local concern anyway so we can refine the "give up on unreachable relays" later.
 
-2026-10-14, current conversation.
-
-> Final review still blocks e2b8969: GaveUp{attempts} remains inside factual RelayAnswer and serialized PublicationRecord, persisting runtime-local counter; answer() only vacant-entry means local give-up prevents late factual Accepted/Refused. Correct this concrete boundary: count-free local give-up stops retries but is not a relay answer and must not freeze later facts. Keep attempt counts runtime-local; simplest owner-local representation, no new policy. Add focused late-answer/count-free recovery proof; return commit. Update from current master b67fae8; do not merge master.
-
-2026-10-14, current conversation.
 - An agent asked whether exclusive scopes also show the app's own events; the user answered "3 y"
   (2026-09-11). On 2026-09-30 the user narrowed this: "local events should only qualify if they
   want to publish in that relay when exclusive_relays is set". This later restriction holds now.

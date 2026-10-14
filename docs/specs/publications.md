@@ -1246,11 +1246,6 @@ relay refusal or an intent-wide failure. The local live send work counts real re
 attempts, rather than route wakes or polling; the count is not persisted. Admission still reports a
 failed first save; later saves are best effort so the in-memory intent keeps advancing.
 
-> GaveUp{attempts} remains inside factual RelayAnswer and serialized PublicationRecord, persisting runtime-local counter; answer() only vacant-entry means local give-up prevents late factual Accepted/Refused. Correct this concrete boundary: count-free local give-up stops retries but is not a relay answer and must not freeze later facts. Keep attempt counts runtime-local; simplest owner-local representation, no new policy.
-
-2026-10-14, current conversation. Give-up leaves no `RelayAnswer` or durable state. It only ends
-that destination's current live send, so a later factual relay answer remains recordable.
-
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1309,9 +1304,11 @@ that destination's current live send, so a later factual relay answer remains re
   made while that send is retained; another intent's send of the same event has its own count.
   After another destination of the same intent has `Accepted`, a send that has made at least 20
   attempts is given up locally: the owner releases it and does not retry that destination in that
-  run. Wakes, polls and router observations do not count. Give-up records no result, no count and
-  no durable state; a later factual `Accepted` or `Refused` remains the destination's first answer.
-  There is no deadline, invented refusal, intent-wide failure or relay retry policy here.
+  run. The release retains only an answer already able to arrive on the current relay connection;
+  it creates neither a reconnect demand nor another event write. Wakes, polls and router
+  observations do not count. Give-up records no result, no count and no durable state; a later
+  factual `Accepted` or `Refused` remains the destination's first answer. There is no deadline,
+  invented refusal, intent-wide failure or relay retry policy here.
 - A13. A stopped or failed publication is terminal immediately and releases signing, routing and
   unsettled sends. Normal completion is terminal when the event is accepted, every destination
   has settled and the destination set is closed. A routed

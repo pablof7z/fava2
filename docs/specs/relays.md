@@ -976,9 +976,11 @@ The user decided these; master does not do them.
   shuts down first. Its `progress()` reports each actual connection attempt while that send is
   held; it does not decide when a caller stops holding it. The event is written again after a
   reconnect and after no answer within the reply timeout, for as long as the future is held;
-  dropping the future stops it. Two sends of one event are two sends, including independent
-  progress counts when their wire work is shared. Publications send on the relay without a required
-  account; which account answers AUTH for a send is [Authentication](authentication.md)'s.
+  dropping the future stops it. `Send::release()` stops those reconnects and writes but keeps an
+  optional answer from the current connection; it does not keep a connection open. Two sends of
+  one event are two sends, including independent progress counts when their wire work is shared.
+  Publications send on the relay without a required account; which account answers AUTH for a send
+  is [Authentication](authentication.md)'s.
 - A17. `Relay::nip11()` is a live `Option<Result<RelayDocument, String>>`: `None` while first
   fetched, the document (`fields` as sent and `self_key`, the relay's `self` key when it parses),
   or why there is none ("relay serves no NIP-11 document", or the fetch error). It is fetched the
