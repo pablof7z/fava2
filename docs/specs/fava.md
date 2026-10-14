@@ -349,8 +349,10 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   account's signer. That adapter is the only adapter `fava` keeps; `FavaHandle` passes its
   fixed `ResolvedScope` directly to Publications and Subscriptions, without relay-selection logic.
 - A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. Whole-Fava
-  shutdown is separately tracked and is not a current API of the managed account-keyed relay
-  registry. `Fava` has no drop behaviour of its own.
+  shutdown is separately tracked: when implemented, it stops admission at once and completes only
+  after Subscriptions, Publications, every managed Relay, Routing and Accounts have stopped;
+  Events stops synchronously (A24). The current managed account-keyed registry has no shutdown
+  API. `Fava` has no drop behaviour of its own.
 - A6. `Fava` exposes `accounts()` as the one door to account operations. It has no account
   passthroughs; its own `sign` is the scoped signing door (A8).
 - A7. The user's "remove the seocnd door, fine" (2026-09-24 19:55) named `Fava::log_in`. The other
@@ -371,8 +373,8 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   method.
 - A10. `Fava::new` builds Publications and Subscriptions with Routing and closures that retrieve
   the existing managed `Relay` for an exact `(URL, required account)` pair. There is no relay pool
-  or `build()`/install step. After that the owners use each other directly; `fava` runs no loop
-  between them.
+  or `build()`/install step. `fava` assembles the ordinary full-record drain into Events without
+  domain interpretation.
 - A11. `fava` re-exports the owner types an app names in ordinary calls, so an app can import
   them from `fava`. Apps publish through `scoped`; the owner takes the canonical `ResolvedScope`.
 - A12. `Fava` and `FavaHandle` are not generic. Publications holds its store as a trait object,
@@ -471,5 +473,6 @@ subscription types (`Subscription`, `Request`, `Demand`) used by normal scoped o
 
 ### Shutdown
 
-Whole-Fava shutdown is separately tracked; the current managed account-keyed relay registry has
-no shutdown API (A5).
+Whole-Fava shutdown is separately tracked: when implemented, it stops admission at once and
+completes only after every owner has stopped; Events stops synchronously. The current managed
+account-keyed relay registry has no shutdown API (A5, [Relays](relays.md) A24).
