@@ -5,22 +5,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Args, Subcommand};
 use e2e_repl::{
-    AccountCommand, CommandError, Commands, EventCommand, KeyCommand, Output, Session, sent_by,
+    AccountCommand, CommandError, Commands, KeyCommand, Output, Session, sent_by, wait_for_eose,
     wait_until,
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{
     Fava, LiveFilter, RelayReply, RelayStatus, Request, Results, Scope, Sources, Stores, Update,
 };
+use fava_event_model::EventRecord;
 use fava_event_store_sqlite::SqliteEventStore;
 use fava_follows::follows;
 use fava_live::{Live, Value};
 use fava_router_fallback::Fallback;
 use fava_router_outbox::{Outbox, OutboxConfig};
 use fava_routing::Routers;
+use fava_transport_websocket::WebSocketTransport;
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
     SecretKey, Tag, Timestamp,
@@ -48,6 +51,69 @@ enum ExplorerApp {
     /// A read the routers send to relays.
     #[command(subcommand)]
     Route(RouteCommand),
+}
+
+/// `/event` keeps the scenario's signed publish grammar on current scoped owners.
+#[derive(Subcommand)]
+enum EventCommand {
+    /// Signs as `--as`, publishes to one relay, then reads that relay back:
+    /// `{ event_id, published }`.
+    Publish(EventPublish),
+}
+
+#[derive(Args)]
+struct EventPublish {
+    content: String,
+    #[arg(long)]
+    kind: u16,
+    #[arg(long = "as")]
+    account: PublicKey,
+    #[arg(long = "relay")]
+    relay: RelayUrl,
+    #[arg(long)]
+    created_at: Option<u64>,
+    #[arg(long, num_args = 1.., value_name = "WORD")]
+    tags: Vec<String>,
+}
+
+impl EventCommand {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        let Self::Publish(publish) = self;
+        let mut builder = EventBuilder::new(Kind::from(publish.kind), publish.content);
+        for row in publish.tags.split(|word| word == ";") {
+            if !row.is_empty() {
+                builder = builder.tag(Tag::parse(row).map_err(|error| fail(&error))?);
+            }
+        }
+        if let Some(created_at) = publish.created_at {
+            builder = builder.custom_created_at(Timestamp::from_secs(created_at));
+        }
+        let scope = Scope {
+            account: Update::set(Some(publish.account)),
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([publish.relay.clone()]))),
+                ..Default::default()
+            },
+        };
+        let fava = session.fava().clone();
+        let scoped = fava.scoped(scope);
+        let event = scoped.sign(builder).map_err(|error| fail(&error))?;
+        let event_id = event.id;
+        scoped
+            .publish(EventRecord::new(Arc::new(event.into()), BTreeMap::new()))
+            .map_err(|error| fail(&error))?;
+        let received = e2e_repl::subscribe_on(&fava, publish.relay, Filter::new().id(event_id));
+        wait_for_eose(&received).await?;
+        let published = received
+            .records()
+            .snapshot()
+            .iter()
+            .any(|record| record.event().id == event_id);
+        Ok(Output::record([
+            ("event_id", event_id.into()),
+            ("published", published.into()),
+        ]))
+    }
 }
 
 impl Commands for ExplorerApp {
@@ -314,55 +380,36 @@ impl Seed {
         let event = builder
             .finalize(&Keys::new(self.secret_key))
             .map_err(|error| fail(&error))?;
-        let path = std::env::temp_dir().join(format!(
-            "fava2-relay-query-routing-seed-{}-{}.db",
-            std::process::id(),
-            event.id
-        ));
-        let event_cache: SqliteEventStore =
-            SqliteEventStore::create(&path, Default::default()).map_err(|error| fail(&error))?;
-        let seeder = Fava::builder(Stores {
-            event_cache,
-            publication_store: MemoryPublicationStore::new(),
-        })
-        .build()
+        let seeder = Fava::new(
+            MemoryPublicationStore::new(),
+            None,
+            Arc::new(WebSocketTransport::new()),
+        )
         .map_err(|error| fail(&error))?;
-        let outcome = async {
-            let publication = seeder
-                .scoped(Scope {
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::new()),
-                        exclusive_relays: Update::set(Some(BTreeSet::from([self.relay.clone()]))),
-                        ..Sources::default()
-                    },
-                    ..Scope::default()
-                })
-                .publish(event.clone())
-                .map_err(|error| fail(&error))?;
-            loop {
-                let state = publication
-                    .current()
-                    .ok_or_else(|| CommandError::new("the publication disappeared"))?;
-                if state.is_terminal() {
-                    return if state.published() {
-                        Ok(())
-                    } else {
-                        Err(CommandError::new(format!(
-                            "{} did not accept the event",
-                            self.relay
-                        )))
-                    };
-                }
-                if !publication.changed().await {
-                    return Err(CommandError::new("the publication observation closed"));
-                }
-            }
+        let scoped = seeder.scoped(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([self.relay.clone()]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let event_id = event.id;
+        scoped
+            .publish(EventRecord::new(Arc::new(event.into()), BTreeMap::new()))
+            .map_err(|error| fail(&error))?;
+        let received = e2e_repl::subscribe_on(&seeder, self.relay, Filter::new().id(event_id));
+        wait_for_eose(&received).await?;
+        if !received
+            .records()
+            .snapshot()
+            .iter()
+            .any(|record| record.event().id == event_id)
+        {
+            return Err(CommandError::new(
+                "the relay did not return the seeded event",
+            ));
         }
-        .await;
-        seeder.shutdown().await;
-        let _ = std::fs::remove_file(&path);
-        outcome?;
-        Ok(Output::record([("event_id", event.id.into())]))
+        Ok(Output::record([("event_id", event_id.into())]))
     }
 }
 
