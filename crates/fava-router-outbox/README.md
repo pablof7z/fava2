@@ -4,15 +4,23 @@
 the author's write relays, recipients' read relays, and the configured
 indexers for kinds 0, 3, and 10000–19999.
 
-```rust,no_run
-# use fava::{Fava, Scope, Sources, Update};
+```rust
+# use fava::Fava;
 # use fava_publications_store_json::JsonPublicationStore;
-# use fava_relay::Transport;
+# use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
 # use nostr::prelude::RelayUrl;
 # use std::sync::Arc;
-# let transport: Arc<dyn Transport> = todo!();
+# struct OfflineTransport;
+# impl Transport for OfflineTransport {
+#     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+#         Box::pin(async { Err(TransportError::new("offline doctest")) })
+#     }
+# }
 # let indexer: RelayUrl = "wss://indexer.example".parse()?;
-# let fava = Fava::new(JsonPublicationStore::new("publications"), transport)?;
+# let fava = Fava::new(
+#     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest")),
+#     Arc::new(OfflineTransport),
+# )?;
 # let routing = fava.routing();
 routing.install(
     fava_routing::Routers::new().with(
