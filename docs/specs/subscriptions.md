@@ -830,6 +830,9 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
   the final derived handle releases it. A CLOSED REQ remains its own progress result while a
   still-open route keeps discovering other relay demand. Relay EOSE stays a per-relay progress
   fact and never completes or barriers the observation.
+  A zero-filter request is the owner's no-read representation: it selects no Events records and
+  holds neither a route nor a relay REQ. This does not change the meaning of a `Filter` whose
+  `authors` field is explicitly empty.
   This replaces the removed pre-event-core consumer state machine; no matcher or domain forwarding
   path is restored.
 

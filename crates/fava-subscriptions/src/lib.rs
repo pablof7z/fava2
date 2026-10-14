@@ -85,15 +85,14 @@ impl Subscriptions {
 
     pub fn subscribe(&self, request: impl Into<Request>, scope: ResolvedScope) -> Subscription {
         let request = request.into();
+        let filters = request.filters();
         let observation = Arc::new(self.events.observe(
-            request.filters(),
+            filters.clone(),
             scope.cache(),
             scope.admitted_relays(),
         ));
-        let route = scope.uses_routers().then(|| {
-            self.routing
-                .route(RouteRequest::read(request.filters(), []))
-        });
+        let route = (scope.uses_routers() && !filters.is_empty())
+            .then(|| self.routing.route(RouteRequest::read(filters, [])));
         let demands = Arc::new(Mutex::new(BTreeMap::new()));
         refresh(
             &request,
@@ -120,7 +119,9 @@ impl Subscriptions {
                         result = async { match &mut route_changes { Some(changes) => changes.changed().await, None => std::future::pending().await } } => if result.is_err() { return; } else { false },
                     };
                     if inputs_changed && scope.uses_routers() {
-                        route = Some(routing.route(RouteRequest::read(request.filters(), [])));
+                        let filters = request.filters();
+                        route = (!filters.is_empty())
+                            .then(|| routing.route(RouteRequest::read(filters, [])));
                         route_changes = route.as_ref().map(|route| route.live().changes());
                     }
                     refresh(&request, observation.as_ref(), &scope, route.as_ref(), &relay_for, &demands);
@@ -147,7 +148,7 @@ fn refresh(
     let filters = request.filters();
     observation.refilter(filters.clone(), scope.cache(), scope.admitted_relays());
     let mut wanted = BTreeMap::<RelayUrl, Vec<Filter>>::new();
-    if scope.relays() {
+    if scope.relays() && !filters.is_empty() {
         for relay in scope.work_relays() {
             add_filters(&mut wanted, relay.clone(), filters.clone());
         }

@@ -14,11 +14,15 @@ use nostr::prelude::{Filter, Kind, PublicKey, Tag};
 /// tag rows while mapping the selected records into one key set.
 pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTreeSet<PublicKey>> {
     let filters = authors.map(|authors| {
-        vec![
-            Filter::new()
-                .kind(Kind::ContactList)
-                .authors(authors.iter().copied()),
-        ]
+        (!authors.is_empty())
+            .then(|| {
+                vec![
+                    Filter::new()
+                        .kind(Kind::ContactList)
+                        .authors(authors.iter().copied()),
+                ]
+            })
+            .unwrap_or_default()
     });
     let records = scope.subscribe(Request::live(filters)).records();
     records.map(|records| {
@@ -44,6 +48,7 @@ mod tests {
     use std::time::Duration;
 
     use fava::{Fava, Scope, Sources, Update};
+    use fava_live::Value;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
@@ -115,7 +120,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn follows_the_relay_contact_list_replacement() {
+    async fn follows_moves_viewers_and_releases_the_empty_request() {
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
         let fava = Fava::new(
             MemoryStore::default(),
@@ -131,10 +136,12 @@ mod tests {
             },
             ..Default::default()
         });
-        let viewer = Keys::generate();
+        let first_viewer = Keys::generate();
+        let second_viewer = Keys::generate();
         let first_follow = Keys::generate().public_key();
         let second_follow = Keys::generate().public_key();
-        let following = follows(&scope, Live::fixed(BTreeSet::from([viewer.public_key()])));
+        let viewers = Value::new(BTreeSet::from([first_viewer.public_key()]));
+        let following = follows(&scope, viewers.live());
         let mut changed = following.changes();
 
         let connection = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
@@ -151,7 +158,7 @@ mod tests {
                 })
                 .is_ok()
         );
-        let (subscription_id, filters) =
+        let (first_subscription_id, filters) =
             match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
                 .await
                 .unwrap()
@@ -168,14 +175,14 @@ mod tests {
             vec![
                 Filter::new()
                     .kind(Kind::ContactList)
-                    .author(viewer.public_key())
+                    .author(first_viewer.public_key())
             ]
         );
 
         incoming
             .send(Ok(InboundFrame::Event {
-                subscription_id: subscription_id.clone(),
-                event: list(&viewer, 1, &[first_follow]),
+                subscription_id: first_subscription_id.clone(),
+                event: list(&first_viewer, 1, &[first_follow]),
             }))
             .await
             .unwrap();
@@ -185,10 +192,52 @@ mod tests {
             .unwrap();
         assert_eq!(*following.snapshot(), BTreeSet::from([first_follow]));
 
+        viewers
+            .set(BTreeSet::from([second_viewer.public_key()]))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(following.snapshot().is_empty());
+
+        let mut second_subscription_id = None;
+        let mut first_was_closed = false;
+        for _ in 0..2 {
+            match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                OutboundFrame::Req {
+                    subscription_id,
+                    filters,
+                } => {
+                    assert!(second_subscription_id.is_none());
+                    assert_eq!(
+                        filters,
+                        vec![
+                            Filter::new()
+                                .kind(Kind::ContactList)
+                                .author(second_viewer.public_key())
+                        ]
+                    );
+                    second_subscription_id = Some(subscription_id);
+                }
+                OutboundFrame::Close { subscription_id } => {
+                    assert_eq!(subscription_id, first_subscription_id);
+                    first_was_closed = true;
+                }
+                frame => panic!("expected a contact-list transition, got {frame:?}"),
+            }
+        }
+        assert!(first_was_closed);
+        let second_subscription_id = second_subscription_id.unwrap();
+
         incoming
             .send(Ok(InboundFrame::Event {
-                subscription_id,
-                event: list(&viewer, 2, &[second_follow]),
+                subscription_id: second_subscription_id.clone(),
+                event: list(&second_viewer, 2, &[second_follow]),
             }))
             .await
             .unwrap();
@@ -197,5 +246,27 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(*following.snapshot(), BTreeSet::from([second_follow]));
+
+        viewers.set(BTreeSet::new()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(following.snapshot().is_empty());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            OutboundFrame::Close {
+                subscription_id: second_subscription_id,
+            }
+        );
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            outbound.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty
+                | tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ));
     }
 }

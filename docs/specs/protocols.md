@@ -932,9 +932,11 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   their typed results, and there is no per-row report type (nothing was asked for one beyond the
   2026-08-12 "YES", and the raw event is the diagnostic).
 - A25. `follows(&Scoped, authors)` opens one ordinary scoped kind-3 subscription and maps its
-  selected records to readable `p` keys. Its returned `Live` retains that subscription. Event
-  admission, matching, replacement, reduction and request lifetime remain with Events and
-  Subscriptions; the helper keeps no event domain or subscription state.
+  selected records to readable `p` keys. An empty author set becomes the existing zero-filter
+  request, so it selects no records and holds no route or relay demand; it never builds an
+  `authors: []` filter. Its returned `Live` retains that subscription. Event admission, matching,
+  replacement, reduction and request lifetime remain with Events and Subscriptions; the helper
+  keeps no event domain or subscription state.
 
 ## Design
 
