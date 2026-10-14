@@ -552,9 +552,8 @@ for where such a check would otherwise sit).
   user said the scope's account "should be a signer or a session"; at 08:36 the user asked for minimal
   changes and not to change anything because the user used a wrong name like "Signer" or "Account", which
   keeps the key ([Scope](scope.md) A1).
-- A15. Names say "account" (`Accounts`, `Account`, current account). Open: the user said "Keys are
-  NOT accounts" and agreed to converge on "sessions" (2026-09-07), then asked not to rename because
-  of the user's own names (2026-09-17). Recommendation: ask the user once, with both spellings shown.
+- A15. Names say "account" (`Accounts`, `Account`, current account). The 2026-10-14 choice to keep
+  "account" settles the earlier account/session question: there is no session rename.
 - A16. There is no signer capability beyond signing. Open, and waiting on the parked signer work:
   the user asked for per-capability checks such as encryption (".can_<x>?", 2026-09-07). The
   snapshot's `Account::can_sign()` answers only whether an attached signer is available now.
