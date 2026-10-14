@@ -465,6 +465,7 @@ dependencies = [
  "fava-relay",
  "fava-routing",
  "nostr",
+ "serde_json",
  "tokio",
 ]
 
