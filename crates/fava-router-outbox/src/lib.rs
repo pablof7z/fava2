@@ -653,7 +653,12 @@ mod tests {
 
     async fn route_with(config: OutboxConfig, kind: RouteKind) -> BTreeSet<RelayUrl> {
         let (connections, mut pending) = mpsc::unbounded_channel();
-        let fava = Fava::new(MemoryPublications, Arc::new(TestTransport(connections))).unwrap();
+        let fava = Fava::new(
+            MemoryPublications,
+            None,
+            Arc::new(TestTransport(connections)),
+        )
+        .unwrap();
         let routing = fava.routing();
         routing.install(Routers::new().with(Outbox::new(&fava, [relay("indexer")], config)));
 
@@ -771,7 +776,12 @@ mod tests {
     #[tokio::test]
     async fn shutdown_releases_held_subscriptions() {
         let (connections, _pending) = mpsc::unbounded_channel();
-        let fava = Fava::new(MemoryPublications, Arc::new(TestTransport(connections))).unwrap();
+        let fava = Fava::new(
+            MemoryPublications,
+            None,
+            Arc::new(TestTransport(connections)),
+        )
+        .unwrap();
         let routing = fava.routing();
         routing.install(Routers::new().with(Outbox::new(
             &fava,

@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn relay_demand_uses_the_scope_account() {
-        let events = Events::new();
+        let events = Events::new(None);
         let account = Keys::generate().public_key();
         let requested_as = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&requested_as);
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn records_keep_the_subscription_open_after_its_handle_drops() {
-        let events = Events::new();
+        let events = Events::new(None);
         let subscriptions =
             Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| None));
         let subscription = subscriptions.subscribe(
@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn occurrences_keep_the_subscription_open_after_its_handle_drops() {
-        let events = Events::new();
+        let events = Events::new(None);
         let subscriptions =
             Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| None));
         let subscription = subscriptions.subscribe(
@@ -392,7 +392,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_request_refilters_the_held_observation() {
-        let events = Events::new();
+        let events = Events::new(None);
         let subscriptions =
             Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| None));
         let inputs = Value::new(vec![nostr::prelude::Filter::new().kind(Kind::TextNote)]);

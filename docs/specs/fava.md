@@ -328,20 +328,17 @@ exclusive work consults no routers. Scope owns selection and read admission proj
 
 ## Assumptions
 
-- A1. The app passes its two stores as one value, `Stores { event_cache, publication_store }`
-  (an `EventStore` and a `PublicationStore`). `fava` builds Accounts, Events over the event cache,
-  the relay pool, Routing, Publications over the publication store, and Subscriptions. The user
-  settled `.stores({ event_cache: ...., unpublished_queue: .... })` on 2026-09-07 08:58, and
-  hedged the syntax ("just wild ideas", 08:34); `Stores { .. }` is an agent's spelling of that
-  shape.
-- A2. One constructor: `Fava::builder(stores)`, then optional `.auth_policy(policy)`,
-  `.transport(transport)` and `.done_when(f)` (what `PublicationState::published()` means for every
-  publication; default `fava_publications::default_done_when`,
-  [Publications](publications.md) A13a), then `.build()`, which reads the publication store and returns
-  `Result<Fava, StoreFailure>`. A builder because the relay pool needs the transport and policy
-  before any relay exists. The user sketched a list of policies (`.auth_policies([..])`, executed
-  one by one until one decides); master takes one policy, and `auth_policy` replaces the previous
-  one ([Authentication](authentication.md)).
+- A1. **Superseded assembly assumption (2026-10-14).** This previously prescribed one
+  `Stores { event_cache, publication_store }` value. The user's 2026-09-07 `.stores(...)` sketch
+  remains in Requested with its explicit "just wild ideas" qualification; `Stores { .. }` was an
+  agent spelling, not a settled public type. Current assembly is
+  `Fava::new(publication_store, event_cache, transport)`, where `event_cache` is
+  `Option<Arc<dyn EventCache>>` (A16). Fava builds Accounts, Events, Routing, Publications,
+  relay runtimes and Subscriptions from those direct inputs.
+- A2. **Superseded assembly assumption (2026-10-14).** This previously prescribed
+  `Fava::builder(stores)` and follow-up configuration methods. The direct constructor in A1 and
+  A16 replaces that builder; there is no `Stores` wrapper or compatibility constructor. The
+  user's policy-chain sketch remains historical Requested context, not a current builder API.
 - A3. Routers are listed with `routers(|fava| Routers::new().with(..))`, a closure that receives
   the otherwise complete `Fava`, so a router is built with the same `Fava` an app uses. It is
   called once; a second call panics. The user asked for `.routers([..])` at construction; the
@@ -394,24 +391,23 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   know about and coordinate with an optional cache, and may centrally decide whether an incoming
   event is useful without making source handling product-visible. This does not approve r33's two
   independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
-- A16. **Thin restored assembly decision (2026-10-14).** `Fava::new(publication_store,
-  transport)` explicitly starts Accounts, Events, Routing, Publications and the internal
-  full-record drain. It gives Publications the existing Accounts, Routing, relay constructor and
-  that drain's ordinary `EventRecord` sender. Apps take operation handles only
-  through `fava.scoped(scope)` or `fava.default()`; each handle carries a resolved scope to its
-  owner: signing to Accounts, publishing to Publications, and reads/subscriptions to Events.
-  The read handles pass that scope's cache choice and admitted-relay projection directly to Events;
-  Fava adds no selection or admission rule.
-  `Fava::event_only()` is the distinct event-only consumer facade: it starts only Events, Routing
-  and Subscriptions, defaults relay work off, and exposes only `scoped`/`default` read and
-  subscription operations. It has no unavailable publishing door. Scoped subscription demand and
-  Publications delivery acquire a relay from Fava's configured transport; no preinstalled-relay
-  callback or public installation door remains. Each relay has an ordinary record sender, and
-  Fava does only `EventRecord -> Events::update`; it has no event matcher, domain forwarding, app
-  callback or app-owned worker contract.
-  Subscription demand and Publications delivery both acquire a relay with the retained scope
-  account. Fava keys a runtime by relay URL and that account, so work as Alice never reuses a URL
-  runtime acquired as Bob.
+- A16. **Optional cache assembly decision (2026-10-14).** `Fava::new(publication_store,
+  event_cache, transport)` receives `Option<Arc<dyn EventCache>>` and passes it unchanged to
+  `Events::new`. `Events` alone selects that cache for reads and submits its already-selected
+  updates for asynchronous persistence. `None` means there is no physical cache. `Fava` neither
+  selects cache data nor supplies a separate read-only assembly: all reads use the ordinary
+  `Scoped` handle. A scope with cache off excludes only cache reads; it does not suppress the
+  cache's automatic writes. The cache boundary is the existing `fava_event_store::EventCache`,
+  which `EventStore<B>` implements; no wrapper or parallel store trait exists.
+  `Fava` explicitly starts Accounts, Events, Routing, Publications and the internal full-record
+  drain. It gives Publications the existing Accounts, Routing, relay constructor and that drain's
+  ordinary `EventRecord` sender. Apps take operation handles only through `fava.scoped(scope)` or
+  `fava.default()`; each handle carries a resolved scope to its owner: signing to Accounts,
+  publishing to Publications, and reads/subscriptions to Events. The read handles pass that
+  scope's cache choice and admitted-relay projection directly to Events; Fava adds no selection or
+  admission rule. Scoped subscription demand and Publications delivery acquire a relay with the
+  retained scope account. Fava keys a runtime by relay URL and that account, so work as Alice never
+  reuses a URL runtime acquired as Bob.
 - A17. **Agent assumption (2026-10-14).** `Scoped::publication(id)` is a direct inspection of the
   Publications-owned record. The facade does not retain or reconstruct a second publication view.
 
@@ -427,30 +423,35 @@ its fixed provenance lookup ([Routing](routing.md) A12).
 ### Building
 
 ```rust
-// Illustrative, after the crate README; `indexer` and `fallback` are relay URLs.
-let event_cache = SqliteEventStore::create("events.sqlite", Default::default())?;
-let fava = Fava::builder(Stores {
-    event_cache: event_cache.clone(),
-    publication_store: JsonPublicationStore::new(app_path.join("publications")),
-})
-.build()?
-.routers(|fava| {
-    Routers::new()
-        .with(RelayHints::new(event_cache))
-        .with(Outbox::new(fava, [indexer], OutboxConfig::default()))
-        .with(Fallback::new([fallback]))
-});
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+
+    use fava::Fava;
+    use fava_event_store::{EventCache, EventStore};
+    use fava_event_store_sqlite::SqliteStoreBackend;
+    use fava_publications_store_json::JsonPublicationStore;
+    use fava_transport_websocket::WebSocketTransport;
+
+    let event_cache: Arc<dyn EventCache> = Arc::new(EventStore::new(
+        SqliteStoreBackend::open("events.sqlite")?,
+    ));
+    let _fava = Fava::new(
+        JsonPublicationStore::new("publications"),
+        Some(event_cache),
+        Arc::new(WebSocketTransport::new()),
+    )?;
+    Ok(())
+}
 ```
 
-The app chooses its stores by passing them (A1, A2). `build()` builds Accounts, Events, Routing,
-the relay pool (WebSocket transport unless `transport` says otherwise), Publications given the
-pool and Routing, and Subscriptions (A10). The pool declines every AUTH challenge unless
-`auth_policy` gives one; AUTH events are signed through Accounts (A4). What a policy decides is in
-[Authentication](authentication.md).
+The app chooses the optional cache and publication store at assembly (A1, A2, A16). `Fava::new`
+builds Accounts, Events, Routing, the relay pool, Publications and Subscriptions. The pool declines
+every AUTH challenge unless `auth_policy` gives one; AUTH events are signed through Accounts (A4).
+What a policy decides is in [Authentication](authentication.md).
 
-`routers` lists the app's routers, in the order they run, while `Fava` is being built. Its
-closure receives the otherwise complete `Fava`, so a router that reads, such as `Outbox`, uses the
-same `watch` and `subscribe` an app uses ([Routing](routing.md)). It is called once (A3).
+The app installs its routers on `fava.routing()` after construction. A router that reads, such as
+`Outbox`, receives `&Fava` and uses the same scoped subscriptions as an app
+([Routing](routing.md)); there is no assembly wrapper around that consumer path.
 
 ### Using
 
@@ -466,11 +467,8 @@ same `watch` and `subscribe` an app uses ([Routing](routing.md)). It is called o
   `Relay` it hands out ([Relays](relays.md)).
 - Accounts: `accounts()` only (A6, A7; [Accounts](accounts.md)).
 
-`fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`),
-the subscription types (`Subscription`, `Request`, `LiveFilter`, `Item`, `Results`,
-`RelayReply`, `RelayStatus`), `EventStoreError`, the relay types (`Relay`, `Req`, `ReqPhase`,
-`ReqState`, `Count`, `Sent`, `RelayDocument`), `RelayPool`, `EventRecord`, `Source`, `AcceptError`,
-`EventInput` and `Stores` (A11).
+`fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`) and the
+subscription types (`Subscription`, `Request`, `Demand`) used by normal scoped operations (A11).
 
 ### Shutdown
 

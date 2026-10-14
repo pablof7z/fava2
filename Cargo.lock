@@ -333,6 +333,7 @@ version = "0.1.0"
 dependencies = [
  "fava-accounts",
  "fava-event-model",
+ "fava-event-store",
  "fava-events",
  "fava-publications",
  "fava-relay",

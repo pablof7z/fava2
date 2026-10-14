@@ -692,9 +692,9 @@ approving an entire replacement API.
   Direct and Source-provided visible records therefore use the same expiry refresh. Repeated full
   record updates replace that deadline; they do not create another sleeping worker.
 
-- A31. **Cache-runtime implementation decision (2026-10-14).** `Events::new()` has no cache;
-  `Events::with_store(EventStore<B>)` attaches one optional concrete cache to its ordinary combined
-  reads. After Events merges an admitted non-ephemeral record, it decides the full record and ids
+- A31. **Cache-runtime assembly decision (2026-10-14).** `Events::new(cache)` receives
+  `Option<Arc<dyn EventCache>>`; the existing `fava_event_store::EventCache` is the only cache
+  boundary. After Events merges an admitted non-ephemeral record, it decides the full record and ids
   retired by its own deletion/replacement rules, queues them to that cache, and immediately refreshes
   observations. Cache IO cannot gate delivery or create a second semantic reducer. Writes receive no
   scope; `cache: false` remains a read choice. Repeated full records preserve actual event bodies and
@@ -858,9 +858,13 @@ support facts. Selection is unbounded while sources are combined; each requested
 then applied to that one result. Ephemeral direct input goes only to matching observation
 occurrences and never enters retained records or query results.
 
-This slice intentionally introduces no cache persistence or producer integration. A cache's
-eligibility and writes remain its own later adapter concern; a read scope will control whether that
-adapter participates, not whether a relay-confirmed full event may be cached.
+When constructed with `Some(Arc<dyn EventCache>)`, Events directs each useful non-ephemeral update
+and its retirements to `EventCache::persist` after its own selection, without waiting for physical
+storage. `EventStore<B>` queues that work to its background writer; a physical read or write failure
+is reflected only in `EventStoreStatus`, while cache reads contribute an empty snapshot and direct
+selection/observations continue. A scope's cache setting controls only whether Events reads that
+cache. It never suppresses this automatic persistence, including a relay-confirmed full event from
+a cache-off publication scope. No additional producer path or cache policy exists here.
 
 ### Superseded one-store implementation
 

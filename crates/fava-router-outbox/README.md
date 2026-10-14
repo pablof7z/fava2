@@ -19,6 +19,7 @@ indexers for kinds 0, 3, and 10000–19999.
 # let indexer: RelayUrl = "wss://indexer.example".parse()?;
 # let fava = Fava::new(
 #     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest")),
+#     None,
 #     Arc::new(OfflineTransport),
 # )?;
 # let routing = fava.routing();

@@ -9,7 +9,7 @@ use std::time::Duration;
 use fava_event_model::{
     Event, EventRecord, Names, Source, Supporting, deletes, expired, matches_filter, supersedes,
 };
-use fava_event_store::{CacheRead, EventCache, EventStore, StoreBackend};
+use fava_event_store::{CacheRead, EventCache};
 use fava_live::{Changes, Live, Value};
 use nostr::prelude::{Coordinate, EventId, Filter, Kind, RelayUrl, Timestamp};
 
@@ -45,8 +45,10 @@ struct ExpiryState {
     closed: bool,
 }
 
-impl Default for Events {
-    fn default() -> Self {
+impl Events {
+    /// Builds Events with its optional physical cache. Events is the only owner
+    /// that selects cache reads or submits selected updates for persistence.
+    pub fn new(cache: Option<Arc<dyn EventCache>>) -> Self {
         let expiry = Arc::new(Expiry {
             state: Mutex::new(ExpiryState::default()),
             changed: Condvar::new(),
@@ -55,7 +57,7 @@ impl Default for Events {
             changes: Mutex::new(()),
             direct: Mutex::new(Retained::default()),
             sources: Mutex::new(Vec::new()),
-            cache: Mutex::new(None),
+            cache: Mutex::new(cache),
             observations: Mutex::new(Vec::new()),
             expiry: Arc::clone(&expiry),
         });
@@ -80,24 +82,6 @@ impl Drop for Inner {
 }
 
 impl Events {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Builds Events with its optional concrete event cache attached to reads and writes.
-    pub fn with_store<B>(store: EventStore<B>) -> Self
-    where
-        B: StoreBackend + Clone + Send + Sync + 'static,
-    {
-        let events = Self::new();
-        *events
-            .inner
-            .cache
-            .lock()
-            .expect("event cache lock poisoned") = Some(Arc::new(store));
-        events
-    }
-
     /// Adds a source to the one combined read path.
     pub fn add_source(&self, source: Arc<dyn Source>) {
         let _changes = self
@@ -949,6 +933,7 @@ fn matches_any(event: &Event, filters: &[Filter]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava_event_store::{EventStore, StoreBackend};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Tag};
     use std::convert::Infallible;
     use std::io;
@@ -1154,7 +1139,7 @@ mod tests {
 
     #[test]
     fn signed_update_keeps_the_same_id_and_accumulates_relay_observation() {
-        let events = Events::new();
+        let events = Events::new(None);
         let signed = event(&Keys::generate(), Kind::TextNote, 1);
         let unsigned = Event {
             sig: None,
@@ -1175,7 +1160,9 @@ mod tests {
     #[test]
     fn cache_receives_events_selected_records_and_retirements() {
         let (operations, received) = mpsc::channel();
-        let events = Events::with_store(EventStore::new(RecordingBackend { operations }));
+        let events = Events::new(Some(Arc::new(EventStore::new(RecordingBackend {
+            operations,
+        }))));
         let keys = Keys::generate();
         let old = record(event(&keys, Kind::Metadata, 1), None);
         let new = record(
@@ -1204,10 +1191,10 @@ mod tests {
     fn cache_off_excludes_seeded_cache_and_refresh_does_not_reread_it() {
         let reads = Arc::new(AtomicUsize::new(0));
         let cached = record(event(&Keys::generate(), Kind::TextNote, 1), None);
-        let events = Events::with_store(EventStore::new(SeedBackend {
+        let events = Events::new(Some(Arc::new(EventStore::new(SeedBackend {
             record: cached.clone(),
             reads: Arc::clone(&reads),
-        }));
+        }))));
         let filter = Filter::new().kind(Kind::TextNote);
 
         assert!(
@@ -1236,10 +1223,10 @@ mod tests {
     #[test]
     fn failed_cache_snapshot_does_not_reuse_another_observations_records() {
         let cached = record(event(&Keys::generate(), Kind::TextNote, 1), None);
-        let events = Events::with_store(EventStore::new(FirstReadOnlyBackend {
+        let events = Events::new(Some(Arc::new(EventStore::new(FirstReadOnlyBackend {
             record: cached.clone(),
             reads: Arc::new(AtomicUsize::new(0)),
-        }));
+        }))));
         let filter = Filter::new().kind(Kind::TextNote);
 
         let first = events.observe(vec![filter.clone()], true, None);
@@ -1253,10 +1240,10 @@ mod tests {
     fn opening_after_an_input_keeps_that_input_in_the_initial_observation() {
         let (entered, waiting) = mpsc::channel();
         let (release, resume) = mpsc::channel();
-        let events = Events::with_store(EventStore::new(BlockingReadBackend {
+        let events = Events::new(Some(Arc::new(EventStore::new(BlockingReadBackend {
             entered,
             release: Arc::new(Mutex::new(resume)),
-        }));
+        }))));
         let opening = {
             let events = events.clone();
             std::thread::spawn(move || {
@@ -1276,10 +1263,10 @@ mod tests {
     fn refilter_seeds_the_cache_once() {
         let reads = Arc::new(AtomicUsize::new(0));
         let cached = record(event(&Keys::generate(), Kind::TextNote, 1), None);
-        let events = Events::with_store(EventStore::new(SeedBackend {
+        let events = Events::new(Some(Arc::new(EventStore::new(SeedBackend {
             record: cached.clone(),
             reads: Arc::clone(&reads),
-        }));
+        }))));
         let observation = events.observe(vec![Filter::new().kind(Kind::Metadata)], false, None);
 
         observation.refilter(vec![Filter::new().kind(Kind::TextNote)], true, None);
@@ -1304,10 +1291,10 @@ mod tests {
             }),
             BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(2)))]),
         );
-        let events = Events::with_store(EventStore::new(SeedBackend {
+        let events = Events::new(Some(Arc::new(EventStore::new(SeedBackend {
             record: cached.clone(),
             reads: Arc::new(AtomicUsize::new(0)),
-        }));
+        }))));
         let filter = Filter::new().id(signed.id);
 
         let observation = events.observe(vec![filter], true, None);
@@ -1324,7 +1311,9 @@ mod tests {
     #[test]
     fn older_or_deleted_input_is_not_sent_to_the_cache() {
         let (operations, received) = mpsc::channel();
-        let events = Events::with_store(EventStore::new(RecordingBackend { operations }));
+        let events = Events::new(Some(Arc::new(EventStore::new(RecordingBackend {
+            operations,
+        }))));
         let keys = Keys::generate();
         let old = record(event(&keys, Kind::Metadata, 1), None);
         let new = record(event(&keys, Kind::Metadata, 2), None);
@@ -1383,7 +1372,7 @@ mod tests {
             event(&keys, Kind::Metadata, 2),
             Some(Timestamp::from_secs(2)),
         );
-        let events = Events::new();
+        let events = Events::new(None);
         events.update(old.clone());
         events.add_source(Arc::new(Current(new.clone())));
 
@@ -1416,7 +1405,9 @@ mod tests {
         let newer = event(&keys, Kind::Metadata, 2);
         let deletion = event_with_tags(&keys, Kind::EventDeletion, 3, [Tag::event(old.id())]);
         let (operations, received) = mpsc::channel();
-        let events = Events::with_store(EventStore::new(RecordingBackend { operations }));
+        let events = Events::new(Some(Arc::new(EventStore::new(RecordingBackend {
+            operations,
+        }))));
         events.add_source(Arc::new(Facts(Supporting {
             deletions: vec![Arc::new(deletion)],
             newest: BTreeMap::from([(newer.coordinate().unwrap(), Arc::new(newer))]),
@@ -1460,7 +1451,7 @@ mod tests {
             }
         }
 
-        let events = Events::new();
+        let events = Events::new(None);
         let record = record(event(&Keys::generate(), Kind::TextNote, 1), None);
         let admitted_relay = RelayUrl::parse("wss://admitted.example").unwrap();
         events.add_source(Arc::new(RelayFact {
@@ -1510,7 +1501,7 @@ mod tests {
 
     #[test]
     fn observation_refreshes_through_the_same_selection_as_query() {
-        let events = Events::new();
+        let events = Events::new(None);
         let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
         let note = event(&Keys::generate(), Kind::TextNote, 1);
         events.update(record(note.clone(), None));
@@ -1531,7 +1522,7 @@ mod tests {
             event_with_tags(&keys, Kind::EventDeletion, 4, [Tag::event(note.id())]),
             None,
         );
-        let events = Events::new();
+        let events = Events::new(None);
         events.update(old.clone());
         events.update(new.clone());
         events.update(note.clone());
@@ -1643,7 +1634,9 @@ mod tests {
             None,
         );
         let (operations, received) = mpsc::channel();
-        let replayed = Events::with_store(EventStore::new(RecordingBackend { operations }));
+        let replayed = Events::new(Some(Arc::new(EventStore::new(RecordingBackend {
+            operations,
+        }))));
 
         replayed.update(deletion.clone());
         assert_eq!(
@@ -1678,7 +1671,9 @@ mod tests {
         assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
 
         let (operations, received) = mpsc::channel();
-        let live = Events::with_store(EventStore::new(RecordingBackend { operations }));
+        let live = Events::new(Some(Arc::new(EventStore::new(RecordingBackend {
+            operations,
+        }))));
         live.update(deleted.clone());
         live.update(older.clone());
         assert_eq!(
@@ -1739,7 +1734,7 @@ mod tests {
 
         let first = record(event(&Keys::generate(), Kind::TextNote, 1), None);
         let second = record(event(&Keys::generate(), Kind::TextNote, 2), None);
-        let events = Events::new();
+        let events = Events::new(None);
         events.add_source(Arc::new(Limited(first)));
         events.add_source(Arc::new(Limited(second.clone())));
 
@@ -1751,7 +1746,7 @@ mod tests {
 
     #[test]
     fn ephemeral_events_are_occurrences_not_retained_records() {
-        let events = Events::new();
+        let events = Events::new(None);
         let observation =
             events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
         let ephemeral = record(event(&Keys::generate(), Kind::Custom(20_001), 1), None);
@@ -1806,7 +1801,7 @@ mod tests {
             ]),
         );
         let incoming = EventRecord::new(Arc::new(event), BTreeMap::new());
-        let events = Events::new();
+        let events = Events::new(None);
         events.add_source(Arc::new(EphemeralFacts {
             record: sourced.clone(),
         }));
@@ -1837,7 +1832,7 @@ mod tests {
 
     #[test]
     fn expiry_refreshes_open_records_without_a_later_update() {
-        let events = Events::new();
+        let events = Events::new(None);
         let expiration = Timestamp::from_secs(Timestamp::now().as_secs() + 1);
         let record = record(
             event_with_tags(
@@ -1877,7 +1872,7 @@ mod tests {
         }
 
         let expiration = Timestamp::from_secs(Timestamp::now().as_secs() + 1);
-        let events = Events::new();
+        let events = Events::new(None);
         events.add_source(Arc::new(Visible(record(
             event_with_tags(
                 &Keys::generate(),
@@ -1899,7 +1894,7 @@ mod tests {
 
     #[test]
     fn repeated_expiring_updates_schedule_one_owner_refresh() {
-        let events = Events::new();
+        let events = Events::new(None);
         let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
         let records = observation.records();
         let expiration = Timestamp::from_secs(Timestamp::now().as_secs() + 1);
