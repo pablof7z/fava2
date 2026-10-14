@@ -700,6 +700,12 @@ exclusive work consults no routers. Scope owns selection and read admission proj
 The tag array illustrates the desired target, not a new wire encoding: NIP-10 places the relay
 hint at index 2 and marker at index 3. The lookup result is retained for that route (A12).
 
+> 5. configurable, but we default to all author's write relays. the outbox router should take somethine like an optional author_max_write_relays: x. When set we choose that number of relays from the author's write relay candidates. Ideally (but we dont need to do this now if its not easy, we can just record that we want to do it at some point), it will choose from the write relays that we are connected to already.
+
+2026-10-14, current Codex conversation; exact UTC time and session attribution unavailable. The
+default and optional author write-relay maximum are settled. The connected-candidate preference is
+deferred: no existing passive connected-relay view is available to Outbox (A13, A24).
+
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
@@ -769,8 +775,10 @@ hint at index 2 and marker at index 3. The lookup result is retained for that ro
   short of two relays (ties to the lowest URL), sends each relay the filter narrowed to the
   pubkeys it serves (`authors`, or the `#p` set; a filter with a `limit` stays whole), and keeps
   earlier picks. For a publication the recipients' read relays go through the same picker, two
-  per recipient shared across recipients, with earlier picks kept; the author's write relays are
-  all used (open: [Requested, not met by master](#requested-not-met-by-master)); and for kinds
+  per recipient shared across recipients, with earlier picks kept. The author's write candidates
+  are all used by default. `Outbox::new` accepts an `OutboxConfig` whose optional
+  `author_max_write_relays` takes that many publication candidates in the selected relay-list
+  order, without ranking. It does not change author-read routing. For kinds
   0, 3 and 10000-19999 every indexer is added, covering no one. The user asked for intersections,
   ideally two relays per pubkey; the greedy order, the tie-break, keeping a limited filter whole,
   `#p` reads only when there are no authors, and a `#p` read's destination covering no one (so
@@ -784,11 +792,11 @@ hint at index 2 and marker at index 3. The lookup result is retained for that ro
   pubkeys, with the indexers as the exclusive work set and no inherited on-relay admission. Later routes naming those pubkeys join that lookup;
   the last route to drop it releases its REQs. An indexer's EOSE records `NoList` for pubkeys still
   unfound. The lookup tracks found pubkeys and completion; it does not write selected lists.
-  One long-lived relay-free watch over every tracked pubkey's kind 10002 keeps the map current
+  A relay-free scoped subscription for each tracked pubkey's kind 10002 keeps the map current
   from the event level's selected lists, replacing `NoList` or the prior list without ranking
   events again. The removal of a held list's event drops that entry. A failed lookup leaves the
   pubkeys unresolved for a later route to retry.
-- A16. `Outbox`'s two handles clear the account and enable the cache whatever the app's defaults, so
+- A16. `Outbox`'s cache-only and fixed-indexer scoped consumers clear the account and enable the cache whatever the app's defaults, so
   app defaults cannot hide stored or queued relay lists or attach an account to a lookup.
 - A17. A router's own lookups are never routed: they name their relays (Outbox's indexers) or ask no
   relay. The built-in routers follow this rule; the engine does not enforce it.
@@ -803,8 +811,11 @@ hint at index 2 and marker at index 3. The lookup result is retained for that ro
   must be addressed (2026-09-24 08:17).
 - A23. There is no route preview. Open: whether fava2 wants the "what will this compute to" preview
   the user asked of a NIP-17 crate (2026-07-28, NMP).
-- A24. Ranking relays by live relay state is not built. Routers can already read any public fava
-  state, so adding it later needs no new router contract.
+- A24. Ranking relays by live relay state is not built. The user would ideally prefer already
+  connected author write candidates, but only when Outbox can consume an existing passive view;
+  there is no such view here. No API, callback, or consumer wiring is added solely for that
+  refinement. Routers can already read any public fava state, so adding it later needs no new
+  router contract.
 - A25. Relays are not filtered by address: local and private relay URLs route like any other.
 - A26. Only `RelayHints` sends a reply to relays where its parent was seen; `Outbox` reads only `p`
   tags. An app that lists no `RelayHints` does not publish to the parent's relays.
@@ -842,7 +853,7 @@ let event_cache = stores.event_cache.clone();
 let fava = Fava::builder(stores).build()?.routers(|fava| {
     Routers::new()
         .with(RelayHints::new(event_cache))
-        .with(Outbox::new(fava, [indexer]).expect("outbox opens"))
+        .with(Outbox::new(fava, [indexer], OutboxConfig::default()))
         .with(Fallback::new([fallback]))
 });
 ```
@@ -907,7 +918,7 @@ through `Publication::route()` when it is routed.
 | --- | --- | --- | --- | --- |
 | `AppRelays::new(relays)` | its relays, with every read filter (A11) | none | none | never |
 | `RelayHints::new(event_cache)` | `nevent` hints, `e`/`a` tag hints, relays where cached events named by `ids`, `#e`, `#q` or `e` tags were seen (A12) | none | one cache query at route open | never; retains the original lookup |
-| `Outbox::new(fava, indexers)` | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | relay-free held watch; one shared indexer lookup per unknown set (A15) | when its map changes |
+| `Outbox::new(fava, indexers, OutboxConfig { author_max_write_relays })` | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
 | `Fallback::new(relays)` | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | never (reruns with the others) |
 
 `Fallback` is the last router, not a role: listed earlier, it covers everyone (A19). `AppRelays` and
@@ -919,10 +930,11 @@ cache read. Pubkeys without one are read from the event level and then asked of 
 through one shared, fixed-relay, unrouted subscription (A15, A16, A17). Indexers are asked only
 for relay lists, and they receive a publication only when its kind is 0, 3 or 1xxxx (A13). The map
 holds at most 1,000 pubkeys, in an `lru` crate cache (A14). For a publication `Outbox` adds every
-write relay of the author and, for the `p`-tagged recipients together, the relays the read rule
-picks (two per recipient, shared across recipients). The router keeps the map current from one
-relay-free watch of kind 10002, so a selected relay list that arrives for any reason updates it
-without relay work. It decodes relay-list meaning and consumes the event level's choice; generic
+write relay of the author by default, or the configured number of candidates, and for the `p`-tagged
+recipients together, the relays the read rule picks (two per recipient, shared across recipients).
+The router keeps the map current from its relay-free scoped kind-10002 subscriptions, so a selected
+relay list that arrives for any reason updates it without relay work. It decodes relay-list meaning
+and consumes the event level's choice; generic
 event replacement is not the router's responsibility. Indexer lookups track whether each pubkey
 was found and when the search completes, without a second writer of selected lists.
 
@@ -947,9 +959,6 @@ closes discovery; the destinations of preceding unfinished updates were already 
 
 The user decided these; master does not do them.
 
-- The author's own write relays are not capped, while "no difference between read/write"
-  (2026-09-10 11:01) read literally caps them at two. Open, a product call: the recommendation is
-  to keep all of them, since the author chose that list (A13).
 - A runtime-only view of why each relay was picked: "ideally … this stuff is very cherry-on-top and
   shouldn't add much complexity or code at all" (2026-09-10 10:31). Hedged. Master records no
   reason (A10).

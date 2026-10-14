@@ -19,7 +19,7 @@ use fava_event_store_sqlite::SqliteEventStore;
 use fava_follows::follows;
 use fava_live::{Live, Value};
 use fava_router_fallback::Fallback;
-use fava_router_outbox::Outbox;
+use fava_router_outbox::{Outbox, OutboxConfig};
 use fava_routing::Routers;
 use nostr::prelude::{
     Event, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
@@ -65,7 +65,11 @@ impl Commands for ExplorerApp {
 
     /// Routes reads through Outbox, whose lists come from the indexer, then Fallback.
     fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
-        let outbox = Outbox::new(&fava, [fixture_url("FAVA_E2E_INDEXER_URL")?])?;
+        let outbox = Outbox::new(
+            &fava,
+            [fixture_url("FAVA_E2E_INDEXER_URL")?],
+            OutboxConfig::default(),
+        );
         let fallback = Fallback::new([fixture_url("FAVA_E2E_FALLBACK_URL")?]);
         Ok(fava.routers(move |_| Routers::new().with(outbox).with(fallback)))
     }

@@ -74,7 +74,7 @@ Each reply is `Results`: `events`, `relays` (each asked relay's status and `eose
 once when the session's `Fava` is built (`Commands::configure`):
 
 ```rust
-let outbox = Outbox::new(&fava, [indexer])?;
+let outbox = Outbox::new(&fava, [indexer], OutboxConfig::default());
 fava.routers(move |_| Routers::new().with(outbox).with(Fallback::new([fallback])))
 ```
 

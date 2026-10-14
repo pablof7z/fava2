@@ -1223,6 +1223,11 @@ writes:
   this complex and not critical and left it to the agent. Reads compute the fewest relays covering
   the authors, ideally two per author, never all of an author's 500 relays (2026-08-19). Which relay
   to ask depends only on the filter's authors, not on splitting addressable events (2026-08-19).
+- The user selected:
+
+  > 5. configurable, but we default to all author's write relays. the outbox router should take somethine like an optional author_max_write_relays: x. When set we choose that number of relays from the author's write relay candidates. Ideally (but we dont need to do this now if its not easy, we can just record that we want to do it at some point), it will choose from the write relays that we are connected to already.
+
+  2026-10-14, current Codex conversation; exact UTC time and session attribution unavailable.
 - Naming: no NIP numbers in app-facing names ("routing = outbox(indexerRelays)"); the outbox crate
   is better named after outbox than NIP-65 (2026-08-12). An agent asked whether to use the user's
   words "outbox", "app relays" and "hints"; the user agreed: favour Nostr vocabulary (2026-09-03).
