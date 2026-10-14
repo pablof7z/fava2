@@ -21,3 +21,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 fava-signer-local.workspace = true
+serde_json.workspace = true

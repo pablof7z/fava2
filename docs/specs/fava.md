@@ -348,12 +348,9 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   `fava` signs that builder as the required account through Accounts and waits for the
   account's signer. That adapter is the only adapter `fava` keeps; `FavaHandle` passes its
   fixed `ResolvedScope` directly to Publications and Subscriptions, without relay-selection logic.
-- A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `shutdown()`
-  stops admission at once and returns a future that finishes when Subscriptions, Publications,
-  the relay pool, Routing and Accounts have shut down; Events shuts down synchronously. `Fava` has
-  no drop behaviour of its own (an owner may release its own work when its last clone drops, as
-  Accounts does), and a `Fava` never shut down keeps its store and connections alive. The user
-  does not care about shutdown and agreed to keep this shape.
+- A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. Whole-Fava
+  shutdown is separately tracked and is not a current API of the managed account-keyed relay
+  registry. `Fava` has no drop behaviour of its own.
 - A6. `Fava` exposes `accounts()` as the one door to account operations. It has no account
   passthroughs; its own `sign` is the scoped signing door (A8).
 - A7. The user's "remove the seocnd door, fine" (2026-09-24 19:55) named `Fava::log_in`. The other
@@ -368,13 +365,14 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   `fava.default()`, which returns the currently configured scope's handle. Exact signatures beyond
   that direction, and later convenience methods, remain open.
 - A9. `publications()` returns the current `PublicationsSnapshot`; `publication(id)` returns one
-  publication's handle, if it is retained; `relays()` returns the relay pool. A locally constructed
+  publication's handle, if it is retained. `Fava::relay(url, required_account)` returns the
+  managed `Relay` for that exact pair; there is no `relays()` pool accessor. A locally constructed
   event reaches the normal event flow through its producing handle, not a direct Fava admission
   method.
-- A10. `build()` builds Publications with the relay pool and Routing, so no install step exists;
-  Publications resumes its recovered publications there. Subscriptions is built over Events and
-  Publications with Routing and the relay pool. After that the owners use each other directly;
-  `fava` runs no loop between them.
+- A10. `Fava::new` builds Publications and Subscriptions with Routing and closures that retrieve
+  the existing managed `Relay` for an exact `(URL, required account)` pair. There is no relay pool
+  or `build()`/install step. After that the owners use each other directly; `fava` runs no loop
+  between them.
 - A11. `fava` re-exports the owner types an app names in ordinary calls, so an app can import
   them from `fava`. Apps publish through `scoped`; the owner takes the canonical `ResolvedScope`.
 - A12. `Fava` and `FavaHandle` are not generic. Publications holds its store as a trait object,
@@ -406,8 +404,9 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   publishing to Publications, and reads/subscriptions to Events. The read handles pass that
   scope's cache choice and admitted-relay projection directly to Events; Fava adds no selection or
   admission rule. Scoped subscription demand and Publications delivery acquire a relay with the
-  retained scope account. Fava keys a runtime by relay URL and that account, so work as Alice never
-  reuses a URL runtime acquired as Bob.
+  retained scope account. `Fava::relay(url, required_account)` is the app's same lookup: Fava keys
+  a runtime by relay URL and that account, so work as Alice never reuses a URL runtime acquired as
+  Bob.
 - A17. **Agent assumption (2026-10-14).** `Scoped::publication(id)` is a direct inspection of the
   Publications-owned record. The facade does not retain or reconstruct a second publication view.
 
@@ -445,9 +444,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The app chooses the optional cache and publication store at assembly (A1, A2, A16). `Fava::new`
-builds Accounts, Events, Routing, the relay pool, Publications and Subscriptions. The pool declines
-every AUTH challenge unless `auth_policy` gives one; AUTH events are signed through Accounts (A4).
-What a policy decides is in [Authentication](authentication.md).
+builds Accounts, Events, Routing, Publications and Subscriptions. Its relay registry creates one
+`Relay` for each `(URL, required account)` on `Fava::relay(url, required_account)`; the relay owns
+its own connection work. What a policy decides is in [Authentication](authentication.md).
 
 The app installs its routers on `fava.routing()` after construction. A router that reads, such as
 `Outbox`, receives `&Fava` and uses the same scoped subscriptions as an app
@@ -463,8 +462,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
   ([Publications](publications.md)).
 - Context: Fava holds the configured defaults. An app selects a handle with an explicit scope or
   `fava.default()` before operating. Later convenience methods remain out for now.
-- Relays: `relays()` returns the pool; a relay's own operations (REQ, COUNT, NIP-11) are on the
-  `Relay` it hands out ([Relays](relays.md)).
+- Relays: `relay(url, required_account)` returns that exact managed `Relay`; its own operations
+  (REQ, COUNT, NIP-11) stay on that `Relay` ([Relays](relays.md)).
 - Accounts: `accounts()` only (A6, A7; [Accounts](accounts.md)).
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`) and the
@@ -472,6 +471,5 @@ subscription types (`Subscription`, `Request`, `Demand`) used by normal scoped o
 
 ### Shutdown
 
-`shutdown()` stops admission at once and returns a future that completes when every owner's
-tasks have ended. `Fava` itself does nothing on drop; a `Fava` never shut down keeps its store and
-connections alive (A5).
+Whole-Fava shutdown is separately tracked; the current managed account-keyed relay registry has
+no shutdown API (A5).

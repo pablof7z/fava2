@@ -99,6 +99,10 @@ impl Transport for TestTransport {
                 .map_err(|_| TransportError::new("test connection refused"))
         })
     }
+
+    fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+        Box::pin(async { Err(TransportError::new("test transport has no document")) })
+    }
 }
 
 struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);

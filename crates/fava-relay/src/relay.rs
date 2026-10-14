@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use fava_event_model::{Event, EventRecord};
 use fava_live::{Live, Value};
-use nostr::prelude::{Event as NostrEvent, EventId, Filter, RelayUrl, Timestamp};
+use nostr::prelude::{Event as NostrEvent, EventId, Filter, PublicKey, RelayUrl, Timestamp};
+use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::{InboundFrame, OutboundFrame, Transport};
@@ -17,6 +18,15 @@ pub enum Sent {
     Accepted { message: String },
     Refused { message: String },
 }
+
+/// A relay's NIP-11 document, retaining its original JSON fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RelayDocument {
+    pub fields: JsonValue,
+    pub self_key: Option<PublicKey>,
+}
+
+type DocumentState = Option<Result<RelayDocument, String>>;
 
 /// Actual connection attempts made while this send is retained.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -193,6 +203,9 @@ struct Inner {
     requests: Mutex<BTreeMap<String, Request>>,
     next_request: AtomicU64,
     next_demand: AtomicU64,
+    document: Value<DocumentState>,
+    document_requested: AtomicBool,
+    document_fetch_order: Mutex<u64>,
     wake: Notify,
 }
 
@@ -214,6 +227,9 @@ impl Relay {
             requests: Mutex::new(BTreeMap::new()),
             next_request: AtomicU64::new(1),
             next_demand: AtomicU64::new(1),
+            document: Value::new(None),
+            document_requested: AtomicBool::new(false),
+            document_fetch_order: Mutex::new(0),
             wake: Notify::new(),
         }));
         tokio::spawn(run(Arc::clone(&relay.0)));
@@ -268,6 +284,57 @@ impl Relay {
         self.0.wake.notify_one();
         Req { demand, inner: Arc::clone(&self.0), progress }
     }
+
+    /// The NIP-11 document, fetched once on first observation and again when
+    /// a later connection opens. Observing it does not open a connection.
+    pub fn nip11(&self) -> Live<DocumentState> {
+        if !self.0.document_requested.swap(true, Ordering::AcqRel) {
+            fetch_document(Arc::clone(&self.0));
+        }
+        self.0.document.live()
+    }
+}
+
+fn connected(inner: &Arc<Inner>) {
+    if inner.document_requested.load(Ordering::Acquire) {
+        fetch_document(Arc::clone(inner));
+    }
+}
+
+fn fetch_document(inner: Arc<Inner>) {
+    let fetch_order = {
+        let mut latest = inner
+            .document_fetch_order
+            .lock()
+            .expect("relay document fetch order lock poisoned");
+        *latest += 1;
+        *latest
+    };
+    let transport = Arc::clone(&inner.transport);
+    let relay = inner.relay.clone();
+    tokio::spawn(async move {
+        let result = transport.document(relay).await;
+        let latest = inner
+            .document_fetch_order
+            .lock()
+            .expect("relay document fetch order lock poisoned");
+        if *latest != fetch_order {
+            return;
+        }
+        let state = match result {
+            Ok(Some(fields)) => {
+                let self_key = fields
+                    .get("self")
+                    .and_then(JsonValue::as_str)
+                    .and_then(|key| PublicKey::parse(key).ok());
+                Ok(RelayDocument { fields, self_key })
+            }
+            Ok(None) => Err("relay serves no NIP-11 document".into()),
+            Err(_) if matches!(inner.document.snapshot().as_ref(), Some(Ok(_))) => return,
+            Err(error) => Err(error.to_string()),
+        };
+        let _ = inner.document.set(Some(state));
+    });
 }
 
 fn detach_demand(inner: &Inner, demand: u64) {
@@ -329,6 +396,7 @@ async fn run(inner: Arc<Inner>) {
             continue;
         };
         connection += 1;
+        connected(&inner);
         if write_pending(&inner, &session.writer, connection)
             .await
             .is_err()
@@ -615,12 +683,91 @@ mod tests {
                     .map_err(|_| TransportError::new("test connection refused"))
             })
         }
+
+        fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>> {
+            Box::pin(async { Err(TransportError::new("test transport has no document")) })
+        }
+    }
+
+    struct DocumentTransport {
+        connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+        documents: mpsc::UnboundedSender<oneshot::Sender<Result<Option<JsonValue>, TransportError>>>,
+    }
+
+    impl Transport for DocumentTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let connects = self.connects.clone();
+            Box::pin(async move {
+                let (session, received) = oneshot::channel();
+                connects.send(session).map_err(|_| TransportError::new("document test stopped"))?;
+                received.await.map_err(|_| TransportError::new("document test refused connection"))
+            })
+        }
+
+        fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>> {
+            let documents = self.documents.clone();
+            Box::pin(async move {
+                let (completion, result) = oneshot::channel();
+                documents.send(completion).map_err(|_| TransportError::new("document test stopped"))?;
+                result.await.map_err(|_| TransportError::new("document test dropped completion"))?
+            })
+        }
     }
 
     fn event(content: &str) -> NostrEvent {
         EventBuilder::new(Kind::TextNote, content)
             .finalize(&Keys::generate())
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn nip11_is_cached_on_the_relay_without_connecting() {
+        let (connects, mut connection_requests) = mpsc::unbounded_channel();
+        let (documents, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(DocumentTransport { connects, documents }),
+            mpsc::unbounded_channel().0,
+        );
+
+        let mut document = relay.nip11();
+        assert_eq!(*document.snapshot(), None);
+        let request = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv()).await.unwrap().unwrap();
+        request.send(Ok(Some(serde_json::json!({"name": "fixture"})))).unwrap();
+        document.changed().await.unwrap();
+        assert_eq!(document.snapshot().as_ref(), &Some(Ok(RelayDocument {
+            fields: serde_json::json!({"name": "fixture"}),
+            self_key: None,
+        })));
+        assert!(matches!(
+            connection_requests.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn nip11_refreshes_on_its_first_connection_and_ignores_a_delayed_fetch() {
+        let (connects, mut connection_requests) = mpsc::unbounded_channel();
+        let (documents, mut document_requests) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(DocumentTransport { connects, documents }),
+            mpsc::unbounded_channel().0,
+        );
+        let mut document = relay.nip11();
+        let lazy = document_requests.recv().await.unwrap();
+
+        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let first = connection_requests.recv().await.unwrap();
+        let (_writes, _incoming, first_session) = session();
+        assert!(first.send(first_session).is_ok());
+        let refresh = document_requests.recv().await.unwrap();
+        refresh.send(Ok(Some(serde_json::json!({"name": "connected"})))).unwrap();
+        document.changed().await.unwrap();
+        lazy.send(Ok(Some(serde_json::json!({"name": "lazy"})))).unwrap();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), document.changed()).await.is_err());
+        assert_eq!(document.snapshot().as_ref().as_ref().unwrap().as_ref().unwrap().fields, serde_json::json!({"name": "connected"}));
+        drop(request);
     }
 
     fn session() -> (

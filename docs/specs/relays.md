@@ -887,18 +887,13 @@ The user decided these; master does not do them.
   releases nor completes the request. Dropping the handle releases that demand. Filter replacement
   reopens the same demand; sharing, covering and batching are deliberately not restored here.
 
-- A1. Three crates share the relay work. `fava-relay` is one relay: its connection while it is
+- A1. Two crates share the relay work. `fava-relay` is one relay: its connection while it is
   needed, its REQs, counts, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
   frames and their codec, and the `Transport` contract. `fava-transport-websocket` does the
-  socket I/O and the NIP-11 HTTP fetch. `fava-relay-pools` keeps membership only: exactly one
+  socket I/O and the NIP-11 HTTP fetch. `Fava::relay(url, required_account)` keeps exactly one
   `Relay` per `(URL, required account)` pair, where the account is only the one a relay's AUTH
-  must be answered as. The pool never connects or disconnects anything and receives no demand:
-  each `Relay` it hands out counts what holds it and connects or disconnects itself. The user
-  placed connection demands on the pool ("It's up to the relay pool code to decide", 2026-09-09
-  12:30; "a fucking fava-relay-pools that receives fucking demands for connectivity",
-  2026-09-10 20:09), and later agreed that "each relay (fava-relay) is in charge of managing its
-  demands" (2026-09-15 11:27); here the pool is where a demand's relay comes from, and the relay
-  holds it.
+  must be answered as. The registry never connects or disconnects anything and receives no demand:
+  each `Relay` it returns counts what holds it and connects or disconnects itself.
   A relay's connection handling, REQ sharing, sends and counts, AUTH and NIP-11 fetch are separate
   modules of `fava-relay` (A34); only socket I/O is a separate crate.
 - A2. What holds a relay's connection: a `RelayConnection` from `Relay::connect`, a `Req`, a
@@ -985,7 +980,8 @@ The user decided these; master does not do them.
 - A17. `Relay::nip11()` is a live `Option<Result<RelayDocument, String>>`: `None` while first
   fetched, the document (`fields` as sent and `self_key`, the relay's `self` key when it parses),
   or why there is none ("relay serves no NIP-11 document", or the fetch error). It is fetched the
-  first time anyone asks, without connecting, and again on every later new connection; there is
+  first time anyone asks, without connecting, and again on every connection that opens after it
+  was asked; there is
   no timer. A later fetch that fails keeps the document already fetched. The transport answers a
   fetch with `Option<JsonValue>`; `None` means the relay serves no document.
 - A18. Apps can observe relay `NOTICE` messages, as the user required on 2026-10-07.
@@ -1019,10 +1015,9 @@ The user decided these; master does not do them.
   over-validate and artificially limit shit"); a 404 means no document.
   A WebSocket close, socket read error or ended stream ends the session with a transport error;
   a text decoding error does not (A21). `channel_transport` is the test transport.
-- A24. `Relay::shutdown`, `RelayPool::shutdown` and `fava.shutdown()` close every REQ's state,
-  end open counts with `Err("fava shut down")` and sends with `None`, and resolve once every relay
-  task has finished. After pool shutdown `RelayPool::relay` panics;
-  a REQ made on a shut-down relay has a closed state.
+- A24. Whole-Fava shutdown is separately tracked. It is not implemented by the current managed
+  account-keyed relay registry; do not imply a `Relay::shutdown`, `Fava::shutdown`, or registry
+  shutdown API.
 - A25. Relays are named by `nostr::RelayUrl` everywhere; there is no separate type for relays
   read from and relays written to.
 - A26. A relay does not filter local or private addresses, has no blocklist gate, keeps no score
@@ -1055,8 +1050,8 @@ The user decided these; master does not do them.
 - A35. Open: who holds connection demand. The user placed it on the pool (2026-09-09 12:30,
   2026-09-10 20:09; "fava-relay-pools where demands/queries for relay connections can be
   placed", 2026-09-09 21:09); the 2026-09-15 11:27 agreement was to a plan about each relay's REQ
-  demands and sharing, and says nothing of the pool. A1 and A2 put connection demand on each
-  `Relay`, with a pool that keeps membership only.
+  demands and sharing, and says nothing of the registry. A1 and A2 put connection demand on each
+  `Relay`; `Fava::relay` only returns the matching identity.
 - A36. A relay that sends an event whose id or signature fails verification is counted, not
   dropped: `Events::accept` returns `BadId` or `BadSignature` for it, the relay adds each to one
   per-Relay total, and `Relay::invalid_events()` is that total as a `Live<u64>`. The subscription
@@ -1070,14 +1065,13 @@ The user decided these; master does not do them.
 
 ### Crates
 
-`fava-relay` is one relay; `fava-relay-pools` keeps the app's relays; `fava-transport-websocket`
-talks to the network (A1). `fava` builds the pool in `Fava::builder(..).build()` (WebSocket transport and declined AUTH
-unless `transport` and `auth_policy` give another `Transport` and the app's
-`AuthenticationPolicy`; AUTH is signed through Accounts), and gives it out as `fava.relays()`. It
-re-exports `Relay`, `Req`, `ReqPhase`, `ReqState`, `Count`, `Sent`, `RelayDocument` and `RelayPool`.
+`fava-relay` is one relay and `fava-transport-websocket` talks to the network (A1). `fava` keeps
+the `(URL, required account)` registry and gives its existing `Relay` out as
+`Fava::relay(url, required_account)`. `Relay` remains provided by `fava-relay`; `fava` does not
+re-export it.
 
 ```rust,ignore
-let relay = fava.relays().relay("wss://relay.example".parse()?);
+let relay = fava.relay("wss://relay.example".parse()?, None);
 let connection = relay.connect();                       // holds the connection
 let req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
 let state = req.state();                                // Live<ReqState>
@@ -1087,13 +1081,13 @@ let document = relay.nip11();                           // Live<Option<Result<Re
 let connected = relay.connected();                      // Live<bool>
 ```
 
-### The pool
+### Relay identity
 
-`RelayPool::relay(url, account)`, with `account` an `Option`, gives the app's one `Relay` for
-that URL and required account, making it on first use, and panics after shutdown. Equal pairs share one relay and its connection; different accounts, and
-no account versus an account, do not (A1). [Subscriptions](subscriptions.md) take relays for the
-scope's account; [Publications](publications.md) take them without one (A16, A20). The pool
-holds no connection and makes no decision about one.
+`Fava::relay(url, required_account)`, with `required_account` an `Option`, gives the app's one
+`Relay` for that URL and required account, making it on first use. Equal pairs share one relay and
+its connection; different accounts, and no account versus an account, do not (A1).
+[Subscriptions](subscriptions.md) take relays for the scope's account; [Publications](publications.md)
+take them without one (A16, A20). The registry holds no connection and makes no decision about one.
 
 ### Connection
 
@@ -1152,8 +1146,8 @@ transport error (A18, A21, A23). The relay owns reconnection and protocol execut
 
 ### Shutdown
 
-`fava.shutdown()` shuts the pool down; every relay ends its REQs, counts and sends and its tasks
-finish before the future resolves (A24).
+Whole-Fava shutdown is separately tracked; the current managed account-keyed relay registry has
+no shutdown API (A24).
 
 ### Not part of relays
 
