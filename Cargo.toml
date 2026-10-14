@@ -7,6 +7,7 @@ members = [
     "crates/fava-event-store",
     "crates/fava-event-store-sqlite",
     "crates/fava-events",
+    "crates/fava-follows",
     "crates/fava-live",
     "crates/fava-publications",
     "crates/fava-publications-store-json",
@@ -44,6 +45,7 @@ fava-event-model = { path = "crates/fava-event-model" }
 fava-event-store = { path = "crates/fava-event-store" }
 fava-event-store-sqlite = { path = "crates/fava-event-store-sqlite" }
 fava-events = { path = "crates/fava-events" }
+fava-follows = { path = "crates/fava-follows" }
 fava-live = { path = "crates/fava-live" }
 fava-publications = { path = "crates/fava-publications" }
 fava-publications-store-json = { path = "crates/fava-publications-store-json" }

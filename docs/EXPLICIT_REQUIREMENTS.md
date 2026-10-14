@@ -1504,6 +1504,14 @@ writes:
 
 ## Protocols
 
+> Restore minimum existing specified follows protocol helper needed by actual relay-query-routing-explorer live three-branch query.
+>
+> Events remains sole matcher/reducer/selector; protocol helper interprets follow data, not parallel event domain or Subscriptions lifetime.
+>
+> Use current Fava/Scoped/Live APIs; no old builder/Stores/Results wrappers, no unrelated protocols or speculative feature expansion.
+
+2026-10-14, current Codex conversation. The initial goal is one supported explorer vertical, not a whole protocol-package rebuild.
+
 - Protocol support belongs to the library, not to app code: there should be "a simple "follow"
   action" from the library, and a button "mustn't own the logic" (2026-07-13, of NMP).
 - Protocol meaning stays in its protocol crate, and the entry point knows no protocol: NIP-29

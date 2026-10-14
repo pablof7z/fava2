@@ -1,0 +1,18 @@
+[package]
+name = "fava-follows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Live NIP-02 follow sets for Fava"
+
+[dependencies]
+fava.workspace = true
+fava-live.workspace = true
+nostr.workspace = true
+
+[dev-dependencies]
+fava-publications.workspace = true
+fava-relay.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

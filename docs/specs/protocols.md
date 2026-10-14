@@ -817,6 +817,14 @@ The user decided these; master does not do them.
   NMP). Firm. Master's `saved_by` returns the groups only. (The diagnostics half of that "YES" is
   met by the raw list events, A24.)
 
+> Restore minimum existing specified follows protocol helper needed by actual relay-query-routing-explorer live three-branch query.
+>
+> Events remains sole matcher/reducer/selector; protocol helper interprets follow data, not parallel event domain or Subscriptions lifetime.
+>
+> Use current Fava/Scoped/Live APIs; no old builder/Stores/Results wrappers, no unrelated protocols or speculative feature expansion.
+
+2026-10-14, current Codex conversation. The initial goal is one supported explorer vertical, not a whole protocol-package rebuild.
+
 > Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
 
 > Exclusive relays win; remove the rejection (Recommended)
@@ -923,6 +931,10 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   `follow_lists` or its own kind-10009 subscription; `saved_by` and `followed_keys` skip them in
   their typed results, and there is no per-row report type (nothing was asked for one beyond the
   2026-08-12 "YES", and the raw event is the diagnostic).
+- A25. `follows(&Scoped, authors)` opens one ordinary scoped kind-3 subscription and maps its
+  selected records to readable `p` keys. Its returned `Live` retains that subscription. Event
+  admission, matching, replacement, reduction and request lifetime remain with Events and
+  Subscriptions; the helper keeps no event domain or subscription state.
 
 ## Design
 
@@ -948,32 +960,15 @@ it is a product question ([Product](product.md)).
 
 ### fava-follows
 
-NIP-02 follow lists.
+NIP-02 follow sets. The supported vertical is
+`follows(&scoped, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists under
+the caller's scope, ignores malformed and non-`p` rows, and can feed a live `Request` field. Its
+request is ordinary Fava work, so a replacement contact list updates the set and reconfigures the
+consumer's existing request. It does not select events, hold an independent subscription lifecycle,
+or add a follow-specific query path (A25).
 
-- `follow_lists(&fava, authors)` is a `Subscription` to the kind-3 lists of `authors`, a
-  `Live<BTreeSet<PublicKey>>`. It follows every change of `authors` and of their lists (A2). It runs under Fava's shared
-  defaults; a scope made with `Fava::scoped` does not reach it.
-- `follows(&fava, authors)` is the live set of keys those lists follow: a
-  `Live<BTreeSet<PublicKey>>` that changes when a list or `authors` changes. It can feed another
-  subscription's authors, so a feed of followed people follows every follow and unfollow.
-- `followed_keys(&event)` decodes the followed keys of one event (A4). Malformed `p` rows and
-  unrelated tags are skipped, never refused.
-- `follow(base, keys)` and `unfollow(&base, keys)` edit the list `base`, keeping everything they
-  do not change, and return an `EventBuilder` the app publishes (A5). The edit is built on the
-  best-known list when the app makes it. A list the app published counts at once, signed or not,
-  so following someone offline shows them straight away (A6). `follow` takes `Option<&EventRecord>`:
-  with `None` (no list exists) it builds kind 3 with empty content and the added `p` rows.
-  `unfollow` needs a list, since there is nothing to remove from none.
-
-```rust,ignore
-// Illustrative.
-let handle = fava.scoped(scope);
-let following = fava_follows::follows(&fava, me.clone())?;
-let lists = fava_follows::follow_lists(&fava, me)?;
-if let Some(list) = lists.live().snapshot().events.values().next() {
-    handle.publish(fava_follows::follow(Some(list), [dave]))?;
-}
-```
+`follow_lists`, `followed_keys`, `follow`, and `unfollow` remain specified by A4-A6 but are not
+part of this restored explorer slice.
 
 ### fava-simple-groups
 
