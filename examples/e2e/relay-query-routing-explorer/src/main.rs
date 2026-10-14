@@ -356,45 +356,54 @@ struct Seed {
 impl Seed {
     /// Publishes and returns once the relay answered: `{ event_id }`.
     async fn run(self) -> Result<Output, CommandError> {
-        let mut builder = EventBuilder::new(Kind::from(self.kind), self.content);
-        if !self.tags.is_empty() {
-            for row in self.tags.split(|word| word == ";") {
-                builder = builder.tag(Tag::parse(row).map_err(|error| fail(&error))?);
-            }
-        }
-        if let Some(seconds) = self.created_at {
-            builder = builder.custom_created_at(Timestamp::from_secs(seconds));
-        }
-        let event = builder
-            .finalize(&Keys::new(self.secret_key))
-            .map_err(|error| fail(&error))?;
         let seeder = Fava::new(
             MemoryPublicationStore::new(),
             None,
             Arc::new(WebSocketTransport::new()),
         )
         .map_err(|error| fail(&error))?;
-        let scoped = seeder.scoped(Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(Some(BTreeSet::from([self.relay.clone()]))),
+        self.run_with_fava(seeder).await
+    }
+
+    async fn run_with_fava(self, seeder: Fava) -> Result<Output, CommandError> {
+        let result = async {
+            let mut builder = EventBuilder::new(Kind::from(self.kind), self.content);
+            if !self.tags.is_empty() {
+                for row in self.tags.split(|word| word == ";") {
+                    builder = builder.tag(Tag::parse(row).map_err(|error| fail(&error))?);
+                }
+            }
+            if let Some(seconds) = self.created_at {
+                builder = builder.custom_created_at(Timestamp::from_secs(seconds));
+            }
+            let event = builder
+                .finalize(&Keys::new(self.secret_key))
+                .map_err(|error| fail(&error))?;
+            let scoped = seeder.scoped(Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(BTreeSet::from([self.relay.clone()]))),
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        });
-        let event_id = event.id;
-        scoped
-            .publish(EventRecord::new(Arc::new(event.into()), BTreeMap::new()))
-            .map_err(|error| fail(&error))?;
-        let relay = self.relay;
-        let received = subscribe_on(&seeder, relay.clone(), Filter::new().id(event_id));
-        let mut records = received.records();
-        wait_for_records(&received, &mut records, |records, _| {
-            records
-                .iter()
-                .any(|record| record.event().id == event_id && observed_on(record, &relay))
-        })
-        .await?;
-        Ok(Output::record([("event_id", event_id.into())]))
+            });
+            let event_id = event.id;
+            scoped
+                .publish(EventRecord::new(Arc::new(event.into()), BTreeMap::new()))
+                .map_err(|error| fail(&error))?;
+            let relay = self.relay;
+            let received = subscribe_on(&seeder, relay.clone(), Filter::new().id(event_id));
+            let mut records = received.records();
+            wait_for_records(&received, &mut records, |records, _| {
+                records
+                    .iter()
+                    .any(|record| record.event().id == event_id && observed_on(record, &relay))
+            })
+            .await?;
+            Ok(Output::record([("event_id", event_id.into())]))
+        }
+        .await;
+        seeder.shutdown().await;
+        result
     }
 }
 
@@ -660,10 +669,58 @@ mod tests {
     use fava_event_model::{Event, Names, Supporting};
     use fava_event_store::{EventCache, EventStore, StoreBackend};
     use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
+    use fava_relay::{
+        BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+        TransportWriter,
+    };
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, RelayUrl};
-    use tokio::sync::watch;
+    use tokio::sync::{mpsc, oneshot, watch};
 
     use super::*;
+
+    #[derive(Clone)]
+    struct SeedTransport {
+        connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+    }
+
+    impl Transport for SeedTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let connects = self.connects.clone();
+            Box::pin(async move {
+                let (session, received) = oneshot::channel();
+                connects
+                    .send(session)
+                    .map_err(|_| TransportError::new("seed test transport stopped"))?;
+                received
+                    .await
+                    .map_err(|_| TransportError::new("seed test connection refused"))
+            })
+        }
+
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct SeedWriter(mpsc::UnboundedSender<OutboundFrame>);
+
+    impl TransportWriter for SeedWriter {
+        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(frame);
+            Box::pin(
+                async move { sent.map_err(|_| TransportError::new("seed test connection closed")) },
+            )
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum SeedReply {
+        Eose,
+        Closed,
+    }
 
     #[derive(Clone)]
     struct SignalingSqlite {
@@ -699,6 +756,138 @@ mod tests {
         fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
             self.inner.remove(ids)
         }
+    }
+
+    async fn run_seed_with_gated_shutdown(reply: SeedReply) -> Result<Output, CommandError> {
+        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryPublicationStore::new(),
+            None,
+            Arc::new(SeedTransport { connects }),
+        )
+        .unwrap();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let retained = subscribe_on(&fava, relay.clone(), Filter::new().kind(Kind::Metadata));
+        let retained_records = retained.records();
+        let mut retained_changes = retained_records.changes();
+
+        let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (written, mut outbound) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(8);
+        let (completion_started, started) = oneshot::channel();
+        let (release_completion, completion) = oneshot::channel();
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(SeedWriter(written)),
+                    incoming: received,
+                    completion: Box::pin(async move {
+                        let _ = completion_started.send(());
+                        let _ = completion.await;
+                    }),
+                })
+                .is_ok(),
+            "seed test relay dropped the connection"
+        );
+        let retained_id = match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id,
+            frame => panic!("expected retained query request, got {frame:?}"),
+        };
+        incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: retained_id,
+            }))
+            .await
+            .unwrap();
+
+        let seed = Seed {
+            content: "seeded".into(),
+            kind: Kind::TextNote.as_u16(),
+            secret_key: Keys::generate().secret_key().clone(),
+            relay,
+            created_at: None,
+            tags: Vec::new(),
+        };
+        let task = tokio::spawn(seed.run_with_fava(fava));
+        let mut answered_event = false;
+        let mut answered_query = false;
+        while !answered_event || !answered_query {
+            match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                OutboundFrame::Event(event) => {
+                    incoming
+                        .send(Ok(InboundFrame::Ok {
+                            event_id: event.id,
+                            accepted: true,
+                            message: Some("stored".into()),
+                        }))
+                        .await
+                        .unwrap();
+                    answered_event = true;
+                }
+                OutboundFrame::Req {
+                    subscription_id, ..
+                } => {
+                    let frame = match reply {
+                        SeedReply::Eose => InboundFrame::Eose { subscription_id },
+                        SeedReply::Closed => InboundFrame::Closed {
+                            subscription_id,
+                            message: "rejected".into(),
+                        },
+                    };
+                    incoming.send(Ok(frame)).await.unwrap();
+                    answered_query = true;
+                }
+                OutboundFrame::Close { .. } => {}
+            }
+        }
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while retained_changes.changed().await.is_ok() {}
+        })
+        .await
+        .expect("seed shutdown closes retained subscriptions");
+        tokio::time::timeout(Duration::from_secs(1), started)
+            .await
+            .expect("transport completion started")
+            .unwrap();
+        assert!(
+            !task.is_finished(),
+            "seed returned before physical transport completion"
+        );
+        release_completion.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("seed shutdown joined the transport")
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn seed_awaits_its_fava_shutdown_after_success() {
+        assert!(run_seed_with_gated_shutdown(SeedReply::Eose).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn seed_awaits_its_fava_shutdown_after_query_failure() {
+        let error = run_seed_with_gated_shutdown(SeedReply::Closed)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.message(),
+            "wss://relay.example closed the query: rejected"
+        );
     }
 
     #[tokio::test]

@@ -124,24 +124,35 @@ pub fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<Request>) -
 
 /// Waits for every current relay demand to reach EOSE, failing on CLOSED.
 pub async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandError> {
+    wait_for_eose_after_first_read(subscription, std::future::ready(())).await
+}
+
+async fn wait_for_eose_after_first_read(
+    subscription: &Subscription,
+    after_first_read: impl std::future::Future<Output = ()>,
+) -> Result<(), CommandError> {
     let mut demands = subscription.demands();
+    let mut after_first_read = Some(after_first_read);
     loop {
         let current = demands.level();
         let mut complete = !current.value().is_empty();
         let mut progress_changes = FuturesUnordered::new();
         for demand in current.value().iter() {
-            let progress = demand.progress.snapshot();
-            match &progress.state {
+            let mut progress = demand.progress.clone();
+            let frozen = progress.level();
+            if let Some(after_first_read) = after_first_read.take() {
+                after_first_read.await;
+            }
+            match &frozen.value().state {
                 ReqState::Closed(message) => {
                     return Err(CommandError::new(format!(
                         "{} closed the query: {message}",
                         demand.relay
                     )));
                 }
-                _ if progress.eose => {}
+                _ if frozen.value().eose => {}
                 _ => complete = false,
             }
-            let mut progress = demand.progress.clone();
             progress_changes.push(async move { progress.changed().await });
         }
         if complete {
@@ -474,6 +485,67 @@ mod tests {
             level.value().as_ref()[0].relays().get(&relay),
             Some(Some(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn wait_for_eose_arms_progress_before_the_frozen_read_handoff() {
+        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryPublicationStore::new(),
+            None,
+            Arc::new(TestTransport { connects }),
+        )
+        .unwrap();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let subscription = subscribe_on(&fava, relay, Filter::new().kind(Kind::TextNote));
+
+        let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (written, mut outbound) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(2);
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(written)),
+                    incoming: received,
+                    completion: Box::pin(async {}),
+                })
+                .is_ok(),
+            "relay dropped the test connection"
+        );
+        let subscription_id = match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id,
+            frame => panic!("expected a query request, got {frame:?}"),
+        };
+        let mut observed = subscription.demands().snapshot()[0].progress.clone();
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            wait_for_eose_after_first_read(&subscription, async move {
+                incoming
+                    .send(Ok(InboundFrame::Eose { subscription_id }))
+                    .await
+                    .unwrap();
+                loop {
+                    let current = observed.level();
+                    if current.value().eose {
+                        break;
+                    }
+                    observed.changed().await.unwrap();
+                }
+            }),
+        )
+        .await
+        .expect("EOSE after the frozen read wakes the armed cursor")
+        .unwrap();
     }
 
     #[tokio::test]

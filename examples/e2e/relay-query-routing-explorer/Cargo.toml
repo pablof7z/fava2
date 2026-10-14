@@ -32,3 +32,6 @@ fava-routing.workspace = true
 fava-transport-websocket.workspace = true
 nostr.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
