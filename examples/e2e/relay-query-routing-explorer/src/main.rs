@@ -71,7 +71,9 @@ impl Commands for ExplorerApp {
             OutboxConfig::default(),
         );
         let fallback = Fallback::new([fixture_url("FAVA_E2E_FALLBACK_URL")?]);
-        Ok(fava.routers(move |_| Routers::new().with(outbox).with(fallback)))
+        fava.routing()
+            .install(Routers::new().with(outbox).with(fallback));
+        Ok(fava)
     }
 }
 
@@ -214,7 +216,7 @@ impl RelayCommand {
         let fava = session.fava().clone();
         match self {
             Self::Document { relay } => {
-                let mut document = fava.relays().relay(relay.clone(), None).nip11();
+                let mut document = fava.relay(relay.clone(), None).nip11();
                 let level = wait_until(&mut document, |state| match state {
                     None => Ok(false),
                     Some(Ok(_)) => Ok(true),

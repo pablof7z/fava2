@@ -184,6 +184,13 @@ mod tests {
                     .map_err(|_| TransportError::new("test connection refused"))
             })
         }
+
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Ok(Some(serde_json::json!({ "name": "test relay" }))) })
+        }
     }
 
     struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
