@@ -23,7 +23,9 @@ pub trait StoreBackend {
 
 /// The cache path Events can use without taking ownership of physical storage.
 pub trait EventCache: Source {
-    /// Reads one complete cache contribution for a selection.
+    /// Reads one complete cache contribution for a selection. Candidate bodies
+    /// and relay facts come from the candidate read; support only supplies
+    /// what candidates cannot: deletion facts and coordinate winners.
     fn read(&self, filters: &[Filter]) -> CacheRead;
 
     /// Queues Events' already-decided records and retirements for physical storage.
@@ -139,7 +141,7 @@ where
             }
         };
         let names = Names {
-            ids: records.iter().map(EventRecord::id).collect(),
+            ids: BTreeSet::new(),
             addresses: records
                 .iter()
                 .filter_map(|record| record.event().coordinate())

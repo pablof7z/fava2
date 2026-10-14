@@ -414,4 +414,87 @@ mod tests {
 
         assert_eq!(support.newest.get(&coordinate), Some(older.event()));
     }
+
+    #[test]
+    #[allow(deprecated)]
+    fn read_reuses_candidate_bodies_without_reselecting_them_by_id() {
+        use fava_event_store::{EventCache, EventStore};
+
+        static BY_ID_SELECTS: AtomicUsize = AtomicUsize::new(0);
+        static TOTAL_STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+
+        fn trace(sql: &str) {
+            TOTAL_STATEMENTS.fetch_add(1, Ordering::SeqCst);
+            if sql.contains("FROM records WHERE id") {
+                BY_ID_SELECTS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        let keys = Keys::generate();
+        let plain_a = record(event(&keys, Kind::TextNote, 1, []));
+        let plain_b = record(event(&keys, Kind::TextNote, 2, []));
+        let addressable = record(event(&keys, Kind::Metadata, 3, []));
+        let deletion = record(event(
+            &keys,
+            Kind::EventDeletion,
+            4,
+            [Tag::event(plain_a.id())],
+        ));
+        let coordinate = addressable.event().coordinate().unwrap();
+        backend
+            .write(&[
+                plain_a.clone(),
+                plain_b.clone(),
+                addressable.clone(),
+                deletion.clone(),
+            ])
+            .unwrap();
+
+        BY_ID_SELECTS.store(0, Ordering::SeqCst);
+        TOTAL_STATEMENTS.store(0, Ordering::SeqCst);
+        backend.connection().trace(Some(trace));
+
+        let store = EventStore::new(backend.clone());
+        let read = store.read(&[Filter::new()]);
+
+        assert_eq!(read.records.len(), 4);
+        assert_eq!(
+            BY_ID_SELECTS.load(Ordering::SeqCst),
+            0,
+            "a candidate's body must not be re-SELECTed by id once the candidate read already holds it",
+        );
+        // 1 candidate scan + 1 deletion-facts scan + 1 coordinate lookup (one distinct address).
+        assert_eq!(TOTAL_STATEMENTS.load(Ordering::SeqCst), 3);
+        assert_eq!(read.support.deletions, vec![Arc::clone(deletion.event())]);
+        assert_eq!(
+            read.support.newest.get(&coordinate),
+            Some(addressable.event())
+        );
+        assert!(read.support.events.is_empty());
+        assert!(read.support.relays.is_empty());
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn read_named_still_scans_deletion_facts_with_no_candidates() {
+        static TOTAL_STATEMENTS: AtomicUsize = AtomicUsize::new(0);
+
+        fn trace(_: &str) {
+            TOTAL_STATEMENTS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        let keys = Keys::generate();
+        let deletion = record(event(&keys, Kind::EventDeletion, 1, []));
+        backend.write(std::slice::from_ref(&deletion)).unwrap();
+
+        TOTAL_STATEMENTS.store(0, Ordering::SeqCst);
+        backend.connection().trace(Some(trace));
+
+        let support = backend.read_named(&Names::default()).unwrap();
+
+        assert_eq!(support.deletions, vec![Arc::clone(deletion.event())]);
+        assert_eq!(TOTAL_STATEMENTS.load(Ordering::SeqCst), 1);
+    }
 }
