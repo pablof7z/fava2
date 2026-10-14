@@ -776,9 +776,9 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
   pubkeys it serves (`authors`, or the `#p` set; a filter with a `limit` stays whole), and keeps
   earlier picks. For a publication the recipients' read relays go through the same picker, two
   per recipient shared across recipients, with earlier picks kept. The author's write candidates
-  are all used by default. `Outbox::new` accepts `author_max_write_relays: Option<usize>`; when set
-  it takes that many candidates in the selected relay-list order, without ranking. The same bound
-  applies whenever Outbox uses an author's write candidates. For kinds
+  are all used by default. `Outbox::new` accepts an `OutboxConfig` whose optional
+  `author_max_write_relays` takes that many publication candidates in the selected relay-list
+  order, without ranking. It does not change author-read routing. For kinds
   0, 3 and 10000-19999 every indexer is added, covering no one. The user asked for intersections,
   ideally two relays per pubkey; the greedy order, the tie-break, keeping a limited filter whole,
   `#p` reads only when there are no authors, and a `#p` read's destination covering no one (so
@@ -853,7 +853,7 @@ let event_cache = stores.event_cache.clone();
 let fava = Fava::builder(stores).build()?.routers(|fava| {
     Routers::new()
         .with(RelayHints::new(event_cache))
-        .with(Outbox::new(fava, [indexer]).expect("outbox opens"))
+        .with(Outbox::new(fava, [indexer], OutboxConfig::default()))
         .with(Fallback::new([fallback]))
 });
 ```
@@ -918,7 +918,7 @@ through `Publication::route()` when it is routed.
 | --- | --- | --- | --- | --- |
 | `AppRelays::new(relays)` | its relays, with every read filter (A11) | none | none | never |
 | `RelayHints::new(event_cache)` | `nevent` hints, `e`/`a` tag hints, relays where cached events named by `ids`, `#e`, `#q` or `e` tags were seen (A12) | none | one cache query at route open | never; retains the original lookup |
-| `Outbox::new(fava, indexers, author_max_write_relays)` | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
+| `Outbox::new(fava, indexers, OutboxConfig { author_max_write_relays })` | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
 | `Fallback::new(relays)` | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | never (reruns with the others) |
 
 `Fallback` is the last router, not a role: listed earlier, it covers everyone (A19). `AppRelays` and

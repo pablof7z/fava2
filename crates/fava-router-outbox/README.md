@@ -16,14 +16,22 @@ indexers for kinds 0, 3, and 10000–19999.
 # let routing = fava.routing();
 routing.install(
     fava_routing::Routers::new().with(
-        fava_router_outbox::Outbox::new(&fava, [indexer], Some(3)),
+        fava_router_outbox::Outbox::new(
+            &fava,
+            [indexer],
+            fava_router_outbox::OutboxConfig {
+                author_max_write_relays: Some(3),
+            },
+        ),
     ),
 );
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`author_max_write_relays: None` uses every write relay in an author's selected
-relay list. `Some(n)` takes the first `n` candidates in that list's order.
+`OutboxConfig::default()` uses every write relay in an author's selected relay
+list for a publication. `OutboxConfig { author_max_write_relays: Some(n) }`
+takes the first `n` publication candidates in that list's order. It does not
+change author-read routing.
 Outbox keeps one 1,000-entry LRU of selected relay-list knowledge. It uses
 ordinary scoped subscriptions: cache-only for the held lists and fixed,
 exclusive indexer subscriptions for misses.

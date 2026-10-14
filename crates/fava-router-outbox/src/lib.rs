@@ -21,10 +21,16 @@ use tokio_util::task::TaskTracker;
 const CAPACITY: usize = 1_000;
 const RELAYS_PER_AUTHOR: usize = 2;
 
+/// Configuration for [`Outbox`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OutboxConfig {
+    /// Limits an author's write candidates for publications when set.
+    ///
+    /// `None` preserves every candidate, in the selected list's order.
+    pub author_max_write_relays: Option<usize>,
+}
+
 /// Routes through authors' selected NIP-65 relay lists.
-///
-/// `author_max_write_relays` caps an author's write candidates when set.
-/// `None` preserves every candidate, in the selected list's order.
 pub struct Outbox {
     shared: Arc<Shared>,
 }
@@ -36,7 +42,7 @@ impl Outbox {
     pub fn new(
         fava: &Fava,
         indexers: impl IntoIterator<Item = RelayUrl>,
-        author_max_write_relays: Option<usize>,
+        config: OutboxConfig,
     ) -> Self {
         let indexers: BTreeSet<_> = indexers.into_iter().collect();
         let local = fava.scoped(Scope {
@@ -62,7 +68,7 @@ impl Outbox {
                 local,
                 on_indexers,
                 indexers,
-                author_max_write_relays,
+                author_max_write_relays: config.author_max_write_relays,
                 entries: Mutex::new(LruCache::new(
                     NonZeroUsize::new(CAPACITY).expect("outbox capacity is nonzero"),
                 )),
@@ -385,9 +391,7 @@ impl RouterWork for OutboxWork {
                                 (
                                     key,
                                     match basis {
-                                        Basis::Authors => {
-                                            writes(&list, self.shared.author_max_write_relays)
-                                        }
+                                        Basis::Authors => list.write.clone(),
                                         Basis::Tagged => list.read.clone(),
                                     },
                                 )
@@ -643,19 +647,35 @@ mod tests {
         event.finalize(author).unwrap()
     }
 
-    async fn route_with(author_limit: Option<usize>) -> BTreeSet<RelayUrl> {
+    #[derive(Clone, Copy)]
+    enum RouteKind {
+        Publication,
+        Read,
+    }
+
+    async fn route_with(config: OutboxConfig, kind: RouteKind) -> BTreeSet<RelayUrl> {
         let (connections, mut pending) = mpsc::unbounded_channel();
         let fava = Fava::new(MemoryPublications, Arc::new(TestTransport(connections))).unwrap();
         let routing = fava.routing();
-        routing.install(Routers::new().with(Outbox::new(&fava, [relay("indexer")], author_limit)));
+        routing.install(Routers::new().with(Outbox::new(&fava, [relay("indexer")], config)));
 
         let author = Keys::generate();
-        let publication: Event = EventBuilder::new(Kind::TextNote, "outbox")
-            .custom_created_at(Timestamp::from_secs(2))
-            .finalize(&author)
-            .unwrap()
-            .into();
-        let route = routing.route(RouteRequest::publication(publication));
+        let route = routing.route(match kind {
+            RouteKind::Publication => {
+                let publication: Event = EventBuilder::new(Kind::TextNote, "outbox")
+                    .custom_created_at(Timestamp::from_secs(2))
+                    .finalize(&author)
+                    .unwrap()
+                    .into();
+                RouteRequest::publication(publication)
+            }
+            RouteKind::Read => RouteRequest::read(
+                [Filter::new()
+                    .kind(Kind::TextNote)
+                    .author(author.public_key())],
+                [],
+            ),
+        });
         let (connected, session) = pending.recv().await.expect("indexer connection");
         assert_eq!(connected, relay("indexer"));
         let (writes, mut written) = mpsc::unbounded_channel();
@@ -716,7 +736,7 @@ mod tests {
     #[tokio::test]
     async fn default_uses_every_author_write_relay() {
         assert_eq!(
-            route_with(None).await,
+            route_with(OutboxConfig::default(), RouteKind::Publication).await,
             BTreeSet::from([relay("one"), relay("two"), relay("three")])
         );
     }
@@ -724,9 +744,30 @@ mod tests {
     #[tokio::test]
     async fn configured_maximum_limits_author_write_relays() {
         assert_eq!(
-            route_with(Some(2)).await,
+            route_with(
+                OutboxConfig {
+                    author_max_write_relays: Some(2),
+                },
+                RouteKind::Publication,
+            )
+            .await,
             BTreeSet::from([relay("one"), relay("two")])
         );
+    }
+
+    #[tokio::test]
+    async fn author_write_limit_does_not_cap_read_author_routing() {
+        let default = route_with(OutboxConfig::default(), RouteKind::Read).await;
+        let limited = route_with(
+            OutboxConfig {
+                author_max_write_relays: Some(1),
+            },
+            RouteKind::Read,
+        )
+        .await;
+
+        assert_eq!(limited, default);
+        assert_eq!(limited.len(), RELAYS_PER_AUTHOR);
     }
 
     #[tokio::test]
@@ -734,7 +775,11 @@ mod tests {
         let (connections, _pending) = mpsc::unbounded_channel();
         let fava = Fava::new(MemoryPublications, Arc::new(TestTransport(connections))).unwrap();
         let routing = fava.routing();
-        routing.install(Routers::new().with(Outbox::new(&fava, [relay("indexer")], None)));
+        routing.install(Routers::new().with(Outbox::new(
+            &fava,
+            [relay("indexer")],
+            OutboxConfig::default(),
+        )));
         let author = Keys::generate();
         let event: Event = EventBuilder::new(Kind::TextNote, "outbox")
             .custom_created_at(Timestamp::from_secs(2))
