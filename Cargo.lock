@@ -407,6 +407,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-follows"
+version = "0.1.0"
+dependencies = [
+ "fava",
+ "fava-live",
+ "fava-publications",
+ "fava-relay",
+ "nostr",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "fava-live"
 version = "0.1.0"
 dependencies = [
