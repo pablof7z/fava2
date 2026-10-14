@@ -328,20 +328,17 @@ exclusive work consults no routers. Scope owns selection and read admission proj
 
 ## Assumptions
 
-- A1. The app passes its two stores as one value, `Stores { event_cache, publication_store }`
-  (an `EventStore` and a `PublicationStore`). `fava` builds Accounts, Events over the event cache,
-  the relay pool, Routing, Publications over the publication store, and Subscriptions. The user
-  settled `.stores({ event_cache: ...., unpublished_queue: .... })` on 2026-09-07 08:58, and
-  hedged the syntax ("just wild ideas", 08:34); `Stores { .. }` is an agent's spelling of that
-  shape.
-- A2. One constructor: `Fava::builder(stores)`, then optional `.auth_policy(policy)`,
-  `.transport(transport)` and `.done_when(f)` (what `PublicationState::published()` means for every
-  publication; default `fava_publications::default_done_when`,
-  [Publications](publications.md) A13a), then `.build()`, which reads the publication store and returns
-  `Result<Fava, StoreFailure>`. A builder because the relay pool needs the transport and policy
-  before any relay exists. The user sketched a list of policies (`.auth_policies([..])`, executed
-  one by one until one decides); master takes one policy, and `auth_policy` replaces the previous
-  one ([Authentication](authentication.md)).
+- A1. **Superseded assembly assumption (2026-10-14).** This previously prescribed one
+  `Stores { event_cache, publication_store }` value. The user's 2026-09-07 `.stores(...)` sketch
+  remains in Requested with its explicit "just wild ideas" qualification; `Stores { .. }` was an
+  agent spelling, not a settled public type. Current assembly is
+  `Fava::new(publication_store, event_cache, transport)`, where `event_cache` is
+  `Option<Arc<dyn EventCache>>` (A16). Fava builds Accounts, Events, Routing, Publications,
+  relay runtimes and Subscriptions from those direct inputs.
+- A2. **Superseded assembly assumption (2026-10-14).** This previously prescribed
+  `Fava::builder(stores)` and follow-up configuration methods. The direct constructor in A1 and
+  A16 replaces that builder; there is no `Stores` wrapper or compatibility constructor. The
+  user's policy-chain sketch remains historical Requested context, not a current builder API.
 - A3. Routers are listed with `routers(|fava| Routers::new().with(..))`, a closure that receives
   the otherwise complete `Fava`, so a router is built with the same `Fava` an app uses. It is
   called once; a second call panics. The user asked for `.routers([..])` at construction; the
