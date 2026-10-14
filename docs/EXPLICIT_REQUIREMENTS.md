@@ -628,6 +628,12 @@ explanations of the other three proposals:
   Current conversation; exact timestamp/session provenance is unavailable. Cache-read failure supplies
   empty cache data. It does not add an error result or error channel to queries or observers; physical
   backend failures remain internal to the cache owner except through its cache stats/status.
+- The user confirmed the expiry split:
+
+  > expired body notselected, causality stays.
+
+  2026-10-14, current conversation. Expiry hides an event body, but does not discard its deletion
+  or replacement effect, so later replay cannot resurrect a target or older coordinate version.
 - An agent answered the user's question about NMP storage: no particular engine or schema is needed,
   but an embedded ACID store with transactions and crash durability is, with atomic, crash-safe
   acceptance; the user agreed ("good answer. Yes.", 2026-08-19). On 2026-09-11 the user made
