@@ -642,6 +642,7 @@ name = "fava-follows"
 version = "0.1.0"
 dependencies = [
  "fava",
+ "fava-event-model",
  "fava-live",
  "fava-publications",
  "fava-relay",

@@ -4,8 +4,9 @@
 use std::collections::BTreeSet;
 
 use fava::{Request, Scoped};
+use fava_event_model::Event;
 use fava_live::Live;
-use nostr::prelude::{Filter, Kind, PublicKey, Tag};
+use nostr::prelude::{EventBuilder, Filter, Kind, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`.
 ///
@@ -28,11 +29,121 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
     records.map(|records| {
         records
             .iter()
-            .flat_map(|record| record.event().tags.iter().filter_map(followed_key))
+            .flat_map(|record| followed_keys(record.event()))
             .collect()
     })
 }
 
+/// The keys named by `event`'s readable kind-3 `p` rows, in the rows' order, keeping duplicates.
+///
+/// # Examples
+///
+/// ```
+/// use fava_event_model::Event;
+/// use fava_follows::followed_keys;
+/// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
+///
+/// let alice = Keys::generate().public_key();
+/// let list: Event = EventBuilder::new(Kind::ContactList, "")
+///     .tag(Tag::public_key(alice))
+///     .finalize(&Keys::generate())
+///     .unwrap()
+///     .into();
+///
+/// assert_eq!(followed_keys(&list), vec![alice]);
+/// ```
+///
+/// Any other kind names no contact-list rows, so it has no keys to read:
+///
+/// ```
+/// use fava_event_model::Event;
+/// use fava_follows::followed_keys;
+/// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
+///
+/// let note: Event = EventBuilder::new(Kind::TextNote, "hello")
+///     .tag(Tag::public_key(Keys::generate().public_key()))
+///     .finalize(&Keys::generate())
+///     .unwrap()
+///     .into();
+///
+/// assert!(followed_keys(&note).is_empty());
+/// ```
+pub fn followed_keys(event: &Event) -> Vec<PublicKey> {
+    if event.kind == Kind::ContactList {
+        event.tags.iter().filter_map(followed_key).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Builds the kind-3 contact list naming `keys`, derived from `base` if given.
+///
+/// With no base, this starts a fresh list with no content. With one, it preserves the base
+/// event's content and every one of its tags in order — including unreadable `p` rows, hint
+/// fields and duplicate unrelated rows — and appends each of `keys` absent from the base's
+/// readable keys, once each, at the end. The returned builder leaves `created_at` unset; the
+/// caller or the creating/signing edge that finalizes the event sets it.
+///
+/// # Examples
+///
+/// ```
+/// use fava_event_model::Event;
+/// use fava_follows::{followed_keys, follow};
+/// use nostr::prelude::{FinalizeEvent, Keys};
+///
+/// let alice = Keys::generate().public_key();
+/// let built: Event = follow(None, [alice]).finalize(&Keys::generate()).unwrap().into();
+///
+/// assert_eq!(followed_keys(&built), vec![alice]);
+/// ```
+pub fn follow(base: Option<&Event>, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder {
+    let (content, tags) = base
+        .map(|event| {
+            (
+                event.content.clone(),
+                event.tags.iter().cloned().collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or_default();
+    let mut known: BTreeSet<PublicKey> = tags.iter().filter_map(followed_key).collect();
+    let appended = keys
+        .into_iter()
+        .filter(|key| known.insert(*key))
+        .map(Tag::public_key);
+    EventBuilder::new(Kind::ContactList, content).tags(tags.into_iter().chain(appended))
+}
+
+/// Builds the kind-3 contact list removing `keys` from `base`'s readable `p` rows.
+///
+/// Every other row — unreadable `p` rows, hints and unrelated rows — and the base's content are
+/// preserved in order, including when removing the last key empties the list. The returned
+/// builder leaves `created_at` unset.
+///
+/// # Examples
+///
+/// ```
+/// use fava_event_model::Event;
+/// use fava_follows::{followed_keys, follow, unfollow};
+/// use nostr::prelude::{FinalizeEvent, Keys};
+///
+/// let alice = Keys::generate().public_key();
+/// let base: Event = follow(None, [alice]).finalize(&Keys::generate()).unwrap().into();
+/// let built: Event = unfollow(&base, [alice]).finalize(&Keys::generate()).unwrap().into();
+///
+/// assert!(followed_keys(&built).is_empty());
+/// ```
+pub fn unfollow(base: &Event, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder {
+    let removed: BTreeSet<PublicKey> = keys.into_iter().collect();
+    let tags = base
+        .tags
+        .iter()
+        .filter(|tag| followed_key(tag).is_none_or(|key| !removed.contains(&key)))
+        .cloned();
+    EventBuilder::new(Kind::ContactList, base.content.clone()).tags(tags)
+}
+
+/// The key named by one readable kind-3 `p` row, shared by `follows`, `followed_keys` and the
+/// editing helpers above.
 fn followed_key(tag: &Tag) -> Option<PublicKey> {
     let row = tag.as_slice();
     (row.first().is_some_and(|name| name == "p"))
@@ -269,5 +380,174 @@ mod tests {
             Err(tokio::sync::mpsc::error::TryRecvError::Empty
                 | tokio::sync::mpsc::error::TryRecvError::Disconnected)
         ));
+    }
+
+    mod editing {
+        use fava_event_model::Event;
+        use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
+
+        use super::super::{follow, followed_keys, unfollow};
+
+        fn finalize(builder: EventBuilder) -> Event {
+            builder.finalize(&Keys::generate()).unwrap().into()
+        }
+
+        fn list(tags: impl IntoIterator<Item = Tag>, content: &str) -> Event {
+            finalize(EventBuilder::new(Kind::ContactList, content).tags(tags))
+        }
+
+        fn malformed(row: &str) -> Tag {
+            Tag::parse(["p".to_owned(), row.to_owned()]).unwrap()
+        }
+
+        fn hinted(key: &nostr::prelude::PublicKey) -> Tag {
+            Tag::parse([
+                "p".to_owned(),
+                key.to_hex(),
+                "wss://relay.example".to_owned(),
+            ])
+            .unwrap()
+        }
+
+        fn unknown(value: &str) -> Tag {
+            Tag::parse(["x".to_owned(), value.to_owned()]).unwrap()
+        }
+
+        #[test]
+        fn followed_keys_reads_readable_p_rows_in_order_with_duplicates() {
+            let alice = Keys::generate().public_key();
+            let bob = Keys::generate().public_key();
+            let event = list(
+                [
+                    Tag::public_key(alice),
+                    malformed("not-hex"),
+                    unknown("chocolate is nice!"),
+                    Tag::public_key(bob),
+                    Tag::public_key(alice),
+                ],
+                "hello",
+            );
+
+            assert_eq!(followed_keys(&event), vec![alice, bob, alice]);
+        }
+
+        #[test]
+        fn followed_keys_ignores_a_non_contact_list_kind() {
+            let alice = Keys::generate().public_key();
+            let note =
+                finalize(EventBuilder::new(Kind::TextNote, "hi").tag(Tag::public_key(alice)));
+
+            assert!(followed_keys(&note).is_empty());
+        }
+
+        #[test]
+        fn follow_with_no_base_starts_a_fresh_kind3_list() {
+            let alice = Keys::generate().public_key();
+            let bob = Keys::generate().public_key();
+
+            let built = follow(None, [alice, bob]);
+
+            assert_eq!(built.kind, Kind::ContactList);
+            assert_eq!(built.content, "");
+            assert!(built.created_at.is_none());
+            assert_eq!(
+                built.tags.iter().cloned().collect::<Vec<_>>(),
+                vec![Tag::public_key(alice), Tag::public_key(bob)]
+            );
+        }
+
+        #[test]
+        fn follow_leaves_an_already_present_key_untouched() {
+            let alice = Keys::generate().public_key();
+            let base = list([Tag::public_key(alice)], "hello");
+
+            let built = follow(Some(&base), [alice]);
+
+            assert_eq!(
+                built.tags.iter().cloned().collect::<Vec<_>>(),
+                vec![Tag::public_key(alice)]
+            );
+            assert_eq!(built.content, "hello");
+            assert!(built.created_at.is_none());
+        }
+
+        #[test]
+        fn follow_appends_only_the_absent_keys_once_each_at_the_end() {
+            let alice = Keys::generate().public_key();
+            let bob = Keys::generate().public_key();
+            let base = list([Tag::public_key(alice)], "hello");
+
+            let built = follow(Some(&base), [alice, bob, bob]);
+
+            assert_eq!(
+                built.tags.iter().cloned().collect::<Vec<_>>(),
+                vec![Tag::public_key(alice), Tag::public_key(bob)]
+            );
+        }
+
+        #[test]
+        fn follow_preserves_malformed_hinted_and_duplicate_unknown_rows_and_content() {
+            let alice = Keys::generate().public_key();
+            let bob = Keys::generate().public_key();
+            let base_tags = vec![
+                malformed("not-hex"),
+                hinted(&alice),
+                unknown("chocolate is nice!"),
+                unknown("chocolate is nice!"),
+            ];
+            let base = list(base_tags.clone(), "I like fruit");
+
+            let built = follow(Some(&base), [bob]);
+
+            let mut expected = base_tags;
+            expected.push(Tag::public_key(bob));
+            assert_eq!(built.tags.iter().cloned().collect::<Vec<_>>(), expected);
+            assert_eq!(built.content, "I like fruit");
+        }
+
+        #[test]
+        fn unfollow_removes_only_readable_matching_rows() {
+            let alice = Keys::generate().public_key();
+            let bob = Keys::generate().public_key();
+            let base = list(
+                [
+                    malformed("not-hex"),
+                    Tag::public_key(alice),
+                    unknown("chocolate is nice!"),
+                    Tag::public_key(bob),
+                ],
+                "I like fruit",
+            );
+
+            let built = unfollow(&base, [alice]);
+
+            assert_eq!(
+                built.tags.iter().cloned().collect::<Vec<_>>(),
+                vec![
+                    malformed("not-hex"),
+                    unknown("chocolate is nice!"),
+                    Tag::public_key(bob),
+                ]
+            );
+            assert_eq!(built.content, "I like fruit");
+            assert!(built.created_at.is_none());
+        }
+
+        #[test]
+        fn unfollow_removing_the_last_key_keeps_unrelated_rows_and_order() {
+            let alice = Keys::generate().public_key();
+            let base = list(
+                [unknown("chocolate is nice!"), Tag::public_key(alice)],
+                "I like fruit",
+            );
+
+            let built = unfollow(&base, [alice]);
+
+            assert!(followed_keys(&finalize(built.clone())).is_empty());
+            assert_eq!(
+                built.tags.iter().cloned().collect::<Vec<_>>(),
+                vec![unknown("chocolate is nice!")]
+            );
+        }
     }
 }
