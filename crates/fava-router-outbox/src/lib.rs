@@ -122,10 +122,9 @@ impl Outbox {
             let records = held.records();
             if let Some(record) = records.snapshot().iter().find(|record| {
                 record.event().kind == Kind::RelayList && record.event().pubkey == *key
-            }) {
-                if let Some(entry) = entries.get_mut(key) {
-                    entry.state = State::List(Arc::new(RelayList::parse(record)));
-                }
+            }) && let Some(entry) = entries.get_mut(key)
+            {
+                entry.state = State::List(Arc::new(RelayList::parse(record)));
             }
             let task = self
                 .shared
@@ -135,10 +134,10 @@ impl Outbox {
             if let Some(entry) = entries.get_mut(key) {
                 entry.held = Some(task);
             }
-            if let Some((_, entry)) = evicted {
-                if let Some(held) = entry.held {
-                    held.abort();
-                }
+            if let Some((_, entry)) = evicted
+                && let Some(held) = entry.held
+            {
+                held.abort();
             }
         }
         drop(entries);
@@ -293,12 +292,11 @@ impl Drop for Lookup {
                 let pending = entries
                     .peek(key)
                     .is_some_and(|entry| matches!(entry.state, State::Pending));
-                if pending {
-                    if let Some(entry) = entries.pop(key) {
-                        if let Some(held) = entry.held {
-                            removed.push(held);
-                        }
-                    }
+                if pending
+                    && let Some(entry) = entries.pop(key)
+                    && let Some(held) = entry.held
+                {
+                    removed.push(held);
                 }
             }
         }
