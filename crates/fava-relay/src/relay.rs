@@ -145,13 +145,22 @@ impl Drop for Send {
 
 fn release_send(inner: &Inner, event_id: EventId, demand: u64) {
     let mut pending = inner.pending.lock().expect("relay pending lock poisoned");
+    let mut remove = false;
     if let Some(pending) = pending.get_mut(&event_id) {
         if let Some(answer) = pending.answers.iter_mut().find(|answer| answer.demand == demand) {
             answer.active = false;
+            answer.reply_on = (pending.sent_on != 0).then_some(pending.sent_on);
+        }
+        if pending.sent_on == 0 {
+            pending.answers.retain(|answer| answer.demand != demand);
         }
         pending.cancelled = !pending.answers.iter().any(|answer| answer.active);
-        inner.wake.notify_one();
+        remove = pending.answers.is_empty();
     }
+    if remove {
+        pending.remove(&event_id);
+    }
+    inner.wake.notify_one();
 }
 
 struct Pending {
@@ -166,6 +175,7 @@ struct PendingAnswer {
     sender: oneshot::Sender<Sent>,
     progress: Value<SendProgress>,
     active: bool,
+    reply_on: Option<u64>,
 }
 
 struct Request {
@@ -235,6 +245,7 @@ impl Relay {
                 sender: answer,
                 progress: progress.clone(),
                 active: true,
+                reply_on: None,
             });
             progress
         };
@@ -323,6 +334,7 @@ async fn run(inner: Arc<Inner>) {
             .is_err()
             || !has_session_work(&inner, connection)
         {
+            disconnect_pending(&inner, connection);
             disconnect_requests(&inner);
             continue;
         }
@@ -335,6 +347,7 @@ async fn run(inner: Arc<Inner>) {
                 }
             }
         }
+        disconnect_pending(&inner, connection);
         disconnect_requests(&inner);
     }
 }
@@ -357,6 +370,23 @@ fn discard_cancelled(inner: &Inner) {
         .lock()
         .expect("relay pending lock poisoned")
         .retain(|_, pending| !pending.cancelled);
+}
+
+fn disconnect_pending(inner: &Inner, connection: u64) {
+    inner
+        .pending
+        .lock()
+        .expect("relay pending lock poisoned")
+        .retain(|_, pending| {
+            pending
+                .answers
+                .retain(|answer| answer.active || answer.reply_on != Some(connection));
+            if pending.sent_on == connection {
+                pending.sent_on = 0;
+            }
+            pending.cancelled = !pending.answers.iter().any(|answer| answer.active);
+            !pending.answers.is_empty()
+        });
 }
 
 fn has_demand(inner: &Inner) -> bool {
@@ -821,6 +851,51 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn released_same_event_reply_ends_on_disconnect_before_another_send_retries() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            mpsc::unbounded_channel().0,
+        );
+        let event = event("shared late answer");
+        let old = relay.send(event.clone());
+        let connect = requested.recv().await.unwrap();
+        let (mut writes, incoming, first_session) = session();
+        assert!(connect.send(first_session).is_ok());
+        assert!(
+            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id)
+        );
+
+        let other = relay.send(event.clone());
+        let old_reply = old.release();
+        drop(incoming);
+
+        let reconnect = requested.recv().await.unwrap();
+        let (mut writes, incoming, second_session) = session();
+        assert!(reconnect.send(second_session).is_ok());
+        assert!(
+            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id)
+        );
+        incoming
+            .send(Ok(InboundFrame::Ok {
+                event_id: event.id,
+                accepted: true,
+                message: Some("stored".into()),
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            other.await,
+            Sent::Accepted {
+                message: "stored".into()
+            }
+        );
+        assert_eq!(old_reply.await, None);
     }
 
     #[tokio::test]

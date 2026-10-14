@@ -1304,8 +1304,9 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   made while that send is retained; another intent's send of the same event has its own count.
   After another destination of the same intent has `Accepted`, a send that has made at least 20
   attempts is given up locally: the owner releases it and does not retry that destination in that
-  run. The release retains only an answer already able to arrive on the current relay connection;
-  it creates neither a reconnect demand nor another event write. Wakes, polls and router
+  run. **Agent implementation assumption (2026-10-14):** the release retains only an answer
+  already able to arrive on the current relay connection; it creates neither a reconnect demand
+  nor another event write. Wakes, polls and router
   observations do not count. Give-up records no result, no count and no durable state; a later
   factual `Accepted` or `Refused` remains the destination's first answer. There is no deadline,
   invented refusal, intent-wide failure or relay retry policy here.
