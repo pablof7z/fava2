@@ -1058,6 +1058,10 @@ A subscription lives while it or any value derived from it is held. The last dro
 and drops its route immediately; a relay connection closes when nothing else holds it (A21).
 `fava.shutdown()` stops every subscription task.
 
+`Subscriptions::shutdown()` closes existing observations and releases their REQs and routes while
+leaving their last record snapshots readable. A later `subscribe` returns that already-closed
+shape; it does not introduce a second error result for subscription creation.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.

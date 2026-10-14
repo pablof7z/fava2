@@ -61,12 +61,15 @@ mod tests {
     use std::sync::Arc;
 
     use fava_event_model::{Event, EventRecord};
-    use fava_publications::Publications;
+    use fava_publications::{Publications, RecordSink};
     use fava_scope::{ResolvedScope, Scope, Sources};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
-    use tokio::sync::mpsc;
 
     use super::JsonPublicationStore;
+
+    fn discarded() -> RecordSink {
+        Arc::new(|_| {})
+    }
 
     #[test]
     fn reloads_the_full_record_and_resolved_scope() {
@@ -86,7 +89,7 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap()
             .into();
-        let publications = Publications::open(JsonPublicationStore::new(&directory), mpsc::unbounded_channel().0).unwrap();
+        let publications = Publications::open(JsonPublicationStore::new(&directory), discarded()).unwrap();
         let id = publications
             .publish(
                 EventRecord::new(Arc::new(event), BTreeMap::new()),
@@ -95,7 +98,7 @@ mod tests {
             .unwrap();
         drop(publications);
 
-        let reopened = Publications::open(JsonPublicationStore::new(&directory), mpsc::unbounded_channel().0).unwrap();
+        let reopened = Publications::open(JsonPublicationStore::new(&directory), discarded()).unwrap();
         let publication = reopened.publication(id).unwrap();
         assert_eq!(publication.scope, scope);
         assert_eq!(publication.record.relays().get(&relay), Some(&None));

@@ -815,7 +815,7 @@ approving an entire replacement API.
 - A21. A local producer may pass its own constructed event into the normal event flow without a
   redundant check. The facade/handle placement of that producer call is an API choice, not a second
   admission path.
-- A22. After `shutdown`, `accept` returns `Closed` for every event and every watch's signal closes;
+- A22. After `shutdown`, Events stops accepting updates and every observation signal closes;
   a watch keeps its last records readable. Dropping a watch unregisters it.
 - A23. `Clock`, `SystemClock` and `ManualClock` live in `fava-event-model` because stores share them;
   `fava-events` itself reads no clock.

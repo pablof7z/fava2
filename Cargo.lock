@@ -540,6 +540,7 @@ dependencies = [
  "fava-scope",
  "nostr",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

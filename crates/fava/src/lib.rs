@@ -1,6 +1,7 @@
 //! Thin assembly. Domain owners retain their own state and operations.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fava_accounts::Accounts;
@@ -10,13 +11,19 @@ use fava_events::Events;
 use fava_publications::{
     PublicationId, PublicationRecord, PublicationStore, Publications, PublishError, StoreFailure,
 };
-use fava_relay::{Relay, Transport};
+use fava_relay::{RecordSink, Relay, Transport};
 use fava_routing::Routing;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
 use fava_subscriptions::Subscriptions;
 pub use fava_subscriptions::{Demand, Request, Subscription};
 use nostr::prelude::{Filter, PublicKey, RelayUrl};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, watch};
+
+enum RecordMessage {
+    Record(EventRecord),
+    Drain(oneshot::Sender<()>),
+    Stop,
+}
 
 struct Inner {
     accounts: Accounts,
@@ -24,8 +31,13 @@ struct Inner {
     routing: Routing,
     transport: Arc<dyn Transport>,
     relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>,
-    records: mpsc::UnboundedSender<EventRecord>,
+    records: RecordSink,
+    record_control: mpsc::UnboundedSender<RecordMessage>,
+    record_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     defaults: Mutex<ResolvedScope>,
+    closed: AtomicBool,
+    shutdown: Mutex<Option<watch::Receiver<bool>>>,
+    shutdown_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// Assembles existing owners and only forwards full relay records to Events.
@@ -43,7 +55,13 @@ impl Fava {
         event_cache: Option<Arc<dyn EventCache>>,
         transport: Arc<dyn Transport>,
     ) -> Result<Self, StoreFailure> {
-        let (records, mut incoming) = mpsc::unbounded_channel();
+        let (record_control, mut incoming) = mpsc::unbounded_channel();
+        let records: RecordSink = {
+            let record_control = record_control.clone();
+            Arc::new(move |record| {
+                let _ = record_control.send(RecordMessage::Record(record));
+            })
+        };
         let events = Events::new(event_cache);
         let inner = Arc::new(Inner {
             accounts: Accounts::new(),
@@ -51,8 +69,13 @@ impl Fava {
             routing: Routing::new(),
             transport,
             relays: Mutex::new(BTreeMap::new()),
-            records,
+            records: Arc::clone(&records),
+            record_control,
+            record_thread: Mutex::new(None),
             defaults: Mutex::new(ResolvedScope::default()),
+            closed: AtomicBool::new(false),
+            shutdown: Mutex::new(None),
+            shutdown_task: Mutex::new(None),
         });
         let relay_owner = {
             let inner = Arc::downgrade(&inner);
@@ -80,16 +103,28 @@ impl Fava {
             inner.accounts.clone(),
             inner.routing.clone(),
             relay_owner,
-            inner.records.clone(),
+            Arc::clone(&inner.records),
         )?;
-        while let Ok(record) = incoming.try_recv() {
-            events.update(record);
-        }
-        std::thread::spawn(move || {
-            while let Some(record) = incoming.blocking_recv() {
-                events.update(record);
+        let record_thread = std::thread::spawn(move || {
+            while let Some(message) = incoming.blocking_recv() {
+                match message {
+                    RecordMessage::Record(record) => events.update(record),
+                    RecordMessage::Drain(done) => {
+                        while let Ok(message) = incoming.try_recv() {
+                            if let RecordMessage::Record(record) = message {
+                                events.update(record);
+                            }
+                        }
+                        let _ = done.send(());
+                    }
+                    RecordMessage::Stop => return,
+                }
             }
         });
+        *inner
+            .record_thread
+            .lock()
+            .expect("Fava record thread lock poisoned") = Some(record_thread);
         Ok(Self {
             inner,
             subscriptions,
@@ -144,10 +179,94 @@ impl Fava {
                 .clone(),
         }
     }
+
+    /// Stops the assembled owners. Calling it closes admission immediately;
+    /// awaiting it confirms all owner work has ended.
+    pub fn shutdown(&self) -> impl std::future::Future<Output = ()> + Send + 'static + use<> {
+        let inner = Arc::clone(&self.inner);
+        let subscriptions = self.subscriptions.clone();
+        let publications = self.publications.clone();
+        let (mut complete, starter) = {
+            let mut shutdown = inner.shutdown.lock().expect("Fava shutdown lock poisoned");
+            if let Some(complete) = shutdown.as_ref() {
+                (complete.clone(), None)
+            } else {
+                let (done, complete) = watch::channel(false);
+                *shutdown = Some(complete.clone());
+                (complete, Some(done))
+            }
+        };
+        if let Some(done) = starter {
+            // Admission closes when shutdown is called. The returned future
+            // only owns completion of work that has already been stopped.
+            inner.closed.store(true, Ordering::Release);
+            let publication_stop = publications.shutdown();
+            let subscription_stop = subscriptions.shutdown();
+            let relays = inner
+                .relays
+                .lock()
+                .expect("Fava relays lock poisoned")
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            let relay_stops = relays
+                .into_iter()
+                .map(|relay| relay.shutdown())
+                .collect::<Vec<_>>();
+            let routing_stop = inner.routing.shutdown();
+            let accounts_stop = inner.accounts.shutdown();
+            let task_inner = Arc::clone(&inner);
+            let task = tokio::spawn(async move {
+                publication_stop.await;
+                subscription_stop.await;
+                for relay in relay_stops {
+                    relay.await;
+                }
+                routing_stop.await;
+                accounts_stop.await;
+                let (drained, drain_complete) = oneshot::channel();
+                let _ = task_inner
+                    .record_control
+                    .send(RecordMessage::Drain(drained));
+                let _ = drain_complete.await;
+                let _ = task_inner.record_control.send(RecordMessage::Stop);
+                if let Some(record_thread) = task_inner
+                    .record_thread
+                    .lock()
+                    .expect("Fava record thread lock poisoned")
+                    .take()
+                {
+                    record_thread.join().expect("Fava record thread panicked");
+                }
+                // No producer is left. Events keeps its admitted records and closes
+                // retained signals without waiting on cache persistence.
+                task_inner.events.shutdown();
+                done.send_replace(true);
+            });
+            *inner
+                .shutdown_task
+                .lock()
+                .expect("Fava shutdown task lock poisoned") = Some(task);
+        }
+        async move {
+            while !*complete.borrow() {
+                complete
+                    .changed()
+                    .await
+                    .expect("Fava shutdown task ended before completion");
+            }
+        }
+    }
 }
 
 fn relay(inner: &Arc<Inner>, url: RelayUrl, account: Option<PublicKey>) -> Relay {
     let mut relays = inner.relays.lock().expect("Fava relays lock poisoned");
+    if inner.closed.load(Ordering::Acquire) {
+        if let Some(relay) = relays.get(&(url.clone(), account)) {
+            return relay.clone();
+        }
+        panic!("relay requested after Fava shutdown");
+    }
     relays
         .entry((url.clone(), account))
         .or_insert_with(|| Relay::new(url, Arc::clone(&inner.transport), inner.records.clone()))
@@ -195,7 +314,7 @@ mod tests {
     use fava_accounts::Signer;
     use fava_event_model::Event;
     use fava_publications::PublicationRecord;
-    use fava_relay::{BoxFuture, TransportError, TransportSession};
+    use fava_relay::{BoxFuture, OutboundFrame, TransportError, TransportSession, TransportWriter};
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
     use std::collections::{BTreeMap, BTreeSet};
@@ -219,12 +338,51 @@ mod tests {
 
     struct UnavailableTransport;
 
+    #[derive(Clone)]
+    struct ControlledTransport {
+        connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+    }
+
+    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+
+    impl TransportWriter for TestWriter {
+        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(frame);
+            Box::pin(async move { sent.map_err(|_| TransportError::new("test writer closed")) })
+        }
+    }
+
+    impl Transport for ControlledTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let connects = self.connects.clone();
+            Box::pin(async move {
+                let (session, connected) = oneshot::channel();
+                connects
+                    .send(session)
+                    .map_err(|_| TransportError::new("test transport closed"))?;
+                connected
+                    .await
+                    .map_err(|_| TransportError::new("test connection dropped"))
+            })
+        }
+
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Err(TransportError::new("no test document")) })
+        }
+    }
+
     impl Transport for UnavailableTransport {
         fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
             Box::pin(async { Err(TransportError::new("no test connection")) })
         }
 
-        fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
             Box::pin(async { Err(TransportError::new("no test document")) })
         }
     }
@@ -236,7 +394,10 @@ mod tests {
             Box::pin(async { Err(TransportError::new("no test connection")) })
         }
 
-        fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
             let documents = Arc::clone(&self.0);
             Box::pin(async move {
                 documents.fetch_add(1, Ordering::Relaxed);
@@ -248,7 +409,12 @@ mod tests {
     #[tokio::test]
     async fn relay_keeps_required_account_in_its_identity() {
         let documents = Arc::new(AtomicU64::new(0));
-        let fava = Fava::new(MemoryStore::default(), None, Arc::new(DocumentCountingTransport(Arc::clone(&documents)))).unwrap();
+        let fava = Fava::new(
+            MemoryStore::default(),
+            None,
+            Arc::new(DocumentCountingTransport(Arc::clone(&documents))),
+        )
+        .unwrap();
         let url = RelayUrl::parse("wss://relay.example").unwrap();
         let mut unscoped = fava.relay(url.clone(), None).nip11();
         let mut required = fava.relay(url, Some(Keys::generate().public_key())).nip11();
@@ -332,5 +498,85 @@ mod tests {
         relay(&fava.inner, relay_url, Some(second));
 
         assert_eq!(fava.inner.relays.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_retained_scoped_work_without_erasing_it() {
+        let fava = Fava::new(MemoryStore::default(), None, Arc::new(UnavailableTransport)).unwrap();
+        let signer = Arc::new(LocalSigner::new(Keys::generate()));
+        let public_key = signer.public_key();
+        fava.accounts().add_signer(signer).unwrap();
+        fava.accounts().select_account(public_key).unwrap();
+        let scoped = fava.default();
+        let subscription = scoped.subscribe(Filter::new().kind(Kind::TextNote));
+        let records = subscription.records();
+
+        let shutdown = fava.shutdown();
+        assert!(matches!(
+            scoped.sign(EventBuilder::new(Kind::TextNote, "after shutdown")),
+            Err(fava_accounts::SignError::Closed)
+        ));
+        shutdown.await;
+        fava.shutdown().await;
+        assert!(records.changes().changed().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn abandoned_shutdown_still_joins_transport_and_record_receiver() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryStore::default(),
+            None,
+            Arc::new(ControlledTransport { connects }),
+        )
+        .unwrap();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let subscription = fava
+            .scoped(Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .subscribe(Filter::new().kind(Kind::TextNote));
+        let records = subscription.records();
+        let session = requested.recv().await.unwrap();
+        let (writes, mut written) = mpsc::unbounded_channel();
+        let (_incoming, received) = mpsc::channel(1);
+        let (completion_started, started) = oneshot::channel();
+        let (complete, completion) = oneshot::channel();
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(writes)),
+                    incoming: received,
+                    completion: Box::pin(async move {
+                        let _ = completion_started.send(());
+                        let _ = completion.await;
+                    }),
+                })
+                .is_ok()
+        );
+        assert!(matches!(
+            written.recv().await,
+            Some(OutboundFrame::Req { .. })
+        ));
+
+        let initiating = fava.shutdown();
+        let shutdown = fava.shutdown();
+        tokio::pin!(shutdown);
+        drop(initiating);
+        started.await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut shutdown)
+                .await
+                .is_err()
+        );
+        complete.send(()).unwrap();
+        shutdown.await;
+
+        assert!(fava.inner.record_thread.lock().unwrap().is_none());
+        assert!(records.changes().changed().await.is_err());
     }
 }
