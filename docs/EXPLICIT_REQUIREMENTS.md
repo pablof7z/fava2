@@ -1851,6 +1851,10 @@ as directions on how agents work with the user.
 
 2026-10-14, current conversation. One unresolved local cache decision does not halt independent authorized work.
 
+> how the fuck could I possibly make a decision when for most of those there's literally a couple of fucking words referring to some obsucre shit I have no idea what it means? each fucking decision needs to have the stuff I need to make a fucking decision
+
+2026-10-14, current conversation; exact UTC time and session attribution unavailable.
+
 - Lean on what the user already settled over asking "10000 questions"; ask through spoken
   (text-to-speech) messages when a question needs the user (2026-07-14).
 - Never ask the user to decide something without its context: "you give me zero context and you tell
