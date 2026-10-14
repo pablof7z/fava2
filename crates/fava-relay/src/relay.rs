@@ -18,6 +18,12 @@ pub enum Sent {
     Refused { message: String },
 }
 
+/// Actual connection attempts made while this send is retained.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SendProgress {
+    pub attempts: u32,
+}
+
 /// A relay REQ's current wire progress. EOSE is progress only: holding a REQ
 /// continues to ask for later matching events.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -62,8 +68,15 @@ impl Drop for Req {
 
 pub struct Send {
     answer: oneshot::Receiver<Sent>,
+    progress: Value<SendProgress>,
     event_id: EventId,
     inner: Arc<Inner>,
+}
+
+impl Send {
+    pub fn progress(&self) -> Live<SendProgress> {
+        self.progress.live()
+    }
 }
 
 impl Future for Send {
@@ -107,6 +120,7 @@ impl Drop for Send {
 struct Pending {
     event: NostrEvent,
     answers: Vec<oneshot::Sender<Sent>>,
+    progress: Value<SendProgress>,
     sent_on: u64,
     cancelled: bool,
 }
@@ -156,25 +170,28 @@ impl Relay {
     pub fn send(&self, event: NostrEvent) -> Send {
         let (answer, receiver) = oneshot::channel();
         let event_id = event.id;
-        let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
-        pending
-            .entry(event.id)
-            .or_insert_with(|| Pending {
-                event,
-                answers: Vec::new(),
-                sent_on: 0,
-                cancelled: false,
-            })
-            .cancelled = false;
-        pending
-            .get_mut(&event_id)
-            .expect("pending event was inserted")
-            .answers
-            .push(answer);
-        drop(pending);
+        let progress = {
+            let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
+            pending
+                .entry(event.id)
+                .or_insert_with(|| Pending {
+                    event,
+                    answers: Vec::new(),
+                    progress: Value::new(SendProgress::default()),
+                    sent_on: 0,
+                    cancelled: false,
+                })
+                .cancelled = false;
+            let pending = pending
+                .get_mut(&event_id)
+                .expect("pending event was inserted");
+            pending.answers.push(answer);
+            pending.progress.clone()
+        };
         self.0.wake.notify_one();
         Send {
             answer: receiver,
+            progress,
             event_id,
             inner: Arc::clone(&self.0),
         }
@@ -244,6 +261,7 @@ async fn run(inner: Arc<Inner>) {
             inner.wake.notified().await;
             continue;
         }
+        note_send_attempt(&inner);
         let Ok(mut session) = inner.transport.connect(inner.relay.clone()).await else {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             continue;
@@ -267,6 +285,16 @@ async fn run(inner: Arc<Inner>) {
             }
         }
         disconnect_requests(&inner);
+    }
+}
+
+fn note_send_attempt(inner: &Inner) {
+    let pending = inner.pending.lock().expect("relay pending lock poisoned");
+    for pending in pending.values().filter(|pending| !pending.cancelled) {
+        let attempts = pending.progress.snapshot().attempts;
+        let _ = pending.progress.set(SendProgress {
+            attempts: attempts + 1,
+        });
     }
 }
 
@@ -550,6 +578,24 @@ mod tests {
                 incoming: received,
             },
         )
+    }
+
+    #[tokio::test]
+    async fn send_progress_counts_connections_while_the_send_is_retained() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            mpsc::unbounded_channel().0,
+        );
+
+        let send = relay.send(event("count connections"));
+        let _connection = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(send.progress().snapshot().attempts, 1);
     }
 
     #[tokio::test]
