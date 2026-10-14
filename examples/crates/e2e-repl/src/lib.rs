@@ -13,6 +13,7 @@ mod wait;
 
 pub use foundation::{
     AccountCommand, KeyCommand, ScopeCommand, live_author_request, subscribe_on, wait_for_eose,
+    wait_for_records,
 };
 pub use output::{CommandError, Output, event_output, tags_output};
 pub use run::{Commands, Session, States, run};

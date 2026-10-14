@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use clap::Subcommand;
 use fava::{Fava, Request, Scope, Sources, Subscription, Update};
-use fava_live::Live;
+use fava_event_model::EventRecord;
+use fava_live::{Level, Live};
 use fava_relay::ReqState;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{Filter, Keys, Kind, PublicKey, RelayUrl, ToBech32};
 
@@ -142,6 +144,49 @@ pub async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandErr
         }
     }
     Ok(())
+}
+
+/// Waits for the currently retained demands to reach EOSE and for the record
+/// observation to satisfy `done`. EOSE says the relay caught up; it does not
+/// prove that a later accepted relay occurrence has reached the observation.
+pub async fn wait_for_records(
+    subscription: &Subscription,
+    records: &mut Live<Arc<[EventRecord]>>,
+    mut done: impl FnMut(&[EventRecord]) -> bool,
+) -> Result<Level<Arc<[EventRecord]>>, CommandError> {
+    loop {
+        let level = records.level();
+        let demands = subscription.demands();
+        let mut complete = !demands.is_empty();
+        for demand in &demands {
+            let progress = demand.progress.snapshot();
+            match &progress.state {
+                ReqState::Closed(message) => {
+                    return Err(CommandError::new(format!(
+                        "{} closed the query: {message}",
+                        demand.relay
+                    )));
+                }
+                _ if progress.eose => {}
+                _ => complete = false,
+            }
+        }
+        if complete && done(level.value().as_ref()) {
+            return Ok(level);
+        }
+
+        let mut progress_changes = FuturesUnordered::new();
+        for demand in demands {
+            let mut progress = demand.progress;
+            progress_changes.push(async move { progress.changed().await });
+        }
+        tokio::select! {
+            changed = records.changed() => changed.map_err(|_| CommandError::new("the record observation closed"))?,
+            changed = progress_changes.next(), if !progress_changes.is_empty() => {
+                changed.expect("non-empty demand changes").map_err(|_| CommandError::new("the relay request closed"))?;
+            }
+        }
+    }
 }
 
 /// Builds the current live request path for an author set. Replacing `authors`
@@ -281,6 +326,83 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(records.snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn waits_for_relay_occurrence_after_eose() {
+        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryPublicationStore::new(),
+            None,
+            Arc::new(TestTransport { connects }),
+        )
+        .unwrap();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let keys = Keys::generate();
+        let subscription = subscribe_on(
+            &fava,
+            relay.clone(),
+            Filter::new().kind(Kind::TextNote).author(keys.public_key()),
+        );
+        let mut records = subscription.records();
+
+        let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (written, mut outbound) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(2);
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(written)),
+                    incoming: received,
+                })
+                .is_ok(),
+            "relay dropped the test connection"
+        );
+        let subscription_id = match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            OutboundFrame::Req { subscription_id, .. } => subscription_id,
+            frame => panic!("expected a query request, got {frame:?}"),
+        };
+        incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: subscription_id.clone(),
+            }))
+            .await
+            .unwrap();
+        wait_for_eose(&subscription).await.unwrap();
+
+        let event = EventBuilder::new(Kind::TextNote, "after eose")
+            .finalize(&keys)
+            .unwrap();
+        let mut waited = Box::pin(wait_for_records(&subscription, &mut records, |records| {
+            records.iter().any(|record| record.event().id == event.id)
+        }));
+        tokio::select! {
+            _ = &mut waited => panic!("EOSE completed record observation early"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id,
+                event: event.clone(),
+            }))
+            .await
+            .unwrap();
+        let level = tokio::time::timeout(Duration::from_secs(1), &mut waited)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(level.value().as_ref()[0].event().id, event.id);
+        assert!(matches!(
+            level.value().as_ref()[0].relays().get(&relay),
+            Some(Some(_))
+        ));
     }
 
     #[test]
