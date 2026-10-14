@@ -29,16 +29,12 @@ impl PublicationStore for MemoryPublicationStore {
             .collect())
     }
 
-    fn save(&self, publication: PublicationRecord) -> Result<(), StoreFailure> {
+    fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
         let mut records = self
             .records
             .lock()
             .expect("memory publication store poisoned");
-        if publication.is_terminal() {
-            records.remove(&publication.id);
-        } else {
-            records.insert(publication.id, publication);
-        }
+        records.insert(publication.id, publication.clone());
         Ok(())
     }
 }

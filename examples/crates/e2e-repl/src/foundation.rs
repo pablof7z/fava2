@@ -1,0 +1,275 @@
+//! Current shared REPL commands and read foundations.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use clap::Subcommand;
+use fava::{Fava, Request, Scope, Sources, Subscription, Update};
+use fava_live::Live;
+use fava_relay::ReqState;
+use fava_signer_local::LocalSigner;
+use nostr::prelude::{Filter, Keys, Kind, PublicKey, RelayUrl, ToBech32};
+
+use crate::{CommandError, Output, Session};
+
+/// `/key`, shared by each REPL that needs disposable test identities.
+#[derive(Subcommand)]
+pub enum KeyCommand {
+    /// Generates a key pair: `{ secret_key, public_key, public_key_hex }`.
+    Generate,
+}
+
+impl KeyCommand {
+    pub async fn run(self, _: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::Generate => {
+                let keys = Keys::generate();
+                Ok(Output::record([
+                    (
+                        "secret_key",
+                        keys.secret_key()
+                            .to_bech32()
+                            .expect("a generated secret key encodes as nsec")
+                            .into(),
+                    ),
+                    ("public_key", keys.public_key().into()),
+                    ("public_key_hex", keys.public_key().to_hex().into()),
+                ]))
+            }
+        }
+    }
+}
+
+/// `/account`, backed by Fava's assembled Accounts owner.
+#[derive(Subcommand)]
+pub enum AccountCommand {
+    /// Attaches this local secret key as a signer: `{ public_key }`.
+    #[command(name = "add-signer")]
+    AddSigner { secret_key: String },
+    /// Selects a known account for scoped signing: `{ public_key }`.
+    Select { public_key: PublicKey },
+}
+
+impl AccountCommand {
+    pub async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::AddSigner { secret_key } => {
+                let keys =
+                    Keys::parse(&secret_key).map_err(|error| CommandError::from_error(&error))?;
+                let public_key = session
+                    .fava()
+                    .accounts()
+                    .add_signer(Arc::new(LocalSigner::new(keys)))
+                    .map_err(|error| CommandError::from_error(&error))?;
+                Ok(Output::record([("public_key", public_key.into())]))
+            }
+            Self::Select { public_key } => {
+                session
+                    .fava()
+                    .accounts()
+                    .select_account(public_key)
+                    .map_err(|error| CommandError::from_error(&error))?;
+                Ok(Output::record([("public_key", public_key.into())]))
+            }
+        }
+    }
+}
+
+/// `/scope`, the shared default operation scope.
+#[derive(Subcommand)]
+pub enum ScopeCommand {
+    /// Makes later operations use exactly these relays unless they name their own.
+    Apply {
+        #[arg(long = "relay", required = true)]
+        relays: Vec<RelayUrl>,
+    },
+}
+
+impl ScopeCommand {
+    pub async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        let Self::Apply { relays } = self;
+        let relays: BTreeSet<_> = relays.into_iter().collect();
+        session.fava().apply(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::new()),
+                exclusive_relays: Update::set(Some(relays.clone())),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        Ok(Output::record([(
+            "relays",
+            Output::List(relays.iter().map(Into::into).collect()),
+        )]))
+    }
+}
+
+/// Opens one current public scoped read on exactly one relay.
+pub fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<Request>) -> Subscription {
+    fava.scoped(Scope {
+        sources: Sources {
+            on_relays: Some(BTreeSet::new()),
+            exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .subscribe(request)
+}
+
+/// Waits for every current relay demand to reach EOSE, failing on CLOSED.
+pub async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandError> {
+    for demand in subscription.demands() {
+        let mut progress = demand.progress;
+        loop {
+            let current = progress.snapshot();
+            match &current.state {
+                ReqState::Closed(message) => {
+                    return Err(CommandError::new(format!(
+                        "{} closed the query: {message}",
+                        demand.relay
+                    )));
+                }
+                _ if current.eose => break,
+                _ => progress
+                    .changed()
+                    .await
+                    .map_err(|_| CommandError::new("the relay request closed"))?,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Builds the current live request path for an author set. Replacing `authors`
+/// refilters the existing subscription instead of opening another read path.
+pub fn live_author_request(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> Request {
+    Request::live(
+        authors.map(move |authors| vec![Filter::new().kind(kind).authors(authors.iter().copied())]),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use e2e_support::MemoryPublicationStore;
+    use fava_relay::{
+        BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+        TransportWriter,
+    };
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys};
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::*;
+
+    #[derive(Clone)]
+    struct TestTransport {
+        connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+    }
+
+    impl Transport for TestTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let connects = self.connects.clone();
+            Box::pin(async move {
+                let (session, received) = oneshot::channel();
+                connects
+                    .send(session)
+                    .map_err(|_| TransportError::new("test transport stopped"))?;
+                received
+                    .await
+                    .map_err(|_| TransportError::new("test connection refused"))
+            })
+        }
+    }
+
+    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+
+    impl TransportWriter for TestWriter {
+        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(frame);
+            Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
+        }
+    }
+
+    #[tokio::test]
+    async fn live_authors_refilter_one_relay_subscription_after_eose() {
+        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryPublicationStore::new(),
+            None,
+            Arc::new(TestTransport { connects }),
+        )
+        .unwrap();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let direct = Keys::generate();
+        let replacement = Keys::generate();
+        let authors = fava_live::Value::new(BTreeSet::from([direct.public_key()]));
+        let subscription = subscribe_on(
+            &fava,
+            relay,
+            live_author_request(Kind::TextNote, authors.live()),
+        );
+        let records = subscription.records();
+        let mut changes = records.changes();
+
+        let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (written, mut outbound) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(2);
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(written)),
+                    incoming: received,
+                })
+                .is_ok(),
+            "relay dropped the test connection"
+        );
+        let subscription_id = match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id,
+            frame => panic!("expected a query request, got {frame:?}"),
+        };
+
+        let event = EventBuilder::new(Kind::TextNote, "direct")
+            .finalize(&direct)
+            .unwrap();
+        incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id: subscription_id.clone(),
+                event: event.clone(),
+            }))
+            .await
+            .unwrap();
+        incoming
+            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), wait_for_eose(&subscription))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(records.snapshot().as_ref()[0].event().id, event.id);
+
+        authors
+            .set(BTreeSet::from([replacement.public_key()]))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(records.snapshot().is_empty());
+    }
+}

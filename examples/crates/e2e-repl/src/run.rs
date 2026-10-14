@@ -1,69 +1,27 @@
 //! The engine: modes, prompting, the deadline, the session and the built-in commands.
 
 use std::any::{Any as AnyValue, TypeId};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::error::Error;
 use std::future::Future;
 use std::io::{self, IsTerminal, Write};
 use std::marker::PhantomData;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use clap::error::ErrorKind;
-use clap::{Command, FromArgMatches, Subcommand};
-use e2e_support::MemoryPublicationStore;
-use fava::{Fava, Stores};
-use fava_accounts::{Accounts, AccountsSnapshot};
-use fava_event_store_sqlite::SqliteEventStore;
-use fava_live::Live;
-use fava_relay::{
-    AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
-    AuthenticationPolicy,
-};
-use nostr::prelude::{PublicKey, ToBech32};
-
-use crate::event::Feed;
 use crate::input::{Reader, Script, Terminal};
 use crate::line::{self, Variables, Word};
 use crate::output::{CommandError, Output};
+use clap::error::ErrorKind;
+use clap::{Command, FromArgMatches, Subcommand};
+use e2e_support::MemoryPublicationStore;
+use fava::Fava;
+use fava_transport_websocket::WebSocketTransport;
+use nostr::prelude::ToBech32;
 
 /// No command runs longer than this, whatever it does.
 const DEADLINE: Duration = Duration::from_secs(30);
-
-static NEXT_EVENT_STORE: AtomicUsize = AtomicUsize::new(0);
-
-/// The session's current account, readable by a policy that is built before
-/// the session's `Fava` exists.
-#[derive(Clone)]
-pub struct CurrentAccount(Arc<OnceLock<Accounts>>);
-
-impl CurrentAccount {
-    /// The current account, or `None` while there is none or the session is
-    /// still being built.
-    pub fn get(&self) -> Option<PublicKey> {
-        self.0.get().and_then(Accounts::current_account)
-    }
-}
-
-/// The NIP-42 policy of a REPL that supplies none of its own: a relay's
-/// challenge is answered as the account it requires, else as the current
-/// account, and declined with neither.
-struct AsCurrentAccount(CurrentAccount);
-
-impl AuthenticationPolicy for AsCurrentAccount {
-    fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
-        let account = challenge.required_account.or_else(|| self.0.get());
-        Box::pin(async move {
-            account.map_or(AuthenticationDecision::Decline, |account| {
-                AuthenticationDecision::Authenticate { account }
-            })
-        })
-    }
-}
 
 /// An app's own commands: one clap `Subcommand` enum for the whole vertical.
 pub trait Commands: Subcommand + Send + 'static {
@@ -73,21 +31,10 @@ pub trait Commands: Subcommand + Send + 'static {
         session: &mut Session,
     ) -> impl Future<Output = Result<Output, CommandError>> + Send;
 
-    /// Completes the session's `Fava` while it is built, on the runtime: an app
-    /// that routes installs its routers here (`Fava::routers`). Every other app
-    /// keeps the default, which returns `fava` as it is.
+    /// Completes the session's `Fava` while it is built. Apps needing their own
+    /// setup do it here; the default keeps the assembled `Fava` unchanged.
     fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
         Ok(fava)
-    }
-
-    /// The policy that answers relays' NIP-42 challenges, chosen while the
-    /// session's `Fava` is built. The default answers as the account the relay
-    /// requires, else as the current account, and declines with neither. An app
-    /// that decides each challenge itself (a script answers it line by line)
-    /// returns its own and keeps its half in `states`, the same values
-    /// `Session::state` reads.
-    fn auth_policy(current: CurrentAccount, _states: &mut States) -> impl AuthenticationPolicy {
-        AsCurrentAccount(current)
     }
 }
 
@@ -110,50 +57,27 @@ impl States {
     }
 }
 
-/// One REPL session: the app's `Fava`, the account watches kept across lines
-/// and the app's own state.
+/// One REPL session: the app's `Fava` and its own state.
 pub struct Session {
     fava: Fava,
-    watches: BTreeMap<u64, Live<AccountsSnapshot>>,
-    feeds: BTreeMap<u64, Feed>,
     /// One value per type, made on first use.
     state: States,
-    /// Watches and feeds share one numbering.
-    last_watch: u64,
     shut_down: bool,
-    store: PathBuf,
 }
 
 impl Session {
-    /// Assembles the session's `Fava` over a per-process temporary event store.
+    /// Assembles the session's `Fava` through its current public construction path.
     pub(crate) fn new<C: Commands>() -> Result<Self, Box<dyn Error>> {
-        let store = std::env::temp_dir().join(format!(
-            "fava2-e2e-repl-{}-{}.db",
-            std::process::id(),
-            NEXT_EVENT_STORE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let event_store: SqliteEventStore = SqliteEventStore::create(&store, Default::default())?;
-        let accounts = Arc::new(OnceLock::new());
-        let mut state = States::default();
-        let fava = Fava::builder(Stores {
-            event_cache: event_store,
-            publication_store: MemoryPublicationStore::new(),
-        })
-        .auth_policy(C::auth_policy(
-            CurrentAccount(Arc::clone(&accounts)),
-            &mut state,
-        ))
-        .build()?;
+        let fava = Fava::new(
+            MemoryPublicationStore::new(),
+            None,
+            std::sync::Arc::new(WebSocketTransport::new()),
+        )?;
         let fava = C::configure(fava)?;
-        let _ = accounts.set(fava.accounts().clone());
         Ok(Self {
             fava,
-            watches: BTreeMap::new(),
-            feeds: BTreeMap::new(),
-            state,
-            last_watch: 0,
+            state: States::default(),
             shut_down: false,
-            store,
         })
     }
 
@@ -179,57 +103,18 @@ impl Session {
             .map_or_else(|| "fava".to_owned(), |npub| format!("{}…", &npub[..12]))
     }
 
-    /// Keeps `watch` past this line and returns the number later lines name it by.
-    pub(crate) fn add_watch(&mut self, watch: Live<AccountsSnapshot>) -> u64 {
-        self.last_watch += 1;
-        self.watches.insert(self.last_watch, watch);
-        self.last_watch
-    }
-
-    /// The watch under `number`.
-    pub(crate) fn watch(
-        &mut self,
-        number: u64,
-    ) -> Result<&mut Live<AccountsSnapshot>, CommandError> {
-        self.watches
-            .get_mut(&number)
-            .ok_or_else(|| CommandError::new(format!("no account watch {number}")))
-    }
-
-    /// Keeps `feed` past this line and returns the number later lines name it by.
-    pub(crate) fn add_feed(&mut self, feed: Feed) -> u64 {
-        self.last_watch += 1;
-        self.feeds.insert(self.last_watch, feed);
-        self.last_watch
-    }
-
-    /// The feed under `number`.
-    pub(crate) fn feed(&mut self, number: u64) -> Result<&mut Feed, CommandError> {
-        self.feeds
-            .get_mut(&number)
-            .ok_or_else(|| CommandError::new(format!("no event feed {number}")))
-    }
-
-    /// Stops keeping the watch under `number`.
-    pub(crate) fn remove_watch(&mut self, number: u64) {
-        self.watches.remove(&number);
-    }
-
     async fn shutdown(&mut self) {
         if !self.shut_down {
             self.shut_down = true;
-            self.fava.shutdown().await;
+            self.fava.routing().shutdown().await;
         }
     }
 
     /// Ends the session: drops every watch, then shuts `Fava` down unless
     /// `/shutdown` already did.
     async fn finish(mut self) {
-        self.watches.clear();
-        self.feeds.clear();
         self.state.clear();
         self.shutdown().await;
-        let _ = std::fs::remove_file(&self.store);
     }
 }
 
@@ -818,25 +703,6 @@ mod tests {
         *session.state::<Vec<u8>>() = vec![7];
         assert_eq!(*session.state::<String>(), "");
         assert_eq!(*session.state::<Vec<u8>>(), vec![7]);
-        session.finish().await;
-    }
-
-    #[tokio::test]
-    async fn account_watches_are_reached_by_number() {
-        let mut session = Session::new::<Test>().unwrap();
-        let accounts = session.fava().accounts();
-        let first = session.add_watch(accounts.live());
-        assert_eq!(first, 1);
-        assert!(session.watch(first).is_ok());
-        let error = session.watch(99).err().unwrap();
-        assert!(error.message().contains("99"));
-        session.remove_watch(first);
-        let error = session.watch(first).err().unwrap();
-        assert!(error.message().contains('1'));
-        let second = session.add_watch(accounts.live());
-        assert!(second > first);
-        assert!(session.watch(first).is_err());
-        assert!(session.watch(second).is_ok());
         session.finish().await;
     }
 }
