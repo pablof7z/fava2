@@ -21,9 +21,15 @@ fn runfile(path: &str) -> PathBuf {
 
 fn verifier() -> PathBuf {
     if std::env::var_os("TEST_SRCDIR").is_some() {
-        return runfile("examples/crates/e2e-support/nip01-wire");
+        let Some(runfile_path) = option_env!("FAVA_E2E_NIP01_WIRE_RUNFILE") else {
+            panic!("Bazel must declare the NIP-01 wire verifier runfile path");
+        };
+        return runfile(runfile_path);
     }
-    PathBuf::from(env!("CARGO_BIN_EXE_nip01_wire"))
+    PathBuf::from(
+        option_env!("CARGO_BIN_EXE_nip01_wire")
+            .expect("Cargo must provide the NIP-01 wire verifier artifact"),
+    )
 }
 
 #[test]

@@ -32,6 +32,9 @@ rust_test(
         "//examples/crates/e2e-support/live:fixture_files",
     ],
     env_inherit = ["PATH"],
+    rustc_env = {
+        "FAVA_E2E_NIP01_WIRE_RUNFILE": "$(rootpath :nip01-wire)",
+    },
 )
 
 rust_test(
@@ -47,6 +50,7 @@ rust_test(
     env_inherit = ["PATH"],
     rustc_env = {
         "FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)",
+        "FAVA_E2E_NIP01_WIRE_RUNFILE": "$(rootpath :nip01-wire)",
     },
     # The fixture-lifetime check permits its supervised failure to take 45s,
     # then requires the launcher's process-group cleanup to complete.
