@@ -19,6 +19,9 @@ the fallback relay because routes only grow.
 #     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
 #         Box::pin(async { Err(TransportError::new("offline doctest")) })
 #     }
+#     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+#         Box::pin(async { Err(TransportError::new("offline doctest")) })
+#     }
 # }
 # let fava = Fava::new(
 #     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-fallback-doctest")),
