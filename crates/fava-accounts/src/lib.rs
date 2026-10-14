@@ -606,12 +606,7 @@ impl Accounts {
             .admission
             .lock()
             .expect("Accounts admission poisoned");
-        let work = self
-            .owner
-            .runtime
-            .work
-            .begin()
-            .ok_or(SignError::Closed)?;
+        let work = self.owner.runtime.work.begin().ok_or(SignError::Closed)?;
         let (public_key, signer) = {
             let state = self
                 .owner
@@ -903,12 +898,12 @@ impl Owner {
             .values()
             .cloned()
             .collect();
+        self.runtime.work.close();
         drop(admission);
         for control in controls {
             control.stop();
         }
         self.runtime.wake_workers();
-        self.runtime.work.close();
         let _state = self.inner.state.lock().expect("Accounts lock poisoned");
         self.inner.value.close();
     }
@@ -925,6 +920,8 @@ impl Drop for Owner {
 mod tests {
     use super::*;
     use nostr::prelude::{Keys, Kind};
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     struct SignatureOnlySigner {
         public_key: PublicKey,
@@ -942,6 +939,28 @@ mod tests {
 
         fn sign(&self, _event: UnsignedEvent) -> Result<String, SignerError> {
             Ok(self.signature.clone())
+        }
+    }
+
+    struct BlockingSigner {
+        public_key: PublicKey,
+        started: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Signer for BlockingSigner {
+        fn public_key(&self) -> PublicKey {
+            self.public_key
+        }
+
+        fn availability(&self) -> SignerAvailability {
+            SignerAvailability::Available
+        }
+
+        fn sign(&self, _event: UnsignedEvent) -> Result<String, SignerError> {
+            self.started.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            Ok("00".repeat(64))
         }
     }
 
@@ -966,5 +985,43 @@ mod tests {
         assert_eq!(event.pubkey, account);
         assert_eq!(event.content, "signature only");
         assert_eq!(event.sig.to_string(), signature);
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_an_accepted_direct_sign_and_refuses_later_signs() {
+        let accounts = Accounts::new();
+        let account = Keys::generate().public_key();
+        let (started, accepted) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        accounts
+            .add_signer(Arc::new(BlockingSigner {
+                public_key: account,
+                started,
+                release: Mutex::new(blocked),
+            }))
+            .unwrap();
+        accounts.select_account(account).unwrap();
+
+        let signing_accounts = accounts.clone();
+        let signing = std::thread::spawn(move || {
+            signing_accounts.sign(EventBuilder::new(Kind::TextNote, "accepted"), None)
+        });
+        accepted.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let shutdown = accounts.shutdown();
+        tokio::pin!(shutdown);
+        assert!(matches!(
+            accounts.sign(EventBuilder::new(Kind::TextNote, "late"), None),
+            Err(SignError::Closed)
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut shutdown)
+                .await
+                .is_err()
+        );
+
+        release.send(()).unwrap();
+        signing.join().unwrap().unwrap();
+        shutdown.await;
     }
 }

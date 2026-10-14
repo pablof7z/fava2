@@ -381,7 +381,8 @@ impl Occurrences {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+    use std::time::Duration;
 
     use fava_event_model::{Event, EventRecord};
     use fava_live::Value;
@@ -513,5 +514,53 @@ mod tests {
         events.update(record.clone());
 
         assert_eq!(records.snapshot().as_ref().as_ref(), &[record]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn shutdown_waits_for_a_subscription_inside_admission_and_stops_its_live_task() {
+        let events = Events::new(None);
+        let (entered, admitted) = std_mpsc::channel();
+        let (release, blocked) = std_mpsc::channel();
+        let blocked = Arc::new(Mutex::new(blocked));
+        let subscriptions = Subscriptions::new(
+            events,
+            Routing::new(),
+            Arc::new(move |_, _| {
+                entered.send(()).unwrap();
+                blocked.lock().unwrap().recv().unwrap();
+                None
+            }),
+        );
+        let filters = Value::new(vec![nostr::prelude::Filter::new().kind(Kind::TextNote)]);
+        let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
+        let subscribing_owner = subscriptions.clone();
+        let subscribing = tokio::spawn(async move {
+            subscribing_owner.subscribe(
+                Request::live(filters.live()),
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        exclusive_relays: Update::set(Some(std::collections::BTreeSet::from([
+                            relay,
+                        ]))),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+        });
+        admitted.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let stopping_owner = subscriptions.clone();
+        let mut stopping = tokio::spawn(async move { stopping_owner.shutdown().await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut stopping)
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        let subscription = subscribing.await.unwrap();
+        let mut changes = subscription.records().changes();
+        stopping.await.unwrap();
+        assert!(changes.changed().await.is_err());
     }
 }

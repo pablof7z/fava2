@@ -65,6 +65,14 @@ impl Req {
     }
 
     pub fn filters(&self, filters: Vec<Filter>) {
+        let _admission = self
+            .inner
+            .admission
+            .lock()
+            .expect("relay admission lock poisoned");
+        if self.inner.closed.load(Ordering::Acquire) {
+            return;
+        }
         move_demand(&self.inner, self.demand, self.progress.clone(), filters);
         self.inner.wake.notify_one();
     }
@@ -213,9 +221,11 @@ struct Inner {
     wake: Notify,
     admission: Mutex<()>,
     closed: AtomicBool,
+    stopping: watch::Sender<bool>,
     runtime: Mutex<Option<tokio::task::JoinHandle<()>>>,
     document_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     shutdown: Mutex<Option<watch::Receiver<bool>>>,
+    shutdown_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// One shared reconnecting relay runtime.
@@ -223,11 +233,8 @@ struct Inner {
 pub struct Relay(Arc<Inner>);
 
 impl Relay {
-    pub fn new(
-        relay: RelayUrl,
-        transport: Arc<dyn Transport>,
-        records: RecordSink,
-    ) -> Self {
+    pub fn new(relay: RelayUrl, transport: Arc<dyn Transport>, records: RecordSink) -> Self {
+        let (stopping, _) = watch::channel(false);
         let relay = Self(Arc::new(Inner {
             relay,
             transport,
@@ -242,9 +249,11 @@ impl Relay {
             wake: Notify::new(),
             admission: Mutex::new(()),
             closed: AtomicBool::new(false),
+            stopping,
             runtime: Mutex::new(None),
             document_tasks: Mutex::new(Vec::new()),
             shutdown: Mutex::new(None),
+            shutdown_task: Mutex::new(None),
         }));
         let task = tokio::spawn(run(Arc::clone(&relay.0)));
         *relay.0.runtime.lock().expect("relay runtime lock poisoned") = Some(task);
@@ -252,7 +261,11 @@ impl Relay {
     }
 
     pub fn send(&self, event: NostrEvent) -> Send {
-        let _admission = self.0.admission.lock().expect("relay admission lock poisoned");
+        let _admission = self
+            .0
+            .admission
+            .lock()
+            .expect("relay admission lock poisoned");
         let (answer, receiver) = oneshot::channel();
         let event_id = event.id;
         let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
@@ -304,7 +317,11 @@ impl Relay {
     /// Retains one ordinary Nostr REQ. Events remain ordinary full records on
     /// the relay's record channel; EOSE never completes this demand.
     pub fn request(&self, filters: Vec<Filter>) -> Req {
-        let _admission = self.0.admission.lock().expect("relay admission lock poisoned");
+        let _admission = self
+            .0
+            .admission
+            .lock()
+            .expect("relay admission lock poisoned");
         let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
         let progress = Value::new(ReqProgress::default());
         if self.0.closed.load(Ordering::Acquire) {
@@ -331,80 +348,107 @@ impl Relay {
     /// a later connection opens. Observing it does not open a connection.
     pub fn nip11(&self) -> Live<DocumentState> {
         let fetch = {
-            let _admission = self.0.admission.lock().expect("relay admission lock poisoned");
+            let _admission = self
+                .0
+                .admission
+                .lock()
+                .expect("relay admission lock poisoned");
             !self.0.closed.load(Ordering::Acquire)
                 && !self.0.document_requested.swap(true, Ordering::AcqRel)
         };
-        if fetch { fetch_document(Arc::clone(&self.0)); }
+        if fetch {
+            fetch_document(Arc::clone(&self.0));
+        }
         self.0.document.live()
     }
 
     /// Stops new relay work, closes retained REQs and waits for runtime and
     /// document tasks. Open sends complete with `None`, never a made-up reply.
     pub fn shutdown(&self) -> impl Future<Output = ()> + std::marker::Send + 'static + use<> {
-        let _admission = self.0.admission.lock().expect("relay admission lock poisoned");
+        let _admission = self
+            .0
+            .admission
+            .lock()
+            .expect("relay admission lock poisoned");
         let (mut complete, work) = {
-            let mut shutdown = self.0.shutdown.lock().expect("relay shutdown lock poisoned");
+            let mut shutdown = self
+                .0
+                .shutdown
+                .lock()
+                .expect("relay shutdown lock poisoned");
             if let Some(complete) = shutdown.as_ref() {
                 (complete.clone(), None)
             } else {
                 let (done, complete) = watch::channel(false);
                 *shutdown = Some(complete.clone());
                 self.0.closed.store(true, Ordering::Release);
+                self.0.stopping.send_replace(true);
                 self.0.document.close();
                 self.0.wake.notify_waiters();
                 {
-            let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
-            pending.clear();
-        }
-        {
-            let mut requests = self
-                .0
-                .requests
-                .lock()
-                .expect("relay requests lock poisoned");
-            for request in requests.values_mut() {
-                set_progress(
-                    request,
-                    ReqProgress {
-                        state: ReqState::Closed("fava shut down".into()),
-                        eose: false,
-                    },
-                );
-            }
-            requests.clear();
-        }
+                    let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
+                    pending.clear();
+                }
+                {
+                    let mut requests = self
+                        .0
+                        .requests
+                        .lock()
+                        .expect("relay requests lock poisoned");
+                    for request in requests.values_mut() {
+                        set_progress(
+                            request,
+                            ReqProgress {
+                                state: ReqState::Closed("fava shut down".into()),
+                                eose: false,
+                            },
+                        );
+                        for demand in request.demands.values() {
+                            demand.close();
+                        }
+                    }
+                    requests.clear();
+                }
                 let runtime = self
-            .0
-            .runtime
-            .lock()
-            .expect("relay runtime lock poisoned")
-            .take();
+                    .0
+                    .runtime
+                    .lock()
+                    .expect("relay runtime lock poisoned")
+                    .take();
                 let documents = std::mem::take(
-            &mut *self
-                .0
-                .document_tasks
-                .lock()
-                .expect("relay document tasks lock poisoned"),
+                    &mut *self
+                        .0
+                        .document_tasks
+                        .lock()
+                        .expect("relay document tasks lock poisoned"),
                 );
                 (complete, Some((done, runtime, documents)))
             }
         };
-        async move {
-            let Some((done, runtime, documents)) = work else {
-                while !*complete.borrow() {
-                    if complete.changed().await.is_err() { return; }
+        if let Some((done, runtime, documents)) = work {
+            let task = tokio::spawn(async move {
+                if let Some(runtime) = runtime {
+                    let _ = runtime.await;
                 }
-                return;
-            };
-            if let Some(runtime) = runtime {
-                let _ = runtime.await;
+                for document in documents {
+                    document.abort();
+                    let _ = document.await;
+                }
+                done.send_replace(true);
+            });
+            *self
+                .0
+                .shutdown_task
+                .lock()
+                .expect("relay shutdown task lock poisoned") = Some(task);
+        }
+        async move {
+            while !*complete.borrow() {
+                complete
+                    .changed()
+                    .await
+                    .expect("relay shutdown task ended before completion");
             }
-            for document in documents {
-                document.abort();
-                let _ = document.await;
-            }
-            done.send_replace(true);
         }
     }
 }
@@ -416,7 +460,10 @@ fn connected(inner: &Arc<Inner>) {
 }
 
 fn fetch_document(inner: Arc<Inner>) {
-    let _admission = inner.admission.lock().expect("relay admission lock poisoned");
+    let _admission = inner
+        .admission
+        .lock()
+        .expect("relay admission lock poisoned");
     if inner.closed.load(Ordering::Acquire) {
         return;
     }
@@ -547,25 +594,49 @@ async fn run(inner: Arc<Inner>) {
         } = session;
         connection += 1;
         connected(&inner);
-        if write_pending(&inner, &writer, connection).await.is_err()
-            || !has_session_work(&inner, connection)
+        if write_pending_until_stopped(&inner, &writer, connection)
+            .await
+            .is_ok()
+            && has_session_work(&inner, connection)
         {
-            disconnect_pending(&inner, connection);
-            disconnect_requests(&inner);
-            continue;
-        }
-        loop {
-            tokio::select! {
-                _ = inner.wake.notified() => if write_pending(&inner, &writer, connection).await.is_err() || !has_session_work(&inner, connection) { break; },
-                frame = incoming.recv() => match frame {
-                    Some(Ok(frame)) => if !receive(&inner, frame, connection) { break; },
-                    Some(Err(_)) | None => break,
+            loop {
+                tokio::select! {
+                    _ = inner.wake.notified() => {
+                        if inner.closed.load(Ordering::Acquire)
+                            || write_pending_until_stopped(&inner, &writer, connection).await.is_err()
+                            || !has_session_work(&inner, connection)
+                        {
+                            break;
+                        }
+                    },
+                    frame = incoming.recv() => match frame {
+                        Some(Ok(frame)) => if !receive(&inner, frame, connection) { break; },
+                        Some(Err(_)) | None => break,
+                    }
                 }
             }
         }
         completion.await;
         disconnect_pending(&inner, connection);
         disconnect_requests(&inner);
+    }
+}
+
+async fn write_pending_until_stopped(
+    inner: &Inner,
+    writer: &Arc<dyn crate::TransportWriter>,
+    connection: u64,
+) -> Result<(), ()> {
+    let mut stopping = inner.stopping.subscribe();
+    if *stopping.borrow() {
+        return Err(());
+    }
+    tokio::select! {
+        result = write_pending(inner, writer, connection) => result,
+        changed = stopping.changed() => {
+            let _ = changed;
+            Err(())
+        }
     }
 }
 
@@ -835,6 +906,8 @@ mod tests {
         permits: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>>,
     }
 
+    struct ErrorWriter;
+
     fn record_sink(records: mpsc::UnboundedSender<EventRecord>) -> RecordSink {
         Arc::new(move |record| {
             let _ = records.send(record);
@@ -867,6 +940,12 @@ mod tests {
                     .await
                     .ok_or_else(|| TransportError::new("test connection closed"))
             })
+        }
+    }
+
+    impl TransportWriter for ErrorWriter {
+        fn write(&self, _: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            Box::pin(async { Err(TransportError::new("controlled write failure")) })
         }
     }
 
@@ -1346,6 +1425,7 @@ mod tests {
         let (_writes, _incoming, session) = session();
         assert!(connect.send(session).is_ok());
 
+        let mut document = relay.nip11();
         relay.shutdown().await;
 
         assert_eq!(send.await, None);
@@ -1353,10 +1433,17 @@ mod tests {
             request.progress().snapshot().state,
             ReqState::Closed(ref message) if message == "fava shut down"
         ));
+        let closed = request.progress().snapshot();
+        request.filters(vec![Filter::new().kind(Kind::Metadata)]);
+        assert_eq!(*request.progress().snapshot(), *closed);
+        assert!(request.progress().changes().changed().await.is_err());
+        assert_eq!(relay.send(event("after shutdown")).await, None);
+        assert!(document.changed().await.is_err());
+        assert!(relay.nip11().changed().await.is_err());
     }
 
     #[tokio::test]
-    async fn shutdown_waits_for_physical_transport_completion() {
+    async fn abandoned_shutdown_cancels_a_blocked_write_and_waits_for_physical_completion() {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let relay = Relay::new(
             RelayUrl::parse("wss://relay.example").unwrap(),
@@ -1366,29 +1453,113 @@ mod tests {
         let _request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
         let session = requested.recv().await.unwrap();
         let (writes, mut written) = mpsc::unbounded_channel();
+        let (_permits, permitted) = mpsc::unbounded_channel();
         let (_incoming, received) = mpsc::channel(1);
+        let (completion_started, started) = oneshot::channel();
         let (completed, completion) = oneshot::channel();
-        assert!(session
-            .send(TransportSession {
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(GateWriter {
+                        writes,
+                        permits: Arc::new(tokio::sync::Mutex::new(permitted)),
+                    }),
+                    incoming: received,
+                    completion: Box::pin(async move {
+                        let _ = completion_started.send(());
+                        let _ = completion.await;
+                    }),
+                })
+                .is_ok()
+        );
+        assert!(matches!(
+            written.recv().await,
+            Some(OutboundFrame::Req { .. })
+        ));
+
+        let initiating = relay.shutdown();
+        let shutdown = relay.shutdown();
+        tokio::pin!(shutdown);
+        drop(initiating);
+        started.await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut shutdown,)
+                .await
+                .is_err()
+        );
+        completed.send(()).unwrap();
+        shutdown.await;
+    }
+
+    #[tokio::test]
+    async fn every_acquired_session_completes_after_initial_failure_or_no_work() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let session = requested.recv().await.unwrap();
+        let (_incoming, received) = mpsc::channel(1);
+        let (failed_completed, failed_completion) = oneshot::channel();
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(ErrorWriter),
+                    incoming: received,
+                    completion: Box::pin(async move {
+                        let _ = failed_completed.send(());
+                    }),
+                })
+                .is_ok()
+        );
+        failed_completion.await.unwrap();
+
+        let next = requested.recv().await.unwrap();
+        drop(request);
+        let (writes, _written) = mpsc::unbounded_channel();
+        let (_incoming, received) = mpsc::channel(1);
+        let (idle_completed, idle_completion) = oneshot::channel();
+        assert!(
+            next.send(TransportSession {
                 writer: Arc::new(TestWriter(writes)),
                 incoming: received,
                 completion: Box::pin(async move {
-                    let _ = completion.await;
+                    let _ = idle_completed.send(());
                 }),
             })
-            .is_ok());
-        assert!(matches!(written.recv().await, Some(OutboundFrame::Req { .. })));
+            .is_ok()
+        );
+        idle_completion.await.unwrap();
+        relay.shutdown().await;
+    }
 
-        let shutdown = relay.shutdown();
-        tokio::pin!(shutdown);
-        assert!(tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            &mut shutdown,
-        )
-        .await
-        .is_err());
-        completed.send(()).unwrap();
-        shutdown.await;
+    #[tokio::test]
+    async fn shutdown_owns_an_in_flight_document_after_the_first_waiter_is_dropped() {
+        let (connects, _connections) = mpsc::unbounded_channel();
+        let (documents, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(DocumentTransport {
+                connects,
+                documents,
+            }),
+            discarded_records(),
+        );
+        let mut document = relay.nip11();
+        let pending = requested.recv().await.unwrap();
+
+        let initiating = relay.shutdown();
+        drop(initiating);
+        relay.shutdown().await;
+
+        assert!(
+            pending
+                .send(Ok(Some(serde_json::json!({"name": "late"}))))
+                .is_err()
+        );
+        assert!(document.changed().await.is_err());
     }
 
     #[tokio::test]

@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 enum RecordMessage {
     Record(EventRecord),
     Drain(oneshot::Sender<()>),
-    Stop(oneshot::Sender<()>),
+    Stop,
 }
 
 struct Inner {
@@ -37,6 +37,7 @@ struct Inner {
     defaults: Mutex<ResolvedScope>,
     closed: AtomicBool,
     shutdown: Mutex<Option<watch::Receiver<bool>>>,
+    shutdown_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// Assembles existing owners and only forwards full relay records to Events.
@@ -74,6 +75,7 @@ impl Fava {
             defaults: Mutex::new(ResolvedScope::default()),
             closed: AtomicBool::new(false),
             shutdown: Mutex::new(None),
+            shutdown_task: Mutex::new(None),
         });
         let relay_owner = {
             let inner = Arc::downgrade(&inner);
@@ -115,10 +117,7 @@ impl Fava {
                         }
                         let _ = done.send(());
                     }
-                    RecordMessage::Stop(done) => {
-                        let _ = done.send(());
-                        return;
-                    }
+                    RecordMessage::Stop => return,
                 }
             }
         });
@@ -197,7 +196,7 @@ impl Fava {
                 (complete, Some(done))
             }
         };
-        let stopping = starter.map(|done| {
+        if let Some(done) = starter {
             // Admission closes when shutdown is called. The returned future
             // only owns completion of work that has already been stopped.
             inner.closed.store(true, Ordering::Release);
@@ -216,57 +215,46 @@ impl Fava {
                 .collect::<Vec<_>>();
             let routing_stop = inner.routing.shutdown();
             let accounts_stop = inner.accounts.shutdown();
-            (
-                done,
-                publication_stop,
-                subscription_stop,
-                relay_stops,
-                routing_stop,
-                accounts_stop,
-            )
-        });
-        async move {
-            let Some((
-                done,
-                publication_stop,
-                subscription_stop,
-                relay_stops,
-                routing_stop,
-                accounts_stop,
-            )) = stopping
-            else {
-                while !*complete.borrow() {
-                    if complete.changed().await.is_err() {
-                        return;
-                    }
+            let task_inner = Arc::clone(&inner);
+            let task = tokio::spawn(async move {
+                publication_stop.await;
+                subscription_stop.await;
+                for relay in relay_stops {
+                    relay.await;
                 }
-                return;
-            };
-            publication_stop.await;
-            subscription_stop.await;
-            for relay in relay_stops {
-                relay.await;
-            }
-            routing_stop.await;
-            accounts_stop.await;
-            let (drained, drain_complete) = oneshot::channel();
-            let _ = inner.record_control.send(RecordMessage::Drain(drained));
-            let _ = drain_complete.await;
-            let (stopped, stop_complete) = oneshot::channel();
-            let _ = inner.record_control.send(RecordMessage::Stop(stopped));
-            let _ = stop_complete.await;
-            if let Some(record_thread) = inner
-                .record_thread
+                routing_stop.await;
+                accounts_stop.await;
+                let (drained, drain_complete) = oneshot::channel();
+                let _ = task_inner
+                    .record_control
+                    .send(RecordMessage::Drain(drained));
+                let _ = drain_complete.await;
+                let _ = task_inner.record_control.send(RecordMessage::Stop);
+                if let Some(record_thread) = task_inner
+                    .record_thread
+                    .lock()
+                    .expect("Fava record thread lock poisoned")
+                    .take()
+                {
+                    record_thread.join().expect("Fava record thread panicked");
+                }
+                // No producer is left. Events keeps its admitted records and closes
+                // retained signals without waiting on cache persistence.
+                task_inner.events.shutdown();
+                done.send_replace(true);
+            });
+            *inner
+                .shutdown_task
                 .lock()
-                .expect("Fava record thread lock poisoned")
-                .take()
-            {
-                record_thread.join().expect("Fava record thread panicked");
+                .expect("Fava shutdown task lock poisoned") = Some(task);
+        }
+        async move {
+            while !*complete.borrow() {
+                complete
+                    .changed()
+                    .await
+                    .expect("Fava shutdown task ended before completion");
             }
-            // No producer is left. Events keeps its admitted records and closes
-            // retained signals without waiting on cache persistence.
-            inner.events.shutdown();
-            done.send_replace(true);
         }
     }
 }
@@ -326,7 +314,7 @@ mod tests {
     use fava_accounts::Signer;
     use fava_event_model::Event;
     use fava_publications::PublicationRecord;
-    use fava_relay::{BoxFuture, TransportError, TransportSession};
+    use fava_relay::{BoxFuture, OutboundFrame, TransportError, TransportSession, TransportWriter};
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
     use std::collections::{BTreeMap, BTreeSet};
@@ -349,6 +337,42 @@ mod tests {
     }
 
     struct UnavailableTransport;
+
+    #[derive(Clone)]
+    struct ControlledTransport {
+        connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+    }
+
+    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+
+    impl TransportWriter for TestWriter {
+        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(frame);
+            Box::pin(async move { sent.map_err(|_| TransportError::new("test writer closed")) })
+        }
+    }
+
+    impl Transport for ControlledTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let connects = self.connects.clone();
+            Box::pin(async move {
+                let (session, connected) = oneshot::channel();
+                connects
+                    .send(session)
+                    .map_err(|_| TransportError::new("test transport closed"))?;
+                connected
+                    .await
+                    .map_err(|_| TransportError::new("test connection dropped"))
+            })
+        }
+
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Err(TransportError::new("no test document")) })
+        }
+    }
 
     impl Transport for UnavailableTransport {
         fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
@@ -494,6 +518,65 @@ mod tests {
         ));
         shutdown.await;
         fava.shutdown().await;
+        assert!(records.changes().changed().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn abandoned_shutdown_still_joins_transport_and_record_receiver() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryStore::default(),
+            None,
+            Arc::new(ControlledTransport { connects }),
+        )
+        .unwrap();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let subscription = fava
+            .scoped(Scope {
+                sources: Sources {
+                    exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .subscribe(Filter::new().kind(Kind::TextNote));
+        let records = subscription.records();
+        let session = requested.recv().await.unwrap();
+        let (writes, mut written) = mpsc::unbounded_channel();
+        let (_incoming, received) = mpsc::channel(1);
+        let (completion_started, started) = oneshot::channel();
+        let (complete, completion) = oneshot::channel();
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(writes)),
+                    incoming: received,
+                    completion: Box::pin(async move {
+                        let _ = completion_started.send(());
+                        let _ = completion.await;
+                    }),
+                })
+                .is_ok()
+        );
+        assert!(matches!(
+            written.recv().await,
+            Some(OutboundFrame::Req { .. })
+        ));
+
+        let initiating = fava.shutdown();
+        let shutdown = fava.shutdown();
+        tokio::pin!(shutdown);
+        drop(initiating);
+        started.await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut shutdown)
+                .await
+                .is_err()
+        );
+        complete.send(()).unwrap();
+        shutdown.await;
+
+        assert!(fava.inner.record_thread.lock().unwrap().is_none());
         assert!(records.changes().changed().await.is_err());
     }
 }

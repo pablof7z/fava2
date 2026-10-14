@@ -154,10 +154,7 @@ pub struct Publications {
 }
 
 impl Publications {
-    pub fn open(
-        store: impl PublicationStore,
-        emitted: RecordSink,
-    ) -> Result<Self, StoreFailure> {
+    pub fn open(store: impl PublicationStore, emitted: RecordSink) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
         let records = store
             .load()?
@@ -724,6 +721,30 @@ mod tests {
         second_update_started: Arc<Mutex<Option<std_mpsc::Sender<()>>>>,
     }
 
+    #[derive(Clone)]
+    struct BlockingAdmissionStore {
+        records: Arc<Mutex<Vec<PublicationRecord>>>,
+        started: Arc<Mutex<Option<std_mpsc::Sender<()>>>>,
+        release: Arc<Mutex<std_mpsc::Receiver<()>>>,
+    }
+
+    impl PublicationStore for BlockingAdmissionStore {
+        fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+            Ok(self.records.lock().unwrap().clone())
+        }
+
+        fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+            if let Some(started) = self.started.lock().unwrap().take() {
+                started.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            let mut records = self.records.lock().unwrap();
+            records.retain(|record| record.id != publication.id);
+            records.push(publication.clone());
+            Ok(())
+        }
+    }
+
     impl BlockingUpdateStore {
         fn new(second_update_started: std_mpsc::Sender<()>) -> Self {
             Self {
@@ -964,6 +985,80 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn shutdown_waits_for_publish_admission_and_preserves_its_durable_intent() {
+        let (started, admitted) = std_mpsc::channel();
+        let (release, blocked) = std_mpsc::channel();
+        let store = BlockingAdmissionStore {
+            records: Arc::default(),
+            started: Arc::new(Mutex::new(Some(started))),
+            release: Arc::new(Mutex::new(blocked)),
+        };
+        let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
+        let (connects, _requests) = mpsc::unbounded_channel();
+        let (records, _) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            relay_url.clone(),
+            Arc::new(TestTransport(connects)),
+            sink(records),
+        );
+        let delivery_relay = relay.clone();
+        let publications = Publications::open_with_delivery(
+            store.clone(),
+            Accounts::new(),
+            Routing::new(),
+            move |_, _| delivery_relay.clone(),
+            discarded(),
+        )
+        .unwrap();
+        let event: Event = EventBuilder::new(Kind::TextNote, "admitted")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let scope = ResolvedScope::from(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::from([relay_url])),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let publishing_owner = publications.clone();
+        let publishing = tokio::spawn(async move {
+            publishing_owner.publish(EventRecord::new(Arc::new(event), BTreeMap::new()), scope)
+        });
+        admitted
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+
+        let stopping_owner = publications.clone();
+        let mut stopping = tokio::spawn(async move { stopping_owner.shutdown().await });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut stopping)
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        let id = publishing.await.unwrap().unwrap();
+        stopping.await.unwrap();
+
+        let saved = store.records.lock().unwrap().clone();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, id);
+        assert!(!saved[0].stopped);
+        let later: Event = EventBuilder::new(Kind::TextNote, "late")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        assert!(matches!(
+            publications.publish(
+                EventRecord::new(Arc::new(later), BTreeMap::new()),
+                ResolvedScope::default(),
+            ),
+            Err(PublishError::Closed)
+        ));
+        relay.shutdown().await;
+    }
+
     #[test]
     fn retains_a_full_record_scope_and_intended_relay() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -972,8 +1067,7 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap()
             .into();
-        let publications =
-            Publications::open(MemoryStore::default(), discarded()).unwrap();
+        let publications = Publications::open(MemoryStore::default(), discarded()).unwrap();
         let scope = ResolvedScope::from(Scope {
             sources: Sources {
                 on_relays: Some(BTreeSet::from([relay.clone()])),
@@ -1001,9 +1095,7 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap()
             .into();
-        let publications =
-            Publications::open(FailingUpdatesStore::default(), discarded())
-                .unwrap();
+        let publications = Publications::open(FailingUpdatesStore::default(), discarded()).unwrap();
         let id = publications
             .publish(
                 EventRecord::new(Arc::new(event), BTreeMap::new()),
