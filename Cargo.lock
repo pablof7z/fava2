@@ -770,6 +770,7 @@ dependencies = [
  "fava-routing",
  "fava-scope",
  "nostr",
+ "serde_json",
  "tokio",
  "tokio-util",
 ]

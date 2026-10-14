@@ -157,33 +157,33 @@ pub async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandErr
 /// Waits for every current relay demand to reach EOSE and for the record
 /// observation to satisfy `done`. EOSE says the relay caught up; it does not
 /// prove that a later accepted relay occurrence has reached the observation.
+/// `done` receives records and demands from the same applied transition.
 pub async fn wait_for_records(
     subscription: &Subscription,
     records: &mut Live<Arc<[EventRecord]>>,
-    mut done: impl FnMut(&[EventRecord]) -> bool,
+    mut done: impl FnMut(&[EventRecord], &[fava::Demand]) -> bool,
 ) -> Result<Level<Arc<[EventRecord]>>, CommandError> {
     let mut demands = subscription.demands();
     loop {
-        let level = records.level();
-        let current_demands = demands.level();
-        let mut complete = !current_demands.value().is_empty();
+        let (level, current_demands, current_progress) = subscription.current();
+        let mut complete = !current_demands.is_empty();
         let mut progress_changes = FuturesUnordered::new();
-        for demand in current_demands.value().iter() {
-            let current = demand.progress.snapshot();
-            match &current.state {
+        for (demand, (mut progress, current)) in
+            current_demands.iter().zip(current_progress.into_iter())
+        {
+            match &current.value().state {
                 ReqState::Closed(message) => {
                     return Err(CommandError::new(format!(
                         "{} closed the query: {message}",
                         demand.relay
                     )));
                 }
-                _ if current.eose => {}
+                _ if current.value().eose => {}
                 _ => complete = false,
             }
-            let mut progress = demand.progress.clone();
             progress_changes.push(async move { progress.changed().await });
         }
-        if complete && done(level.value().as_ref()) {
+        if complete && done(level.value().as_ref(), current_demands.as_ref()) {
             return Ok(level);
         }
         tokio::select! {
@@ -308,6 +308,7 @@ mod tests {
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(written)),
                     incoming: received,
+                    completion: Box::pin(async {}),
                 })
                 .is_ok(),
             "relay dropped the test connection"
@@ -347,9 +348,11 @@ mod tests {
             .unwrap();
         assert_eq!(records.snapshot().as_ref()[0].event().id, event.id);
 
-        let mut waited = Box::pin(wait_for_records(&subscription, &mut records, |records| {
-            records.is_empty()
-        }));
+        let mut waited = Box::pin(wait_for_records(
+            &subscription,
+            &mut records,
+            |records, _| records.is_empty(),
+        ));
         tokio::select! {
             _ = &mut waited => panic!("old request completed before the author replacement"),
             _ = tokio::time::sleep(Duration::from_millis(20)) => {}
@@ -420,6 +423,7 @@ mod tests {
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(written)),
                     incoming: received,
+                    completion: Box::pin(async {}),
                 })
                 .is_ok(),
             "relay dropped the test connection"
@@ -445,9 +449,11 @@ mod tests {
         let event = EventBuilder::new(Kind::TextNote, "after eose")
             .finalize(&keys)
             .unwrap();
-        let mut waited = Box::pin(wait_for_records(&subscription, &mut records, |records| {
-            records.iter().any(|record| record.event().id == event.id)
-        }));
+        let mut waited = Box::pin(wait_for_records(
+            &subscription,
+            &mut records,
+            |records, _| records.iter().any(|record| record.event().id == event.id),
+        ));
         tokio::select! {
             _ = &mut waited => panic!("EOSE completed record observation early"),
             _ = tokio::time::sleep(Duration::from_millis(20)) => {}
@@ -494,9 +500,11 @@ mod tests {
         let mut records = subscription.records();
         let route_added = Arc::new(AtomicBool::new(false));
         let waiting_for_route = Arc::clone(&route_added);
-        let mut waited = Box::pin(wait_for_records(&subscription, &mut records, move |_| {
-            waiting_for_route.load(Ordering::SeqCst)
-        }));
+        let mut waited = Box::pin(wait_for_records(
+            &subscription,
+            &mut records,
+            move |_, _| waiting_for_route.load(Ordering::SeqCst),
+        ));
 
         let first_session =
             tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
@@ -510,6 +518,7 @@ mod tests {
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(first_written)),
                     incoming: first_received,
+                    completion: Box::pin(async {}),
                 })
                 .is_ok()
         );
@@ -562,6 +571,7 @@ mod tests {
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(second_written)),
                     incoming: second_received,
+                    completion: Box::pin(async {}),
                 })
                 .is_ok()
         );

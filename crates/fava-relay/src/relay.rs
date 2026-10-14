@@ -393,12 +393,13 @@ impl Relay {
                     let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
                     pending.clear();
                 }
-                {
+                let demand_progress = {
                     let mut requests = self
                         .0
                         .requests
                         .lock()
                         .expect("relay requests lock poisoned");
+                    let mut demand_progress = Vec::new();
                     for request in requests.values_mut() {
                         set_progress(
                             request,
@@ -407,11 +408,16 @@ impl Relay {
                                 eose: false,
                             },
                         );
-                        for demand in request.demands.values() {
-                            demand.close();
-                        }
+                        demand_progress.extend(request.demands.values().cloned());
                     }
                     requests.clear();
+                    demand_progress
+                };
+                // Closing a demand releases consumers' retained Req handles.
+                // Do it after releasing the request map so Req::drop can
+                // detach without re-entering the same lock.
+                for demand in demand_progress {
+                    demand.close();
                 }
                 let runtime = self
                     .0

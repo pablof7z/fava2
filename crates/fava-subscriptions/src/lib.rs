@@ -1,11 +1,12 @@
 //! One retained Events observation and its relay demand.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::ThreadId;
 
 use fava_event_model::EventRecord;
 use fava_events::{Events, Observation, Occurrences as EventOccurrences};
-use fava_live::{Changes, Live, Value};
+use fava_live::{Changes, Level, Live, Value};
 use fava_relay::{Relay, Req, ReqProgress};
 use fava_routing::{Route, RouteRequest, Routing};
 use fava_scope::ResolvedScope;
@@ -72,6 +73,43 @@ struct HeldDemand {
 struct Demands {
     held: Mutex<BTreeMap<RelayUrl, HeldDemand>>,
     live: Value<Arc<[Demand]>>,
+    #[cfg(test)]
+    refresh_pause: Mutex<Option<RefreshPause>>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefreshPoint {
+    AfterRefilter,
+    AfterDemandPublication,
+}
+
+#[cfg(test)]
+struct RefreshPause {
+    point: RefreshPoint,
+    reached: std::sync::mpsc::Sender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+impl Demands {
+    fn pause(&self, point: RefreshPoint) {
+        let pause = {
+            let mut pause = self
+                .refresh_pause
+                .lock()
+                .expect("subscription refresh pause poisoned");
+            if pause.as_ref().is_some_and(|pause| pause.point == point) {
+                pause.take()
+            } else {
+                None
+            }
+        };
+        if let Some(pause) = pause {
+            let _ = pause.reached.send(());
+            let _ = pause.resume.recv();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -83,9 +121,61 @@ pub struct Subscriptions {
 }
 
 struct Owner {
-    admission: Mutex<()>,
+    admission: Admission,
     state: Mutex<OwnerState>,
     tasks: TaskTracker,
+}
+
+#[derive(Default)]
+struct Admission {
+    state: Mutex<AdmissionState>,
+    available: Condvar,
+}
+
+#[derive(Default)]
+struct AdmissionState {
+    owner: Option<ThreadId>,
+    depth: usize,
+}
+
+struct AdmissionGuard<'a> {
+    admission: &'a Admission,
+    owner: ThreadId,
+}
+
+impl Admission {
+    fn lock(&self) -> AdmissionGuard<'_> {
+        let owner = std::thread::current().id();
+        let mut state = self.state.lock().expect("subscriptions admission poisoned");
+        while state.owner.as_ref().is_some_and(|held| *held != owner) {
+            state = self
+                .available
+                .wait(state)
+                .expect("subscriptions admission poisoned");
+        }
+        state.owner = Some(owner);
+        state.depth += 1;
+        AdmissionGuard {
+            admission: self,
+            owner,
+        }
+    }
+}
+
+impl Drop for AdmissionGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .admission
+            .state
+            .lock()
+            .expect("subscriptions admission poisoned");
+        assert_eq!(state.owner, Some(self.owner));
+        state.depth -= 1;
+        if state.depth == 0 {
+            state.owner = None;
+            self.admission.available.notify_one();
+        }
+    }
 }
 
 struct OwnerState {
@@ -100,7 +190,7 @@ impl Subscriptions {
             routing,
             relay_for,
             owner: Arc::new(Owner {
-                admission: Mutex::new(()),
+                admission: Admission::default(),
                 state: Mutex::new(OwnerState {
                     closed: false,
                     subscriptions: Vec::new(),
@@ -111,11 +201,10 @@ impl Subscriptions {
     }
 
     pub fn subscribe(&self, request: impl Into<Request>, scope: ResolvedScope) -> Subscription {
-        let _admission = self
-            .owner
-            .admission
-            .lock()
-            .expect("subscriptions admission lock poisoned");
+        // Routers may synchronously open their own scoped subscriptions while
+        // this admission is held. Nested calls on this thread share the gate;
+        // shutdown and other threads still wait for the whole construction.
+        let _admission = self.owner.admission.lock();
         let request = request.into();
         let filters = request.filters();
         let observation = Arc::new(self.events.observe(
@@ -128,6 +217,8 @@ impl Subscriptions {
         let demands = Arc::new(Demands {
             held: Mutex::new(BTreeMap::new()),
             live: Value::new(Arc::from([])),
+            #[cfg(test)]
+            refresh_pause: Mutex::new(None),
         });
         let closed = self
             .owner
@@ -198,11 +289,7 @@ impl Subscriptions {
 
     /// Stops every retained subscription and waits for its live request work.
     pub fn shutdown(&self) -> impl std::future::Future<Output = ()> + Send + 'static + use<> {
-        let _admission = self
-            .owner
-            .admission
-            .lock()
-            .expect("subscriptions admission lock poisoned");
+        let _admission = self.owner.admission.lock();
         let subscriptions = {
             let mut state = self
                 .owner
@@ -233,7 +320,13 @@ fn refresh(
     demand_set: &Arc<Demands>,
 ) {
     let filters = request.filters();
+    let mut demands = demand_set
+        .held
+        .lock()
+        .expect("subscription demands lock poisoned");
     observation.refilter(filters.clone(), scope.cache(), scope.admitted_relays());
+    #[cfg(test)]
+    demand_set.pause(RefreshPoint::AfterRefilter);
     let mut wanted = BTreeMap::<RelayUrl, Vec<Filter>>::new();
     if scope.relays() && !filters.is_empty() {
         for relay in scope.work_relays() {
@@ -251,10 +344,6 @@ fn refresh(
             }
         }
     }
-    let mut demands = demand_set
-        .held
-        .lock()
-        .expect("subscription demands lock poisoned");
     let mut held = std::mem::take(&mut *demands);
     let mut next = BTreeMap::new();
     let mut displaced = Vec::new();
@@ -308,8 +397,9 @@ fn refresh(
                 .retain_registration(Arc::clone(&held.request)),
         })
         .collect::<Arc<[_]>>();
-    drop(demands);
     let _ = demand_set.live.set(current);
+    #[cfg(test)]
+    demand_set.pause(RefreshPoint::AfterDemandPublication);
 }
 
 fn add_filters(
@@ -383,6 +473,55 @@ impl Subscription {
             .live()
             .retain_registration(Arc::clone(&self.owner))
     }
+
+    /// Captures records, demands and each demand's progress from one applied
+    /// subscription transition. Progress cursors are armed before their
+    /// frozen levels are read so a later change cannot be missed by a waiter.
+    pub fn current(
+        &self,
+    ) -> (
+        Level<Arc<[EventRecord]>>,
+        Arc<[Demand]>,
+        Vec<(Live<ReqProgress>, Level<ReqProgress>)>,
+    ) {
+        let _transition = self
+            .owner
+            .demands
+            .held
+            .lock()
+            .expect("subscription demands lock poisoned");
+        let records = self.owner.observation.records().level();
+        let demands = (*self.owner.demands.live.live().snapshot()).clone();
+        let progress = demands
+            .iter()
+            .map(|demand| {
+                let progress = demand.progress.clone();
+                let level = progress.level();
+                (progress, level)
+            })
+            .collect();
+        (records, demands, progress)
+    }
+
+    #[cfg(test)]
+    fn pause_next_refresh(
+        &self,
+        point: RefreshPoint,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached, wait_for_reached) = std::sync::mpsc::channel();
+        let (resume, wait_for_resume) = std::sync::mpsc::channel();
+        *self
+            .owner
+            .demands
+            .refresh_pause
+            .lock()
+            .expect("subscription refresh pause poisoned") = Some(RefreshPause {
+            point,
+            reached,
+            resume: wait_for_resume,
+        });
+        (wait_for_reached, resume)
+    }
 }
 
 /// Transient matching records that retain the subscription until dropped.
@@ -403,17 +542,319 @@ impl Occurrences {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Arc, Mutex, mpsc as std_mpsc};
     use std::time::Duration;
 
     use fava_event_model::{Event, EventRecord};
     use fava_live::Value;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+    use fava_relay::{
+        BoxFuture, InboundFrame, OutboundFrame, Relay, ReqState, Transport, TransportError,
+        TransportSession, TransportWriter,
+    };
+    use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+    use tokio::sync::{mpsc, oneshot};
 
     use fava_scope::{Scope, Sources, Update};
 
-    use super::{Events, Request, ResolvedScope, Routing, Subscriptions};
+    use super::{Events, RefreshPoint, Request, ResolvedScope, Routing, Subscriptions};
+
+    #[derive(Clone)]
+    struct TestTransport {
+        connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+    }
+
+    impl Transport for TestTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let connects = self.connects.clone();
+            Box::pin(async move {
+                let (session, received) = oneshot::channel();
+                connects
+                    .send(session)
+                    .map_err(|_| TransportError::new("test transport stopped"))?;
+                received
+                    .await
+                    .map_err(|_| TransportError::new("test connection refused"))
+            })
+        }
+
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+
+    impl TransportWriter for TestWriter {
+        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(frame);
+            Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
+        }
+    }
+
+    fn observed_record(keys: &Keys, content: &str, relay: &RelayUrl) -> EventRecord {
+        let event: Event = EventBuilder::new(Kind::TextNote, content)
+            .finalize(keys)
+            .unwrap()
+            .into();
+        EventRecord::new(
+            Arc::new(event),
+            BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(1)))]),
+        )
+    }
+
+    fn relay_scope(relay: RelayUrl) -> ResolvedScope {
+        ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+
+    fn subscriptions_with_relay() -> (
+        Events,
+        Subscriptions,
+        Relay,
+        RelayUrl,
+        mpsc::UnboundedReceiver<oneshot::Sender<TransportSession>>,
+    ) {
+        let events = Events::new(None);
+        let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
+        let (connects, awaiting_connection) = mpsc::unbounded_channel();
+        let sink_events = events.clone();
+        let relay = Relay::new(
+            relay_url.clone(),
+            Arc::new(TestTransport { connects }),
+            Arc::new(move |record| sink_events.update(record)),
+        );
+        let owned_relay = relay.clone();
+        let subscriptions = Subscriptions::new(
+            events.clone(),
+            Routing::new(),
+            Arc::new(move |_, _| Some(owned_relay.clone())),
+        );
+        (events, subscriptions, relay, relay_url, awaiting_connection)
+    }
+
+    async fn connect(
+        awaiting: &mut mpsc::UnboundedReceiver<oneshot::Sender<TransportSession>>,
+    ) -> (
+        mpsc::UnboundedReceiver<OutboundFrame>,
+        mpsc::Sender<Result<InboundFrame, TransportError>>,
+    ) {
+        let session = tokio::time::timeout(Duration::from_secs(1), awaiting.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (writes, written) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(8);
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(writes)),
+                    incoming: received,
+                    completion: Box::pin(async {}),
+                })
+                .is_ok()
+        );
+        (written, incoming)
+    }
+
+    async fn next_request(outbound: &mut mpsc::UnboundedReceiver<OutboundFrame>) -> String {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                OutboundFrame::Req {
+                    subscription_id, ..
+                } => return subscription_id,
+                OutboundFrame::Close { .. } => {}
+                frame => panic!("expected REQ, got {frame:?}"),
+            }
+        }
+    }
+
+    async fn reach_eose(
+        subscription: &super::Subscription,
+        incoming: &mpsc::Sender<Result<InboundFrame, TransportError>>,
+        subscription_id: String,
+    ) {
+        let (_, _, mut progress) = subscription.current();
+        assert_eq!(progress.len(), 1);
+        incoming
+            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .await
+            .unwrap();
+        while !progress[0].0.snapshot().eose {
+            tokio::time::timeout(Duration::from_secs(1), progress[0].0.changed())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn current_blocks_old_eose_from_pairing_with_refiltered_records() {
+        let (events, subscriptions, relay, relay_url, mut awaiting) = subscriptions_with_relay();
+        let old = Keys::generate();
+        let replacement = Keys::generate();
+        let old_record = observed_record(&old, "old", &relay_url);
+        let replacement_record = observed_record(&replacement, "replacement", &relay_url);
+        events.update(old_record.clone());
+        events.update(replacement_record.clone());
+        let inputs = Value::new(vec![
+            Filter::new().kind(Kind::TextNote).author(old.public_key()),
+        ]);
+        let subscription =
+            Arc::new(subscriptions.subscribe(Request::live(inputs.live()), relay_scope(relay_url)));
+        let (mut outbound, incoming) = connect(&mut awaiting).await;
+        let request = next_request(&mut outbound).await;
+        reach_eose(&subscription, &incoming, request).await;
+
+        let (reached, resume) = subscription.pause_next_refresh(RefreshPoint::AfterRefilter);
+        inputs
+            .set(vec![
+                Filter::new()
+                    .kind(Kind::TextNote)
+                    .author(replacement.public_key()),
+            ])
+            .unwrap();
+        reached.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let (started, wait_for_started) = std_mpsc::channel();
+        let (read, wait_for_read) = std_mpsc::channel();
+        let reader = Arc::clone(&subscription);
+        std::thread::spawn(move || {
+            started.send(()).unwrap();
+            let (records, demands, progress) = reader.current();
+            read.send((records, demands, progress)).unwrap();
+        });
+        wait_for_started
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        let premature = wait_for_read.try_recv();
+        resume.send(()).unwrap();
+        assert!(matches!(premature, Err(std_mpsc::TryRecvError::Empty)));
+        let (records, demands, progress) =
+            wait_for_read.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            records
+                .value()
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<Vec<_>>(),
+            vec![replacement_record.event().id]
+        );
+        assert_eq!(
+            demands[0].filters.as_ref(),
+            &[Filter::new()
+                .kind(Kind::TextNote)
+                .author(replacement.public_key())]
+        );
+        assert!(!progress[0].1.value().eose);
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn current_never_pairs_an_already_eose_shared_request_with_old_records() {
+        let (events, subscriptions, relay, relay_url, mut awaiting) = subscriptions_with_relay();
+        let old = Keys::generate();
+        let replacement = Keys::generate();
+        let old_record = observed_record(&old, "old", &relay_url);
+        let replacement_record = observed_record(&replacement, "replacement", &relay_url);
+        events.update(old_record);
+        events.update(replacement_record.clone());
+
+        let replacement_filter = Filter::new()
+            .kind(Kind::TextNote)
+            .author(replacement.public_key());
+        let shared =
+            subscriptions.subscribe(replacement_filter.clone(), relay_scope(relay_url.clone()));
+        let (mut outbound, incoming) = connect(&mut awaiting).await;
+        let request = next_request(&mut outbound).await;
+        reach_eose(&shared, &incoming, request).await;
+
+        let old_filter = Filter::new().kind(Kind::TextNote).author(old.public_key());
+        let inputs = Value::new(vec![old_filter]);
+        let subscription =
+            Arc::new(subscriptions.subscribe(Request::live(inputs.live()), relay_scope(relay_url)));
+        let request = next_request(&mut outbound).await;
+        reach_eose(&subscription, &incoming, request).await;
+
+        let (reached, resume) =
+            subscription.pause_next_refresh(RefreshPoint::AfterDemandPublication);
+        inputs.set(vec![replacement_filter.clone()]).unwrap();
+        reached.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let (started, wait_for_started) = std_mpsc::channel();
+        let (read, wait_for_read) = std_mpsc::channel();
+        let reader = Arc::clone(&subscription);
+        std::thread::spawn(move || {
+            started.send(()).unwrap();
+            let (records, demands, progress) = reader.current();
+            read.send((records, demands, progress)).unwrap();
+        });
+        wait_for_started
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        let premature = wait_for_read.try_recv();
+        resume.send(()).unwrap();
+        assert!(matches!(premature, Err(std_mpsc::TryRecvError::Empty)));
+        let (records, demands, progress) =
+            wait_for_read.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            records
+                .value()
+                .iter()
+                .map(|record| record.event().id)
+                .collect::<Vec<_>>(),
+            vec![replacement_record.event().id]
+        );
+        assert_eq!(demands[0].filters.as_ref(), &[replacement_filter]);
+        assert!(progress[0].1.value().eose);
+        drop(shared);
+        relay.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn current_progress_cursor_keeps_a_change_after_its_frozen_level() {
+        let (_events, subscriptions, relay, relay_url, mut awaiting) = subscriptions_with_relay();
+        let subscription =
+            subscriptions.subscribe(Filter::new().kind(Kind::TextNote), relay_scope(relay_url));
+        let (mut outbound, incoming) = connect(&mut awaiting).await;
+        let request = next_request(&mut outbound).await;
+        let (_, _, mut active) = subscription.current();
+        while !matches!(active[0].0.snapshot().state, ReqState::Active) {
+            tokio::time::timeout(Duration::from_secs(1), active[0].0.changed())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let (_, _, mut progress) = subscription.current();
+        assert_eq!(progress.len(), 1);
+        let (mut changes, frozen) = progress.pop().unwrap();
+        assert!(!frozen.value().eose);
+
+        incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: request,
+            }))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(changes.snapshot().eose);
+        relay.shutdown().await;
+    }
 
     #[test]
     fn relay_demand_uses_the_scope_account() {
@@ -582,8 +1023,19 @@ mod tests {
         );
         release.send(()).unwrap();
         let subscription = subscribing.await.unwrap();
-        let mut changes = subscription.records().changes();
+        let mut record_changes = subscription.records().changes();
+        let mut demand_changes = subscription.demands().changes();
         stopping.await.unwrap();
+        assert!(record_changes.changed().await.is_err());
+        assert!(demand_changes.changed().await.is_err());
+
+        let subscription = subscriptions.subscribe(
+            nostr::prelude::Filter::new().kind(Kind::TextNote),
+            ResolvedScope::default(),
+        );
+        let demands = subscription.demands();
+        let mut changes = demands.changes();
+        assert!(demands.snapshot().is_empty());
         assert!(changes.changed().await.is_err());
     }
 }

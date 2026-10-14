@@ -14,7 +14,7 @@ use e2e_repl::{
     subscribe_on, wait_for_records, wait_until,
 };
 use e2e_support::MemoryPublicationStore;
-use fava::{Fava, Scope, Sources, Subscription, Update};
+use fava::{Demand, Fava, Scope, Sources, Subscription, Update};
 use fava_event_model::EventRecord;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
@@ -106,7 +106,7 @@ impl EventCommand {
         let relay = publish.relay;
         let received = subscribe_on(&fava, relay.clone(), Filter::new().id(event_id));
         let mut records = received.records();
-        wait_for_records(&received, &mut records, |records| {
+        wait_for_records(&received, &mut records, |records, _| {
             records
                 .iter()
                 .any(|record| record.event().id == event_id && observed_on(record, &relay))
@@ -312,7 +312,7 @@ impl RelayCommand {
                 }
                 let sent = subscribe_on(&fava, relay.clone(), filter);
                 let mut records = sent.records();
-                let level = wait_for_records(&sent, &mut records, |_| true).await?;
+                let level = wait_for_records(&sent, &mut records, |_, _| true).await?;
                 let shown: Vec<_> = level
                     .value()
                     .iter()
@@ -388,7 +388,7 @@ impl Seed {
         let relay = self.relay;
         let received = subscribe_on(&seeder, relay.clone(), Filter::new().id(event_id));
         let mut records = received.records();
-        wait_for_records(&received, &mut records, |records| {
+        wait_for_records(&received, &mut records, |records, _| {
             records
                 .iter()
                 .any(|record| record.event().id == event_id && observed_on(record, &relay))
@@ -513,7 +513,7 @@ impl QueryCommand {
                 } = &mut session.state::<Reads>().queries[number - 1];
                 let relay = relay.clone();
                 let mut records = subscription.records();
-                let level = wait_for_records(subscription, &mut records, |records| {
+                let level = wait_for_records(subscription, &mut records, |records, _| {
                     event_ids(
                         &records
                             .iter()
@@ -570,12 +570,11 @@ enum RouteCommand {
 }
 
 fn asked_relays(subscription: &Subscription) -> BTreeSet<RelayUrl> {
-    subscription
-        .demands()
-        .snapshot()
-        .iter()
-        .map(|demand| demand.relay.clone())
-        .collect()
+    demand_relays(subscription.demands().snapshot().as_ref())
+}
+
+fn demand_relays(demands: &[Demand]) -> BTreeSet<RelayUrl> {
+    demands.iter().map(|demand| demand.relay.clone()).collect()
 }
 
 impl RouteCommand {
@@ -615,8 +614,8 @@ impl RouteCommand {
                     .and_then(|index| session.state::<Reads>().routes.get(index))
                     .ok_or_else(|| CommandError::new(format!("no route {route}")))?;
                 let mut records = subscription.records();
-                let level = wait_for_records(subscription, &mut records, |records| {
-                    asked_relays(subscription) == asked && event_ids(records) == expected
+                let level = wait_for_records(subscription, &mut records, |records, demands| {
+                    demand_relays(demands) == asked && event_ids(records) == expected
                 })
                 .await?;
                 Ok(Output::record([

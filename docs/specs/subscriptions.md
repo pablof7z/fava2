@@ -826,10 +826,15 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
   and observation path; Subscriptions performs no second admission or matching step.
   Explicit and routed filters for the same relay are unioned; an unchanged held REQ is not
   reconfigured. A changed held REQ is acquired as a replacement before its prior demand releases.
-  Derived records, occurrences and demand progress retain that whole owner until
-  the final derived handle releases it. A CLOSED REQ remains its own progress result while a
-  still-open route keeps discovering other relay demand. Relay EOSE stays a per-relay progress
-  fact and never completes or barriers the observation.
+  `Subscription::current` captures the selected-record level, current demands and each demand's
+  already-armed progress cursor plus frozen progress level under that subscription's transition
+  lock. Consumer predicates and waits run only after the lock is released, so they cannot combine
+  records and demands from different applied transitions or miss progress after the frozen read.
+  Derived records, occurrences and the outer demands observation retain that whole owner until
+  the final outer handle releases it. A cloned demand progress observation retains only its
+  individual REQ, not the subscription owner, route or Events observation. A CLOSED REQ remains
+  its own progress result while a still-open route keeps discovering other relay demand. Relay
+  EOSE stays a per-relay progress fact and never completes or barriers the observation.
   A zero-filter request is the owner's no-read representation: it selects no Events records and
   holds neither a route nor a relay REQ. This does not change the meaning of a `Filter` whose
   `authors` field is explicitly empty.
@@ -1054,9 +1059,11 @@ open observations is indexed by id, author, kind and tag values ([Events](events
 
 ### Release
 
-A subscription lives while it or any value derived from it is held. The last drop closes its REQs
-and drops its route immediately; a relay connection closes when nothing else holds it (A21).
-`fava.shutdown()` stops every subscription task.
+A subscription owner lives while its `Subscription`, records, occurrences or outer demands
+observation is held. The final outer-owner drop releases its owner-held REQ handles and drops its
+route immediately; a cloned demand progress observation retains only that individual REQ. A relay
+connection closes when nothing else holds it (A21). `fava.shutdown()` stops every subscription
+owner and closes its outer observations even while consumer handles remain retained.
 
 `Subscriptions::shutdown()` closes existing observations and releases their REQs and routes while
 leaving their last record snapshots readable. A later `subscribe` returns that already-closed
