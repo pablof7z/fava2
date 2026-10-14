@@ -172,6 +172,7 @@ impl Router for Outbox {
     }
 
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        self.shared.stop();
         self.shared.tasks.close();
         let tasks = self.shared.tasks.clone();
         Box::pin(async move { tasks.wait().await })
@@ -189,6 +190,20 @@ struct Shared {
 }
 
 impl Shared {
+    fn stop(&self) {
+        let mut held = Vec::new();
+        let mut entries = self.entries.lock().expect("outbox entries poisoned");
+        while let Some((_, entry)) = entries.pop_lru() {
+            if let Some(task) = entry.held {
+                held.push(task);
+            }
+        }
+        drop(entries);
+        for task in held {
+            task.abort();
+        }
+    }
+
     fn changed(&self) {
         self.changes
             .set(self.changes.snapshot().wrapping_add(1))
@@ -712,5 +727,24 @@ mod tests {
             route_with(Some(2)).await,
             BTreeSet::from([relay("one"), relay("two")])
         );
+    }
+
+    #[tokio::test]
+    async fn shutdown_releases_held_subscriptions() {
+        let (connections, _pending) = mpsc::unbounded_channel();
+        let fava = Fava::new(MemoryPublications, Arc::new(TestTransport(connections))).unwrap();
+        let routing = fava.routing();
+        routing.install(Routers::new().with(Outbox::new(&fava, [relay("indexer")], None)));
+        let author = Keys::generate();
+        let event: Event = EventBuilder::new(Kind::TextNote, "outbox")
+            .custom_created_at(Timestamp::from_secs(2))
+            .finalize(&author)
+            .unwrap()
+            .into();
+        let route = routing.route(RouteRequest::publication(event));
+        drop(route);
+        tokio::time::timeout(std::time::Duration::from_secs(2), routing.shutdown())
+            .await
+            .expect("routing shutdown releases Outbox work");
     }
 }
