@@ -604,7 +604,7 @@ explanations of the other three proposals:
 
   2026-10-09, current Codex conversation; exact UTC time and session attribution unavailable.
   The later direction replaces the earlier temporary SQLite-only restriction for this proposed
-  adapter. On 2026-10-14 the user requested an OpenSpec proposal; implementation remains separate.
+  adapter. On 2026-10-14 the user requested a proposal; implementation remains separate.
 - Whether a store is required, in order: the user first said that not providing a storage adapter
   for events "means no events can be stored" (2026-09-04). On 2026-09-14 the user removed the path
   for consumers without a store, a relay-side delivery: it "MUST be removed -- a store is required".
@@ -1633,7 +1633,7 @@ writes:
 - Simple-group construction takes "just a fucking string and a relay string" (2026-09-30).
   "the normalization better not be coded in the simple groups; simple groups should obviously
   know nothing about how to turn the url it received to the relay url -- that belongs wherever
-  is curreltny being done". The user asked for an OpenSpec proposal via a subagent.
+  is curreltny being done". The user asked for a proposal via a subagent.
 - Later the same day the user clarified the constructor's relay input: "so the api would then be
   simplegroup:new("id", ["relay1"]), right? always an array, right?" (2026-09-30). Always a
   relay collection, including for one relay; this narrows the earlier "a relay string" wording.
@@ -2150,5 +2150,14 @@ as directions on how agents work with the user.
   what the user agreed, implemented, checked for debt and compatibility code, committed to master,
   and cleaned up (2026-09-17). On 2026-09-24 the user asked fava2 to store and produce specs exactly
   as DigDig does, with each spec written by a dedicated agent and its provenance rechecked. That
-  message does not mention OpenSpec, which the user had used daily until then; whether OpenSpec goes
-  is not settled.
+  message does not mention OpenSpec, which the user had used daily until then. The later selection
+  below changes that workflow.
+
+  In the current Codex conversation, the native + loose-ends workflow brief r29 presented options
+  for how fava2 records material product changes. The user selected:
+
+  > about openspec: option A
+
+  2026-10-14, current Codex conversation; exact UTC time and session attribution unavailable.
+  Option A was direct review in the owning area spec before or with code, while this ledger keeps
+  the user's words. The reply retires the separate proposal, delta, sync and archive workflow.

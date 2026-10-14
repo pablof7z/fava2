@@ -788,9 +788,9 @@ The user decided these; master does not do them.
 - A34. **In-memory adapter proposal (2026-10-14), not implemented.** The proposed
   `fava-event-store-memory` implements the current `StoreBackend` with one configurable LRU of
   full records. All support is derived from retained entries; eviction and removal forget entries
-  completely. Constructor names, entry-count capacity and recency policy are numbered proposals in
-  `openspec/changes/in-memory-lru-event-cache`, not additional user requirements. Historical A23's
-  unlimited retention describes the earlier file cache, not the proposed memory adapter.
+  completely. Constructor names, entry-count capacity and recency policy remain design proposals,
+  not additional user requirements. Historical A23's unlimited retention describes the earlier
+  file cache, not the proposed memory adapter.
 
 ## Current cache runtime and physical backend
 

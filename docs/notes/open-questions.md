@@ -174,9 +174,6 @@ is itself "code that ensures that seeing a wrong schema fails". The JSON file st
   smallest coherent product"). Drop it from the questions.
 - **Where the cache-off decision is made.** Scope says `fava-relay` REQ provenance (L); events says inside
   `fava-events` (M). Events is right; see conflict 1.
-- **OpenSpec scenarios.** misc A6a deletes `openspec/specs/`. Verification A18 says the scenarios written before a
-  build live there. They are compatible: A6a may go ahead, but the scenarios must then be written in the area spec's
-  Design section before code. Where proposals live is Q5.
 - **nextest.** Product pad-18a keeps nextest and drops `result = "fail"` (one line). Verification makes Bazel the only
   test runner and deletes nextest. Both are agent decisions. Land the one line now; verification's change replaces it
   later.
@@ -250,15 +247,7 @@ and writes use the same criteria (2026-09-10 11:01). Alice lists 6 write relays:
 readers miss her notes. Cap only other people's relays (the `p`-tagged recipients) at 2, as you asked on 2026-08-11
 because of DoS.
 
-**Q5. How a design is written down before code.** Your done criteria (2026-09-17 15:10) include "the openspec
-proposal has been written by a fucking subagents". Your 2026-09-24 goal says "review how specs are stored/produced in
-~/Work/dig/docs/specs and modify fava2 to do exactly the same", and DigDig has no proposal step: the area spec and the
-code change in one commit. Example: the account REPL landed as an OpenSpec change plus an archive folder; the DigDig
-way is one commit that edits `docs/specs/e2e-apps.md` Design and adds `examples/e2e/account`. Recommendation: the
-DigDig way, with "proposal" in your done criteria read as "the area spec's Design section, written by a subagent and
-checked against your words before code".
-
-**Q6 (low priority, blocks nothing). "account" or "session"?** On Sep 7 you said "Keys are NOT accounts" and agreed
+**Q5 (low priority, blocks nothing). "account" or "session"?** On Sep 7 you said "Keys are NOT accounts" and agreed
 to converge on "sessions". On Sep 17 you said not to rename things just because you used the name loosely, and to keep
 that change minimal. Should `Accounts` / `account` become `Sessions` / `session`?
 

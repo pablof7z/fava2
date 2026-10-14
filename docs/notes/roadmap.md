@@ -303,10 +303,10 @@ structurally. Each phase below is a set of plain changes, each landed on master 
 **P0. Docs and dead files (S, no code risk; no dependencies).**
 Close the settled items in the specs (accounts, product, protocols, publications, scope,
 subscriptions, verification) and delete the pad lines they answer. Delete what nothing uses:
-`experiments/`, `spikes/`, `notes/`, the five root `API-*.md` files, `after-numbers.md` and
-`openspec/` (misc and product reviews); the `autonomous_relay` test target and the
+`experiments/`, `spikes/`, `notes/`, the five root `API-*.md` files, `after-numbers.md`; the
+`autonomous_relay` test target and the
 `unset FAVA_TEST_RELAY_URL FAVA_READ_RELAY` line in `docs/testing.md` (line 28) (verification review). Checked on master: all of these exist today
-(`git ls-tree` shows `experiments`, `spikes`, `notes`, `openspec`, `after-numbers.md`,
+(`git ls-tree` shows `experiments`, `spikes`, `notes`, `after-numbers.md`,
 `crates/fava/BUILD.bazel` naming `autonomous_relay`). Basis: "Keep nothing just in case"
 (AGENTS.md); the user's 2026-08-30 05:11 and 2026-08-31 14:37 deletions above.
 
