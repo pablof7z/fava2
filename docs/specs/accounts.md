@@ -488,6 +488,15 @@ entry above specifically against our own signer's own produced signature: it is 
 by anything downstream of the signer (see [Events](events.md) and [Publications](publications.md)
 for where such a check would otherwise sit).
 
+> 1. keep "account"
+> 2. return the signature string, exclusively. Signers return signtures. that's it.
+
+2026-10-14. The user selected these choices verbatim.
+
+> it doesn't need to compare anything! that's not the role of accounts! doesnt need to verify the returned body, verify id nor signature! simply get the fucking signature and put it in the fucking event.
+
+2026-10-14T09:29:59.200Z, Pad `c-720f36`. This corrects the return-body checks in Accounts.
+
 ## Assumptions
 
 - A1. An account is a public key. Attaching a signer makes the signer's own public key an account;
@@ -518,13 +527,13 @@ for where such a check would otherwise sit).
   changes what an app sees.
 - A7. A signing request lives only in memory. Releasing it, or shutting Accounts down, ends it with
   no result; a publication after a restart asks again.
-- A8. Accounts selects the requested signer, waits for availability and requests the fixed
-  payload's signature. The event builder owns payload construction and the id; Accounts does not
-  independently reconstruct either. The signature a selected signer returns is not verified by
-  Accounts, nor by whatever receives the signed event afterward: the 2026-10-10 ruling settles that
-  our own signer's own produced signature is not checked (see Requested). Open: the smallest signer
-  contract that returns the needed signature without duplicating the event body. Do not preserve
-  checks just because master has them, or add a second consumer signing path to bypass them.
+- A8. Accounts selects the requested signer, waits for availability and passes the fixed payload to
+  it. `Signer::sign` returns only a signature `String`; Accounts parses that string only to fill the
+  existing typed Nostr signature field and attaches it to the same payload. The event builder owns
+  payload construction; Accounts fixes its id once before passing it to the signer. Accounts does
+  not compare a returned body, verify the id, or verify the signature; neither does the next owner.
+  Do not preserve checks just because master had them, or add a second consumer signing path to
+  bypass them.
 - A9. Removing an account also drops its signer and, if it was current, leaves no account current.
   Logging out is removing. Clearing the current account without removing it is a separate call.
 - A10. Selecting an unknown account is refused; selecting the already current account changes
@@ -533,10 +542,9 @@ for where such a check would otherwise sit).
 - A11. Every change produces a new revision of one complete snapshot: accounts in public-key order,
   the current key, and each account's signer availability. Signers themselves are never in it.
 - A12. Error kinds: `AccountError::{UnknownAccount, Closed}`, which implements `Display` and
-  `std::error::Error` like `SignError`; `SignError::{NoCurrentAccount,
-  UnknownAccount, SignerUnavailable, Signer}`; the old `WrongAuthor`, `WrongEvent` and
-  `InvalidSignature` checks depend on the open contract in A8 rather than being required errors;
-  `SignerError` carries the signer's message.
+  `std::error::Error` like `SignError`; `SignError::{NoCurrentAccount, UnknownAccount,
+  SignerUnavailable, Signer}`. `SignerError` carries the signer's message, including an unparseable
+  signature string when Accounts cannot represent it in the existing typed event field.
 - A13. An operation that names no account uses the current one. With neither, signing fails with
   `NoCurrentAccount` and publishing with `PublishError::NoCurrentAccount`.
 - A14. An operation names its account by public key, in `Scope::account` (the user's 2026-07-28
@@ -599,9 +607,10 @@ same calls; fava2 stores nothing and chooses no storage (A3).
 ### Signers
 
 A signer implements `Signer`: `public_key()`, `availability()` returning
-`SignerAvailability::{Available, Unavailable}`, and `sign(UnsignedEvent)` returning the signed
-`Event` or a `SignerError` (A5). The signer is the app's; Accounts attaches it and never exposes
-it. An account whose signer is unavailable stays known; it cannot sign until the signer is back.
+`SignerAvailability::{Available, Unavailable}`, and `sign(UnsignedEvent)` returning only a
+signature `String` or a `SignerError` (A5, A8). The signer is the app's; Accounts attaches it and
+never exposes it. An account whose signer is unavailable stays known; it cannot sign until the
+signer is back.
 
 Each kind of signer is its own crate. `fava-signer-local` provides `LocalSigner`, built from
 in-memory `nostr` keys (A17). No encrypting or remote signer exists yet; both are parked (A16,
@@ -619,11 +628,12 @@ Signing goes through Accounts only (A6):
   ends with `None` (A7). There is no timeout.
 
 The existing builder-taking signature is implementation evidence, not a requirement to finalize
-the publication's payload twice. The revised contract passes the once-fixed payload through
-signing; its exact parameter and return types remain open (A8).
+the publication's payload twice. The settled signer contract passes the once-fixed payload through
+signing and returns only its signature string (A8).
 
-The payload is fixed once by its builder. Accounts requests its signature and returns the result
-through the same signing path; Publications does not compare or verify it again (A8).
+The payload is fixed once by its builder. Accounts requests its signature, attaches that string to
+the fixed payload, and returns the result through the same signing path; Publications does not
+compare or verify it again (A8).
 [Publications](publications.md) waits on a `SigningRequest` for each publication built from an
 `EventBuilder`, and shows the event with a placeholder signature meanwhile (A20); relay authentication
 signs its AUTH event the same way ([Authentication](authentication.md)).

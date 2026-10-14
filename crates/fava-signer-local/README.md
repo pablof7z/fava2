@@ -8,11 +8,11 @@ interface.
 ## Responsibilities and owned state
 
 `LocalSigner` owns one in-memory `Keys` value. It reports that signer as
-available and produces signed events for its own public key. Account selection,
+available and produces signatures for its own public key. Account selection,
 session persistence, event acceptance, and publication delivery belong to
 other crates.
 
-## Sign an unsigned event through the common signer interface
+## Return an event signature through the common signer interface
 
 ```rust
 use fava_accounts::{Signer, SignerAvailability};
@@ -21,11 +21,11 @@ use nostr::prelude::{EventBuilder, FinalizeUnsignedEvent, Keys, Kind};
 
 let signer = LocalSigner::new(Keys::generate());
 let author = signer.public_key();
-let unsigned = EventBuilder::new(Kind::TextNote, "local signature")
+let mut unsigned = EventBuilder::new(Kind::TextNote, "local signature")
     .finalize_unsigned(author);
-let event = signer.sign(unsigned)?;
+unsigned.ensure_id();
+let _signature = signer.sign(unsigned)?;
 
-assert_eq!(event.pubkey, author);
 assert_eq!(signer.availability(), SignerAvailability::Available);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
