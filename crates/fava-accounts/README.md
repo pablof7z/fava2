@@ -8,8 +8,8 @@ place that decides whether an event may be signed as a selected public key.
 
 It retains public keys, attached signers and their availability, the current
 account, and one shared immutable snapshot for that complete live level. A signer
-implementation remains application-owned: this crate attaches it and checks
-the event it returns, but never persists secret material or chooses an
+implementation remains application-owned: this crate attaches the signature it
+returns to the finalized event payload, but never persists secret material or chooses an
 application's account storage or login policy.
 
 ## Attach a signer and sign as the selected account

@@ -235,6 +235,14 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   operation (2026-08-13, rejecting an agent's proposal).
 - A signer is usually stateless: a sent signing request gets a signature back or not; a signing
   request is ephemeral and is not kept or reattached across restarts (2026-08-18, 2026-09-04).
+> 1. keep "account"
+> 2. return the signature string, exclusively. Signers return signtures. that's it.
+
+2026-10-14.
+
+> it doesn't need to compare anything! that's not the role of accounts! doesnt need to verify the returned body, verify id nor signature! simply get the fucking signature and put it in the fucking event.
+
+2026-10-14T09:29:59.200Z, Pad `c-720f36`.
 - Publishing through a read-only session fails immediately (an agent asked; the user agreed,
   2026-09-07). An operation needing a capability the signer lacks, such as encryption, is refused at
   once (2026-08-13).

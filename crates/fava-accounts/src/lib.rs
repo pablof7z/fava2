@@ -10,7 +10,9 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 
 use fava_live::{Live, Notification, Value};
-use nostr::prelude::{Event, EventBuilder, FinalizeUnsignedEvent, PublicKey, UnsignedEvent};
+use nostr::prelude::{
+    Event, EventBuilder, FinalizeUnsignedEvent, PublicKey, Signature, UnsignedEvent,
+};
 
 /// The availability an attached signer currently reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,12 +29,12 @@ pub trait Signer: Send + Sync + 'static {
     /// Returns whether the signer can currently sign an event.
     fn availability(&self) -> SignerAvailability;
 
-    /// Signs an event prepared for this signer's public key.
+    /// Returns the signature for a finalized event prepared for this signer's public key.
     ///
     /// # Arguments
     ///
-    /// * `event` - unsigned event whose author is this signer's public key
-    fn sign(&self, event: UnsignedEvent) -> Result<Event, SignerError>;
+    /// * `event` - finalized event whose author is this signer's public key
+    fn sign(&self, event: UnsignedEvent) -> Result<String, SignerError>;
 }
 
 /// Failure reported by an application-owned signer.
@@ -157,19 +159,13 @@ impl fmt::Display for AccountError {
 
 impl std::error::Error for AccountError {}
 
-/// Failure while selecting a signer or validating its signed event.
+/// Failure while selecting a signer or attaching its signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignError {
     NoCurrentAccount,
     UnknownAccount(PublicKey),
     SignerUnavailable(PublicKey),
     Signer(SignerError),
-    WrongAuthor {
-        expected: PublicKey,
-        actual: PublicKey,
-    },
-    WrongEvent,
-    InvalidSignature,
 }
 
 impl fmt::Display for SignError {
@@ -181,11 +177,6 @@ impl fmt::Display for SignError {
                 write!(formatter, "signer unavailable for {public_key}")
             }
             Self::Signer(error) => error.fmt(formatter),
-            Self::WrongAuthor { expected, actual } => {
-                write!(formatter, "signer returned {actual}, expected {expected}")
-            }
-            Self::WrongEvent => formatter.write_str("signer signed a different event"),
-            Self::InvalidSignature => formatter.write_str("signer returned an invalid event"),
         }
     }
 }
@@ -633,7 +624,9 @@ impl Accounts {
                 ),
             )
         };
-        Self::sign_with(signer, builder.finalize_unsigned(public_key), public_key)
+        let mut unsigned = builder.finalize_unsigned(public_key);
+        unsigned.ensure_id();
+        Self::sign_with(signer, unsigned)
     }
 
     /// Starts an observable request for one exact builder and author.
@@ -641,7 +634,8 @@ impl Accounts {
     /// The builder is finalized before this method returns, so later account
     /// selection and signer availability changes cannot change its identity.
     pub fn wait_and_sign(&self, builder: EventBuilder, author: PublicKey) -> SigningRequest {
-        let unsigned = builder.finalize_unsigned(author);
+        let mut unsigned = builder.finalize_unsigned(author);
+        unsigned.ensure_id();
         let admission = self
             .owner
             .runtime
@@ -699,31 +693,25 @@ impl Accounts {
         self.owner.runtime.shutdown.load(Ordering::Acquire)
     }
 
-    fn sign_with(
-        signer: Arc<dyn Signer>,
-        unsigned: UnsignedEvent,
-        public_key: PublicKey,
-    ) -> Result<Event, SignError> {
-        let expected = unsigned.clone();
-        let event = signer.sign(unsigned).map_err(SignError::Signer)?;
-        if event.pubkey != public_key {
-            return Err(SignError::WrongAuthor {
-                expected: public_key,
-                actual: event.pubkey,
-            });
-        }
-        if event.pubkey != expected.pubkey
-            || event.created_at != expected.created_at
-            || event.kind != expected.kind
-            || event.tags != expected.tags
-            || event.content != expected.content
-        {
-            return Err(SignError::WrongEvent);
-        }
-        if !event.verify_id() || !event.verify_signature() {
-            return Err(SignError::InvalidSignature);
-        }
-        Ok(event)
+    fn sign_with(signer: Arc<dyn Signer>, unsigned: UnsignedEvent) -> Result<Event, SignError> {
+        let signature = signer
+            .sign(unsigned.clone())
+            .map_err(SignError::Signer)
+            .and_then(|signature| {
+                Signature::from_hex(&signature)
+                    .map_err(|error| SignError::Signer(SignerError::new(error.to_string())))
+            })?;
+        Ok(Event::new(
+            unsigned
+                .id
+                .expect("Accounts only sends finalized events to signers"),
+            unsigned.pubkey,
+            unsigned.created_at,
+            unsigned.kind,
+            unsigned.tags,
+            unsigned.content,
+            signature,
+        ))
     }
 
     fn start_scheduler(inner: Weak<Inner>, runtime: Arc<Runtime>) {
@@ -820,7 +808,7 @@ impl Accounts {
         control: Arc<SigningControl>,
         signer: Arc<dyn Signer>,
     ) {
-        let result = Self::sign_with(signer, control.unsigned.clone(), control.author);
+        let result = Self::sign_with(signer, control.unsigned.clone());
         // A request released or shut down while signing ignores the late result.
         let result = (!runtime.shutdown.load(Ordering::Acquire)
             && !control.cancelled.load(Ordering::Acquire))
@@ -912,5 +900,53 @@ impl Drop for Owner {
     fn drop(&mut self) {
         self.shutdown();
         self.runtime.work.wait_blocking();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nostr::prelude::{Keys, Kind};
+
+    struct SignatureOnlySigner {
+        public_key: PublicKey,
+        signature: String,
+    }
+
+    impl Signer for SignatureOnlySigner {
+        fn public_key(&self) -> PublicKey {
+            self.public_key
+        }
+
+        fn availability(&self) -> SignerAvailability {
+            SignerAvailability::Available
+        }
+
+        fn sign(&self, _event: UnsignedEvent) -> Result<String, SignerError> {
+            Ok(self.signature.clone())
+        }
+    }
+
+    #[test]
+    fn attaches_a_returned_signature_without_verifying_it() {
+        let account_key = Keys::generate();
+        let accounts = Accounts::new();
+        let account = account_key.public_key();
+        let signature = "00".repeat(64);
+        accounts
+            .add_signer(Arc::new(SignatureOnlySigner {
+                public_key: account,
+                signature: signature.clone(),
+            }))
+            .unwrap();
+        accounts.select_account(account).unwrap();
+
+        let event = accounts
+            .sign(EventBuilder::new(Kind::TextNote, "signature only"), None)
+            .unwrap();
+
+        assert_eq!(event.pubkey, account);
+        assert_eq!(event.content, "signature only");
+        assert_eq!(event.sig.to_string(), signature);
     }
 }

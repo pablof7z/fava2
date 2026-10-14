@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use fava_accounts::{Signer, SignerAvailability, SignerError};
-use nostr::prelude::{Event, Keys, PublicKey, SignEvent, UnsignedEvent};
+use nostr::prelude::{Keys, PublicKey, UnsignedEvent};
 
 /// Signer backed by an in-process Nostr key pair.
 ///
@@ -40,14 +40,20 @@ impl Signer for LocalSigner {
         SignerAvailability::Available
     }
 
-    /// Signs the supplied event with the wrapped key pair.
+    /// Returns the wrapped key pair's signature for the supplied event.
     ///
     /// # Arguments
     ///
-    /// * `event` - unsigned event whose author matches the wrapped public key
-    fn sign(&self, event: UnsignedEvent) -> Result<Event, SignerError> {
-        self.keys
-            .sign_event(event)
-            .map_err(|error| SignerError::new(error.to_string()))
+    /// * `event` - finalized event whose author matches the wrapped public key
+    fn sign(&self, event: UnsignedEvent) -> Result<String, SignerError> {
+        Ok(self
+            .keys
+            .sign_schnorr(
+                event
+                    .id
+                    .expect("LocalSigner receives finalized events")
+                    .as_bytes(),
+            )
+            .to_string())
     }
 }
