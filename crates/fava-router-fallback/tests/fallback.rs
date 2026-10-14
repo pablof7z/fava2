@@ -128,7 +128,26 @@ fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them
     let routing = Routing::new();
     routing.install(Routers::new().with(Fallback::new([relay("fallback")])));
     let route = routing.route(RouteRequest::read([filter.clone()], []));
-    assert_eq!(filters_on(&route, &relay("fallback")), vec![filter]);
+    assert_eq!(filters_on(&route, &relay("fallback")), vec![filter.clone()]);
+
+    let carried = Routing::new();
+    carried.install(
+        Routers::new()
+            .with(FixedEarlier(vec![Destination {
+                relay: relay("app"),
+                filters: vec![filter.clone()],
+                covers: Default::default(),
+            }]))
+            .with(Fallback::new([relay("fallback")])),
+    );
+    let route = carried.route(RouteRequest::read([filter], []));
+    assert!(
+        route
+            .snapshot()
+            .destinations()
+            .iter()
+            .all(|destination| destination.relay() != &relay("fallback"))
+    );
 }
 
 #[test]

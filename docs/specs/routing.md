@@ -926,7 +926,9 @@ through `Publication::route()` when it is routed.
 | `Fallback::new(relays)` | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | never (reruns with the others) |
 
 `Fallback` is the last router, not a role: listed earlier, it covers everyone (A19). `AppRelays` and
-`RelayHints` cover no one, so they never stop `Fallback`.
+`RelayHints` cover no pubkeys, so they do not stop Fallback's uncovered-pubkey choices. Separately,
+any earlier destination carrying an authorless filter exactly suppresses Fallback for that filter;
+`AppRelays` carries every read filter.
 
 `Outbox` holds one bounded map from pubkey to its selected relay list or to "looked up, none found"
 (A14). Once a pubkey has an entry, routing reads only the map for it: no indexer request and no
