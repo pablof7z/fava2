@@ -350,6 +350,10 @@ mod tests {
         let mut waited = Box::pin(wait_for_records(&subscription, &mut records, |records| {
             records.is_empty()
         }));
+        tokio::select! {
+            _ = &mut waited => panic!("old request completed before the author replacement"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
         authors
             .set(BTreeSet::from([replacement.public_key()]))
             .unwrap();
@@ -521,6 +525,10 @@ mod tests {
             }))
             .await
             .unwrap();
+        tokio::select! {
+            _ = &mut waited => panic!("first route completed before a route was added"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
 
         router
             .0

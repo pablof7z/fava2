@@ -6,7 +6,7 @@ use std::error::Error;
 use std::io;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use e2e_repl::{
@@ -208,26 +208,6 @@ fn listed<'a>(records: impl IntoIterator<Item = &'a EventRecord>) -> Output {
 
 fn event_ids(records: &[EventRecord]) -> BTreeSet<EventId> {
     records.iter().map(EventRecord::id).collect()
-}
-
-/// Waits within the REPL command deadline for the public physical cache to
-/// contain exactly the named records. This is test-harness observation only;
-/// Fava's cache writes remain asynchronous and non-gating.
-async fn cached_notes(
-    cache: &dyn EventCache,
-    expected: &BTreeSet<EventId>,
-) -> Result<u64, CommandError> {
-    let expected_filter = Filter::new().ids(expected.iter().copied());
-    loop {
-        let records = cache.read(&[expected_filter.clone()]).records;
-        if event_ids(&records) == *expected {
-            return Ok(cache
-                .read(&[Filter::new().kind(Kind::TextNote)])
-                .records
-                .len() as u64);
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 fn demand_replies(subscription: &Subscription) -> Vec<(RelayUrl, &'static str)> {
@@ -576,8 +556,7 @@ enum RouteCommand {
         author: PublicKey,
     },
     /// Waits until the relays asked are exactly the `--asked` ones, every relay sent EOSE and
-    /// the notes shown are exactly the `--event`s given: `{ route, asked, replies, events,
-    /// cached_notes }`, with the number of kind-1 notes the cache holds.
+    /// the notes shown are exactly the `--event`s given: `{ route, asked, replies, events }`.
     Wait {
         /// The number `/route open` returned.
         route: usize,
@@ -631,10 +610,6 @@ impl RouteCommand {
             } => {
                 let asked: BTreeSet<RelayUrl> = asked.into_iter().collect();
                 let expected: BTreeSet<EventId> = events.into_iter().collect();
-                let cache = session
-                    .event_cache()
-                    .cloned()
-                    .ok_or_else(|| CommandError::new("the explorer has no physical event cache"))?;
                 let subscription = route
                     .checked_sub(1)
                     .and_then(|index| session.state::<Reads>().routes.get(index))
@@ -644,7 +619,6 @@ impl RouteCommand {
                     asked_relays(subscription) == asked && event_ids(records) == expected
                 })
                 .await?;
-                let cached_notes = cached_notes(cache.as_ref(), &expected).await?;
                 Ok(Output::record([
                     ("route", (route as u64).into()),
                     (
@@ -666,7 +640,6 @@ impl RouteCommand {
                         ),
                     ),
                     ("events", listed(level.value().iter())),
-                    ("cached_notes", cached_notes.into()),
                 ]))
             }
         }
@@ -675,4 +648,116 @@ impl RouteCommand {
 
 fn main() -> ExitCode {
     e2e_repl::run::<ExplorerApp>()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use e2e_support::MemoryPublicationStore;
+    use fava::{Fava, Scope, Sources};
+    use fava_event_model::{Event, Names, Supporting};
+    use fava_event_store::{EventCache, EventStore, StoreBackend};
+    use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, RelayUrl};
+    use tokio::sync::watch;
+
+    use super::*;
+
+    #[derive(Clone)]
+    struct SignalingSqlite {
+        inner: SqliteStoreBackend,
+        writes: watch::Sender<u64>,
+    }
+
+    impl StoreBackend for SignalingSqlite {
+        type Error = SqliteStoreError;
+
+        fn write(&self, records: &[EventRecord]) -> Result<(), Self::Error> {
+            self.inner.write(records)?;
+            self.writes.send_modify(|writes| *writes += 1);
+            Ok(())
+        }
+
+        fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
+            self.inner.read(filters)
+        }
+
+        fn read_named(&self, names: &Names) -> Result<Supporting, Self::Error> {
+            self.inner.read_named(names)
+        }
+
+        fn count(&self) -> Result<u64, Self::Error> {
+            self.inner.count()
+        }
+
+        fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
+            self.inner.contains(id)
+        }
+
+        fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
+            self.inner.remove(ids)
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_cache_persists_observed_records_without_enabling_cache_off_reads() {
+        let path = std::env::temp_dir().join(format!(
+            "fava2-relay-query-routing-explorer-cache-proof-{}-{}.db",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let (writes, mut write_changes) = watch::channel(0_u64);
+        let cache = EventStore::new(SignalingSqlite {
+            inner: SqliteStoreBackend::open(path).unwrap(),
+            writes,
+        });
+        let keys = Keys::generate();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let event: Event = EventBuilder::new(Kind::TextNote, "cached")
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        let id = event.id;
+        let record = EventRecord::new(
+            Arc::new(event),
+            BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(7)))]),
+        );
+
+        cache.persist(vec![record], BTreeSet::new());
+        tokio::time::timeout(Duration::from_secs(1), write_changes.changed())
+            .await
+            .expect("physical SQLite write completed")
+            .expect("write signal remains open");
+
+        let physical = cache.read(&[Filter::new().id(id)]).records;
+        assert!(matches!(
+            physical.as_slice(),
+            [record] if record.id() == id && matches!(record.relays().get(&relay), Some(Some(_)))
+        ));
+
+        let fava = Fava::new(
+            MemoryPublicationStore::new(),
+            Some(Arc::new(cache)),
+            Arc::new(WebSocketTransport::new()),
+        )
+        .unwrap();
+        assert_eq!(fava.default().query(&[Filter::new().id(id)]).len(), 1);
+        assert!(
+            fava.scoped(Scope {
+                sources: Sources {
+                    cache: Some(false),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .query(&[Filter::new().id(id)])
+            .is_empty()
+        );
+    }
 }

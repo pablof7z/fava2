@@ -690,7 +690,9 @@ The user decided these; master does not do them.
   named, and `/query author <n> <key>` sets the settable key. `/route open <author>` reads one
   author's notes with no relay named and returns the relays first asked; `/route wait <n>
   --asked <url>... --event <id>...` waits until exactly those relays are asked, all sent EOSE and
-  the notes are those named, and returns how many notes the cache holds. `Commands::configure`
+  the notes are those named. The app assembles its real SQLite cache through `Fava::new`, but no
+  command observes persistence completion; a focused test waits for a real SQLite write and then
+  reads it through `EventCache`, including a cache-off scoped read. `Commands::configure`
   installs Outbox over the indexer, then Fallback. `/seed` publishes one event signed by a given
   secret key through a second `Fava` of its own, because the session's `Fava` saves every event
   it publishes and Outbox reads relay lists from that cache: a relay list the session published
@@ -698,9 +700,7 @@ The user decided these; master does not do them.
   not exist. The seeder is the fixed app's own second `Fava`; no engine feature is added.
   `scripts/query.txt` and `scripts/routing.txt` run as separate processes, so each starts with
   an empty cache. Dropped from the fixed app, none kept by a script line: the fresh event store
-  for each routed case (the two cases share the session's cache, and the second's `cached_notes`
-  is 2, its own note and the first's, checked after the read settles, where the fixed app failed
-  during it); the unit tests of its constants and of its reply naming; the ten-second bounds
+  for each routed case; the unit tests of its constants and of its reply naming; the ten-second bounds
   (the engine's 30 seconds apply); the loopback check of each fixture URL and the omission of
   keys from output (A23); the `wss://`-only rule and the three-relay cap on a person's reads (A6).
   The fixed app's `QUERY-MILESTONE.md` and `ROUTING-MILESTONE.md` are gone: the scripts and the

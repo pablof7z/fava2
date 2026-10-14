@@ -66,7 +66,7 @@ type RelayFor = dyn Fn(&RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + S
 
 struct HeldDemand {
     filters: Arc<[Filter]>,
-    request: Req,
+    request: Arc<Req>,
 }
 
 struct Demands {
@@ -270,7 +270,7 @@ fn refresh(
                         relay,
                         HeldDemand {
                             filters: Arc::from(filters.clone()),
-                            request: owner.request(filters),
+                            request: Arc::new(owner.request(filters)),
                         },
                     );
                     displaced.push(existing);
@@ -284,7 +284,7 @@ fn refresh(
                         relay,
                         HeldDemand {
                             filters: Arc::from(filters.clone()),
-                            request: owner.request(filters),
+                            request: Arc::new(owner.request(filters)),
                         },
                     );
                 }
@@ -299,7 +299,13 @@ fn refresh(
         .map(|(relay, held)| Demand {
             relay: relay.clone(),
             filters: Arc::clone(&held.filters),
-            progress: held.request.progress(),
+            // A demand outlives a replacement snapshot only while its progress
+            // is observed. Retain its REQ directly: retaining the subscription
+            // owner here would cycle through the live demand projection.
+            progress: held
+                .request
+                .progress()
+                .retain_registration(Arc::clone(&held.request)),
         })
         .collect::<Arc<[_]>>();
     drop(demands);

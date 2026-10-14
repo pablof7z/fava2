@@ -38,9 +38,7 @@ pub trait Commands: Subcommand + Send + 'static {
         Ok(fava)
     }
 
-    /// The optional physical event cache shared with the session's Fava.
-    /// Apps retain this same public cache when an output must inspect physical
-    /// persistence rather than Fava's combined event selection.
+    /// The optional physical event cache supplied while assembling the session's Fava.
     fn event_cache() -> Result<Option<std::sync::Arc<dyn EventCache>>, Box<dyn Error>> {
         Ok(None)
     }
@@ -68,7 +66,6 @@ impl States {
 /// One REPL session: the app's `Fava` and its own state.
 pub struct Session {
     fava: Fava,
-    event_cache: Option<std::sync::Arc<dyn EventCache>>,
     /// One value per type, made on first use.
     state: States,
 }
@@ -85,7 +82,6 @@ impl Session {
         let fava = C::configure(fava)?;
         Ok(Self {
             fava,
-            event_cache,
             state: States::default(),
         })
     }
@@ -93,11 +89,6 @@ impl Session {
     /// The app's `Fava`.
     pub fn fava(&self) -> &Fava {
         &self.fava
-    }
-
-    /// The public physical cache supplied while assembling this session.
-    pub fn event_cache(&self) -> Option<&std::sync::Arc<dyn EventCache>> {
-        self.event_cache.as_ref()
     }
 
     /// The app's own state of type `T`, kept across lines and made with
