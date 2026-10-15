@@ -11,60 +11,69 @@ every open observation recompute its result accordingly.
 
 `Events` holds:
 
-- **Direct records.** A map of event id to `EventRecord` (an event body plus the relays it has been
+- **Direct records.** A map from event id to `EventRecord` (an event body plus the relays it has been
   seen on or is intended for), built entirely from what callers hand it through `update`. Alongside
-  the records, it keeps the *support facts* that let it judge future input without re-deriving them:
-  which deletions it has seen, and, per replaceable/addressable coordinate (e.g. "alice's profile"),
-  the newest version known so far. Keeping these facts separately from the bodies means a deletion or
-  a newer version is never forgotten even after the body it applies to has expired and been dropped.
-- **Attached sources.** A plain list of read-only lookups (`Arc<dyn Source>`) added with
-  `add_source`. Each one can be asked "what matches this filter" and "what do you know about these
-  specific ids/coordinates", the same two questions `Events` asks itself. They are folded into every
-  selection unconditionally, not behind any flag.
-- **An optional cache handle.** At most one `Arc<dyn EventCache>`, given once at construction. Unlike
-  the sources list, this one is gated per call by a `cache: bool` the caller passes in — but only for
-  reads: `update` always persists an admitted, useful record to a configured cache regardless of that
-  flag.
-- **The set of live observations.** Every currently open `Observation`, held weakly so a dropped
-  `Observation` disappears from this list on its own, with no explicit unregistration step needed.
-  Each observation also keeps its own cache snapshot, taken once when it opens or refilters; after
-  that it is never reread from the cache — later updates and expiry only shrink it (records it held
-  get deleted, replaced or expired out of it), they never add to it or requery the cache.
+  the records it keeps *support facts* that let it judge future input without re-deriving them: which
+  deletions it has seen, and, per replaceable/addressable coordinate (e.g. "alice's profile"), the
+  newest version known so far. Keeping these facts separately from the bodies means a deletion or a
+  newer version is never forgotten even after the body it applies to has expired and been dropped.
+- **Attached sources.** A plain list of read-only lookups added with `add_source`. Each one can be
+  asked "what matches this filter" and "what do you know about these specific ids/coordinates", the
+  same two questions `Events` asks itself. They are folded into every selection unconditionally, not
+  behind any flag.
+- **An optional cache.** At most one, given once when `Events` is built. Unlike the sources list,
+  reading it is gated per call by a `cache: bool` the caller passes in — writing to it is not:
+  `update` always persists an admitted, useful record to a configured cache regardless of that flag.
+- **Every open observation**, for as long as something still holds it — closing or dropping one
+  removes it on its own, with no separate unregistration step. Each observation keeps its own cache
+  snapshot, taken once when it opens or refilters and never reread after that: later updates and
+  expiry can still retire records out of it, or add newly-seen deletion/newest-version facts to it,
+  but it is never requeried.
 - **The expiry worker and its one next deadline.** A single background thread sleeps until the
   earliest expiration time found across every open observation's current records, then wakes once to
   remove whatever has expired and refresh observations. There is one shared deadline rather than a
-  timer per record, so expiry is one scheduled wakeup regardless of how many records are retained,
-  rather than one wakeup per record.
+  timer per record.
 
-Two more fields are plumbing rather than part of the crate's job: a mutation lock that serializes
-updates, registrations and refreshes against each other, and a closed flag set by `shutdown`. `Events`
-itself is a cheap `Clone` — a handle onto one shared `Arc`-backed owner; `fava` and `fava-subscriptions`
-each hold their own clone of the same owner rather than passing references around.
+`Events` is a cheap handle to clone — `fava` and `fava-subscriptions` each hold their own clone of the
+same underlying owner rather than passing references around — plus a closed flag, set by `shutdown`,
+that stops it from accepting more input.
 
 ## What changing state it exposes, and how crates react
 
 `Events::observe(filters, cache, admitted_relays)` opens an `Observation`. `admitted_relays` controls
 which records are visible by relay: `None` admits every record, `Some(set)` admits a record only if
-one of the relays it is known on — intended or already observed — is in that set. `Observation`'s
-`records()` method returns a `Live<Arc<[EventRecord]>>` — a continuously updated view (the primitive
-comes from the shared `fava-live` crate) of the combined, deduplicated, newest-version-only set of
-records that currently match the observation's filters, pulled together from direct records, every
-attached source, and the observation's own cache snapshot (when cache is enabled). A new `update`, a
-new `add_source`, or a record expiring makes every open observation recompute this view from direct
-records, attached sources, and its already-taken cache snapshot; the cache itself is not re-read on
-these refreshes, only Events' own held state is.
+one of the relays it is known on — intended or already observed — is in that set. An observation's
+cache snapshot is taken and it is registered as it opens; anything already admitted, or admitted right
+around that moment, still lands in its first result — nothing is lost at the boundary of opening it.
+
+`Observation::records()` returns a `Live<Arc<[EventRecord]>>` — a live value (the primitive comes from
+the shared `fava-live` crate) holding the combined, deduplicated, newest-version-only set of records
+currently matching the observation's filters, drawn from direct records, every attached source, and
+the observation's own cache snapshot (when cache is enabled). A new `update`, a new `add_source`, or a
+record expiring makes every open observation recompute this set from direct records and attached
+sources plus its already-taken cache snapshot — the cache itself is not re-read on these refreshes.
+
+To react to it instead of polling it: call `records().changes()` for a wake-only cursor, then `await
+cursor.changed()`. A wake means only "this may have changed, read `records().snapshot()` again" — it
+carries no event itself, several changes can coalesce into one wake, and what you read back is always
+the whole current matching set, never a per-event added/removed message. Get the cursor before
+reading whatever snapshot you already have, so a change landing in between the two isn't missed.
+Closing an observation, or `Events::shutdown`, leaves its last snapshot readable; only the wake stops.
 
 Separately, `occurrences()` returns an `Occurrences` handle onto a drained queue of transient matches
-— events of an ephemeral kind, which are shown once and never retained. `Occurrences::next()` pops the
-oldest one; `changes()` gives a wakeup signal for when the queue has something new.
+— events of an ephemeral kind, shown once and never retained. Before an ephemeral record is checked
+against each open observation's filters, `Events` first merges in whatever its attached sources (not
+the cache) know about that same event id, so an occurrence is judged against the same combined
+body/relay facts a retained record would be; the same `admitted_relays` rule then applies. `next()`
+pops the oldest undrained occurrence; `changes()` gives the same kind of wake-only signal as above.
 
 `fava-subscriptions` is the one crate that calls `Events::observe`. `Subscriptions::subscribe` opens
-one observation per app-level subscription, passing the app's resolved filters, cache choice and
-relay admission. It hands the observation's `records()` and `occurrences()` straight through as the
-`Subscription`'s own `records()`/`occurrences()`, so the app reads `fava-events`' live view without
-any translation in between. When the app's request or routing changes, `fava-subscriptions` calls
-`observation.refilter(...)` to swap the filters (and cache/admission) in place rather than opening a
-new observation.
+one observation per app-level subscription, passing the app's resolved filters, cache choice and relay
+admission. The resulting `Subscription`'s own `records()`/`occurrences()` are that same observation's
+live values, kept alive for as long as the `Subscription` itself is — the app reads `fava-events`'
+live view directly, with no translation and no separate lifetime to manage. When the app's request or
+routing changes, `fava-subscriptions` calls `observation.refilter(...)` to swap the filters (and
+cache/admission) in place rather than opening a new observation.
 
 No other crate reads `Events::observe` or touches an `Observation` directly — routers and other
 callers only ever reach this through `fava.subscribe`, which is backed by `fava-subscriptions`.
@@ -85,19 +94,23 @@ coordinate. If the physical read fails, `fava-events` sees nothing: a failed cac
 an empty contribution for that one call, not an error. (The failure itself is counted by the cache's
 own `EventStoreStatus`, which `fava-events` neither reads nor exposes.)
 
-Beyond the cache, `add_source` is a general extension point: anything implementing `Source` can be
-added so its records and support facts are folded into every selection. Today it is exercised only by
-`fava-events`' own unit tests — every call to `add_source` in this crate lives inside its
-`#[cfg(test)]` module; no production crate adds itself as a source yet.
+`add_source` is the general extension point for any other read-only crate: anything implementing
+`Source` can be added so its records and support facts are folded into every selection. It is an
+agreed part of the contract with no production user today — every current call to it lives inside
+`fava-events`' own tests — which is unused capacity, not missing work.
 
-This is distinct from how `fava-relay` and `fava-publications` actually reach `fava-events` today:
-both push full `EventRecord`s into `Events::update` through one shared callback (`RecordSink`), handed
-to each `Relay` and to `Publications::open_with_delivery` by `fava`'s assembly code. That is a push
-relationship, not a pull — `fava-events` does not read either crate's state as a `Source`; it is only
-given records as they arrive. A publication can push the same event through this path twice: once
-unsigned (`Event.sig: None`) when it is first queued, and again once it is signed. `fava-events`
-merges the two by event id — a later body with a signature replaces an earlier one without it — so
-the signed body is what every observation ends up holding once it arrives.
+`fava-relay` and `fava-publications` reach `fava-events` a different way, by design: they push full
+`EventRecord`s in and are never read back out as a `Source`. Each hands the same callback
+(`RecordSink`, given to every `Relay` and to `Publications` by `fava`'s assembly code) one record at a
+time, and that callback only enqueues the record onto a channel. A thread owned by `fava` drains that
+channel and calls `Events::update` once per record, in the order records were enqueued — so a relay
+receive or a publish call returning does not mean an observation already reflects that record;
+delivery into `fava-events` happens asynchronously, shortly after, one record at a time.
+`fava-publications` specifically never becomes a `Source`: a publication can push the same event
+through this path twice, once unsigned (`Event.sig: None`) when it is first queued and again once it
+is signed, and `fava-events` merges the two by event id — a later body with a signature replaces an
+earlier one without it — so the signed body is what every observation ends up holding once it
+arrives.
 
 `fava-events` does not depend on and does not know about `fava-scope`, `fava-relay`,
 `fava-publications`, or `fava-subscriptions`. It takes plain `bool` and `Option<BTreeSet<RelayUrl>>`
@@ -122,57 +135,45 @@ events.update(record);                                  // observation.records()
 assert_eq!(observation.records().snapshot().len(), 1);
 ```
 
-- `Events::new(cache: Option<Arc<dyn EventCache>>) -> Events` — builds the owner, optionally wired to
-  one cache, and starts its expiry worker.
-- `Events::shutdown(&self)` — stops accepting updates, closes every open observation's live signal
-  (their last snapshot stays readable), and joins the expiry worker.
-- `Events::add_source(&self, source: Arc<dyn Source>)` — adds a read-only source consulted by every
-  future selection.
-- `Events::update(&self, record: EventRecord)` — hands in one record from the outside. An ephemeral
-  kind goes only to matching observations' occurrence queues; anything else is merged into direct
-  records (subject to deletion/replacement rules) and pushed to the cache if one is configured.
-- `Events::query(&self, filters: &[Filter], cache: bool, admitted_relays: Option<BTreeSet<RelayUrl>>) -> Vec<EventRecord>` —
-  one-shot combined selection, newest event first (ties broken by ascending event id). Each filter's
-  `limit` is applied only once every source's candidates are combined, not per source.
-- `Events::count(&self, ...) -> u64` — same selection, just the count, ignoring each filter's `limit`.
-- `Events::observe(&self, filters: Vec<Filter>, cache: bool, admitted_relays: Option<BTreeSet<RelayUrl>>) -> Observation` —
-  opens a live view of the combined selection.
-- `Observation::records(&self) -> Live<Arc<[EventRecord]>>` — the continuously updated matching set.
-- `Observation::occurrences(&self) -> Occurrences` — the drained queue of ephemeral matches.
-- `Observation::refilter(&self, filters: Vec<Filter>, cache: bool, admitted_relays: Option<BTreeSet<RelayUrl>>)` —
-  changes this observation's filters/cache/admission in place.
-- `Observation::close(&self)` — closes this observation's live signals early.
-- `Occurrences::next(&self) -> Option<EventRecord>` — pops the oldest undrained ephemeral match.
-- `Occurrences::changes(&self) -> Changes` — wakeup signal for new occurrences.
+**Building, feeding, and stopping it.** `Events::new(cache: Option<Arc<dyn EventCache>>)` builds the
+owner, optionally wired to one cache, and starts its expiry worker. `add_source(source: Arc<dyn
+Source>)` attaches a read-only lookup consulted by every future selection. `update(record:
+EventRecord)` hands in one record: an ephemeral kind goes only to matching observations' occurrence
+queues; anything else is merged into direct records (subject to the deletion/replacement rules above)
+and pushed to the cache if one is configured. `shutdown()` stops accepting updates, closes every open
+observation's live signal (their last snapshot stays readable), and joins the expiry worker.
 
-From `fava-event-model`, the shared vocabulary `fava-events` works with:
+**Reading a one-shot snapshot.** `query(filters: &[Filter], cache: bool, admitted_relays:
+Option<BTreeSet<RelayUrl>>) -> Vec<EventRecord>` is the combined selection described above, newest
+event first (ties broken by ascending event id); each filter's `limit` applies only once every
+source's candidates are combined, never per source. `count(...) -> u64` is the same selection, just
+its length, ignoring each filter's `limit` entirely.
 
-- `Event` — a Nostr event's fields. `sig` is `Option<Signature>` because a locally created event may
-  not be signed yet.
-- `EventRecord` — one event body (`Arc<Event>`) plus the relays it is known on: an absent relay is
-  unknown, `None` means intended (not yet confirmed there), `Some(timestamp)` means observed there at
-  that time.
-- `Source` — the trait both the optional cache and anything added via `add_source` implement:
-  `select(filters)` returns matching records, `support(names)` returns what this source knows about
-  specific ids/coordinates even when their bodies don't match the filter.
-- `Names` — the ids and coordinates a selection needs resolved, passed to `Source::support`.
-- `Supporting` — the facts a `Source` returns for those names: bodies, relay facts, deletions, and
-  newest-coordinate versions.
-- `deletes(deletion, target) -> bool` — whether a NIP-09 deletion event applies to a given event.
-- `supersedes(candidate, held) -> bool` — whether `candidate` is the newer version of the same
-  replaceable/addressable coordinate as `held`.
-- `expired(event, now) -> bool` — whether an event's NIP-40 expiration has passed.
-- `matches_filter(event, filter) -> bool` — whether an event matches a NIP-01 filter, ignoring the
-  filter's `limit`.
+**Watching it live.** `observe(filters: Vec<Filter>, cache: bool, admitted_relays:
+Option<BTreeSet<RelayUrl>>) -> Observation` opens the live view described above. On `Observation`:
+`records()` is the live matching set, `occurrences()` the drained ephemeral queue, `refilter(filters,
+cache, admitted_relays)` changes what it's watching in place, and `close()` ends it early. On
+`Occurrences`: `next() -> Option<EventRecord>` pops the oldest undrained match, `changes()` gives the
+same wake-only signal as `records()`.
+
+**Shared vocabulary (`fava-event-model`).** `Event` is a Nostr event's fields, with `sig:
+Option<Signature>` because a locally created event may not be signed yet. `EventRecord` pairs an
+event body with the relays it's known on: an absent relay is unknown, `None` means intended,
+`Some(timestamp)` means observed at that time. `Source` is the trait both the cache and anything
+added via `add_source` implement — `select(filters)` for matching records, `support(names)` for what
+it separately knows about specific ids/coordinates. `Names` and `Supporting` are the question and
+answer shape `support` uses: which ids/coordinates to resolve, and the bodies, relay facts, deletions
+and newest-coordinate versions found for them. `deletes`, `supersedes`, `expired`, and `matches_filter`
+are the free functions those decisions are built from: whether a NIP-09 deletion applies, whether one
+version supersedes another, whether a NIP-40 expiration has passed, and whether an event matches a
+NIP-01 filter (ignoring its `limit`).
 
 ## What's not built yet
 
-No production crate adds itself as a `Source` through `add_source`. The mechanism is implemented and
-exercised by `fava-events`' own tests, but e.g. `fava-publications` is not wired in as a source today —
-its admitted events reach `fava-events` only by being pushed through `update`, the same path relays
-use, not by being read back out as a source.
-
-Two things that might look like gaps are not: signature and id verification are the job of whoever
-hands `fava-events` a record, not `fava-events` itself — it performs no validation on anything it is
-given. And NIP-50 `search` is excluded entirely, by explicit decision, not an oversight; a relay that
-sends a bad signature is flagged, if at all, by the receiver that caught it, never by `fava-events`.
+Nothing: the design this crate owns is fully built. A few things that could look like gaps are
+deliberate boundaries instead: signature and id verification are the job of whoever hands
+`fava-events` a record, not `fava-events` itself — it performs no validation on anything it's given.
+NIP-50 `search` is excluded entirely, by explicit decision: `fava-subscriptions` clears it from every
+filter before `fava-events` ever sees one, and `fava-events` itself never reads or interprets it. And
+a relay that sends a bad signature is flagged, if at all, by the receiver that caught it, never by
+`fava-events`.
