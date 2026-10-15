@@ -24,11 +24,13 @@ every open observation recompute its result accordingly.
 - **An optional cache.** At most one, given once when `Events` is built. Unlike the sources list,
   reading it is gated per call by a `cache: bool` the caller passes in — writing to it is not:
   `update` always persists an admitted, useful record to a configured cache regardless of that flag.
-- **Every open observation**, for as long as something still holds it — closing or dropping one
-  removes it on its own, with no separate unregistration step. Each observation keeps its own cache
-  snapshot, taken once when it opens or refilters and never reread after that: later updates and
-  expiry can still retire records out of it, or add newly-seen deletion/newest-version facts to it,
-  but it is never requeried.
+- **Every open observation**, for as long as something still holds a strong reference to it. `close`
+  ends its live signals (the wakes stop; the last snapshot stays readable) without removing its
+  bookkeeping right away; dropping the last handle to it lets `Events` prune that bookkeeping the
+  next time it walks its observations — there's no separate unregistration call either way. Each
+  observation also keeps its own cache snapshot, taken once when it opens or refilters and never
+  reread after that: later updates and expiry can still retire records out of it, or add newly-seen
+  deletion/newest-version facts to it, but it is never requeried.
 - **The expiry worker and its one next deadline.** A single background thread sleeps until the
   earliest expiration time found across every open observation's current records, then wakes once to
   remove whatever has expired and refresh observations. There is one shared deadline rather than a
@@ -42,9 +44,11 @@ that stops it from accepting more input.
 
 `Events::observe(filters, cache, admitted_relays)` opens an `Observation`. `admitted_relays` controls
 which records are visible by relay: `None` admits every record, `Some(set)` admits a record only if
-one of the relays it is known on — intended or already observed — is in that set. An observation's
-cache snapshot is taken and it is registered as it opens; anything already admitted, or admitted right
-around that moment, still lands in its first result — nothing is lost at the boundary of opening it.
+one of the relays it is known on — intended or already observed — is in that set. Its cache snapshot
+is taken before it registers; anything admitted while that cache read is still in flight is still
+reflected in direct state by the time the observation's first result is computed, so it isn't lost.
+Anything admitted after that first result is computed shows up on the observation's next refresh, the
+same as any later change.
 
 `Observation::records()` returns a `Live<Arc<[EventRecord]>>` — a live value (the primitive comes from
 the shared `fava-live` crate) holding the combined, deduplicated, newest-version-only set of records
@@ -70,13 +74,16 @@ pops the oldest undrained occurrence; `changes()` gives the same kind of wake-on
 `fava-subscriptions` is the one crate that calls `Events::observe`. `Subscriptions::subscribe` opens
 one observation per app-level subscription, passing the app's resolved filters, cache choice and relay
 admission. The resulting `Subscription`'s own `records()`/`occurrences()` are that same observation's
-live values, kept alive for as long as the `Subscription` itself is — the app reads `fava-events`'
-live view directly, with no translation and no separate lifetime to manage. When the app's request or
-routing changes, `fava-subscriptions` calls `observation.refilter(...)` to swap the filters (and
-cache/admission) in place rather than opening a new observation.
+live values — the app reads `fava-events`' live view directly, with no translation in between. Each
+returned live value keeps its own registration alive on its own account, even past the `Subscription`
+handle being dropped, until that value itself is dropped or the producer closes; the app doesn't need
+to keep the `Subscription` around just to keep reading it. When the app's request or routing changes,
+`fava-subscriptions` calls `observation.refilter(...)` to swap the filters (and cache/admission) in
+place rather than opening a new observation.
 
 No other crate reads `Events::observe` or touches an `Observation` directly — routers and other
-callers only ever reach this through `fava.subscribe`, which is backed by `fava-subscriptions`.
+callers only ever reach this through `Scoped::subscribe` (reached via `Fava::scoped(scope)`), which is
+backed by `fava-subscriptions`.
 
 `Events::query` and `Events::count` are the non-live counterpart: a one-shot snapshot of the same
 combined selection, for callers that want a single answer rather than a standing view. `fava`'s
@@ -104,8 +111,9 @@ agreed part of the contract with no production user today — every current call
 (`RecordSink`, given to every `Relay` and to `Publications` by `fava`'s assembly code) one record at a
 time, and that callback only enqueues the record onto a channel. A thread owned by `fava` drains that
 channel and calls `Events::update` once per record, in the order records were enqueued — so a relay
-receive or a publish call returning does not mean an observation already reflects that record;
-delivery into `fava-events` happens asynchronously, shortly after, one record at a time.
+receive or a publish call returning does not itself put the record into `fava-events`. Delivery
+happens asynchronously, one record at a time, in enqueue order, with no bound on when, and no
+guarantee it happens only after the enqueueing call has returned.
 `fava-publications` specifically never becomes a `Source`: a publication can push the same event
 through this path twice, once unsigned (`Event.sig: None`) when it is first queued and again once it
 is signed, and `fava-events` merges the two by event id — a later body with a signature replaces an
@@ -170,10 +178,14 @@ NIP-01 filter (ignoring its `limit`).
 
 ## What's not built yet
 
-Nothing: the design this crate owns is fully built. A few things that could look like gaps are
-deliberate boundaries instead: signature and id verification are the job of whoever hands
-`fava-events` a record, not `fava-events` itself — it performs no validation on anything it's given.
-NIP-50 `search` is excluded entirely, by explicit decision: `fava-subscriptions` clears it from every
-filter before `fava-events` ever sees one, and `fava-events` itself never reads or interprets it. And
-a relay that sends a bad signature is flagged, if at all, by the receiver that caught it, never by
-`fava-events`.
+Everything described above, as described, is built. One interface detail stays genuinely open:
+`update` takes exactly one record at a time today; whether the finished input call should also take a
+batch is unsettled, not decided either way — the current one-record shape and the code sample above
+are the current shape, not a promise that this is the final interface.
+
+A few things that could look like gaps are deliberate boundaries instead: signature and id
+verification are the job of whoever hands `fava-events` a record, not `fava-events` itself — it
+performs no validation on anything it's given. NIP-50 `search` is excluded entirely, by explicit
+decision: `fava-subscriptions` clears it from every filter before `fava-events` ever sees one, and
+`fava-events` itself never reads or interprets it. And a relay that sends a bad signature is flagged,
+if at all, by the receiver that caught it, never by `fava-events`.
