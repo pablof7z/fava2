@@ -1057,9 +1057,9 @@ A3 until the user confirms it.
   (2026-08-25 16:33); the user signs acceptance of names in Symbol Gate (2026-09-06 13:20), and no
   gate makes a merge wait on it (2026-08-26, 2026-09-02).
 - A11. `.symbol-gate/` is the Symbol Gate configuration the user asked to install (2026-09-06
-  13:20). Its policy roots match all 21 current library crates; the external tool is at
-  `../symbol-gate`. Whether it has been run or names have been signed is unverified. It belongs
-  to [Verification](verification.md), whose A14 records it.
+  13:20). Its policy roots are kept in sync with the current workspace crates; the external tool
+  is at `../symbol-gate`. Whether it has been run or names have been signed is unverified. It
+  belongs to [Verification](verification.md), whose A14 records it.
 - A12. Open: the public-facing requirements and composition that let a consumer build a relay
   from Fava's primitives. The 2026-10-07 request starts a requirements discussion; it selects no
   new owner, crate, constructor, serving API or change to existing event semantics.
