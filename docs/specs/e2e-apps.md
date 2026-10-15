@@ -596,15 +596,15 @@ The user decided these; master does not do them.
   its own publications. `/feed provenance`, which reads the relays alone, is what shows the relays
   hold them; the scenario no longer shows a relay pushing an edit to the open subscription.
 - A28. The `replaceable-update` app is the REPL of editing a follow list: `/follow winner <author>
-  <event>` opens `follow_lists` for the author and waits until that event is the one list shown
-  and signed, `/follow add|remove <author> <key>...` builds the `follow` or `unfollow` edit of the
-  list shown and returns `{ edit, content, tags }`, and `/follow publish <edit>` publishes the
-  built edit as built, with the shared publishing flags. Building and publishing are two commands
-  because the race in the scenario needs the competing list to land between them. Every event
-  result carries `tags` and a publish result carries the published `event`, so a script checks
-  what an edit kept. A script fixes `--created-at` where the update must lose or win by time (a
-  base at 1700000000, an edit at 1700000001, a competitor at 1700000002); an edit published
-  without one is stamped now and differs from the base's time.
+  <event>` opens its own scoped kind-3 query for the author and waits until that event is the one
+  list shown and signed, `/follow add|remove <author> <key>...` builds the `follow` or `unfollow`
+  edit of the list shown and returns `{ edit, content, tags }`, and `/follow publish <edit>`
+  publishes the built edit as built, with the shared publishing flags. Building and publishing
+  are two commands because the race in the scenario needs the competing list to land between
+  them. Every event result carries `tags` and a publish result carries the published `event`, so
+  a script checks what an edit kept. A script fixes `--created-at` where the update must lose or
+  win by time (a base at 1700000000, an edit at 1700000001, a competitor at 1700000002); an edit
+  published without one is stamped now and differs from the base's time.
 - A29. The `publication-progress` app is the REPL of publication outcomes, and the first that
   installs routers. `/publication publish <content> --kind <n> [--as <key>] [--fixed --relay
   <url>...]` publishes without waiting and keeps the publication under a number; `--fixed` sends

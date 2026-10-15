@@ -842,13 +842,17 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   [Requested, not met by master](#requested-not-met-by-master).
 - A4. `followed_keys` decodes kind 3 only. Any other kind gives no keys, so a `p` mention in a note
   never becomes a follow. A `p` row whose second value is not a hex key is skipped.
-- A5. `follow` and `unfollow` take the list the app passes, as an `EventRecord`, and return a
-  builder. An edit of a list is stamped `created_at = max(now, base.created_at + 1)`, so it wins
-  over the list it edits even in the same second (the user: "the best known version + 1?"); `follow`
-  with no list leaves `created_at` unset and publishing sets it (Publications A3). `follow` compares keys already present
-  semantically and adds only new ones; `unfollow` removes only readable matching rows. Content,
-  unreadable rows, unrelated tags and their order are kept. Nothing rebases the edit onto a newer
-  list later.
+- A5. `follow` and `unfollow` take the list the app passes, as an ordinary fava-event-model
+  `Event` (`follow` takes `Option<&Event>`, with `None` starting a fresh list), and return a plain
+  `nostr::EventBuilder` with `created_at` left unset in every case; the caller or the
+  creating/signing edge that finalizes the event sets it (Publications A3). The earlier
+  `max(now, base.created_at + 1)` stamp was an agent mechanism carried from an earlier question,
+  not a settled human requirement, and is withdrawn (2026-10 review): leaving `created_at` unset
+  is an ordinary implementation decision, not a human demand needing its own gate. `follow`
+  compares keys already present semantically and adds only new ones, once each, at the end;
+  `unfollow` removes only readable matching rows. Content, unreadable rows, unrelated tags and
+  their order are kept, including when `unfollow` removes the last key. Nothing rebases the edit
+  onto a newer list later.
 - A6. A follow list published but not yet signed counts at once, because it enters the event level
   with an all-zero signature and `Source::Local` ([Subscriptions](subscriptions.md)).
 - A7. `saved_by` reads the `group` rows `["group", id, relay]` of kind 10009 and skips rows with an
@@ -920,8 +924,8 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   the kind of what it posts to a group, since no content kind is special there (2026-08-28), and
   may add any tag of its own.
 - A24. Malformed rows in a list stay visible in the raw list events, which the app reads through
-  `follow_lists` or its own kind-10009 subscription; `saved_by` and `followed_keys` skip them in
-  their typed results, and there is no per-row report type (nothing was asked for one beyond the
+  its own scoped kind-3 or kind-10009 query; `saved_by` and `followed_keys` skip them in their
+  typed results, and there is no per-row report type (nothing was asked for one beyond the
   2026-08-12 "YES", and the raw event is the diagnostic).
 - A25. `follows(&Scoped, authors)` opens one ordinary scoped kind-3 subscription and maps its
   selected records to readable `p` keys. An empty author set becomes the existing zero-filter
@@ -961,8 +965,12 @@ request is ordinary Fava work, so a replacement contact list updates the set and
 consumer's existing request. It does not select events, hold an independent subscription lifecycle,
 or add a follow-specific query path (A25).
 
-`follow_lists`, `followed_keys`, `follow`, and `unfollow` remain specified by A4-A6 but are not
-part of this restored explorer slice.
+`followed_keys`, `follow`, and `unfollow` are pure editing and decoding helpers on the ordinary
+`fava_event_model::Event`, specified by A4-A5: `followed_keys` shares its `p`-row decoder with
+`follows`, and `follow`/`unfollow` return a plain `nostr::EventBuilder` that preserves the base
+event's content and tag order and never signs, selects or rebases (A6 unchanged). `follow_lists`
+remains unspecified; an app reads raw list events through its own scoped query, as it already can
+for any other kind.
 
 ### fava-simple-groups
 
