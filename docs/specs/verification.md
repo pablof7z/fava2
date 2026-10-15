@@ -623,9 +623,10 @@ replaced. It does not withdraw eventual user-facing proof.
   scan, and the subscription index against an independent recomputation.
 - A14. Symbol Gate is installed (`.symbol-gate/policy.toml`) to list public symbols and sign them.
   No gate runs it, and unsigned symbols never hold up a merge (2026-08-26, 2026-08-31, 2026-09-02).
-  Its policy roots match all 21 current library crates, and the external tool is at
-  `../symbol-gate`. Whether extraction and signing work now, or any names have been signed,
-  is unverified; the audit checked configuration and tool presence, not execution.
+  Its policy roots are kept in sync with the current workspace crates (`Cargo.toml` members),
+  and the external tool is at `../symbol-gate`. Whether extraction and signing work now, or any
+  names have been signed, is unverified; the audit checked configuration and tool presence, not
+  execution.
 - A15. Rustdoc examples and README samples are compiled by one gate. Every crate root carries
   `#![doc = include_str!("../README.md")]`, and every crate has a Bazel `doc` target
   (`rust_doc_test`), so each README sample is a doctest. Setup lines are rustdoc-hidden (`# `), which
@@ -759,15 +760,15 @@ Cargo and Bazel.
 ### Documentation checks
 
 Rustdoc examples and README samples are compiled and run by each crate's Bazel `doc` target (A15). Symbol Gate
-lists and signs public symbols outside the gates; its policy covers all 21 current library crates,
-but extraction and signing have not been verified (A14). No test asserts that an older stored layout is
+lists and signs public symbols outside the gates; its policy roots are kept in sync with the
+current workspace crates, but extraction and signing have not been verified (A14). No test asserts that an older stored layout is
 refused (A16).
 
 ### Requested, not yet verified
 
 - A list of fava2's public symbols the user can sign ("I just want to have a list of public symbols and be
-  able to sign acceptance of them", 2026-09-06 13:20). Firm. The policy covers all 21 current
-  library crates; extraction and signing are unverified (A14).
+  able to sign acceptance of them", 2026-09-06 13:20). Firm. The policy roots are kept in sync
+  with the current workspace crates; extraction and signing are unverified (A14).
 
 ### Requested, not met by master
 
