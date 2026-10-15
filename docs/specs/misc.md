@@ -1578,6 +1578,26 @@ subsequent public-facing requirements clarification.
 2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
 The requested research covers multiple relay-building libraries and frameworks.
 
+> I wanted to create a readme on each one of the crates explaining In detail, but with no jargon,
+> what it create owns in terms of state, what state internal state, it exposes and in what way And
+> by expose, I mean that it exposes so that other crates can react to changes on the state that is
+> managed by that individual crate. As well as the opposite What external state each observes from
+> state that is managed by other crates. As well as public APIs and stuff like that. I want each
+> one of these readmies to be creative by a sub agent and then I want each rhythm... All the rhythm
+> is to be reviewed, to make sure that nothing nothing was hallucinated. The readme doesn't need to
+> be about what currently is there, but rather what the goal of what We want to see in each one of
+> these crates. If something has not been implemented yet, because it's pending or something like
+> that, We can mention that on the read me but we want to make sure that the read me describes
+> precisely what each re... Each crate will be once we're done. Just to make sure that we are on
+> the same page, let's choose one of the and let's go over the creation of the README. So let's
+> pick one of the crates create the rhythm.me, and let me know when it's done so I can provide
+> feedback.
+
+2026-10-15 13:23, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Quoted verbatim, including the
+message's own transcription errors ("rhythm" for "readme", "create" for "crate"). The crate chosen
+for a first pilot, and the standard a crate README is held to, are an agent decision recorded below
+in Assumptions and Design, not part of this quote.
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message
@@ -1639,6 +1659,10 @@ confirms them.
 - A8. The loops' periods (hourly anti-stall, two-hourly client-capability and DX notes, three-hourly
   loose-ends refresh) come from the user's 2026-09-12 messages; loops end with the session that
   created them and are recreated when a session resumes the work.
+- A9. The 2026-10-15 crate-README request is piloted on one crate, `fava-events`, chosen by the
+  agent because it is a central owner whose changing state several other crates consume, before any
+  other crate gets a README under this standard. No bulk rollout runs ahead of the user's feedback
+  on the pilot.
 
 ## Design
 
@@ -1681,6 +1705,14 @@ in `docs/specs/`. Both are kept as [Requirements](meta/requirements.md) and
 [Documentation](meta/documentation.md) describe. Specs state the target design, not a changelog;
 open questions are marked in them. Material product changes are reviewed in their owning area spec
 before or with code (A6). This file holds the demands no area spec covers.
+
+A crate's `README.md` is written in plain language, with no jargon, for the agreed target design of
+that crate, not only its current source: what state the crate owns, what changing state it exposes
+so other named crates can react, what external state it observes from other named crates, its
+public API, and, named plainly, what of this is not built yet (A9). It is written by a Sonnet
+subagent and checked by a separate Opus review for target-design authority, completeness, plain
+language, and no invented behavior or API, before the user sees it; it reads as state ownership and
+exposure, not a changelog.
 
 Names are reviewed and signed by the user through Symbol Gate ([Product](product.md)). The policy
 on `master` (`.symbol-gate/policy.toml`) covers all 21 current library crates;
