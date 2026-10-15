@@ -2161,3 +2161,28 @@ as directions on how agents work with the user.
   2026-10-14, current Codex conversation; exact UTC time and session attribution unavailable.
   Option A was direct review in the owning area spec before or with code, while this ledger keeps
   the user's words. The reply retires the separate proposal, delta, sync and archive workflow.
+
+- The user asked for a README per crate, written in plain language with no jargon, that explains
+  in detail what the crate owns as state, what changing state it exposes so other crates can react
+  to it, what external state it observes that other crates own, and its public APIs; a README
+  describes the agreed target for the crate, not only what exists today, and says plainly when
+  something is pending; each README is to be written by a subagent and then reviewed so nothing in
+  it is hallucinated; the user asked to do one crate first and review it together before the rest:
+
+  > I wanted to create a readme on each one of the crates explaining In detail, but with no jargon,
+  > what it create owns in terms of state, what state internal state, it exposes and in what way
+  > And by expose, I mean that it exposes so that other crates can react to changes on the state
+  > that is managed by that individual crate. As well as the opposite What external state each
+  > observes from state that is managed by other crates. As well as public APIs and stuff like
+  > that. I want each one of these readmies to be creative by a sub agent and then I want each
+  > rhythm... All the rhythm is to be reviewed, to make sure that nothing nothing was hallucinated.
+  > The readme doesn't need to be about what currently is there, but rather what the goal of what We
+  > want to see in each one of these crates. If something has not been implemented yet, because it's
+  > pending or something like that, We can mention that on the read me but we want to make sure that
+  > the read me describes precisely what each re... Each crate will be once we're done. Just to make
+  > sure that we are on the same page, let's choose one of the and let's go over the creation of the
+  > README. So let's pick one of the crates create the rhythm.me, and let me know when it's done so
+  > I can provide feedback.
+
+  2026-10-15 13:23, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Quoted verbatim, including
+  the message's own transcription errors ("rhythm" for "readme", "create" for "crate").
