@@ -8,19 +8,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use fava::{Fava, Scope, Sources, Update};
 use fava_accounts::Signer;
-use fava_event_store_sqlite::SqliteEventStore;
-use fava_events::{Change, EventRecord, Events, Source};
-use fava_relay::{Relay, ReqPhase, Transport};
-use fava_relay_pools::RelayPool;
+use fava_event_model::EventRecord;
+use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
+use fava_relay::{ReqState, Transport};
 use fava_signer_local::LocalSigner;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use nostr::prelude::RelayUrl;
 use nostr::prelude::{
     Coordinate, Event, EventBuilder, EventId, Filter, FinalizeUnsignedEvent, Keys, Kind, PublicKey,
-    SecretKey, Tag, Timestamp,
+    SecretKey, Signature, Tag, Timestamp, UnsignedEvent,
 };
-use tokio::sync::Notify;
-use tokio::task::JoinSet;
 
 pub const DEFAULT_RELAYS: [&str; 2] = ["wss://relay.damus.io", "wss://relay.primal.net"];
 pub const FETCH_KINDS: [u16; 9] = [0, 1, 3, 5, 6, 7, 9735, 10002, 30023];
@@ -166,6 +165,23 @@ fn signer(index: usize) -> Result<LocalSigner, DynError> {
     let mut bytes = [0; 32];
     bytes[24..].copy_from_slice(&((index as u64) + 1).to_be_bytes());
     Ok(LocalSigner::new(Keys::new(SecretKey::from_slice(&bytes)?)))
+}
+
+/// Signs `unsigned` with `signer` and assembles the finalized event. Accounts
+/// owns this same assembly for scoped signing; this tool signs directly
+/// because it has no scoped account to sign under.
+fn finalize_signed(signer: &LocalSigner, mut unsigned: UnsignedEvent) -> Result<Event, DynError> {
+    unsigned.ensure_id();
+    let signature = Signature::from_hex(&signer.sign(unsigned.clone())?)?;
+    Ok(Event::new(
+        unsigned.id.expect("ensure_id sets the id"),
+        unsigned.pubkey,
+        unsigned.created_at,
+        unsigned.kind,
+        unsigned.tags,
+        unsigned.content,
+        signature,
+    ))
 }
 
 #[derive(Clone)]
@@ -348,7 +364,7 @@ pub fn sign_events(options: &SignOptions) -> Result<SignReport, DynError> {
             .tags(tags)
             .custom_created_at(Timestamp::from(start + offset))
             .finalize_unsigned(signer.public_key());
-        let event = signer.sign(unsigned)?;
+        let event = finalize_signed(signer, unsigned)?;
         serde_json::to_writer(&mut writer, &event)?;
         writer.write_all(b"\n")?;
         event_ids.push(event.id);
@@ -373,10 +389,12 @@ struct AppendState {
     error: Option<String>,
 }
 
+/// Appends relay-verified records to a capped, deduplicated JSONL file.
+/// Events arrive already verified: `Relay` is the receiving edge that checks
+/// each signature before an event becomes a record.
 struct VerifiedAppender {
     limit: usize,
     state: Mutex<AppendState>,
-    reached_limit: Notify,
 }
 
 impl VerifiedAppender {
@@ -391,7 +409,6 @@ impl VerifiedAppender {
                 counts: relays.iter().cloned().map(|relay| (relay, 0)).collect(),
                 error: None,
             }),
-            reached_limit: Notify::new(),
         })
     }
 
@@ -410,13 +427,10 @@ impl VerifiedAppender {
         match write {
             Ok(()) => {
                 state.total += 1;
-                for source in record.sources() {
-                    if let Source::Relay(relay) = source {
+                for (relay, observed) in record.relays() {
+                    if observed.is_some() {
                         *state.counts.entry(relay.clone()).or_default() += 1;
                     }
-                }
-                if state.total == self.limit {
-                    self.reached_limit.notify_waiters();
                 }
             }
             Err(error) => state.error = Some(error.to_string()),
@@ -448,6 +462,20 @@ pub struct FetchReport {
     pub relays: Vec<RelayFetchReport>,
 }
 
+/// Publishes nothing: `fetch-events` only ever reads. `Fava` still requires a
+/// store to assemble, since publication is one of its composed owners.
+struct NoPublications;
+
+impl PublicationStore for NoPublications {
+    fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+        Ok(Vec::new())
+    }
+
+    fn save(&self, _publication: &PublicationRecord) -> Result<(), StoreFailure> {
+        Ok(())
+    }
+}
+
 pub async fn fetch_events(
     transport: Arc<dyn Transport>,
     relays: Vec<RelayUrl>,
@@ -476,94 +504,16 @@ pub async fn fetch_events(
     let filter = Filter::new()
         .kinds(FETCH_KINDS.map(Kind::from_u16))
         .limit(limit);
-    let store_path = std::env::temp_dir().join(format!(
-        "fava-event-samples-{}-{}.db",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-    ));
-    let store: SqliteEventStore = SqliteEventStore::create(&store_path, Default::default())?;
-    let events = Events::new(store);
-    let (watch, _) = events.watch(vec![filter.clone()])?;
-    let mut event_changes = watch.live();
-    let relay_events = events.clone();
-    let pool = RelayPool::new(move |url| Relay::new(url, transport.clone(), relay_events.clone()));
-    let mut tasks = JoinSet::new();
-    for url in &relays {
-        let req = pool.relay(url.clone(), None).req([filter.clone()]);
-        let url = url.clone();
-        tasks.spawn(async move {
-            let mut live = req.state();
-            let outcome = loop {
-                let state = (*live.snapshot()).clone();
-                match state.phase {
-                    ReqPhase::Closed(reason) => break format!("closed: {reason}"),
-                    _ if state.eosed => break "eose".to_owned(),
-                    ReqPhase::Pending | ReqPhase::Active => {}
-                }
-                if live.changed().await.is_err() {
-                    break "connection ended".to_owned();
-                }
-            };
-            (url, outcome)
-        });
-    }
-
-    let mut outcomes = BTreeMap::new();
-    let mut remaining = relays.len();
-    let deadline = tokio::time::sleep(timeout);
-    tokio::pin!(deadline);
-    let timed_out = loop {
-        if remaining == 0 || appender.total() >= limit {
-            break false;
-        }
-        tokio::select! {
-            () = appender.reached_limit.notified() => {}
-            changed = event_changes.changed() => {
-                if changed.is_err() {
-                    break false;
-                }
-                for change in watch.drain() {
-                    if let Change::Added(record) = change {
-                        appender.append(&record);
-                    }
-                }
-            }
-            joined = tasks.join_next() => {
-                match joined {
-                    Some(Ok((url, outcome))) => {
-                        outcomes.insert(url, outcome);
-                        remaining -= 1;
-                    }
-                    Some(Err(error)) => return Err(io::Error::other(error.to_string()).into()),
-                    None => break false,
-                }
-            }
-            () = &mut deadline => break true,
-        }
-    };
-
-    tasks.abort_all();
-    while tasks.join_next().await.is_some() {}
-    let _ = tokio::time::timeout(Duration::from_secs(10), pool.shutdown()).await;
-    drop((watch, events));
-    let _ = fs::remove_file(&store_path);
-    let _ = fs::remove_file(store_path.with_extension("db-wal"));
-    let _ = fs::remove_file(store_path.with_extension("db-shm"));
+    let fava = Fava::new(NoPublications, None, transport)?;
+    let (timed_out, outcomes) =
+        fetch_until_done(&fava, &relays, filter, &appender, limit, timeout).await;
+    fava.shutdown().await;
     let (total, counts) = appender.finish()?;
-    let default_outcome = if timed_out {
-        "timed out"
-    } else if total >= limit {
-        "limit reached"
-    } else {
-        "connection ended"
-    };
     let relays = relays
         .into_iter()
         .map(|url| RelayFetchReport {
             events: counts.get(&url).copied().unwrap_or(0),
-            outcome: outcomes
-                .remove(&url)
-                .unwrap_or_else(|| default_outcome.to_owned()),
+            outcome: outcomes.get(&url).cloned().unwrap_or_default(),
             url,
         })
         .collect();
@@ -575,15 +525,147 @@ pub async fn fetch_events(
     })
 }
 
+/// Reads `relays` directly (no router discovery) until `limit` events have
+/// been admitted, every relay's REQ is CLOSED, or `timeout` elapses. EOSE is
+/// not a stopping condition: it only means a relay has caught up with its
+/// stored events so far, not that every accepted occurrence has reached this
+/// observation, and a relay may still stream further live events after it.
+/// CLOSED is the one per-relay signal that is actually final.
+async fn fetch_until_done(
+    fava: &Fava,
+    relays: &[RelayUrl],
+    filter: Filter,
+    appender: &VerifiedAppender,
+    limit: usize,
+    timeout: Duration,
+) -> (bool, BTreeMap<RelayUrl, String>) {
+    let scoped = fava.scoped(Scope {
+        sources: Sources {
+            on_relays: Some(BTreeSet::new()),
+            exclusive_relays: Update::set(Some(relays.iter().cloned().collect())),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let subscription = scoped.subscribe(filter);
+    let mut records_live = subscription.records();
+    let mut demands_live = subscription.demands();
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+
+    let timed_out = loop {
+        let (level, current_demands, current_progress) = subscription.current();
+        for record in level.value().iter() {
+            appender.append(record);
+        }
+        if appender.total() >= limit {
+            break false;
+        }
+        let mut complete = !current_demands.is_empty();
+        let mut progress_changes = FuturesUnordered::new();
+        for (_demand, (mut progress, current)) in
+            current_demands.iter().zip(current_progress.into_iter())
+        {
+            if !matches!(current.value().state, ReqState::Closed(_)) {
+                complete = false;
+            }
+            progress_changes.push(async move { progress.changed().await });
+        }
+        if complete {
+            break false;
+        }
+        tokio::select! {
+            changed = records_live.changed() => {
+                if changed.is_err() {
+                    break false;
+                }
+            }
+            changed = demands_live.changed() => {
+                if changed.is_err() {
+                    break false;
+                }
+            }
+            _ = progress_changes.next(), if !progress_changes.is_empty() => {}
+            () = &mut deadline => break true,
+        }
+    };
+
+    let (level, final_demands, final_progress) = subscription.current();
+    for record in level.value().iter() {
+        appender.append(record);
+    }
+    let default_outcome = if timed_out {
+        "timed out"
+    } else if appender.total() >= limit {
+        "limit reached"
+    } else {
+        "connection ended"
+    };
+    let mut outcomes: BTreeMap<RelayUrl, String> = relays
+        .iter()
+        .cloned()
+        .map(|relay| (relay, default_outcome.to_owned()))
+        .collect();
+    for (demand, (_, progress)) in final_demands.iter().zip(final_progress) {
+        let outcome = match &progress.value().state {
+            ReqState::Closed(message) => format!("closed: {message}"),
+            _ if progress.value().eose => "eose".to_owned(),
+            _ => default_outcome.to_owned(),
+        };
+        outcomes.insert(demand.relay.clone(), outcome);
+    }
+    (timed_out, outcomes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeSet, HashMap};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use fava_relay::{InboundFrame, OutboundFrame, channel_transport::ChannelTransport};
+    use fava_relay::{
+        BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+        TransportWriter,
+    };
     use nostr::prelude::{FinalizeEvent, PublicKey};
+    use tokio::sync::{mpsc, oneshot};
 
     use super::*;
+
+    #[derive(Clone)]
+    struct TestTransport {
+        connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+    }
+
+    impl Transport for TestTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let connects = self.connects.clone();
+            Box::pin(async move {
+                let (session, received) = oneshot::channel();
+                connects
+                    .send(session)
+                    .map_err(|_| TransportError::new("test transport stopped"))?;
+                received
+                    .await
+                    .map_err(|_| TransportError::new("test connection refused"))
+            })
+        }
+
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+
+    impl TransportWriter for TestWriter {
+        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(frame);
+            Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
+        }
+    }
 
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 
@@ -677,10 +759,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_with_channel_transport_writes_only_verified_events() {
+    async fn fetch_with_test_transport_writes_only_verified_events() {
         let path = temp_path("fetched");
         let relay: RelayUrl = "wss://relay.example".parse().unwrap();
-        let (transport, mut control) = ChannelTransport::new();
+        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport { connects });
         let fetch_path = path.clone();
         let fetch_relay = relay.clone();
         let fetch = tokio::spawn(async move {
@@ -689,27 +772,37 @@ mod tests {
                 vec![fetch_relay],
                 &fetch_path,
                 10,
-                Duration::from_secs(2),
+                Duration::from_millis(300),
             )
             .await
         });
 
-        let mut connection = tokio::time::timeout(Duration::from_secs(2), control.connects.recv())
-            .await
-            .unwrap()
-            .unwrap()
-            .succeed();
-        let write = tokio::time::timeout(Duration::from_secs(2), connection.writes.recv())
+        let session = tokio::time::timeout(Duration::from_secs(2), awaiting_connection.recv())
             .await
             .unwrap()
             .unwrap();
-        let OutboundFrame::Req {
-            subscription_id, ..
-        } = write.frame.clone()
-        else {
-            panic!("expected REQ");
+        let (written, mut outbound) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(8);
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(written)),
+                    incoming: received,
+                    completion: Box::pin(async {}),
+                })
+                .is_ok(),
+            "test relay dropped the connection"
+        );
+        let subscription_id = match tokio::time::timeout(Duration::from_secs(2), outbound.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id,
+            frame => panic!("expected REQ, got {frame:?}"),
         };
-        write.complete();
 
         let valid = EventBuilder::new(Kind::TextNote, "verified")
             .finalize(&Keys::generate())
@@ -717,8 +810,7 @@ mod tests {
         let mut invalid = valid.clone();
         invalid.content.push_str(" tampered");
         for event in [invalid, valid.clone()] {
-            connection
-                .incoming
+            incoming
                 .send(Ok(InboundFrame::Event {
                     subscription_id: subscription_id.clone(),
                     event,
@@ -726,8 +818,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        connection
-            .incoming
+        incoming
             .send(Ok(InboundFrame::Eose { subscription_id }))
             .await
             .unwrap();

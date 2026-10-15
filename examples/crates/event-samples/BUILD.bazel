@@ -2,10 +2,10 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 LOCAL_DEPS = [
+    "//crates/fava:lib",
     "//crates/fava-accounts:lib",
-    "//crates/fava-event-store-sqlite:lib",
-    "//crates/fava-events:lib",
-    "//crates/fava-relay-pools:lib",
+    "//crates/fava-event-model:lib",
+    "//crates/fava-publications:lib",
     "//crates/fava-relay:lib",
     "//crates/fava-signer-local:lib",
     "//crates/fava-transport-websocket:lib",

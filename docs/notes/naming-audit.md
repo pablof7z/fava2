@@ -226,9 +226,6 @@ The audit makes no deletion recommendation for that config.
 6. **Mounted command sets.** Seven apps declare command enums and forwarding matches. A shared
    command set flattened through clap might remove them; feasibility is untested. Preserve each
    app's visible commands rather than adding a framework to hide the duplication.
-7. **Event-samples composition.** The tool builds Events/RelayPool/Relay directly and depends on
-   seven Fava crates. Whether an ordinary Fava subscription exposes its printed per-relay outcomes
-   remains unproved; demonstrate that before consolidating onto the facade.
 8. **SQLite page queries.** Seven hand-copied queries differ in range clauses. A shared query
    table could remove repeated SQL; conformance and benchmark evidence must establish equivalent
    results and query-plan performance before changing this code.
@@ -255,3 +252,4 @@ callers and record changed design in its owning spec. Run the affected format/Cl
 ## Settled
 
 - ✓ Done: [remove copied publication routing descriptions and duplicate author](naming-audit-publication-route.md).
+- ✓ Done: [consolidate event-samples onto the Fava facade](naming-audit-event-samples-composition.md).
