@@ -493,7 +493,7 @@ closes when all its inputs have (A8).
   subscription.
 - [Accounts](accounts.md): `Accounts::live()`, and `SigningRequest::live()`.
 - [Relays](relays.md): `Relay::connected()`, `Relay::nip11()` and `Req::state()`.
-- [Routing](routing.md): `Route::live()`. [Events](events.md): `Watch::live()`.
+- [Routing](routing.md): `Route::live()`. [Events](events.md): `Observation::records()`.
 - [Protocols](protocols.md): `fava_follows::follows` and `fava_simple_groups::saved_by` take a live
   set of authors and return a live set; `fava_simple_groups::state_of` returns a live value.
 - [Scope](scope.md) takes plain relay sets: no live relay set can be given.
