@@ -421,7 +421,7 @@ fn set_progress(request: &mut Request, progress: ReqProgress) {
 /// exists. Holds only a `Weak<Inner>` plus the small, cycle-free `Wake`
 /// handle, so the last `Relay` handle dropping runs `Drop for Inner`, which
 /// notifies this loop; it then fails to upgrade and returns, ending the
-/// task — ordinary last-handle cleanup, not a reintroduced shutdown signal.
+/// task.
 async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
     let mut connection = 0;
     loop {

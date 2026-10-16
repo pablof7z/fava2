@@ -614,23 +614,6 @@ impl Accounts {
                     drop(generation);
 
                     let Some(strong_inner) = inner.upgrade() else {
-                        // The last `Accounts` handle is gone. A retained
-                        // `SigningRequest` must not wait on a value that
-                        // never closes: no unstarted request will ever be
-                        // picked up. Already-started signer calls run to
-                        // completion on their own bounded thread and close
-                        // their own value when done.
-                        let unstarted: Vec<_> = scheduler_runtime
-                            .controls
-                            .lock()
-                            .expect("Accounts controls poisoned")
-                            .values()
-                            .filter(|control| !control.started.load(Ordering::Acquire))
-                            .cloned()
-                            .collect();
-                        for control in unstarted {
-                            control.value.close();
-                        }
                         return;
                     };
 
@@ -783,5 +766,28 @@ mod tests {
         assert_eq!(event.pubkey, account);
         assert_eq!(event.content, "signature only");
         assert_eq!(event.sig.to_string(), signature);
+    }
+
+    #[tokio::test]
+    async fn unstarted_signing_request_closes_after_the_last_accounts_handle_drops() {
+        let accounts = Accounts::new();
+        // No account is known for this author, so the scheduler never finds
+        // a signer for it and the request stays unstarted.
+        let request = accounts.wait_and_sign(
+            EventBuilder::new(Kind::TextNote, "pending"),
+            Keys::generate().public_key(),
+        );
+        let live = request.live();
+        assert!(!live.is_closed());
+        let mut changes = live.changes();
+
+        drop(accounts);
+
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while changes.changed().await.is_ok() {}
+        })
+        .await
+        .expect("unstarted signing request did not close after the last Accounts handle dropped");
+        assert!(live.is_closed());
     }
 }
