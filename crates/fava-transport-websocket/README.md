@@ -21,11 +21,12 @@ everything above the wire and this crate carries it.
 
 - `WebSocketTransport` is a cheap `Clone`/`Default` wrapper around one `reqwest::Client`; cloning it
   shares that client's connection pool. Nothing it holds is tied to any one relay or connection.
-- Each `connect()` call owns its session independently: dropping every clone of the returned
-  `TransportSession::writer` stops both the socket's write side and its read side; the matching
-  `completion` future resolves only once each of their two background tasks has actually finished
-  (including the one that is still mid-write or mid-read when the drop happens). There is nothing
-  left running, and nothing to await further, once `completion` resolves.
+- Each `connect()` call owns its session independently. Either side can end it: dropping every
+  clone of the returned `TransportSession::writer`, or the peer itself closing or erroring the
+  socket (observed on the read side). Either way the *other* side stops too, and the matching
+  `completion` future resolves only once both background tasks have actually finished (including
+  one that is still mid-write or mid-read when the stop happens) — not merely once the writer is
+  dropped. There is nothing left running, and nothing to await further, once `completion` resolves.
 - A `write()` call that is in flight when the session is stopped from elsewhere (the writer or any
   of its clones dropping, or the read side ending) resolves `Err(TransportError)` rather than
   hanging; the same is true of a write made after the session has already stopped.
@@ -95,6 +96,9 @@ async fn main() {
             .send(Message::Text("[\"EOSE\",\"records\"]".into()))
             .await
             .unwrap();
+        // A real close frame from the peer, not us dropping our own writer,
+        // is what ends this session below.
+        socket.send(Message::Close(None)).await.unwrap();
     });
 
     let transport = WebSocketTransport::new();
@@ -115,6 +119,12 @@ async fn main() {
             subscription_id: "records".into()
         }
     );
+
+    // The peer's close frame ends the read side, which stops the write side
+    // too; `completion` resolves only once both background tasks have
+    // actually joined — not merely once our own `writer` is dropped.
+    session.completion.await;
+
     server.await.unwrap();
 }
 ```
@@ -182,9 +192,9 @@ async fn main() {
             .send(Message::Text("[\"EOSE\",\"fava-1\"]".into()))
             .await
             .unwrap();
-        // Keep the socket open; the relay holds the connection until the
-        // caller drops its `Req`, which this example never does.
-        std::future::pending::<()>().await;
+        // Wait for the relay's own shutdown, below, to end this connection
+        // from its side, then let this task return normally either way.
+        while let Some(Ok(_)) = socket.next().await {}
     });
 
     let relay = Relay::new(
@@ -194,14 +204,19 @@ async fn main() {
     );
     // Keep `req` alive: its retained demand is what keeps the subscription
     // open and its `progress()` `Live` readable.
-    let _req = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
-    let mut progress = _req.progress();
+    let req = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+    let mut progress = req.progress();
     loop {
         if progress.snapshot().eose {
             break;
         }
         progress.changed().await.unwrap();
     }
-    server.abort();
+
+    // `Relay::shutdown` stops the relay's own reconnecting runtime, which
+    // drops this `WebSocketTransport` session and, through its `completion`,
+    // actually stops and joins its socket tasks before this resolves.
+    relay.shutdown().await;
+    server.await.unwrap();
 }
 ```
