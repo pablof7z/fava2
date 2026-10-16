@@ -90,8 +90,7 @@ only, one against the fixed indexers — see below), its LRU cache, and the task
 pubkey's held subscription. That shared handle has more than one holder: the installed `Router`
 itself keeps it alive for as long as `Outbox` stays installed, independent of any particular route;
 each currently open route's own work for it holds it too; and so does any outstanding lookup those
-routes still reference (below). `Outbox` has no shutdown or stop method — there is no single "last
-route" that alone triggers cleanup; only once every one of those holders has released it does an
+routes still reference (below). Only once every one of those holders has released it does an
 ordinary `Drop` abort whatever held per-pubkey tasks are still running. Installing two `Outbox`es
 is unusual but not prevented by this crate: each keeps its own independent cache.
 
@@ -114,9 +113,9 @@ never seen it:
   room for a newly looked-up pubkey, aborting that entry's held cache-only subscription (below) and
   dropping the fact entirely.
 - **The held list disappearing**: the same held cache-only subscription keeps watching its
-  pubkey's kind-10002 record after resolving it; the moment that record is no longer present (for
-  instance, superseded by one with no parseable relay tags), the entry is popped outright and its
-  held subscription aborted — noticed as it happens, not on any schedule.
+  pubkey's kind-10002 record after resolving it; the moment that record is no longer present at the
+  event level, the entry is popped outright and its held subscription aborted — noticed as it
+  happens, not on any schedule.
 
 A pubkey `Outbox` has not seen before is looked up two ways at once, both through ordinary scoped
 subscriptions (`fava.scoped`) — `Outbox` opens no relay connection and sends no REQ of its own
