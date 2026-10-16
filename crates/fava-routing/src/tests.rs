@@ -157,14 +157,11 @@ impl Router for Include {
 }
 
 #[test]
-fn routers_without_changes_need_no_runtime_and_owner_drop_closes_views() {
+fn routers_without_changes_need_no_runtime() {
     let engine = Routing::new();
     engine.install(Routers::new().with(Include(relay("app"))));
     let route = engine.route(read([Keys::generate().public_key()]));
     assert_eq!(relays(&route), vec![relay("app")]);
-    drop(engine);
-    assert!(route.live().is_closed());
-    assert_eq!(route.snapshot().destinations().len(), 1);
 }
 
 #[tokio::test]

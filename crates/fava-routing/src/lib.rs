@@ -391,25 +391,6 @@ struct OwnerState {
 struct Owner {
     state: Mutex<OwnerState>,
 }
-impl Owner {
-    /// Closes every route and drops the routers, so a router holding an owner
-    /// that holds this engine cannot keep that owner alive.
-    fn stop(&self) {
-        let (routes, routers) = {
-            let mut state = self.state.lock().expect("routing owner poisoned");
-            (std::mem::take(&mut state.routes), state.routers.take())
-        };
-        for route in routes.into_iter().filter_map(|route| route.upgrade()) {
-            route.close();
-        }
-        drop(routers);
-    }
-}
-impl Drop for Owner {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
 
 /// One shared routing owner. Routes opened before installation stay empty
 /// until the app's routers arrive.
