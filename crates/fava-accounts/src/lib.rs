@@ -209,6 +209,19 @@ impl State {
 struct Inner {
     state: Mutex<State>,
     value: Value<AccountsSnapshot>,
+    runtime: Weak<Runtime>,
+}
+
+impl Drop for Inner {
+    /// The last `Accounts` handle is gone (this `Arc<Inner>`'s strong count
+    /// just reached zero). Wake the scheduler so it notices the next time it
+    /// checks its own `Weak<Inner>` upgrade, instead of waiting for an
+    /// unrelated mutation to wake it.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.upgrade() {
+            runtime.wake_workers();
+        }
+    }
 }
 
 struct SigningControl {
@@ -321,15 +334,16 @@ impl Accounts {
             accounts: BTreeMap::new(),
         };
         let value = Value::new(state.snapshot());
-        let inner = Arc::new(Inner {
-            state: Mutex::new(state),
-            value,
-        });
         let runtime = Arc::new(Runtime {
             next_request_id: AtomicU64::new(1),
             controls: Mutex::new(BTreeMap::new()),
             wake_generation: Mutex::new(0),
             wake: Condvar::new(),
+        });
+        let inner = Arc::new(Inner {
+            state: Mutex::new(state),
+            value,
+            runtime: Arc::downgrade(&runtime),
         });
         Self::start_scheduler(Arc::downgrade(&inner), Arc::clone(&runtime));
         Self {
@@ -600,6 +614,23 @@ impl Accounts {
                     drop(generation);
 
                     let Some(strong_inner) = inner.upgrade() else {
+                        // The last `Accounts` handle is gone. A retained
+                        // `SigningRequest` must not wait on a value that
+                        // never closes: no unstarted request will ever be
+                        // picked up. Already-started signer calls run to
+                        // completion on their own bounded thread and close
+                        // their own value when done.
+                        let unstarted: Vec<_> = scheduler_runtime
+                            .controls
+                            .lock()
+                            .expect("Accounts controls poisoned")
+                            .values()
+                            .filter(|control| !control.started.load(Ordering::Acquire))
+                            .cloned()
+                            .collect();
+                        for control in unstarted {
+                            control.value.close();
+                        }
                         return;
                     };
 
@@ -706,32 +737,6 @@ impl Accounts {
             .value
             .replace(state.snapshot())
             .expect("Accounts live value remains open while its owner exists")
-    }
-}
-
-impl Drop for Owner {
-    fn drop(&mut self) {
-        // Wake the scheduler so its own `Weak<Inner>` upgrade fails on its
-        // next check and the thread ends (ordinary last-handle cleanup).
-        self.runtime.wake_workers();
-        let _state = self.inner.state.lock().expect("Accounts lock poisoned");
-        self.inner.value.close();
-        // A retained `SigningRequest` must not wait on a value that never
-        // closes: the scheduler is gone, so no unstarted request will ever
-        // be picked up. Already-started signer calls run to completion on
-        // their own bounded thread and close their own value when done.
-        let unstarted: Vec<_> = self
-            .runtime
-            .controls
-            .lock()
-            .expect("Accounts controls poisoned")
-            .values()
-            .filter(|control| !control.started.load(Ordering::Acquire))
-            .cloned()
-            .collect();
-        for control in unstarted {
-            control.value.close();
-        }
     }
 }
 
