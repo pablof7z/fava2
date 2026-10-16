@@ -13,13 +13,12 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
 ## State
 
 - `Relay::new` must be called from inside a Tokio runtime: it spawns one background task (via
-  `tokio::spawn`) that runs for the relay's whole life. The task is idle, with no socket open,
-  until something gives the relay demand.
-- That background task holds its own `Arc` to the relay's shared state, independent of any `Relay`
-  handle the caller holds. **Dropping every `Relay` clone does not stop it**: with no handle left
-  to call `shutdown()` on, the task (and any open connection) keeps running, unreachable, for as
-  long as the process does. Call `shutdown()` — see [Shutdown](#shutdown) — before dropping the
-  last handle if the relay should actually stop.
+  `tokio::spawn`) that runs for as long as any strong handle to the relay's shared state exists —
+  a `Relay` clone, a retained `Req`, or an unreleased `Send` (a `SendReply` from `release()` does
+  not count; see [Connection and sends](#connection-and-sends)). The task itself holds only a weak
+  reference plus a small wake handle, so it is not itself such a holder: once the very last one
+  drops, the task notices and ends on its own, promptly, with no separate call needed. Until then
+  it is idle, with no socket open, whenever nothing currently gives the relay demand.
 - **Demand** is retaining a `Req` (from `request`) or an unresolved `Send`/`SendReply` (from
   `send`, until it resolves or its answer settles). Holding, cloning or merely observing a
   `Relay` — `connected()`, `nip11()` — creates no demand by itself. The connection opens once
@@ -44,20 +43,20 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
 
 `relay.send(event)` (`event: nostr::Event`, already signed) returns a `Send` at once. `Send`
 implements `Future<Output = Option<Sent>>`: it resolves to `Some(Sent::Accepted { message })` or
-`Some(Sent::Refused { message })` only on the relay's own `OK` for that event id, and to `None`
-only when the whole relay shuts down. Until an answer arrives the event is written again on every
-new connection, for as long as the `Send` (or a `SendReply` from `release()`) is held; dropping it
-before an answer stops the retries. `send.progress()` is a `Live<SendProgress>` counting actual
-connection attempts made while that handle is retained — a second `Send` for the same event, made
-after the first one already wrote it, starts its own count at zero.
+`Some(Sent::Refused { message })` only on the relay's own `OK` for that event id. While retained
+(not released) a `Send` has no other way to settle — it is written again on every new connection
+for as long as it is held, indefinitely, until that `OK` actually arrives. Drop it, or call
+`release()`, if it should stop being retried. `send.progress()` is a `Live<SendProgress>` counting
+actual connection attempts made while that handle is retained — a second `Send` for the same
+event, made after the first one already wrote it, starts its own count at zero.
 
-`send.release()` consumes the `Send` and gives a `SendReply`. A released `SendReply` is **not**
-connection demand of its own: releasing stops this handle's rewrite-and-retry, and whether the
-`SendReply` ever receives an answer depends entirely on whether *something else* (another `Req` or
-`Send`) keeps the relay's connection open long enough for the relay's `OK` to actually arrive on
-the connection the event was last written on. If nothing else holds the relay and that connection
-ends first, without an `OK`, the `SendReply` resolves to `None`; a fresh `send()` of the same event
-is an independent retry cycle on whatever connection is current.
+`send.release()` consumes the `Send` and gives a `SendReply`, which (unlike `Send`) keeps none of
+the relay's shared state alive on its own — see [State](#state). Releasing stops this handle's
+rewrite-and-retry; whether the `SendReply` still receives an answer depends on whether the
+connection the event was last written on is still the relay's current one by the time the `OK`
+arrives. If that connection ends first, without an `OK` — including because nothing else is left
+giving the relay demand — the `SendReply` resolves to `None`; a fresh `send()` of the same event is
+an independent retry cycle on whatever connection is current.
 
 `relay.request(filters)` returns a `Req` at once; see [State](#state) for how REQs share a wire
 subscription. `req.progress()` is a `Live<ReqProgress>`: `state` is `ReqState::Pending` (not yet on
@@ -66,9 +65,8 @@ this subscription with a `CLOSED` message). `Closed` is per-connection, not term
 a reconnect resets every still-retained subscription's state back to `Pending` and rewrites its
 `REQ`, `Closed` included. `req.filters(new)` moves the demand to a (possibly new, possibly another
 existing) subscription with those filters regardless of the current state — it is never a no-op
-because of a prior `CLOSED`. The one real no-op is after the *whole relay* has been shut down (see
-[Shutdown](#shutdown)): `filters()` on a `Req` made before or after that point does nothing further.
-`eose` is a plain flag, not a state: it becomes `true` once the relay's `EOSE` arrives and goes back
+because of a prior `CLOSED`. (The only actual no-op is calling it with filters that already equal
+what this exact `Req` currently has.) `eose` is a plain flag, not a state: it becomes `true` once the relay's `EOSE` arrives and goes back
 to `false` on every reconnect; holding the `Req` after `EOSE` keeps asking for later matching
 events. Dropping the last `Req` on a subscription writes `CLOSE` for it only if that subscription's
 `REQ` had actually been written on the current connection; one that never made it onto the wire (for
@@ -77,8 +75,11 @@ there is nothing on the wire to close. A `Req` yields no events itself — see
 [Accepted events](#accepted-events).
 
 `relay.connected()` is a `Live<bool>`: true from the moment an actual transport session is acquired
-until that session's own `completion` future finishes, including a session that failed on its first
-write, did no work, or ended on a read failure. Observing it opens nothing.
+until the relay stops using it — on a failed initial write, no remaining work, or the session's
+`incoming` ending or erroring. It reflects whether the relay currently has a usable session, not
+whether that session's own background work (such as a `Transport`'s reader/writer tasks) has
+actually finished; a `Transport` implementation's own cleanup, if any, happens independently and is
+not awaited here. Observing `connected()` opens nothing.
 
 ## Accepted events
 
@@ -113,19 +114,9 @@ or the transport's error text. The first call to `nip11()` always starts one HTT
 without opening a WebSocket; it also arms every connection opened afterwards (for whatever reason)
 to fetch again once connected. See [State](#state).
 
-## Shutdown
-
-`relay.shutdown()` closes admission and starts retained cleanup **synchronously inside the call
-itself** — before it even returns its future — so dropping that future immediately, without
-awaiting it, does not cancel or delay any of it. What the call does immediately: close every
-retained `Req`'s progress to `ReqState::Closed("fava shut down")`, close the `nip11()` `Live`, and
-let any open `Send` resolve `None` — never a made-up `Sent`. The future it returns exists only to
-let a caller wait for *physical* completion: the background task and any in-flight document fetch
-actually finishing, after which `connected()` closes and reads `false`. Every call, whether or not
-its future is awaited or dropped, shares that same one completion; calling `shutdown()` again later
-does not start a second one. After admission has closed, `relay.send(..)` immediately gives a
-`Send` that resolves `None`, and `relay.request(..)` immediately gives a `Req` already in
-`ReqState::Closed`.
+There is no explicit shutdown: a `Relay` (and everything it owns — its connection, its retained
+`Req`s and `Send`s) stops the same way everything else in `fava2` does, by its last strong handle
+dropping (see [State](#state)). An app that wants a relay to stop simply stops holding it.
 
 ## Scope
 
@@ -156,7 +147,7 @@ fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, Transpo
 fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>>;
 ```
 
-`connect` resolves to one `TransportSession { writer, incoming, completion }`:
+`connect` resolves to one `TransportSession { writer, incoming }`:
 
 - `writer: Arc<dyn TransportWriter>` — `write(&self, frame: OutboundFrame) -> BoxFuture<Result<(),
   TransportError>>`. The relay calls this to write every `EVENT`/`REQ`/`CLOSE` frame for this
@@ -167,9 +158,13 @@ fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, Trans
   ends the session the same way a write failure does. A message `decode` cannot parse, or one of a
   kind `fava-relay` does not handle, should be skipped rather than sent — it must not end the
   session.
-- `completion: BoxFuture<()>` — resolves only once every physical resource the session opened
-  (sockets, tasks) has actually stopped. The relay awaits this before it reports `connected()` as
-  `false` and before it tries to reconnect, so a slow `completion` directly delays reconnection.
+
+There is no separate completion signal: as soon as a write fails or `incoming` ends, the relay
+considers this session done — it reports `connected()` as `false` and, if anything still wants the
+relay, reconnects — without waiting for any background work the implementation itself may still be
+winding down. Stopping an implementation's own reader/writer promptly on each other's end (ordinary
+connectivity signaling, such as `fava-transport-websocket`'s) is the implementation's own concern,
+not something `fava-relay` observes.
 
 `document` answers a NIP-11 fetch without opening a `connect` session: `Ok(Some(fields))` for a
 document, `Ok(None)` for a relay that serves none (such as an HTTP 404), `Err(..)` for a transport
@@ -184,7 +179,6 @@ impl Relay {
     fn request(&self, filters: Vec<Filter>) -> Req
     fn connected(&self) -> Live<bool>
     fn nip11(&self) -> Live<Option<Result<RelayDocument, String>>>
-    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static
 }
 // Relay: Clone
 
@@ -214,7 +208,6 @@ trait Transport: Send + Sync + 'static {
 struct TransportSession {
     writer: Arc<dyn TransportWriter>,
     incoming: tokio::sync::mpsc::Receiver<Result<InboundFrame, TransportError>>,
-    completion: BoxFuture<()>,
 }
 trait TransportWriter: Send + Sync + 'static {
     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>>;
@@ -247,12 +240,11 @@ from each crate's own dependency. `Live` is `fava-live`'s type; `snapshot()`, `c
 ## Using it
 
 Every example below defines a small in-process `Transport` to stand in for a real network
-connection; `fava-transport-websocket`'s README shows the real one talking to an actual relay. Each
-mock session's `completion` is `Box::pin(async {})`: these toy sessions own no real socket or task,
-so there is truthfully nothing further for them to wait for — unlike the real one, shown in
-`fava-transport-websocket`'s README, whose `completion` actually stops and joins its two tasks.
+connection; `fava-transport-websocket`'s README shows the real one talking to an actual relay. None
+of these examples calls anything to stop the relay: each just stops giving it demand (dropping its
+`Req`/`Send` handles) or lets `main` end, which is how a real app ends one too — see [State](#state).
 
-### Send an event through a real sink, then shut the relay down
+### Send an event through a real sink, then watch the relay disconnect on its own
 
 ```rust
 use std::sync::Arc;
@@ -314,12 +306,13 @@ async fn main() {
         transport,
         records,
     );
-    assert!(!*relay.connected().snapshot());
+    let mut connected = relay.connected();
+    assert!(!*connected.snapshot());
 
     let event = EventBuilder::new(Kind::TextNote, "hello")
         .finalize(&Keys::generate())
         .unwrap();
-    let send = relay.send(event.clone());
+    let send = relay.send(event);
 
     // Answer the connection the relay opened because `send` gave it demand.
     let accept = connection_requests.recv().await.unwrap();
@@ -330,19 +323,22 @@ async fn main() {
             .send(TransportSession {
                 writer: Arc::new(RecordingWriter(writes)),
                 incoming: incoming_rx,
-                completion: Box::pin(async {}),
             })
             .is_ok()
     );
 
-    assert!(matches!(written.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id));
-    assert!(*relay.connected().snapshot());
+    let sent_id = match written.recv().await.unwrap() {
+        OutboundFrame::Event(written) => written.id,
+        other => panic!("expected EVENT, got {other:?}"),
+    };
+    connected.changed().await.unwrap();
+    assert!(*connected.snapshot());
 
     // The transport decodes the relay's answer and hands it to `incoming`;
     // here the test plays the relay's part directly.
     incoming_tx
         .send(Ok(InboundFrame::Ok {
-            event_id: event.id,
+            event_id: sent_id,
             accepted: true,
             message: Some("stored".into()),
         }))
@@ -354,12 +350,12 @@ async fn main() {
         Some(Sent::Accepted { message: "stored".into() })
     );
     // An accepted `OK` re-emits the caller's own event to the sink.
-    assert_eq!(arrived.recv().await.unwrap().id(), event.id);
+    assert_eq!(arrived.recv().await.unwrap().id(), sent_id);
 
-    relay.shutdown().await;
-    assert!(relay.connected().is_closed());
-    assert!(!*relay.connected().snapshot());
-    assert_eq!(relay.send(event).await, None);
+    // Nothing retains any demand anymore (the only `Send` already resolved),
+    // so the relay disconnects on its own, the ordinary way.
+    connected.changed().await.unwrap();
+    assert!(!*connected.snapshot());
 }
 ```
 
@@ -418,7 +414,6 @@ async fn main() {
             .send(TransportSession {
                 writer: Arc::new(RecordingWriter(writes)),
                 incoming: incoming_rx,
-                completion: Box::pin(async {}),
             })
             .is_ok()
     );
@@ -551,7 +546,6 @@ async fn main() {
             .send(TransportSession {
                 writer: Arc::new(RecordingWriter(writes)),
                 incoming: incoming_rx,
-                completion: Box::pin(async {}),
             })
             .is_ok()
     );
@@ -570,7 +564,6 @@ async fn main() {
             .send(TransportSession {
                 writer: Arc::new(RecordingWriter(writes)),
                 incoming: incoming_rx,
-                completion: Box::pin(async {}),
             })
             .is_ok()
     );
@@ -677,7 +670,6 @@ async fn main() {
     }
 
     server.await.unwrap();
-    relay.shutdown().await;
 }
 ```
 

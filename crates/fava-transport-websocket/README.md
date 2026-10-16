@@ -23,10 +23,13 @@ everything above the wire and this crate carries it.
   shares that client's connection pool. Nothing it holds is tied to any one relay or connection.
 - Each `connect()` call owns its session independently. Either side can end it: dropping every
   clone of the returned `TransportSession::writer`, or the peer itself closing or erroring the
-  socket (observed on the read side). Either way the *other* side stops too, and the matching
-  `completion` future resolves only once both background tasks have actually finished (including
-  one that is still mid-write or mid-read when the stop happens) — not merely once the writer is
-  dropped. There is nothing left running, and nothing to await further, once `completion` resolves.
+  socket (observed on the read side, surfaced as an `Err` item on `incoming`). Either way the
+  *other* side stops too — ordinary connectivity signaling between the two, each ending the other
+  through one shared flag. Nothing joins the two background tasks that do the actual socket I/O, and
+  there is no separate signal for "both have now actually finished": `fava-relay` itself only ever
+  waits on `writer.write()` resolving or `incoming` producing an item, never on anything past that
+  (see that crate's `connected()`), so a task still winding itself down after a stop is this crate's
+  own business, not something any caller observes.
 - A `write()` call that is in flight when the session is stopped from elsewhere (the writer or any
   of its clones dropping, or the read side ending) resolves `Err(TransportError)` rather than
   hanging; the same is true of a write made after the session has already stopped.
@@ -97,7 +100,7 @@ async fn main() {
             .await
             .unwrap();
         // A real close frame from the peer, not us dropping our own writer,
-        // is what ends this session below.
+        // is what ends this session's read side below.
         socket.send(Message::Close(None)).await.unwrap();
     });
 
@@ -120,10 +123,10 @@ async fn main() {
         }
     );
 
-    // The peer's close frame ends the read side, which stops the write side
-    // too; `completion` resolves only once both background tasks have
-    // actually joined — not merely once our own `writer` is dropped.
-    session.completion.await;
+    // The peer's close frame surfaces on `incoming` as the session's actual
+    // termination — not us dropping our own `writer` — and stops the write
+    // side too.
+    assert!(session.incoming.recv().await.unwrap().is_err());
 
     server.await.unwrap();
 }
@@ -192,8 +195,8 @@ async fn main() {
             .send(Message::Text("[\"EOSE\",\"fava-1\"]".into()))
             .await
             .unwrap();
-        // Wait for the relay's own shutdown, below, to end this connection
-        // from its side, then let this task return normally either way.
+        // Wait for `req` dropping, below, to end this connection from its
+        // side, then let this task return normally either way.
         while let Some(Ok(_)) = socket.next().await {}
     });
 
@@ -213,10 +216,10 @@ async fn main() {
         progress.changed().await.unwrap();
     }
 
-    // `Relay::shutdown` stops the relay's own reconnecting runtime, which
-    // drops this `WebSocketTransport` session and, through its `completion`,
-    // actually stops and joins its socket tasks before this resolves.
-    relay.shutdown().await;
+    // There is no relay shutdown to call: dropping the last thing that gives
+    // the relay demand is how an ordinary caller lets it disconnect. `relay`
+    // itself goes out of scope at the end of `main` the same way.
+    drop(req);
     server.await.unwrap();
 }
 ```
