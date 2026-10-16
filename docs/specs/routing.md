@@ -714,8 +714,8 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
   crate and type names are agent choices.
 - A2. An app installs its routers once, after `Fava::new(..)`, through
   `fava.routing().install(Routers::new().with(..))`. A router that needs fava is built from that
-  same ordinary `Fava` handle. `Routing::install` panics when routers are already installed or the
-  engine is shut down. The direct call is the current public boundary; no Fava router-installation
+  same ordinary `Fava` handle. `Routing::install` panics when routers are already installed.
+  The direct call is the current public boundary; no Fava router-installation
   wrapper exists.
 - A3. A `Fava` built without routers routes nothing. A route opened before the routers are
   installed, such as one for a publication recovered from its store while `Fava` is being built,
@@ -725,8 +725,7 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
   `RouterObservation { destinations, finished }`, derived from one state read and from memory
   only, given what earlier routers picked in the pass. There is no separate completion method.
   `RouterWork::changes()` returns `Some(Changes)` to
-  ask for another pass, or `None` if the answer never changes. `Router::shutdown` defaults to doing
-  nothing. An answer gives destinations usable now; it is repeated as discoveries arrive,
+  ask for another pass, or `None` if the answer never changes. An answer gives destinations usable now; it is repeated as discoveries arrive,
   rather than withheld until the final destination set is known.
 - A5. A pick is `Destination { relay, filters, covers }`: for reads, the filters to send on that
   relay; `covers`, the pubkeys it serves (authors for reads, the author or `p`-tagged recipients for
@@ -749,8 +748,7 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
   barrier; later discoveries add work without delaying earlier work.
 - A8. `Routing::route(RouteRequest)` returns a retained `Route`; dropping its last handle drops every
   router's work for it, which releases the lookups that work opened. `WeakRoute` refers to a route
-  without retaining it. `Routing::shutdown` closes every route, drops the routers and awaits their
-  `shutdown`.
+  without retaining it.
 - A9. Consumers see only `RouteState { revision, destinations, finished }`, each destination a
   `SelectedDestination { relay, filters }`: no router identity, count, order, coverage or reason.
 - A10. No reason for a pick is recorded, stored or shown. The user asked, hedged, for a runtime-only

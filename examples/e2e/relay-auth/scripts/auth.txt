@@ -119,5 +119,3 @@ $superseded = /auth cancelled $first.prompt
 /read wait $stale_read.read
 $stale_idle = /auth idle
 /expect $stale_idle.idle true
-
-/shutdown

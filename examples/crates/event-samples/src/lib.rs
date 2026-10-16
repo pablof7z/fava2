@@ -544,8 +544,7 @@ pub async fn fetch_events(
 
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
-    let _ = tokio::time::timeout(Duration::from_secs(10), pool.shutdown()).await;
-    drop((watch, events));
+    drop((watch, events, pool));
     let _ = fs::remove_file(&store_path);
     let _ = fs::remove_file(store_path.with_extension("db-wal"));
     let _ = fs::remove_file(store_path.with_extension("db-shm"));

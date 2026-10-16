@@ -1341,7 +1341,7 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   destination stays unsettled, and an answer arriving after the stop is not recorded. A stop has
   no reason.
 - A15. `Publication::changed()` waits for that publication's next committed change, each clone
-  tracking its own, and returns false once the owner has shut down and the handle has
+  tracking its own, and returns false once the owner's last handle has dropped and the handle has
   reported its last change. Dropping a handle changes nothing durable.
 - A16. An app lists publications through `Fava::publications()`, a revisioned
   `PublicationsSnapshot` (the owner's `current()`), and wakes on one publication's `changed()`;
@@ -1355,7 +1355,7 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   `PublishError::Store(StoreFailure)` and retains nothing. That is the only place a store failure
   reaches a caller. After admission each transition updates memory and notifies observers whatever
   the store's result, and logs nothing: a failed write is lost if the process restarts. There is no
-  owner-failure state; the owner is either running or shut down (A28). The user said a persistence
+  owner-failure state. The user said a persistence
   error may simply lose the data and that the failure-state machinery needs "Complete deletion"
   (predecessor, 2026-08-18 20:29).
 - A18. Publications owns the publication facts and transitions; the app-provided store owns
@@ -1431,10 +1431,6 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   publications there: their waiting sends start and their routes open. There is no install step and
   no state without a pool or routing engine. It also takes the app's `done_when` (A13a).
   `Fava::builder(..).build()` passes all three.
-- A28. `Publications::shutdown()` stops admission, ends signing, routing and send work, and keeps
-  the unfinished durable queue; the returned future waits for its tasks. Afterwards `publish` returns
-  `PublishError::Closed` and progress calls, `Publication::stop` included, return
-  `ProgressError::Closed`.
 - A29. A publication's relay update carries the full event, the relay and an optional observation
   time. No time means the relay is an intended destination; an accepted answer updates the same
   facts with the observation time. There is no redundant intended bool and no id-only
@@ -1532,10 +1528,6 @@ no relay answer is given up locally only when another destination accepted the i
 send has made 20 real connection attempts (A12). It records neither a result nor an attempt count;
 its intended relay fact stays unchanged and a later factual answer remains recordable. Otherwise it
 remains waiting.
-- A33. **Shutdown implementation assumption (2026-10-14).** Shutdown cancels only transient
-  delivery runners. It does not call `stop(id)`, persist `stopped`, invent a relay refusal, or
-  remove the durable record. Consequently reopening the same store resumes every unfinished
-  publication normally.
 
 ### Stop, wait and list
 
@@ -1555,8 +1547,7 @@ per publication in the directory the app supplies; it is separate from `fava-pub
 `PublicationStore::save` receives one canonical record, including terminal transitions; the JSON
 adapter deletes terminal files (A18, A19). Restart restores the event and progress needed to resume signing, acceptance, routing
 and unsettled sends (A20), rather than reconstructing intent from a status label. A store
-failure fails admission or loses a later write without stopping in-memory progress (A17). `shutdown()` ends work while preserving
-unfinished intent (A28). Runtime terminal results stay readable regardless of adapter deletion.
+failure fails admission or loses a later write without stopping in-memory progress (A17). Runtime terminal results stay readable regardless of adapter deletion.
 
 ### Building events
 

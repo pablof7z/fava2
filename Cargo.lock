@@ -657,7 +657,6 @@ dependencies = [
 name = "fava-live"
 version = "0.1.0"
 dependencies = [
- "nostr",
  "tokio",
 ]
 
@@ -732,7 +731,6 @@ dependencies = [
  "nostr",
  "serde_json",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -743,7 +741,6 @@ dependencies = [
  "fava-live",
  "nostr",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -775,7 +772,6 @@ dependencies = [
  "nostr",
  "serde_json",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -2173,7 +2169,6 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
- "futures-util",
  "pin-project-lite",
  "tokio",
 ]

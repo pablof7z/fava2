@@ -39,7 +39,7 @@ parts of this design that master does not build yet.
 | `fava-publications` | durable publish intent, its destinations, and each destination's answer | accounts, event-model, relay, routing, scope |
 | `fava-relay` | one connection: its wire traffic, its REQs and their progress, its sends, its AUTH, its NIP-11 document, its connected state | event-model, live |
 | the relay registry | creation and lifetime of the set of relays an app holds | — |
-| `fava` | assembly and its lifecycle: it builds each owner once, holds the record sink, the relay map, the configured defaults and the shutdown state, and forwards every call. No domain state | all of the above |
+| `fava` | assembly and its lifecycle: it builds each owner once, holds the record sink, the relay map and the configured defaults, and forwards every call. No domain state | all of the above |
 | `fava-router-outbox` | outbox relay selection, built from ordinary scoped subscriptions | `fava` |
 | `fava-router-fallback` | fallback relay selection | `fava-routing` |
 | `fava-follows` | follow-set resolution | `fava` |
@@ -365,8 +365,8 @@ A publish hands over one thing, the event. The account that signs it and the rel
 from the scope. What the call produces is an **accepted intent**: a durable record holding the
 event, the destinations it is meant for, and each destination's answer so far. Acceptance involves
 no network operation, and it means neither signed nor sent nor confirmed. A publish is refused
-before it gets that far in three cases: the scope offers no delivery path at all, the publication
-store fails to write the record, or the assembly has already shut down (§8).
+before it gets that far in two cases: the scope offers no delivery path at all, or the publication
+store fails to write the record.
 
 From acceptance, three things proceed independently and in whatever order the world allows.
 
@@ -505,9 +505,9 @@ account a connection can authenticate as; whether it authenticates at all is the
 (see Authentication below).
 
 Observing a connection is passive. Reading its connected state or its NIP-11 document places no
-demand and opens no connection. And `connected` tracks physical completion rather than the start of
-an attempt: it stays true across a failed write, a stall or a read failure until that attempt has
-actually finished.
+demand and opens no connection. And `connected` reflects whether an acquired session is still in
+use rather than the start of an attempt: it stays true across a failed write, a stall or a read
+failure, turning false as soon as that attempt ends.
 
 Creation and lifetime of the whole set of relays is the registry's concern (§1).
 
@@ -552,7 +552,7 @@ challenge arrives on a connection
 policy 1 asked (async) ─ no decision ─► policy 2 asked ─ decides ─► done
         │                                   (authenticate or decline; an explicit fallback can
         │                                    close the chain so a decision is always reached)
-   meanwhile: reads, writes and shutdown on this connection are unaffected
+   meanwhile: reads and writes on this connection are unaffected
         │
         ▼
 on a decision to authenticate: the connection builds its AUTH event, Accounts signs it for the
@@ -634,7 +634,7 @@ airplane mode, signer attached but unavailable
 | a relay answered `Accepted` | that one relay has it | that any other relay does |
 | a relay's `EOSE` arrived | that relay finished replaying its backlog for that request | that the request found everything that exists, or that a publication reached that relay |
 
-## 8. Starting, restoring, stopping
+## 8. Starting and restoring
 
 fava2 persists nothing of its own. What comes back after a restart comes from the app: its accounts
 and signers, a cache adapter if it wants local history, a publication store, and its routers.
@@ -669,37 +669,6 @@ reads see restored publications the ordinary way
    ▼
 only the work still outstanding resumes: signing / routing / sending
 ```
-
-**Shutdown is explicit, and it is one shared completion.** Calling it closes admission at once — no
-further relay is created, no further publication accepted — and the future it returns resolves once
-every owner has finished stopping. That result is retained, so calling shutdown twice, or awaiting
-it from two places, gives every caller the same single completion rather than a second attempt. The
-immediate cleanup — releasing retained demand handles, closing what can close right away — happens
-as part of *calling* shutdown: a caller that drops the returned future leaves no cleanup undone and
-only misses learning when the rest finished.
-
-```
-shutdown() called
-        │
-        ▼
-admission closes at once (new work refused from here on)
-        │
-        ▼
-stop and wait for: Publications → Subscriptions → every relay → Routing → Accounts
-        │
-        ▼
-drain whatever is still in the record channel; stop that thread
-        │
-        ▼
-close Events last — every other owner may have been handing it records until now
-        │
-        ▼
-shutdown() resolves — every awaiter, present and future, sees this one completion
-```
-
-Events closes last because every other owner can hand it records right up until it stops. A relay
-send that has not heard back when shutdown reaches it resolves with no answer, never a manufactured
-refusal: a refusal is something a relay states.
 
 Accounts and signers, subscriptions, routes and relay connections do not exist once a process ends,
 and are asked for again on the next one. Whether the optional cache's contents survive a crash is

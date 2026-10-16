@@ -265,7 +265,7 @@ document (fetched on connect) and holds REQs past it in the pending set it alrea
 
 ### relays A35: who holds connection demand, the pool or each relay
 
-Today: `RelayPool` keeps only `(URL, required account) → Relay` membership and shutdown
+Today: `RelayPool` keeps only `(URL, required account) → Relay` membership
 (`crates/fava-relay-pools/src/lib.rs:10-96`); each `Relay` counts its holders (`Demand`,
 `relay.rs:245-267`) and connects/disconnects itself (`run_conn` `:1950-1963`, `needed`
 `:1228-1236`).
@@ -504,13 +504,11 @@ Each item was checked on master this review; the rule named is his (quoted above
 
 1. **Four pool doors for one job.** `RelayPool::relay(url)` = `relay_for(url, None)`;
    `try_relay(url)` = `try_relay_for(url, None)`; the `try_*` pair differs from the other pair only
-   in panicking vs `None` after shutdown (`crates/fava-relay-pools/src/lib.rs:39-72`). Callers:
+   in panicking vs `None` (`crates/fava-relay-pools/src/lib.rs:39-72`). Callers:
    `try_relay` only in the pool's own test (`:160`); `try_relay_for` only inside the pool;
    `relay_for` only in `fava-subscriptions/src/lib.rs:2828`. Rule: one way to do a thing; no API
-   kept for tests; he does not care about shutdown semantics (today). Work: one method,
-   `relay(url, account: Option<PublicKey>)`, returning a stopped relay after shutdown (A24 already
-   gives a REQ on a stopped relay a closed state), so no panic and no `Option`. S; about 15 call
-   sites.
+   kept for tests. Work: one method, `relay(url, account: Option<PublicKey>)`, so no panic and no
+   `Option`. S; about 15 call sites.
 2. **`Relay::is_same`** (`relay.rs:386-389`) is used only by the pool's tests and README. Rule: no
    API kept for tests. Delete; tests can compare via construction counts, as
    `concurrent_same_url_acquisition_constructs_once` already does. S.

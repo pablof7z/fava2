@@ -15,7 +15,6 @@ futures-util.workspace = true
 lru.workspace = true
 nostr.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
 
 [dev-dependencies]
 fava-publications.workspace = true

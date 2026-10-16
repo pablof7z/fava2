@@ -3,7 +3,6 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
@@ -27,7 +26,6 @@ struct Inner {
     cache: Mutex<Option<Arc<dyn EventCache>>>,
     observations: Mutex<Vec<Weak<ObservationInner>>>,
     expiry: Arc<Expiry>,
-    closed: AtomicBool,
 }
 
 #[derive(Clone, Default)]
@@ -39,15 +37,11 @@ struct Retained {
 struct Expiry {
     state: Mutex<ExpiryState>,
     changed: Condvar,
-    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
-    #[cfg(test)]
-    before_expire: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 #[derive(Default)]
 struct ExpiryState {
     deadline: Option<Timestamp>,
-    closed: bool,
 }
 
 impl Events {
@@ -57,9 +51,6 @@ impl Events {
         let expiry = Arc::new(Expiry {
             state: Mutex::new(ExpiryState::default()),
             changed: Condvar::new(),
-            worker: Mutex::new(None),
-            #[cfg(test)]
-            before_expire: Mutex::new(None),
         });
         let inner = Arc::new(Inner {
             changes: Mutex::new(()),
@@ -68,69 +59,32 @@ impl Events {
             cache: Mutex::new(cache),
             observations: Mutex::new(Vec::new()),
             expiry: Arc::clone(&expiry),
-            closed: AtomicBool::new(false),
         });
-        let worker = std::thread::spawn({
+        std::thread::spawn({
             let inner = Arc::downgrade(&inner);
             move || expiry_worker(expiry, inner)
         });
-        *inner
-            .expiry
-            .worker
-            .lock()
-            .expect("event expiry worker lock poisoned") = Some(worker);
         Self { inner }
     }
 }
 
 impl Drop for Inner {
+    /// Locking before notifying (even though nothing here needs to write
+    /// `state`) is what makes the wake reliable: it serializes against
+    /// `expiry_worker`'s `wait(state)`, which atomically releases this same
+    /// lock as it registers as a waiter, so this notify can't fire in the
+    /// gap between the worker deciding to wait and actually doing so.
     fn drop(&mut self) {
-        let mut state = self
+        let _state = self
             .expiry
             .state
             .lock()
             .expect("event expiry lock poisoned");
-        state.closed = true;
         self.expiry.changed.notify_one();
     }
 }
 
 impl Events {
-    /// Stops admission and closes retained observation signals. Their last
-    /// snapshots remain readable.
-    pub fn shutdown(&self) {
-        let worker = {
-            let _changes = self
-                .inner
-                .changes
-                .lock()
-                .expect("event changes lock poisoned");
-            if self.inner.closed.swap(true, AtomicOrdering::AcqRel) {
-                return;
-            }
-            let mut state = self
-                .inner
-                .expiry
-                .state
-                .lock()
-                .expect("event expiry lock poisoned");
-            state.closed = true;
-            self.inner.expiry.changed.notify_one();
-            for observation in self.observations() {
-                observation.close();
-            }
-            self.inner
-                .expiry
-                .worker
-                .lock()
-                .expect("event expiry worker lock poisoned")
-                .take()
-        };
-        if let Some(worker) = worker {
-            worker.join().expect("event expiry worker panicked");
-        }
-    }
-
     /// Adds a source to the one combined read path.
     pub fn add_source(&self, source: Arc<dyn Source>) {
         let _changes = self
@@ -138,9 +92,6 @@ impl Events {
             .changes
             .lock()
             .expect("event changes lock poisoned");
-        if self.inner.closed.load(AtomicOrdering::Acquire) {
-            return;
-        }
         self.inner
             .sources
             .lock()
@@ -159,9 +110,6 @@ impl Events {
             .changes
             .lock()
             .expect("event changes lock poisoned");
-        if self.inner.closed.load(AtomicOrdering::Acquire) {
-            return;
-        }
         if record.event().kind.is_ephemeral() {
             self.deliver_occurrence(record);
             return;
@@ -305,9 +253,6 @@ impl Events {
             .expect("event observations lock poisoned")
             .push(Arc::downgrade(&inner));
         self.refresh_observations_locked();
-        if self.inner.closed.load(AtomicOrdering::Acquire) {
-            inner.close();
-        }
         Observation {
             events: self.clone(),
             inner,
@@ -315,9 +260,6 @@ impl Events {
     }
 
     fn refresh_observations(&self) {
-        if self.inner.closed.load(AtomicOrdering::Acquire) {
-            return;
-        }
         let _changes = self
             .inner
             .changes
@@ -453,7 +395,15 @@ fn expiry_worker(expiry: Arc<Expiry>, inner: Weak<Inner>) {
     loop {
         let mut state = expiry.state.lock().expect("event expiry lock poisoned");
         loop {
-            if state.closed {
+            // `inner.upgrade()` would do here too, but it creates a strong
+            // `Arc<Inner>`: if that upgrade is itself what takes the strong
+            // count to zero on drop (the last external handle having
+            // dropped moments earlier), `Drop for Inner` runs on this same
+            // thread while `state` is still held, and it locks
+            // `expiry.state` itself — a self-deadlock on a non-reentrant
+            // mutex. `strong_count` only reads the count; it can't trigger
+            // a drop.
+            if inner.strong_count() == 0 {
                 return;
             }
             let Some(deadline) = state.deadline else {
@@ -483,16 +433,6 @@ fn expiry_worker(expiry: Arc<Expiry>, inner: Weak<Inner>) {
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        #[cfg(test)]
-        if let Some((ready, proceed)) = expiry
-            .before_expire
-            .lock()
-            .expect("event expiry test hook poisoned")
-            .take()
-        {
-            let _ = ready.send(());
-            let _ = proceed.recv();
-        }
         let events = Events { inner };
         events.expire();
         events.refresh_observations();
@@ -533,9 +473,6 @@ impl Observation {
         cache: bool,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
     ) {
-        if self.events.inner.closed.load(AtomicOrdering::Acquire) {
-            return;
-        }
         let cached = self.events.read_cache(&without_limits(&filters), cache);
         let _changes = self
             .events
@@ -543,9 +480,6 @@ impl Observation {
             .changes
             .lock()
             .expect("event changes lock poisoned");
-        if self.events.inner.closed.load(AtomicOrdering::Acquire) {
-            return;
-        }
         *self
             .inner
             .filters
@@ -1997,34 +1931,4 @@ mod tests {
         assert!(records.snapshot().is_empty());
     }
 
-    #[test]
-    fn shutdown_releases_the_change_boundary_before_joining_expiry() {
-        let events = Events::new(None);
-        let (ready, reached) = std::sync::mpsc::channel();
-        let (proceed, released) = std::sync::mpsc::channel();
-        *events.inner.expiry.before_expire.lock().unwrap() = Some((ready, released));
-        {
-            let mut state = events.inner.expiry.state.lock().unwrap();
-            state.deadline = Some(Timestamp::now());
-            events.inner.expiry.changed.notify_one();
-        }
-        reached
-            .recv_timeout(Duration::from_secs(1))
-            .expect("expiry worker reached the mutation boundary");
-
-        let stopping = events.clone();
-        let (finished, stopped) = std::sync::mpsc::channel();
-        let shutdown = std::thread::spawn(move || {
-            stopping.shutdown();
-            finished.send(()).unwrap();
-        });
-        while !events.inner.closed.load(AtomicOrdering::Acquire) {
-            std::thread::yield_now();
-        }
-        proceed.send(()).unwrap();
-        stopped
-            .recv_timeout(Duration::from_secs(1))
-            .expect("shutdown joins expiry without holding the mutation boundary");
-        shutdown.join().unwrap();
-    }
 }
