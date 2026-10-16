@@ -97,7 +97,7 @@ pub trait PublicationStore: Send + Sync + 'static {
 struct Delivery {
     accounts: Accounts,
     routing: Routing,
-    relay: Arc<dyn Fn(RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync>,
+    relay: Arc<dyn Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
 }
 
 enum SendResult {
@@ -109,7 +109,7 @@ impl Delivery {
     fn new(
         accounts: Accounts,
         routing: Routing,
-        relay: impl Fn(RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync + 'static,
+        relay: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
     ) -> Self {
         Self {
             accounts,
@@ -169,7 +169,7 @@ impl Publications {
         store: impl PublicationStore,
         accounts: Accounts,
         routing: Routing,
-        relay: impl Fn(RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync + 'static,
+        relay: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
         emitted: RecordSink,
     ) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
@@ -562,12 +562,7 @@ impl Publications {
             if started.contains(&relay) {
                 continue;
             }
-            let Some(owner) = (delivery.relay)(relay.clone(), record.scope.account()) else {
-                // No relay owner is available right now (e.g. the app that
-                // assembled this delivery path has been dropped). Leave this
-                // relay unstarted so a later poll can retry it.
-                continue;
-            };
+            let owner = (delivery.relay)(relay.clone(), record.scope.account());
             started.insert(relay.clone());
             let send = owner.send(event.clone());
             let accepted_elsewhere = accepted.subscribe();
@@ -1092,7 +1087,7 @@ mod tests {
             Routing::new(),
             move |_, account| {
                 seen_accounts.lock().unwrap().push(account);
-                Some(relay.clone())
+                relay.clone()
             },
             discarded(),
         )
@@ -1164,7 +1159,7 @@ mod tests {
             MemoryStore::default(),
             Accounts::new(),
             routing.clone(),
-            move |_, _| Some(first_runtime.clone()),
+            move |_, _| first_runtime.clone(),
             discarded(),
         )
         .unwrap();
@@ -1198,7 +1193,7 @@ mod tests {
             reopened_store,
             Accounts::new(),
             reopened_routing,
-            move |_, _| Some(runtime.clone()),
+            move |_, _| runtime.clone(),
             discarded(),
         )
         .unwrap();
@@ -1258,7 +1253,7 @@ mod tests {
             store,
             accounts,
             routing,
-            move |_, _| Some(runtime.clone()),
+            move |_, _| runtime.clone(),
             discarded(),
         )
         .unwrap();
@@ -1342,15 +1337,13 @@ mod tests {
             routing.clone(),
             move |url, _| {
                 let mut relays = relays_for_delivery.lock().unwrap();
-                Some(
-                    relays
-                        .entry(url.clone())
-                        .or_insert_with(|| {
-                            let (records, _) = mpsc::unbounded_channel();
-                            Relay::new(url, Arc::clone(&transport), sink(records))
-                        })
-                        .clone(),
-                )
+                relays
+                    .entry(url.clone())
+                    .or_insert_with(|| {
+                        let (records, _) = mpsc::unbounded_channel();
+                        Relay::new(url, Arc::clone(&transport), sink(records))
+                    })
+                    .clone()
             },
             discarded(),
         )
@@ -1420,11 +1413,11 @@ mod tests {
             Accounts::new(),
             Routing::new(),
             move |relay, _| {
-                Some(if relay == accepted_for_delivery {
+                if relay == accepted_for_delivery {
                     accepted_runtime.clone()
                 } else {
                     unreachable_for_delivery.clone()
-                })
+                }
             },
             discarded(),
         )
@@ -1613,7 +1606,7 @@ mod tests {
             MemoryStore::default(),
             accounts.clone(),
             Routing::new(),
-            move |_, _| Some(relay.clone()),
+            move |_, _| relay.clone(),
             discarded(),
         )
         .unwrap();

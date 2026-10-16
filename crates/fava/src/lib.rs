@@ -18,13 +18,22 @@ pub use fava_subscriptions::{Demand, Request, Subscription};
 use nostr::prelude::{Filter, PublicKey, RelayUrl};
 use tokio::sync::mpsc;
 
+/// The relay registry, transport and record sink relay creation needs.
+/// Held on its own, separate from the rest of `Inner`, so a `relay_owner`
+/// closure handed to `Subscriptions`/`Publications` can own exactly this and
+/// nothing more: an infallible factory with no dependency on `Fava` itself
+/// surviving.
+struct RelayRegistry {
+    transport: Arc<dyn Transport>,
+    relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>,
+    records: RecordSink,
+}
+
 struct Inner {
     accounts: Accounts,
     events: Events,
     routing: Routing,
-    transport: Arc<dyn Transport>,
-    relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>,
-    records: RecordSink,
+    registry: Arc<RelayRegistry>,
     defaults: Mutex<ResolvedScope>,
 }
 
@@ -48,34 +57,33 @@ impl Fava {
             let _ = record_control.send(record);
         });
         let events = Events::new(event_cache);
+        let registry = Arc::new(RelayRegistry {
+            transport,
+            relays: Mutex::new(BTreeMap::new()),
+            records: Arc::clone(&records),
+        });
         let inner = Arc::new(Inner {
             accounts: Accounts::new(),
             events: events.clone(),
             routing: Routing::new(),
-            transport,
-            relays: Mutex::new(BTreeMap::new()),
-            records: Arc::clone(&records),
+            registry: Arc::clone(&registry),
             defaults: Mutex::new(ResolvedScope::default()),
         });
         let relay_owner = {
-            let inner = Arc::downgrade(&inner);
-            Arc::new(move |url: &RelayUrl, account| {
-                inner
-                    .upgrade()
-                    .map(|inner| relay(&inner, url.clone(), account))
-            })
+            let registry = Arc::clone(&registry);
+            Arc::new(move |url: &RelayUrl, account| relay(&registry, url.clone(), account))
         };
         let subscriptions = Subscriptions::new(events.clone(), inner.routing.clone(), relay_owner);
         let relay_owner = {
-            let inner = Arc::downgrade(&inner);
-            move |url, account| inner.upgrade().map(|inner| relay(&inner, url, account))
+            let registry = Arc::clone(&registry);
+            move |url, account| relay(&registry, url, account)
         };
         let publications = Publications::open_with_delivery(
             publication_store,
             inner.accounts.clone(),
             inner.routing.clone(),
             relay_owner,
-            Arc::clone(&inner.records),
+            Arc::clone(&records),
         )?;
         std::thread::spawn(move || {
             while let Some(record) = incoming.blocking_recv() {
@@ -97,7 +105,7 @@ impl Fava {
     }
     /// The relay identified by this exact URL and required account.
     pub fn relay(&self, url: RelayUrl, required_account: Option<PublicKey>) -> Relay {
-        relay(&self.inner, url, required_account)
+        relay(&self.inner.registry, url, required_account)
     }
     pub fn apply(&self, scope: Scope) {
         self.inner
@@ -139,11 +147,13 @@ impl Fava {
 
 }
 
-fn relay(inner: &Arc<Inner>, url: RelayUrl, account: Option<PublicKey>) -> Relay {
-    let mut relays = inner.relays.lock().expect("Fava relays lock poisoned");
+fn relay(registry: &RelayRegistry, url: RelayUrl, account: Option<PublicKey>) -> Relay {
+    let mut relays = registry.relays.lock().expect("Fava relays lock poisoned");
     relays
         .entry((url.clone(), account))
-        .or_insert_with(|| Relay::new(url, Arc::clone(&inner.transport), inner.records.clone()))
+        .or_insert_with(|| {
+            Relay::new(url, Arc::clone(&registry.transport), registry.records.clone())
+        })
         .clone()
 }
 
@@ -332,10 +342,10 @@ mod tests {
         let first = Keys::generate().public_key();
         let second = Keys::generate().public_key();
 
-        relay(&fava.inner, relay_url.clone(), Some(first));
-        relay(&fava.inner, relay_url, Some(second));
+        relay(&fava.inner.registry, relay_url.clone(), Some(first));
+        relay(&fava.inner.registry, relay_url, Some(second));
 
-        assert_eq!(fava.inner.relays.lock().unwrap().len(), 2);
+        assert_eq!(fava.inner.registry.relays.lock().unwrap().len(), 2);
     }
 
 }

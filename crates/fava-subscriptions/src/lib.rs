@@ -61,7 +61,7 @@ pub struct Demand {
     pub progress: Live<ReqProgress>,
 }
 
-type RelayFor = dyn Fn(&RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync;
+type RelayFor = dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync;
 
 struct HeldDemand {
     filters: Arc<[Filter]>,
@@ -227,30 +227,26 @@ fn refresh(
                 next.insert(relay, existing);
             }
             Some(existing) => {
-                if let Some(owner) = relay_for(&relay, scope.account()) {
-                    // Take the replacement before the previous REQ is released.
-                    next.insert(
-                        relay,
-                        HeldDemand {
-                            filters: Arc::from(filters.clone()),
-                            request: Arc::new(owner.request(filters)),
-                        },
-                    );
-                    displaced.push(existing);
-                } else {
-                    next.insert(relay, existing);
-                }
+                // Take the replacement before the previous REQ is released.
+                let owner = relay_for(&relay, scope.account());
+                next.insert(
+                    relay,
+                    HeldDemand {
+                        filters: Arc::from(filters.clone()),
+                        request: Arc::new(owner.request(filters)),
+                    },
+                );
+                displaced.push(existing);
             }
             None => {
-                if let Some(owner) = relay_for(&relay, scope.account()) {
-                    next.insert(
-                        relay,
-                        HeldDemand {
-                            filters: Arc::from(filters.clone()),
-                            request: Arc::new(owner.request(filters)),
-                        },
-                    );
-                }
+                let owner = relay_for(&relay, scope.account());
+                next.insert(
+                    relay,
+                    HeldDemand {
+                        filters: Arc::from(filters.clone()),
+                        request: Arc::new(owner.request(filters)),
+                    },
+                );
             }
         }
     }
@@ -510,7 +506,7 @@ mod tests {
         let subscriptions = Subscriptions::new(
             events.clone(),
             Routing::new(),
-            Arc::new(move |_, _| Some(owned_relay.clone())),
+            Arc::new(move |_, _| owned_relay.clone()),
         );
         (events, subscriptions, relay, relay_url, awaiting_connection)
     }
@@ -725,21 +721,27 @@ mod tests {
         assert!(changes.snapshot().eose);
     }
 
-    #[test]
-    fn relay_demand_uses_the_scope_account() {
+    #[tokio::test]
+    async fn relay_demand_uses_the_scope_account() {
         let events = Events::new(None);
         let account = Keys::generate().public_key();
         let requested_as = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&requested_as);
+        let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
+        let (connects, _awaiting_connection) = mpsc::unbounded_channel();
+        let returned_relay = Relay::new(
+            relay.clone(),
+            Arc::new(TestTransport { connects }),
+            Arc::new(|_| {}),
+        );
         let subscriptions = Subscriptions::new(
             events,
             Routing::new(),
             Arc::new(move |_, account| {
                 seen.lock().unwrap().push(account);
-                None
+                returned_relay.clone()
             }),
         );
-        let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
 
         let _subscription = subscriptions.subscribe(
             nostr::prelude::Filter::new().kind(Kind::TextNote),
@@ -759,7 +761,9 @@ mod tests {
     fn records_keep_the_subscription_open_after_its_handle_drops() {
         let events = Events::new(None);
         let subscriptions =
-            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| None));
+            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| {
+                unreachable!("scope has no relay demand")
+            }));
         let subscription = subscriptions.subscribe(
             nostr::prelude::Filter::new().kind(Kind::TextNote),
             ResolvedScope::from(Scope {
@@ -790,7 +794,9 @@ mod tests {
     fn occurrences_keep_the_subscription_open_after_its_handle_drops() {
         let events = Events::new(None);
         let subscriptions =
-            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| None));
+            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| {
+                unreachable!("scope has no relay demand")
+            }));
         let subscription = subscriptions.subscribe(
             nostr::prelude::Filter::new().kind(Kind::Custom(20_001)),
             ResolvedScope::from(Scope {
@@ -818,7 +824,9 @@ mod tests {
     async fn live_request_refilters_the_held_observation() {
         let events = Events::new(None);
         let subscriptions =
-            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| None));
+            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| {
+                unreachable!("scope has no relay demand")
+            }));
         let inputs = Value::new(vec![nostr::prelude::Filter::new().kind(Kind::TextNote)]);
         let subscription = subscriptions.subscribe(
             Request::live(inputs.live()),
