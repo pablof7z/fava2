@@ -12,8 +12,9 @@ storage formats; relay facts and cached records just arrive as data.
 - Attached read-only sources (`add_source`), folded into every selection unconditionally.
 - One optional cache, given once at construction. Reads are gated per call by `cache: bool`; writes
   happen on every admitted, useful record regardless of that flag.
-- Every open `Observation`. `close` ends its live signals (last snapshot stays readable) without
-  unregistering it; once the last handle to it drops, its registration is pruned on a later pass.
+- Every open `Observation`. `close`, or `Events::shutdown`, ends its live signals (last snapshot
+  stays readable) without unregistering it; once the last handle to it drops, its registration is
+  pruned on a later pass.
   Each also keeps its own cache snapshot, taken once at open/refilter and never reread after that
   (later updates/expiry can still shrink it or add deletion/newest-coordinate facts to it).
 - One shared expiry deadline across all open observations. When it fires, `Events` retires expired
@@ -52,16 +53,16 @@ storage formats; relay facts and cached records just arrive as data.
   asynchronously (the enqueueing call returning proves nothing about delivery timing).
 - Publications never becomes a `Source` — it can push the same event twice, unsigned then signed;
   `fava-events` merges the two by id.
+- No dependency on `fava-scope`, `fava-relay`, `fava-publications`, or `fava-subscriptions` — cache
+  and relay admission are plain `bool`/`Option<BTreeSet<RelayUrl>>`.
 
 ## Scope
 
-Doesn't do:
+Out of scope:
 
 - Signature/id verification
 - NIP-50 `search` (cleared upstream by `fava-subscriptions`)
 - Relay-misbehavior flagging
-- Depending on `fava-scope`, `fava-relay`, `fava-publications`, or `fava-subscriptions` (cache and
-  relay admission are plain `bool`/`Option<BTreeSet<RelayUrl>>`)
 
 Open: whether `update` should take a batch instead of one record is unresolved.
 
