@@ -931,8 +931,7 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
 - A20. `subscribe` and `watch` return with the current records already readable, for every
   store. The user left this "up to the cache" (2026-09-11).
 - A21. Dropping the last holder of a subscription, and of every value derived from it, releases
-  its REQs and route at once, not through a task or timer. `shutdown` stops every subscription's
-  task; results stay readable.
+  its REQs and route at once, not through a task or timer.
 - A22. All four reads (`subscribe`, `watch`, `query`, `count`) fail only with `EventStoreError`;
   there is no `SubscribeError`. `Subscriptions::subscribe` and `watch` always take
   the canonical `ResolvedScope` (no copied options), and the crate exports no timing probe.
@@ -1062,12 +1061,7 @@ open observations is indexed by id, author, kind and tag values ([Events](events
 A subscription owner lives while its `Subscription`, records, occurrences or outer demands
 observation is held. The final outer-owner drop releases its owner-held REQ handles and drops its
 route immediately; a cloned demand progress observation retains only that individual REQ. A relay
-connection closes when nothing else holds it (A21). `fava.shutdown()` stops every subscription
-owner and closes its outer observations even while consumer handles remain retained.
-
-`Subscriptions::shutdown()` closes existing observations and releases their REQs and routes while
-leaving their last record snapshots readable. A later `subscribe` returns that already-closed
-shape; it does not introduce a second error result for subscription creation.
+connection closes when nothing else holds it (A21).
 
 ### Requested, not met by master
 

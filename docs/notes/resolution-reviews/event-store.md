@@ -366,7 +366,7 @@ His words:
 > I wanted that installing routers should be done at fava construction, no "install_routers" thing just like Fava::new().routers([ router1, outbox, whatever ])
 
 2026-09-10 10:49, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. Today's "ok" (Sep 24-25) to
-keeping master's `Fava` shape covers cloning and explicit shutdown, not construction. Searched
+keeping master's `Fava` shape covers cloning, not construction. Searched
 `\.stores\(|crates/stores|crates/routers|Fava::new|folder|flat` after 2026-09-07: no reversal.
 
 Verdict: SETTLED (shape; the syntax was marked illustrative).

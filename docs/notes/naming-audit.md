@@ -159,7 +159,7 @@ is not supported by this review.
 
 - Do not replace `Owner`, `Inner`, `Shared` or `State` mechanically with `Engine`, `Services`,
   `Entry` or `Key`. Many are the sole private body of a clear public handle. Accounts ownership
-  wrappers also support weak references and last-clone shutdown; flattening them was not proved
+  wrappers also support weak references; flattening them was not proved
   equivalent.
 - Keep distinct `eligible` and `visible` stages, `held_authors` versus `wanted_authors`,
   stop versus release, `ReaderGuard` and mapped-value contribution counts. They have different
@@ -175,8 +175,6 @@ is not supported by this review.
   clear. Do not substitute `&ResolvedScope` without reconciling derived fields and dependencies.
 - Do not make `advance_signing`/`advance_event_acceptance` private merely because automated
   progression exists. The public manual hooks are used and designed as library surface.
-- Do not replace Accounts' std-thread shutdown coordination with Tokio `TaskTracker` without
-  a concurrency design. It adds a dependency and changes blocking lifetime behavior.
 - Keep `Scope::merge`: composing two partial scopes differs from applying scope to a resolved
   handle. Keep signing APIs pending the already-open question in Accounts.
 - Keep `follows`, `join_request`, `leave_request`, `/event follow`, `Demand`, `REQ_DEBOUNCE`,

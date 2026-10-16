@@ -139,7 +139,7 @@ one door per thing, so `Publication::stop()` is the removal; no second `remove` 
 Work: code, M. The store commits only publications with `!published()` and not stopped; a stopped or published one
 stays in the in-memory snapshot (and keeps sending in this session if not stopped) and is gone after restart. A
 failed one (signing error) stays durable until stopped, so the app can show it. Tests in `lib.rs` and the redb
-crate that assert a stopped/finished publication survives a reopen (`stop_retains_event_destinations_and_answers_and_survives_restart`, `lib.rs:4416`; `stopped_publication_reopens_terminal_with_its_event_and_destinations`, `fava-publications-redb/src/lib.rs:577`; `restart_preserves_failed_accepted_and_stopped_publications_on_one_level`, `crates/fava/tests/shutdown_release.rs:383`) flip. Depends on N2 (`published()`), and on N3 for relays that never answer. Plain change.
+crate that assert a stopped/finished publication survives a reopen (`stop_retains_event_destinations_and_answers_and_survives_restart`, `lib.rs:4416`; `stopped_publication_reopens_terminal_with_its_event_and_destinations`, `fava-publications-redb/src/lib.rs:577`) flip. Depends on N2 (`published()`), and on N3 for relays that never answer. Plain change.
 
 ### publications N5 Protocol crates name their relays; the app does not name them when publishing
 
@@ -233,7 +233,7 @@ Today: private `enum Condition { Running, Failed(StoreFailure), Closed }` (`lib.
 commit after admission calls `fail_locked` (`:2166-2178`, `:2192-2200`), after which `publish` returns
 `PublishError::Failed` (`:1336`) and progress calls `ProgressError::Failed` (`:2148`). `StoreCommit::{Committed,
 Aborted, Indeterminate}` (`:815-819`); `MemoryPublicationStore::push_outcome` queues failures for tests (`:880`),
-used by `crates/fava/src/lib.rs:2228` (test module) and `crates/fava/tests/shutdown_release.rs:603`.
+used by `crates/fava/src/lib.rs:2228` (test module).
 
 His words:
 
@@ -263,8 +263,8 @@ Work: delete, M. `lib.rs`: remove `Condition::Failed`, `fail`/`fail_locked`, `Pu
 Indeterminate}`, `ProgressError::Failed`, `StoreCommit` (commit returns `Result<(), StoreFailure>`), and
 `push_outcome`. Admission: if the commit fails, `publish` returns one `PublishError::Store(StoreFailure)`, nothing
 retained (the "call that hit it"). After admission: update memory and notify regardless of the commit result, log
-nothing extra; the data may be lost on restart, as he allowed. `Condition` shrinks to running/closed (shutdown).
-Delete the store-failure tests in `lib.rs`, `crates/fava/tests/shutdown_release.rs:603` area and
+nothing extra; the data may be lost on restart, as he allowed. `Condition` shrinks to running/closed.
+Delete the store-failure tests in `lib.rs` and
 `crates/fava-publications/tests/owner_transitions.rs` cases that exist only for failure; the
 `publication-progress` app's `RefuseOneCommitStore` (`examples/e2e/publication-progress/src/main.rs:125`),
 `store_failure_scenario` (`:655`), its README lines (`README.md:36-49`) and the supervisor's store-failure relay
@@ -398,10 +398,7 @@ Work: spec, S: close events A19 / publications A21 "Open". No code.
 ### publications offline note across restart (pad pending 1a, "unsent events after restart")
 
 Today: solved by the one event level: `Publications::new` reads the store (`lib.rs:976`) and Subscriptions reads
-Publications (`crates/fava-subscriptions/src/lib.rs:416-445`). The two restart tests both reopen SQLite
-(`crates/fava/tests/shutdown_release.rs:163` builds `SqliteEventStore::create` at `:183`; `:383`); none uses a fresh
-`MemoryEventStore` (`git grep -n "MemoryEventStore" master -- crates/fava/tests/shutdown_release.rs` → no hit;
-`git grep -n "SqliteEventStore" master -- crates/fava/tests/shutdown_release.rs` hits).
+Publications (`crates/fava-subscriptions/src/lib.rs:416-445`).
 
 His words:
 
@@ -481,7 +478,7 @@ publishes again, his 2026-08-18 21:40 words, spec A25). Work: spec, S: move from
 
 - `advance_signing()` / `advance_event_acceptance()` are `pub` (`lib.rs:1472`, `:1486`); outside the owner's own
   driving (`:1923-1924`) only tests and the README call them (`fava-publications-redb/src/lib.rs:339,417,418,446,530,599,770`;
-  `lib.rs` tests; `crates/fava/tests/shutdown_release.rs:936`; `crates/fava-publications/README.md:47`). Rule: no
+  `lib.rs` tests; `crates/fava-publications/README.md:47`). Rule: no
   API kept for tests ("Request::from shouldn't be kept because of a fucking test!", 2026-09-11 15:42, Claude Code
   session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`). Make private once the runtime item lands. S.
 - `MemoryPublicationStore::push_outcome` (`lib.rs:880`) is test-only; goes with A17.
@@ -493,8 +490,7 @@ publishes again, his 2026-08-18 21:40 words, spec A25). Work: spec, S: move from
 - `PublicationId` is minted before any check (`lib.rs:1319`), so `PublishError::NoDeliveryPath { id }` and the other
   refusals name a publication that never exists (spec A1). Drop `id` from refusal variants. S. Fold into A17
   (which rewrites `PublishError`).
-- `Condition` (`lib.rs:719`) shrinks to running/closed after A17; `Publication::changed()`'s "owner failed" end
-  (A15) then only means shutdown.
+- `Condition` (`lib.rs:719`) shrinks to running/closed after A17.
 - `lib.rs` is 5,515 lines (`wc -l` on `git show master:...`), most of it inline tests (pad pending 19). Move tests to
   `tests/` when touching A17/N4, not as its own change.
 - Naming drift: "store" for what he calls the unpublished queue store (A18c).

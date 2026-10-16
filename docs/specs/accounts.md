@@ -525,7 +525,7 @@ for where such a check would otherwise sit).
   so the user. Recommendation: make `sign` a thin reading of
   `wait_and_sign` (the same request, answered once), so there is one signing path; ask the user if it
   changes what an app sees.
-- A7. A signing request lives only in memory. Releasing it, or shutting Accounts down, ends it with
+- A7. A signing request lives only in memory. Releasing it ends it with
   no result; a publication after a restart asks again.
 - A8. Accounts selects the requested signer, waits for availability and passes the fixed payload to
   it. `Signer::sign` returns only a signature `String`; Accounts parses that string only to fill the
@@ -541,7 +541,7 @@ for where such a check would otherwise sit).
   no separate replace call (one way of doing a thing).
 - A11. Every change produces a new revision of one complete snapshot: accounts in public-key order,
   the current key, and each account's signer availability. Signers themselves are never in it.
-- A12. Error kinds: `AccountError::{UnknownAccount, Closed}`, which implements `Display` and
+- A12. Error kinds: `AccountError::{UnknownAccount}`, which implements `Display` and
   `std::error::Error` like `SignError`; `SignError::{NoCurrentAccount, UnknownAccount,
   SignerUnavailable, Signer}`. `SignerError` carries the signer's message, including an unparseable
   signature string when Accounts cannot represent it in the existing typed event field.
@@ -564,9 +564,6 @@ for where such a check would otherwise sit).
   on a scoped/default operation handle ([Fava](fava.md) A6, A7). The user's "remove the seocnd door, fine" (2026-09-24) named
   `Fava::log_in`; the other eleven forwards went by the one-way rule. Logging in is `add_signer`
   then `select_account`.
-- A19. After shutdown, every account change (`add_account`, `add_signer`,
-  `remove_account`, `select_account`, `clear_current_account`, `refresh_signer_availability`) is
-  refused with `AccountError::Closed` before any state changes, as Events refuses `accept`.
 - A20. An event still waiting for its signer carries an all-zero signature. Open: the user called
   the pre-signature value an event with "an empty sig field" (2026-09-15) and earlier wished for
   `null`, `""` or `"signature-pending"` (2026-08-12); a `nostr` `Event` always holds a 64-byte
@@ -623,7 +620,7 @@ Signing goes through Accounts only (A6):
   `SignError` if there is no such account or its signer is unavailable.
 - The existing `wait_and_sign(builder, author)` returns a
   `SigningRequest`. Its `snapshot()` and `live()` give `None` while waiting or signing, then the
-  signed event or a `SignError`. A request released with `release()`, dropped, or cut by shutdown
+  signed event or a `SignError`. A request released with `release()` or dropped
   ends with `None` (A7). There is no timeout.
 
 The existing builder-taking signature is implementation evidence, not a requirement to finalize
@@ -655,6 +652,3 @@ live author set is empty matches nothing ([Subscriptions](subscriptions.md)).
 
 `Fava::accounts()` returns the `Accounts` owner. A scoped/default handle signs through
 `Accounts::sign` with its account. `Fava` forwards no other account call (A18).
-
-`Accounts::shutdown()` stops new signing requests, ends waiting ones, and resolves once running
-signer calls return (A19).

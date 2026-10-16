@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,7 +16,6 @@ use fava_scope::ResolvedScope;
 use nostr::prelude::{PublicKey, RelayUrl, Timestamp};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
 
 /// Stable identity allocated for one publication intent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -123,7 +122,6 @@ impl Delivery {
 /// A publication could not be admitted.
 #[derive(Debug)]
 pub enum PublishError {
-    Closed,
     NoDeliveryPath,
     Store(StoreFailure),
 }
@@ -131,7 +129,6 @@ pub enum PublishError {
 impl fmt::Display for PublishError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Closed => formatter.write_str("publications are shut down"),
             Self::NoDeliveryPath => formatter.write_str("publication has no delivery path"),
             Self::Store(error) => error.fmt(formatter),
         }
@@ -148,9 +145,6 @@ pub struct Publications {
     emitted: RecordSink,
     delivery: Option<Delivery>,
     running: Arc<Mutex<BTreeMap<PublicationId, CancellationToken>>>,
-    admission: Arc<Mutex<()>>,
-    closed: Arc<AtomicBool>,
-    tasks: TaskTracker,
 }
 
 impl Publications {
@@ -167,9 +161,6 @@ impl Publications {
             emitted,
             delivery: None,
             running: Arc::new(Mutex::new(BTreeMap::new())),
-            admission: Arc::new(Mutex::new(())),
-            closed: Arc::new(AtomicBool::new(false)),
-            tasks: TaskTracker::new(),
         })
     }
 
@@ -193,9 +184,6 @@ impl Publications {
             emitted,
             delivery: Some(Delivery::new(accounts, routing, relay)),
             running: Arc::new(Mutex::new(BTreeMap::new())),
-            admission: Arc::new(Mutex::new(())),
-            closed: Arc::new(AtomicBool::new(false)),
-            tasks: TaskTracker::new(),
         };
         let restored = publications
             .records
@@ -220,13 +208,6 @@ impl Publications {
         record: EventRecord,
         scope: ResolvedScope,
     ) -> Result<PublicationId, PublishError> {
-        let _admission = self
-            .admission
-            .lock()
-            .expect("publications admission lock poisoned");
-        if self.closed.load(Ordering::Acquire) {
-            return Err(PublishError::Closed);
-        }
         if !scope.relays() || (scope.work_relays().is_empty() && !scope.uses_routers()) {
             return Err(PublishError::NoDeliveryPath);
         }
@@ -252,7 +233,7 @@ impl Publications {
             .expect("publication records lock poisoned")
             .insert(id, publication.clone());
         (self.emitted)(publication.record.clone());
-        self.resume_admitted(id);
+        self.resume(id);
         Ok(id)
     }
 
@@ -298,28 +279,6 @@ impl Publications {
         Ok(())
     }
 
-    /// Stops transient delivery work without changing durable publication intent.
-    pub fn shutdown(&self) -> impl std::future::Future<Output = ()> + Send + 'static + use<> {
-        let _admission = self
-            .admission
-            .lock()
-            .expect("publications admission lock poisoned");
-        self.closed.store(true, Ordering::Release);
-        let cancellations = self
-            .running
-            .lock()
-            .expect("publication runners lock poisoned")
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for cancellation in cancellations {
-            cancellation.cancel();
-        }
-        self.tasks.close();
-        let tasks = self.tasks.clone();
-        async move { tasks.wait().await }
-    }
-
     fn change(
         &self,
         id: PublicationId,
@@ -343,17 +302,6 @@ impl Publications {
     }
 
     fn resume(&self, id: PublicationId) {
-        let _admission = self
-            .admission
-            .lock()
-            .expect("publications admission lock poisoned");
-        self.resume_admitted(id);
-    }
-
-    fn resume_admitted(&self, id: PublicationId) {
-        if self.closed.load(Ordering::Acquire) {
-            return;
-        }
         let Some(delivery) = self.delivery.clone() else {
             return;
         };
@@ -368,9 +316,7 @@ impl Publications {
         running.insert(id, cancellation.clone());
         drop(running);
         let publications = self.clone();
-        let ticket = self.tasks.token();
         tokio::spawn(async move {
-            let _ticket = ticket;
             publications.deliver(id, delivery, cancellation).await;
             publications
                 .running
@@ -613,16 +559,18 @@ impl Publications {
             return;
         }
         for relay in record.unanswered_relays().cloned() {
-            if started.insert(relay.clone()) {
-                let send =
-                    (delivery.relay)(relay.clone(), record.scope.account()).send(event.clone());
-                let accepted_elsewhere = accepted.subscribe();
-                sends.spawn(async move {
-                    wait_for_send(send, accepted_elsewhere)
-                        .await
-                        .map(|result| (relay, result))
-                });
+            if started.contains(&relay) {
+                continue;
             }
+            let owner = (delivery.relay)(relay.clone(), record.scope.account());
+            started.insert(relay.clone());
+            let send = owner.send(event.clone());
+            let accepted_elsewhere = accepted.subscribe();
+            sends.spawn(async move {
+                wait_for_send(send, accepted_elsewhere)
+                    .await
+                    .map(|result| (relay, result))
+            });
         }
     }
 }
@@ -719,30 +667,6 @@ mod tests {
         first_update_started: Arc<(Mutex<bool>, Condvar)>,
         release_first_update: Arc<(Mutex<bool>, Condvar)>,
         second_update_started: Arc<Mutex<Option<std_mpsc::Sender<()>>>>,
-    }
-
-    #[derive(Clone)]
-    struct BlockingAdmissionStore {
-        records: Arc<Mutex<Vec<PublicationRecord>>>,
-        started: Arc<Mutex<Option<std_mpsc::Sender<()>>>>,
-        release: Arc<Mutex<std_mpsc::Receiver<()>>>,
-    }
-
-    impl PublicationStore for BlockingAdmissionStore {
-        fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
-            Ok(self.records.lock().unwrap().clone())
-        }
-
-        fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
-            if let Some(started) = self.started.lock().unwrap().take() {
-                started.send(()).unwrap();
-                self.release.lock().unwrap().recv().unwrap();
-            }
-            let mut records = self.records.lock().unwrap();
-            records.retain(|record| record.id != publication.id);
-            records.push(publication.clone());
-            Ok(())
-        }
     }
 
     impl BlockingUpdateStore {
@@ -985,80 +909,6 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn shutdown_waits_for_publish_admission_and_preserves_its_durable_intent() {
-        let (started, admitted) = std_mpsc::channel();
-        let (release, blocked) = std_mpsc::channel();
-        let store = BlockingAdmissionStore {
-            records: Arc::default(),
-            started: Arc::new(Mutex::new(Some(started))),
-            release: Arc::new(Mutex::new(blocked)),
-        };
-        let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
-        let (connects, _requests) = mpsc::unbounded_channel();
-        let (records, _) = mpsc::unbounded_channel();
-        let relay = Relay::new(
-            relay_url.clone(),
-            Arc::new(TestTransport(connects)),
-            sink(records),
-        );
-        let delivery_relay = relay.clone();
-        let publications = Publications::open_with_delivery(
-            store.clone(),
-            Accounts::new(),
-            Routing::new(),
-            move |_, _| delivery_relay.clone(),
-            discarded(),
-        )
-        .unwrap();
-        let event: Event = EventBuilder::new(Kind::TextNote, "admitted")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
-        let scope = ResolvedScope::from(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::from([relay_url])),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        let publishing_owner = publications.clone();
-        let publishing = tokio::spawn(async move {
-            publishing_owner.publish(EventRecord::new(Arc::new(event), BTreeMap::new()), scope)
-        });
-        admitted
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .unwrap();
-
-        let stopping_owner = publications.clone();
-        let mut stopping = tokio::spawn(async move { stopping_owner.shutdown().await });
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(20), &mut stopping)
-                .await
-                .is_err()
-        );
-        release.send(()).unwrap();
-        let id = publishing.await.unwrap().unwrap();
-        stopping.await.unwrap();
-
-        let saved = store.records.lock().unwrap().clone();
-        assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].id, id);
-        assert!(!saved[0].stopped);
-        let later: Event = EventBuilder::new(Kind::TextNote, "late")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
-        assert!(matches!(
-            publications.publish(
-                EventRecord::new(Arc::new(later), BTreeMap::new()),
-                ResolvedScope::default(),
-            ),
-            Err(PublishError::Closed)
-        ));
-        relay.shutdown().await;
-    }
-
     #[test]
     fn retains_a_full_record_scope_and_intended_relay() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -1224,9 +1074,7 @@ mod tests {
         drop(saved);
 
         let accounts = Accounts::new();
-        accounts
-            .add_signer(Arc::new(LocalSigner::new(keys)))
-            .unwrap();
+        accounts.add_signer(Arc::new(LocalSigner::new(keys)));
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport: Arc<dyn Transport> = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
@@ -1255,9 +1103,7 @@ mod tests {
             request
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(writes)),
-                    incoming: received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: received,                })
                 .is_ok()
         );
         let event = match written.recv().await.unwrap() {
@@ -1398,9 +1244,7 @@ mod tests {
         };
         let author = keys.public_key();
         let accounts = Accounts::new();
-        accounts
-            .add_signer(Arc::new(LocalSigner::new(keys)))
-            .unwrap();
+        accounts.add_signer(Arc::new(LocalSigner::new(keys)));
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
@@ -1436,9 +1280,7 @@ mod tests {
             connect
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(writes)),
-                    incoming: received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: received,                })
                 .is_ok()
         );
         let event = match written.recv().await.unwrap() {
@@ -1529,9 +1371,7 @@ mod tests {
             first
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(first_writes)),
-                    incoming: first_received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: first_received,                })
                 .is_ok()
         );
 
@@ -1614,9 +1454,7 @@ mod tests {
                 connection
                     .send(TransportSession {
                         writer: Arc::new(TestWriter(writes)),
-                        incoming: received,
-                        completion: Box::pin(async {}),
-                    })
+                        incoming: received,                    })
                     .is_ok()
             );
             let mut sent_event = None;
@@ -1650,9 +1488,7 @@ mod tests {
                 connection
                     .send(TransportSession {
                         writer: Arc::new(TestWriter(writes)),
-                        incoming: received,
-                        completion: Box::pin(async {}),
-                    })
+                        incoming: received,                    })
                     .is_ok()
             );
             let accepted_event = match written.recv().await.unwrap() {
@@ -1731,9 +1567,7 @@ mod tests {
                 connection
                     .send(TransportSession {
                         writer: Arc::new(TestWriter(writes)),
-                        incoming: received,
-                        completion: Box::pin(async {}),
-                    })
+                        incoming: received,                    })
                     .is_ok()
             );
             assert!(matches!(
@@ -1789,9 +1623,7 @@ mod tests {
             )
             .unwrap();
         publications.stop(id).unwrap();
-        accounts
-            .add_signer(Arc::new(LocalSigner::new(keys)))
-            .unwrap();
+        accounts.add_signer(Arc::new(LocalSigner::new(keys)));
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(50), requested.recv())
                 .await

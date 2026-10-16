@@ -130,7 +130,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     let account = signer.public_key();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
-    fava.accounts().add_signer(signer).unwrap();
+    fava.accounts().add_signer(signer);
     fava.apply(Scope {
         account: Update::set(Some(account)),
         sources: Sources {
@@ -176,9 +176,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         session
             .send(TransportSession {
                 writer: Arc::new(TestWriter(written)),
-                incoming: received,
-                completion: Box::pin(async {}),
-            })
+                incoming: received,            })
             .is_ok()
     );
     let mut requested = false;
