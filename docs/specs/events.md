@@ -908,26 +908,30 @@ Malformed tags or content are never a reason for Events to refuse. All admitted 
 to the store in one `save`, in order, with the batch's source; events are delivered only after the
 save (A9). No lock covers this sequence (A10). Expiry is the store's (A11).
 
-### Watches
+### Observations
 
-`Events::watch(filters)` returns a `Watch` and the stored events that match now;
-`watch_with_options` also takes `WatchOptions` (A12). The watch is registered before the store is
-read (A14). After that, a `Watch` receives every matching event as it is accepted:
+`Events::observe(filters, cache, admitted_relays)` opens an `Observation`: it reads its cache
+snapshot, then registers and selects while holding Events' mutation gate, so a record admitted
+between those two steps still lands in the first result (A33). After that, an `Observation`
+exposes two independent views of the same registration:
 
-- `live()` wakes the holder when changes are waiting; `drain()` returns them as `Drained { changes,
-  current }`, each change `Change::Added(record)` or `Change::Removed(id)` (A15).
-- `current()` returns the records the watch holds now.
-- `refilter(filters)` swaps the filters, drops records that no longer match and reads only what the
-  new filters add (A25).
-- `close()`, or dropping the watch, unregisters it.
+- `records()` returns a `Live<Arc<[EventRecord]>>` of the combined, deduplicated,
+  newest-version-only selection; it is re-set on every admitted update, source addition, or
+  retained expiry, whether or not that selection's own result changed (A29, A30).
+- `occurrences()` returns an `Occurrences`, drained one match at a time with `next()`; it carries
+  only ephemeral-kind matches, which never enter the retained selection or `records()` (A29, A34).
+  `changes()` gives a wake-only cursor over that queue.
+- `refilter(filters, cache, admitted_relays)` replaces the observation's filters, cache choice and
+  admission set in place, taking a fresh cache snapshot the same way `observe` does (A32, A33).
+- `close()`, or dropping every handle still retaining the registration, ends live signals for
+  good; the last snapshot stays readable.
 
-Delivery never waits for a watch to be drained. A matcher indexes every open watch's filters (A16),
-so an incoming event is checked only against the watches its id, tags, author and kind can match;
-each candidate is checked once with its full filter, and every matching watch receives it however
-many relays sent it. How this fan-out is measured is in [Verification](verification.md).
+Delivery never waits for an observation's occurrences to be drained. Every admitted record, and
+every source-merged ephemeral match, is checked against each open observation's current filters
+and admission set (A33, A34). How this fan-out is measured is in [Verification](verification.md).
 
-Subscriptions is the only reader of watches ([Subscriptions](subscriptions.md)); routers and apps
-observe through `fava.subscribe`.
+Subscriptions is the only reader of observations ([Subscriptions](subscriptions.md)); routers and
+apps observe through `fava.subscribe`.
 
 ### Requested, not met by master
 
