@@ -781,6 +781,7 @@ dependencies = [
 name = "fava-transport-websocket"
 version = "0.1.0"
 dependencies = [
+ "fava-event-model",
  "fava-relay",
  "futures-util",
  "nostr",

@@ -1,4 +1,5 @@
 //! The production WebSocket transport for [`fava_relay::Relay`].
+#![doc = include_str!("../README.md")]
 
 use std::sync::Arc;
 use std::time::Duration;
