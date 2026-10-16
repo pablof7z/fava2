@@ -30,11 +30,13 @@ under it.
 
 ## 2. Combined selection: candidates, then support
 
-Teaches: every contributor first answers with filter-matching *candidates*, then is asked
-again for *support* on the combined result's ids and coordinates — bodies, relay facts,
-applicable deletions, newest-coordinate facts — none of which has to match the filter itself
-as a candidate. The cache answers this second ask differently from a generic `Source`; §6
-covers why.
+Teaches: direct state and each added `Source` run a genuine two-pass protocol — first
+filter-matching *candidates* (every contributor asked with each filter's own `limit` already
+stripped), then, asked again over the combined candidates' ids and coordinates, *support*:
+bodies, relay facts, applicable deletions, newest-coordinate facts, none of which has to match
+the filter itself as a candidate. The cache never takes that second ask: it supplies one
+separate snapshot of its own matching candidates plus its own support, computed before the
+combined names exist. §6 covers that shape.
 
 - Example: the current cache backend returns every deletion it holds as support
   unconditionally, regardless of whether that deletion event was ever itself a matching
@@ -52,8 +54,9 @@ separate, earlier check inside `update` rejects an incoming record's own content
 deletion or a newer coordinate already covers it — its body and relay facts never enter
 direct state or the cache — independent of the observation refresh that same `update` call
 still triggers either way (§5). An expired record is dropped the same way unless it is itself
-a deletion or a coordinate winner, in which case only its causal fact is kept and persisted,
-to retire the old body without resurrecting it later.
+a deletion or a coordinate winner, in which case direct state keeps only its causal fact —
+but the cache is still queued the full expired record together with the retirements it
+causes, not just that fact, so the old body can't resurface later.
 
 - Table: the three ways a candidate is dropped (deleted/expired/superseded) against the one
   way it survives that but is still excluded (not admitted).
@@ -76,13 +79,17 @@ observation's own queue; an arrival matching no observation is discarded outrigh
 Teaches: four things trigger a full recompute of every open observation — any non-ephemeral
 `update` (admitted or not), `add_source`, opening or refiltering an observation, and the
 expiry worker — each one unconditionally, so a wake can fire on unchanged content.
-Registering an observation and taking its first selection happen under one gate, so a racing
-`update` is never lost — but whether one particular caller's first read already shows it
-depends on timing, not a fixed rule either way.
+Registering an observation and taking its one initial selection happen under one gate: an
+`update` admitted before that gate closes is deterministically part of the initial selection;
+one admitted after is not, but still reaches the observation through its next ordinary wake —
+no update is ever lost. The initial selection and a caller's first actual read are different
+moments, though: a later update's wake can land before the caller ever calls `.snapshot()`,
+so that first read may already reflect an update the initial selection itself missed. Neither
+case promises what a given first caller read will or won't show.
 
-- Example: an observation opened concurrently with an admitting `update` — nothing is ever
-  dropped, but the very first snapshot a caller happens to read may or may not already
-  reflect it.
+- Example: an `update` admitted after an observation's gate closes misses that observation's
+  initial selection but is never lost — if its wake lands before the caller's own first read,
+  that read already shows it anyway.
 - Example: a record set to expire with no observation open yet; once the expiry worker's own
   deadline (computed from every open observation's currently visible records) passes, it
   recomputes with no new input at all.
