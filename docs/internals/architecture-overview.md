@@ -125,9 +125,9 @@ let reactions = bob_on_relay1.subscribe(request);   // Subscription, returned di
 
 Publishing through this same handle is conceptual here rather than shown as a literal call: today's
 `publish` takes a fully admitted `EventRecord`, the internal shape Events already understands, not
-a plain builder — and this guide does not promise that staying the app-facing shape either. What's
-settled is only the trace: *apply a scope once, then publish through the handle it returns, and the
-account and relays it signs and sends with come from that scope, never from the call itself.*
+a plain builder, and that shape is not promised to stay the app-facing one. What's settled is only
+the trace: *apply a scope once, then publish through the handle it returns, and the account and
+relays it signs and sends with come from that scope, never from the call itself.*
 
 `fava.default()` returns a handle over whatever scope the app has configured as its defaults, so
 `fava.default().publish(...)` and a freshly scoped `fava.scoped(scope).publish(...)` run through
@@ -181,9 +181,8 @@ keeps whatever scope created it.
 - A relay argument on `query`, `count`, `subscribe`, or `publish` — relays are scope, not a call
   argument.
 - An account argument on any operation — same reason.
-- A separate `watch` call with its own code path. If a name like that exists at all, it can only be
-  sugar that sets `relays: false` on an otherwise ordinary read; there is exactly one read path,
-  with or without relay work.
+- A second code path for a read with relay work turned off — that's the same read path as any
+  other, just with `relays: false`.
 - A "restricted sources" flag distinct from scope — asking to read only from certain relays is what
   `exclusive_relays` already is.
 
@@ -414,9 +413,8 @@ A signing attempt that actually comes back with an error — including a remote 
 and could not be reached — is a distinct, momentary fact about that one attempt, not a durable state
 written into the publication. It never gets recorded as if a relay had refused the event, because
 only a relay's own answer can occupy a destination's answer, and it does not rewrite the publication
-into some terminal "rejected by signing" state. This guide does not promise any particular retry
-behavior, automatic or otherwise, after a signing error — only that the error itself is not confused
-with a refusal, and does not foreclose the publication. Internally that distinction already holds:
+into some terminal "rejected by signing" state, nor does it imply any particular retry behavior,
+automatic or otherwise. Internally that distinction already holds:
 asking for a signature and getting nothing back is handled as its own case, separate from a relay's
 answer. Exposing it to an app as an observable, in-the-moment fact — rather than something only
 visible by its absence — is the part that has not landed; see §9. Waiting for a signer that simply
@@ -447,9 +445,9 @@ both do it the same way: by emitting a full record onto the one shared, asynchro
 built at assembly time. There is no direct call from a relay connection into Events, and Publications
 never becomes a source Events reads from — it emits on admission and again on every later change
 (a signature arriving, a destination's answer landing), and a single background thread drains that
-sink into Events, one record at a time, in arrival order. Because that hop is asynchronous, nothing
-in this guide promises that the instant `publish` returns, every open observer has already seen the
-new record — only that it will, shortly, through the ordinary update path like any other event.
+sink into Events, one record at a time, in arrival order. Because that hop is asynchronous, an open
+observer has not necessarily seen the new record the instant `publish` returns — only that it will,
+shortly, through the ordinary update path like any other event.
 
 ### What an app can distinguish about signing, over time
 
@@ -465,10 +463,8 @@ new record — only that it will, shortly, through the ordinary update path like
 
 Publication facts — the durable intent, and each destination's answer — are observed through the
 same live mechanism as everything else in §4. An actual signing failure is a different, narrower
-fact than those, for the reasons above. A reviewed direction for exposing this exists but has not
-landed yet, so this guide deliberately names no specific type or method for it: doing so here would
-commit to an interface the design doesn't need this guide to commit to. What's settled is the shape
-of the facts; what's open is only their exact spelling.
+fact than those, for the reasons above. The shape of all of these facts is settled; the app-facing
+interface for reading a signing failure directly has not landed yet (§9).
 
 ## 6. Reaching relays: routing, connections, and authentication
 
@@ -794,7 +790,7 @@ implemented, and a question nobody has answered yet.
   worked out.
 
 One naming question is explicitly not treated as open here: the scoped handle's exact public name
-is a documentation choice for this guide, not a product decision this section tracks.
+is not a product decision this section tracks.
 
 ## Guides that go deeper
 
