@@ -1604,15 +1604,16 @@ in Assumptions and Design, not part of this quote.
 > copies the way I said it should include for the titles!
 >
 > also, there are notes that are like "A few things that could look like gaps are deliberate
-> boundaries instead: signature and id verification are the job of whoever hands…" ----- things
-> like this are … stupid notes. Just add things that are not in scope, it doesn't need to repeat in
-> super long sentences every single thing in this … narration form. That could just have been a
+> boundaries instead:
+>   signature and id verification are the job of whoever hands..." ----- things like this are
+> fucking stupid notes. Just add things that are not in scope, it doesn't need to repeat in super
+> long sentences every single thing in this fucking narration form. That could just have been a
 > bullet point item in the list of things the crate doesnt own like "* Event verification"
 >
-> The whole … readme reads more like a tolkien book than a … readme of a … crate!
+> The whole fucking readme reads more like a tolkien book than a fucking readme of a fucking crate!
 >
-> Even the API exposed is in narration form!!! Have you ever seen a … readme define its … public
-> API as a … story?!
+> Even the API exposed is in narration form!!! Have you ever seen a fucking readme define its
+> fucking public API as a fucking story?!
 
 Current conversation; exact message time and session are not established. Rejects the first
 `fava-events` README's prose entirely: it read as point-by-point replies to this same request,
