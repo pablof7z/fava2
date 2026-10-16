@@ -1,114 +1,101 @@
 # Architecture overview
 
-This guide answers one question: for someone working across fava2's crates, which owner is
-responsible for what, and how does one app operation actually move between them? It describes the
-finished design — what fava2 will be — at the depth an overview needs: responsibilities,
-cross-crate dependencies, the flows an app causes, offline behavior, and lifecycle. It does not
-cover how any one crate does its own job internally: no SQLite schema, no JSON file layout, no
-WebSocket framing. Deeper guides, listed at the end, own that depth.
+fava2 is a Nostr client library an app embeds. The app supplies two different kinds of thing:
+runtime inputs — account keys and their signers, a transport — and the stores that carry data across
+a restart, a publication store and an event cache if the app wants local history. fava2 supplies the
+owners that turn an app call into relay traffic and relay traffic back into state the app can watch.
 
-A small number of pieces described here as settled design are not built yet. Each is called out
-where it comes up, and gathered again in §9.
+The design rests on four mechanisms:
 
-## 1. How fava2 is assembled
+- **One scope per operation.** An app resolves a scope once and gets a handle; signing, publishing,
+  queries, counts and live reads are all methods on that handle, and each one takes its account and
+  its relays from the scope rather than from the call.
+- **One event level.** Every read of every shape resolves against the same selection, and
+  `fava-events` is the only owner that decides what is in it.
+- **One record sink.** Everything that produces events — a relay connection receiving an `EVENT`, a
+  publication being accepted — hands a full event record to one shared sink that `fava` builds at
+  assembly time. A single drain feeds those records into Events, one at a time, in arrival order.
+- **One way to observe a value.** A subscription's results, a connection's state, a route's
+  destinations, a publication's answers: each is a live value read with the same two calls,
+  `snapshot()` for the current value and `changed()` to wait for the next wake.
 
-fava2 is a set of owners that each hold exactly one fact and never ask each other about state they
-don't own. An owner publishes its current value and reacts to changes in the values it depends on;
-nothing polls. The point of this shape is containment: a part that turns out wrong can be rewritten
-without dragging the rest of the system with it, and a caller never has to understand *why* its
-work isn't finished — only that it isn't yet. `publish` is the clearest example: it knows it wants
-one event on one relay, and nothing about whether a signer exists, whether the connection is up, or
-whether the relay demanded authentication. When each of those resolves, the work resumes on its own.
+This is the crate-level map: which owner holds what, how one operation crosses from crate to crate,
+how a change propagates, and what starting and stopping do. A single crate's own internals — a
+storage backend's schema, a store's file layout, WebSocket framing — are out of scope. §9 lists the
+parts of this design that master does not build yet.
 
-`fava` itself is the assembly, not another owner. It builds every owner once, wires them together,
-and forwards each call to whichever owner answers it. It holds no domain state of its own. Protocol
-crates (`fava-follows`, and future ones for other kinds) sit *above* this surface and consume it
-exactly the way an app does. Router crates are consumers too, but not uniformly through the same
-door: `fava-router-outbox` is built on the full `fava` surface, the same scoped reads an app would
-use; `fava-router-fallback` needs nothing but the lower-level routing engine (`fava-routing`) and
-only touches `fava` at all in its own tests. Either way the dependency points down, never back.
+## 1. The owners
 
-### Ownership map
+| Crate | Owns | Built on |
+|---|---|---|
+| `fava-live` | one current value per producer; views and derived values over it | — |
+| `fava-event-model` | the `Event` and `EventRecord` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
+| `fava-scope` | `Scope`/`Sources`, and the resolved context derived from them | — |
+| `fava-events` | the event level: selection, replacement, deletion, expiry, counts, and relay admission. Its only notion of a relay is a URL in a record's relay map | event-model, live, the cache boundary |
+| `fava-event-store` (with an adapter such as `fava-event-store-sqlite`) | physical persistence of the records Events decided to keep | event-model |
+| `fava-accounts` | known accounts, the current account, attached signers, and signing — the one signing door, for publications and relay AUTH events alike | live |
+| `fava-routing` | which relays answer a read or a publish | event-model, live |
+| `fava-subscriptions` | a live read's relay demand, that demand's progress, and the read's lifetime | events, event-model, relay, routing, scope, live |
+| `fava-publications` | durable publish intent, its destinations, and each destination's answer | accounts, event-model, relay, routing, scope |
+| `fava-relay` | one connection: its wire traffic, its REQs and their progress, its sends, its AUTH, its NIP-11 document, its connected state | event-model, live |
+| the relay registry | creation and lifetime of the set of relays an app holds | — |
+| `fava` | assembly and its lifecycle: it builds each owner once, holds the record sink, the relay map, the configured defaults and the shutdown state, and forwards every call. No domain state | all of the above |
+| `fava-router-outbox` | outbox relay selection, built from ordinary scoped subscriptions | `fava` |
+| `fava-router-fallback` | fallback relay selection | `fava-routing` |
+| `fava-follows` | follow-set resolution | `fava` |
 
-| Owner | Holds | Depends on | Never does |
-|---|---|---|---|
-| `fava-live` | one current value per producer, and views over it | nothing in fava2 | know what it's a value *of* |
-| `fava-event-model` | the `Event`/`EventRecord` shapes and the shared Nostr rules (replacement, deletion, expiry) | nothing in fava2 | run anything — it's types and pure functions |
-| `fava-scope` | the shape of an operation's context (`Scope`/`Sources`) | nothing in fava2 | run anything; it owns no runtime |
-| `fava-events` | which events are useful: matching, replacement, deletion, expiry, counts — the one event level | event-model, the optional cache boundary, live | validate an event, or know about a relay as anything more than a plain URL in a record's relay map — no connection, no socket, no routing or publications knowledge |
-| the event cache boundary (`fava-event-store`, with an adapter such as `fava-event-store-sqlite`) | physical persistence of records Events has already decided to keep | event-model | decide what's useful, or let a physical failure reach a reader |
-| `fava-accounts` | known accounts, the current account, attached signers, signing | live | persist anything across a restart |
-| `fava-routing` | which relays answer a read or a publish, as a generic engine | event-model, live | touch the network or the disk itself |
-| `fava-subscriptions` | read *demand*, its progress, and its lifetime | events, event-model, relay, routing, scope, live | decide what matches — that's Events' |
-| `fava-publications` | durable publish intent, destinations, and each destination's answer | accounts, event-model, relay, routing, scope | call Events directly, or become a source Events reads from |
-| `fava-relay` | one connection's wire traffic, its REQs and their progress, its AUTH, its NIP-11 document | event-model, live | know Events, routing, or publications exist |
-| the relay-pool concern | registry, creation, and lifetime of the set of relays an app holds | — | hold a connection or place demand on one — that's each relay's job |
-| `fava` | assembly only: builds every owner above once and forwards calls | all of the above | hold domain state |
-| router crates (`fava-router-outbox`, `fava-router-fallback`) | one router's own relay-selection logic | `fava` (Outbox) *or* `fava-routing` alone (Fallback) — not uniformly the same door | require `fava-routing` or any sibling crate to know they exist |
-| `fava-follows` (and future protocol crates) | one protocol's own logic, built from the surface above | `fava` | require any sibling crate to know it exists |
+The registry and each connection split one job. The registry creates relays and bounds their
+lifetime; connection *demand* — who needs this relay connected right now — lives on
+each relay. In the finished design the registry is its own crate; today it is a map inside `fava`'s
+assembly code (§9).
 
-Two things in that table are worth being explicit about because the written design and what's built
-today disagree:
-
-- **The relay-pool concern is its own crate in the design.** Registry, creation, and lifetime of
-  the set of relays an app holds belong there, not inside `fava` and not inside `fava-relay`. Today
-  that registry lives inside `fava`'s own assembly code — workable, but not where it's supposed to
-  end up. It is still true, in both the current and the target shape, that connection *demand* (who
-  needs this relay connected right now) belongs to each relay, not to the registry.
-- One placement question is still open: once the registry moves to its own crate, which call an
-  app actually uses to get a `Relay` for a given URL and account is not decided. That's narrower
-  than it sounds — the ownership split above it is settled; only that one entry point isn't.
+Protocol crates such as `fava-follows` sit above the `fava` surface and consume it the way an app
+does. Routers are consumers too, at whichever level they need: `fava-router-outbox` is built on the
+full `fava` surface, using the same scoped subscriptions an app would; `fava-router-fallback` needs
+only the routing engine.
 
 ### Which way knowledge flows
 
 ```
 fava-follows, fava-router-outbox  ──►  fava
-fava-router-fallback              ──►  fava-routing      (fava itself only in its own tests)
+fava-router-fallback              ──►  fava-routing
 
              fava
     ┌────┬────┼────┬──────┬────────┬───────────┐
     ▼    ▼    ▼    ▼      ▼        ▼           ▼
-accounts events routing subscriptions publications relay (+ relay pool)
+accounts events routing subscriptions publications relay (+ relay registry)
     │    │    │    │      │        │           │
     └────┴────┴────┴──────┴────────┴───────────┘
                       │
                       ▼
-   fava-event-model · fava-live · fava-scope     (leaves — everything above may know these)
+   fava-event-model · fava-live · fava-scope     (leaves — anything above may know these)
 ```
 
-Nothing below `fava` imports anything above it. `fava-events`, in particular, does not depend on
-relay, routing, or publications — it only knows event-model and the optional cache boundary. Not
-every router needs the full assembly either: `fava-router-fallback` is built directly on the
-routing engine and brings in `fava` only for its own tests, so "routers consume `fava`" is true of
-`fava-router-outbox` but not a blanket rule.
+Dependencies point down. `fava-events`' own dependencies are event-model, live and the cache
+boundary; relay, routing and publications sit beside it rather than beneath it.
 
-### What `Fava::new` actually does, in order
+### What `Fava::new` does, in order
 
-1. Create one unbounded channel and one sink function over it — the single path any producer uses
-   to hand a full event record to Events.
-2. Build `Events`, over the optional cache the app supplied.
-3. Build `Accounts` and `Routing` (both start empty — accounts and routers are added after).
-4. Build the relay registry: an empty map keyed by `(relay URL, required account)`, plus a closure
-   that creates a `Relay` on first use and hands it that same sink.
-5. Build `Subscriptions`, giving it Events, Routing, and that relay-creating closure.
-6. Build `Publications`, giving it Accounts, Routing, the same relay-creating closure, and the same
-   sink Events will be fed through.
-7. Start one background thread that drains the channel into `Events`' update call, one record at a
-   time, in the order records arrived.
+1. Create one unbounded channel and one sink function over it — the single path any producer uses to
+   hand a full event record to Events.
+2. Build `Events` over the optional cache the app supplied.
+3. Build `Accounts` and `Routing`, both empty: accounts and routers are added afterwards.
+4. Build the relay registry — a map keyed by `(relay URL, required account)` — and a closure that
+   creates a `Relay` on first use and hands it that same sink.
+5. Build `Subscriptions` with Events, Routing and that relay-creating closure.
+6. Build `Publications` with Accounts, Routing, the same relay-creating closure, and the same sink.
+7. Start one background thread that drains the channel into `Events::update`, one record at a time,
+   in arrival order.
 
-An app then installs its routers on `fava.routing()`, and is ready to operate.
+The app then installs its routers on `fava.routing()` and starts operating.
 
-## 2. One operation's context: the scope and the scoped handle
+## 2. A scope is one operation's context
 
-Every app operation — signing, publishing, a one-shot read, a count, a live read — carries a
-resolved *scope*: which account acts, whether relay work happens at all and on which relays, and
-whether reads consult the cache. There is exactly one way to supply that context. An app applies a
-`Scope` and gets back a handle that carries it; every operation is a method on that handle. There
-is no per-call relay argument, no account parameter, no "restricted sources" flag, and no separate
-door for any one kind of read.
+A scope resolves three things: which account acts, whether relay work happens and on which relays,
+and whether a read takes a cache snapshot. An app resolves it once with `scoped` and then calls
+operations on the handle it gets back.
 
 ```rust
-// Illustrative; the Scope shape and the call below it are real.
 let bob_on_relay1 = fava.scoped(Scope {
     account: Update::set(Some(bob)),
     sources: Sources {
@@ -117,168 +104,126 @@ let bob_on_relay1 = fava.scoped(Scope {
     },
 });
 
-let reactions = bob_on_relay1.subscribe(request);   // Subscription, returned directly — reads
-                                                     // with Bob's account, relay1 plus whatever
-                                                     // routers add. Binding it matters: dropping
-                                                     // it immediately would release the read.
+let reactions = bob_on_relay1.subscribe(request);   // reads as Bob, on relay1 plus whatever the
+                                                    // routers add; the returned Subscription is
+                                                    // what holds the read open
 ```
 
-Publishing through this same handle is conceptual here rather than shown as a literal call: today's
-`publish` takes a fully admitted `EventRecord`, the internal shape Events already understands, not
-a plain builder — and this guide does not promise that staying the app-facing shape either. What's
-settled is only the trace: *apply a scope once, then publish through the handle it returns, and the
-account and relays it signs and sends with come from that scope, never from the call itself.*
+`fava.default()` returns a handle over the scope the app configured as its defaults, so
+`fava.default().publish(event)` and `fava.scoped(scope).publish(event)` run the same code — a
+default is a scope the app did not have to spell out again. A publish takes the event and nothing
+else; the signing account and the destinations come from the scope.
 
-`fava.default()` returns a handle over whatever scope the app has configured as its defaults, so
-`fava.default().publish(...)` and a freshly scoped `fava.scoped(scope).publish(...)` run through
-the exact same code — a default is just a scope an app didn't have to spell out again.
-
-### What each field means
-
-| Field | Decides | Does not decide |
+| Field | Selects | Also true |
 |---|---|---|
-| `account` | who signs, publishes, and answers a relay's AUTH challenge for this operation | which account is *current* — a scoped account never changes it |
-| `relays` (on/off) | whether the operation does any relay work at all | which relays, if it's on |
-| `on_relays` | relays to use in addition to whatever routers discover | — it's additive, never exclusive |
-| `exclusive_relays` | the *entire* network work set for this operation; supplying it turns routers off | admission on its own — see below |
-| `cache` | whether a *read* consults stored history | writes: a successful relay delivery is cached regardless of this flag |
+| `account` | who signs, publishes, and answers a relay's AUTH challenge for this operation | the *current* account is a separate fact; a scoped account never changes it |
+| `relays` | whether the operation does any relay work at all | — |
+| `on_relays` | relays to use in addition to whatever the routers discover | additive |
+| `exclusive_relays` | the entire network work set for this operation, with routers off | read admission is this set together with `on_relays` |
+| `cache` | whether a read takes a cache snapshot | relay deliveries are written to the cache regardless |
 
-Two of those rows deserve a sentence more. `cache` is a read-only switch — turning it off for one
-operation removes exactly one contributor to that operation's result (its own cache snapshot);
-direct records and relay-sourced events still take part, under the same admission rule as always.
-And `exclusive_relays` controls two different things depending on direction: for a *publish* it is
-the complete destination set, full stop. For a *read* it's the network demand, but *admission* —
-which already-known records are allowed to show up — is the union of the exclusive set and
-`on_relays`, because a read can admit something it already has locally without having asked a relay
-for it.
+An exclusive set means two different things by direction. For a publish it is the complete
+destination list. For a read it is the complete *network demand* — the relays this read will ask.
 
-### A scope reaches the reads it causes, including inside a helper
+Admission is a separate set: which already-known records may appear in the result. For a read it is
+the exclusive set together with `on_relays`, because a read can admit a record it already holds
+locally without having asked a relay for it.
 
-If an operation's scope is `{account: bob, relays: [relay1, relay2]}` and that operation internally
-needs another read — a protocol helper resolving a follow list, say — that inner read runs under
-the *same* scope, not under the app's shared defaults. This is deliberate, not incidental: a
-subscribe that asks for Bob's reactions, filtered by Bob's follow list, is one operation, and an app
-should not have to separately scope the follow-list lookup hiding inside it.
+`cache: false` removes one contributor from one read, its own cache snapshot. Direct records and
+every attached source still answer, under the same admission rule as always.
 
-The mechanism is unglamorous and already in use: a helper that needs to read takes the caller's
-scoped handle as a parameter, and opens its own read on it.
+### A scope reaches the reads an operation causes
+
+A read a helper opens while fulfilling an operation runs under that operation's scope — the same
+account, the same relays — rather than the app's defaults. A subscribe for Bob's reactions filtered
+by Bob's follow list is one operation, and the follow-list lookup inside it is part of it.
+
+The mechanism is a parameter. A helper that needs to read takes the caller's scoped handle and opens
+its own read on it, which is exactly what `fava-follows` does:
 
 ```text
 fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTreeSet<PublicKey>>
 ```
 
-That's `fava-follows`' real signature, not an illustration — the point to notice is the first
-parameter: it takes the caller's scoped handle and opens its own subscription through it, not
-through `&Fava` or a separate default.
+A `Live` value the app built independently and passed in as a filter input keeps the scope that
+created it; the operation does not rebind it.
 
-That's the whole requirement: an operation's scope reaches the reads *it* causes while fulfilling
-itself. It is not a claim that some other, independently created live value gets retroactively
-rebound to a different scope later — a `Live` set built once and simply handed in as a filter input
-keeps whatever scope created it.
+## 3. Reading events
 
-### What is deliberately not a parameter
+### What crosses which crate
 
-- A relay argument on `query`, `count`, `subscribe`, or `publish` — relays are scope, not a call
-  argument.
-- An account argument on any operation — same reason.
-- A separate `watch` call with its own code path. If a name like that exists at all, it can only be
-  sugar that sets `relays: false` on an otherwise ordinary read; there is exactly one read path,
-  with or without relay work.
-- A "restricted sources" flag distinct from scope — asking to read only from certain relays is what
-  `exclusive_relays` already is.
-
-## 3. The read: one event level, one matching owner
-
-Every read, of every shape, resolves against one level of events, and exactly one owner decides
-what's in it. `fava-events` owns the complete set of Nostr admission rules: NIP-01 matching,
-replaceable/addressable replacement, NIP-09 deletion, NIP-40 expiry — and, because counting is just
-matching without returning the matches, counts as well. Nothing downstream of Events re-derives any
-of those rules, and nothing upstream of it decides them either: whichever edge receives an event
-(today, a relay connection) is the one place that checks it before it enters, and after that no
-layer checks it again. A relay connection admits an inbound event only once its signature verifies;
-that is the one check, at the one edge, and it's the reason nothing later re-verifies anything.
-
-An event record is a body plus one map of relay facts, and that map is the entire vocabulary
-anything needs for "where did this come from": a relay absent from the map is simply unknown to
-this record; a relay present with no time attached is *intended* (someone meant to publish there);
-a relay present with a time is *observed* (it actually came back from there). Read admission is
-just an intersection against that one map — which is why a publication's intended destination and a
-relay's confirmed delivery are admitted by the same rule rather than two different ones.
-
-| Relay fact | What it means | Admits under an ordinary read | Admits under an exclusive read naming that relay |
-|---|---|---|---|
-| absent | unknown to this record | yes (no restriction) | no |
-| present, no time | intended — someone meant to send it there | yes | yes |
-| present, with a time | observed — it actually arrived from there | yes | yes |
-
-### How a read is served
+A live read crosses the most crates. Following one subscribe from the call to the first event
+reaching the app:
 
 ```
-app  →  scoped handle
-            │
-   one-shot (query / count)              live (subscribe)
-            │                                   │
-            ▼                                   ▼
-      straight to Events                 Subscriptions: places relay
-                                          demand, tracks its progress
-            │                                   │
-            └───────────────┬───────────────────┘
-                             ▼
-      Events: one combined selection over
-        · direct records (local/relay input already merged)
-        · every attached read-only source
-        · the optional cache's one-time snapshot for this call
-                             │
-                             ▼
-              reduce once (replace / delete / expire)
-                             │
-                             ▼
-               admit by the relay-fact map above
-                             │
-                             ▼
-                      apply each filter's limit
+app: scoped.subscribe(filters)
+  │
+  ├─ fava-subscriptions → Events::observe(filters, cache, admitted relays)
+  │      a retained observation; one cache snapshot is taken now, for this read
+  │
+  ├─ fava-subscriptions → Routing::route(read request)        (when the scope leaves routers on)
+  │      destinations, answered from memory, growing later as routers learn more
+  │
+  └─ for each relay in the scope's work set and each routed destination:
+         fava-relay → Relay::request(filters)
+              a REQ demand on that one connection, plus a live progress value
+                │
+                ▼  connection up: the REQ is written; the relay replays its backlog
+                │
+           EOSE ──► that REQ's progress gains eose = true   (this request, this relay)
+                │
+           EVENT ─► the signature is verified here, at this edge, and nowhere else
+                │
+                ▼  record: the event body plus { this relay URL: observed-at }
+            one shared record sink
+                │
+                ▼
+    fava's drain thread → Events::update(record)
+                │
+         body merged by id, relay facts accumulated, a cache write queued
+                │
+                ▼
+         every matching observation re-reduces and wakes
+                │
+                ▼
+app: let mut records = subscription.records();   bind the view once, then
+         records.snapshot()                       read the current value
+         records.changed().await                  wait for the next wake on this view
 ```
 
-Both entry shapes — a one-shot `query`/`count` and a live `subscribe` — meet at exactly the same
-selection. `fava-subscriptions` does not own matching; it owns the *demand* a live read places on
-relays, that demand's progress, and the read's lifetime. Deciding what's in the result is Events',
-full stop.
+An event arriving from a relay is verified on the connection that received it, before it reaches
+anything else, and nothing downstream checks it again.
 
-An event waiting for its signature is stored as an ordinary event whose signature field happens to
-be absent — not a different type, not a placeholder value. Watching one id arrive three times makes
-this concrete:
+### One selection, one owner
 
-1. An app publishes offline. The record enters the level with no signature. Every matching read
-   sees it, author and content included, signature absent.
-2. A signer becomes available and signs it. The same id, now with a signature, replaces the body in
-   place — matching reads see an ordinary update, exactly as they would for any edited record.
-3. A relay accepts it and later a REQ turns up the same event again. The relay fact for that URL
-   moves from intended to observed. Nothing about the body changes.
+`fava-events` owns the complete admission model: NIP-01 matching, replaceable and addressable
+replacement, NIP-09 deletion, NIP-40 expiry, and — counting being matching without returning the
+matches — counts. A one-shot `query` or `count` goes straight to Events; a live `subscribe` goes
+through Subscriptions, which owns the demand, its progress and the read's lifetime. Both arrive at
+the same selection.
 
-At every step, an intention never erases an observation, and a newer body never discards an older
-relay fact it doesn't contradict — the combination only ever adds information.
-
-Ephemeral events (NIP-01's 20000–29999 range) are the one deliberate exception to all of this: they
-never enter the retained level at all, so they never show up in a later `query`, are never counted,
-and are never written to the physical cache. Each one is delivered exactly once, through a separate
-per-read occurrence queue rather than the retained "current state" a matching read otherwise
-maintains. What's different from a retained record is how a reader catches up: re-reading a
-retained value's current snapshot shows the latest state regardless of how many wakes were missed
-in between, while an occurrence has no "current state" to re-read — each one has to be drained from
-the queue individually. The queue itself keeps everything that arrived until it's drained; missing
-a wake does not drop anything from it, since wake delivery and queuing are separate.
-
-The physical cache sits behind this selection, not inside it, and it's optional. An app that
-supplies none still gets the full read model; it only loses what *the cache specifically* would
-have contributed — records retained by that cache from before this process started. Restored
-publications (§8) and anything any other attached source already knows are unaffected: they answer
-the same way with or without a cache. Turning the cache off for one operation (`cache: false`) removes
-exactly one contributor to that operation's result — its own cache snapshot. Direct records and any
-other attached source still answer, under the same admission rule as any other read. Turning the
-cache off is never a write choice: a successful relay delivery is still cached, whatever that
-operation's own read scope said.
-
-**Who owns which rule**, for reference by the deeper guides:
+```
+one-shot (query / count)          live (subscribe)
+        │                                │
+        ▼                                ▼
+  straight to Events          Subscriptions: relay demand + progress
+        │                                │
+        └──────────────┬─────────────────┘
+                       ▼
+     Events: one combined selection over
+       · direct records (relay input and publications, already merged)
+       · every attached read-only source
+       · this call's own one-time cache snapshot
+                       │
+                       ▼
+       reduce once: replace / delete / expire
+                       │
+                       ▼
+       admit by the record's relay-fact map
+                       │
+                       ▼
+       apply each filter's limit   (a count drops the limits)
+```
 
 | Rule | Owner |
 |---|---|
@@ -286,19 +231,70 @@ operation's own read scope said.
 | replaceable/addressable replacement | Events |
 | NIP-09 deletion | Events |
 | NIP-40 expiry | Events |
-| counts | Events (same selection, limits removed) |
-| relay admission (the fact-map intersection) | Events, driven by the resolved scope |
-| read demand, progress, lifetime | Subscriptions |
+| counts | Events — the same selection, limits removed |
+| relay admission | Events, driven by the resolved scope |
+| a live read's demand, progress and lifetime | Subscriptions |
 
-## 4. The one way state is observed
+### Where a record came from
 
-Every changing value in fava2 is published the same way. One producer holds one current immutable
-value; any number of views can observe it; and a wake carries no payload at all — it says only
-"something may have changed, read again." A value derived from other live values (a subscription's
-results, a follow set, a route's destinations, a connection's progress, a publication's facts) is
-itself just another live value, read with the same two calls as everything else: `snapshot()` for
-the current value, and `changed()` to wait for the next wake. This uniformity is why no owner needs
-a bespoke notification type, and why no owner needs to track who's listening.
+An event record is a body plus one map of relay facts, and that map is the whole provenance
+vocabulary. Admission is an intersection against it.
+
+| Relay fact | Meaning | Ordinary read | Exclusive read naming that relay |
+|---|---|---|---|
+| absent | this record knows nothing about that relay | admitted (no restriction) | not admitted |
+| present, no timestamp | intended — something meant to send it there | admitted | admitted |
+| present, with a timestamp | observed — the event arrived from that relay, or that relay answered `OK` true for it | admitted | admitted |
+
+A publication's intended destination and a relay's confirmed delivery are therefore admitted by the
+same rule.
+
+### One id, three arrivals
+
+An event waiting for its signature is an ordinary `Event` whose `sig` field is `None`. Watching one
+id move through the level:
+
+1. **Published offline.** The record enters with no signature. Every matching read sees it, author
+   and content included.
+2. **Signed.** The same id, now with a signature, replaces the body in place. Matching reads see an
+   ordinary update.
+3. **Observed at a relay.** That relay answers `OK` true for the send, or the event turns up in a
+   REQ result from it. Either way that relay's fact moves from intended to observed, stamped with
+   the time, and the body does not change.
+
+An intention never erases an observation, and a newer body never discards a relay fact it does not
+contradict. The combination only adds information.
+
+### Ephemeral events
+
+Ephemeral events (NIP-01's 20000–29999 range) never enter the retained level. They are not returned
+by a later `query`, not counted, and not written to the cache. Each one is delivered once, through a
+per-read occurrence queue.
+
+The difference for a reader is catching up. A retained value has a current state: re-reading its
+snapshot gives the latest result however many wakes were missed. An occurrence has no current state,
+so each one is drained from the queue individually. Queuing and wake delivery are separate, so the
+queue holds everything that arrived until it is drained — a coalesced wake means several occurrences
+are waiting, never that one was dropped.
+
+### The cache as one contributor
+
+The cache sits behind the selection and is optional. An app that supplies none gets the full read
+model and loses one thing: records that the cache retained from before this process started.
+Restored publications (§8) come from the publication store, and any other attached source answers
+from its own knowledge, so both answer identically with or without a cache.
+
+One cache read contributes candidate records and supporting facts about the records in hand —
+stored deletions, and the newest stored version of a replaceable event. If any part of that read
+fails, the whole contribution is dropped and the selection proceeds without it (§7).
+
+## 4. Observing a value
+
+One producer holds one current immutable value. Any number of views observe it. A wake carries no
+payload: it says only "read again". A value derived from other live values — a subscription's
+results, a follow set, a route's destinations, a REQ's progress, a publication's facts — is itself a
+live value, read with the same two calls. No owner needs a notification type of its own, and no
+owner tracks who is listening.
 
 ```
 producer transition (locked, serialized)
@@ -315,416 +311,372 @@ producer transition (locked, serialized)
    ▼         ▼          ▼
 view A     view B     view C      (each has its own cursor)
    │         │          │
- reads     reads      reads      (back in on the same thread that woke them, if they want)
+ reads     reads      reads       (on the same thread that woke them, if they want)
 ```
 
-Two guarantees matter here: a producer finishes its own transition — the lock is released — *before*
-any wake or any retired value's destructor runs, so a waker is free to turn around and read the
-value it was just woken about without deadlocking. And a view can retain the work that feeds it
-independent of whatever handle opened it, which is how a live read result stays alive after the code
-that started it has gone out of scope — the value itself, not the caller, is what keeps the
-underlying subscription open.
+A view is also a cursor, which is why a reader binds one and keeps it. `snapshot()` reads the
+current value and consumes no wake; `changed()` advances that view's own cursor. Creating a view, or
+a bare `Changes` cursor from it, starts from the value current at creation, so asking an owner for a
+fresh view each time — `subscription.records().changed()` in a loop — arms a new cursor each round
+and can step over a wake that landed in between. Bind the view once, then alternate `snapshot()` and
+`changed()` on it.
 
-A derived value only does work when something actually reads it, and it re-checks that none of its
-inputs moved while it was computing — so reading "Alice's follows minus Alice's mutes" during an
-account switch can never produce a value that's half Alice's and half Bob's.
+A producer finishes its transition and releases its lock before any wake or any retired value's
+destructor runs, so code woken about a value can turn around and read it without deadlocking.
 
-Wakes coalesce rather than queue: several changes landing before a reader gets around to it produce
-exactly one wake, and reading after it always returns the current value, never a backlog of every
-value in between. A producer that closes stops waking anyone further — a waiting `changed()` call
-ends once no further wake can come — but the last value it ever held stays readable through
-`snapshot()`, closed or not.
+Keeping the underlying work alive is a separate, opt-in thing rather than a property of every live
+value. A view can carry a registration on the work that feeds it, and the views an app gets from a
+subscription do: `records()` and `demands()` hand back views holding the subscription's own
+registration, so a live read result — and the relay demand behind it — stays alive after the code
+that opened it goes out of scope. A plain view over a producer carries no such registration: drop
+the producer and the view closes, with its last value still readable.
 
-**Everything observed the same way:**
+A derived value computes when something reads it, and re-checks that none of its inputs moved while
+it computed — so reading "Alice's follows minus Alice's mutes" during an account switch cannot
+return a value that is half Alice's and half Bob's.
+
+Wakes coalesce. Several changes landing before a reader arrives produce one wake, and the read that
+follows returns the current value rather than a backlog. A wake is advisory: it says the value may
+have moved, so the snapshot that follows can compare equal to the one before it. A producer that
+closes wakes nobody further — a waiting `changed()` ends once no further wake can come — and the
+last value it held stays readable through `snapshot()`.
 
 | What changes | What a change means |
 |---|---|
 | a subscription's results | the matching event set changed |
 | a relay's connection state | it connected, disconnected, or reconnected |
-| a REQ's progress | pending, active, or closed, plus whether it's EOSEd |
-| a route's destinations | a router learned a new relay, or finished discovering |
-| the current account, or any account's signer availability | the account picture changed |
-| a publication's facts | its destinations or an answer changed |
+| a REQ's progress | pending, active or closed, and whether it has EOSEd |
+| a route's destinations | a router learned a relay, or finished discovering |
+| the current account, or an account's signer availability | the account picture changed |
+| a publication's facts | its destinations or one destination's answer changed |
 
-No DTO or method name is promised by this table — only that each of these is observed through the
-same mechanism, not six different ones. Ephemeral occurrences (§3) are the exception worth flagging
-here: a wake still says "come read," but what's read is a queue to drain one event at a time, not a
-coalesced current state. Occurrences stay queued until drained regardless of how many wakes were
-missed — a missed wake loses nothing; it just means several occurrences are waiting the next time
-the queue is drained.
+Ephemeral occurrences (§3) are read differently: the wake is the same, but what is read is a queue
+to drain rather than a coalesced current state.
 
-The *capability* this enables is firm and shows up everywhere: a subscription whose filter is built
-from a live input (the current account, a follow list) automatically tracks that input. When Alice
-follows Dave, a subscription built on her follow list starts receiving Dave's events without the
-app re-issuing anything; when she unfollows Eve, Eve's events are removed the same way. The exact
-type used to express "this filter's author set is live" is an implementation detail; the behavior
-is not.
+This is what makes a filter reactive. A subscription whose filter is built from a live input — the
+current account, a follow list — tracks that input: when Alice follows Dave, the subscription starts
+receiving Dave's events with the app re-issuing nothing, and when she unfollows Eve, Eve's events
+leave the same way. A changed filter changes the existing read's observation and demand rather than
+opening a second read.
 
-## 5. Publishing: an accepted intent, then signing, then delivery
+## 5. Publishing
 
-A publish call hands over one thing — the event — and nothing else. The account that signs it and
-the relays it's for both come from the operation's scope, not from the call. What publishing
-produces immediately is an **accepted intent**: a durable record holding the event, the
-destinations it's meant for, and each destination's answer so far. "Accepted" is the word to hold
-onto — it does not mean signed, sent, or confirmed, and producing it involves no network operation
-at all. From the moment of acceptance, three things proceed independently, in whatever order the
-world allows:
+A publish hands over one thing, the event. The account that signs it and the relays it goes to come
+from the scope. What the call produces is an **accepted intent**: a durable record holding the
+event, the destinations it is meant for, and each destination's answer so far. Acceptance involves
+no network operation, and it means neither signed nor sent nor confirmed. A publish is refused
+before it gets that far in three cases: the scope offers no delivery path at all, the publication
+store fails to write the record, or the assembly has already shut down (§8).
 
-- The record enters the read level immediately, so the event is locally visible like any other
-  event — unsigned, if that's what it is.
-- Accounts is asked for a signature, and simply *waits* if no signer is available right now. Waiting
-  is the ordinary state here, not a failure.
-- Routing grows the set of destinations, and each destination is sent to as soon as the event
-  carries a signature and that destination is committed — discovery of one recipient's relays never
-  holds up sending to another's.
-
-Delivery is only ever established by an actual fact from a relay. Nothing else — not the event's id,
-not the fact that it was accepted, not a relay subscription's EOSE — stands in for that.
+From acceptance, three things proceed independently and in whatever order the world allows.
 
 ```
-accept                         (durable record; destinations stamped as intentions; no network yet)
+accept                   durable record; the scope's relays stamped as intentions; no network yet
   │
-  ├─ emitted on the record sink  ───────────────────────────────►  visible to every matching read
+  ├─ emitted on the record sink  ──►  reaches Events through the ordinary drain  ──►  visible to
+  │                                   every matching read, unsigned if that is what it is
   │
-  ├─ ask Accounts for a signature; wait if unavailable
+  ├─ ask Accounts for a signature, and wait if no signer is available
   │        │
   │        ▼
-  │   signature arrives  ──► body replaced in place, same id  ──►  re-emitted, re-visible
+  │   signature arrives  ──►  body replaced in place, same id  ──►  re-emitted, re-visible
   │
   └─ ask Routing; destinations grow as routers learn more
            │
            ▼
-     once a destination is committed *and* the event is signed:
+     a destination is written to once it is committed and the event is signed
            │
            ▼
-      send to that relay  ──►  relay's own OK settles that one destination
-                                  (Accepted{message} or Refused{message})
+     the relay's own OK settles that one destination:  Accepted{message} | Refused{message}
 ```
+
+Discovering one recipient's relays never holds up sending to another's. Waiting for a signer is the
+ordinary state, not a failure.
 
 ### Signing
 
-Signing goes through Accounts, and only Accounts, for every publication and for a relay's AUTH
-event alike. A signer is asked for a signature over an already-fixed payload and returns only a
-signature string; Accounts attaches it, and nothing downstream — not Publications, not Events —
-re-verifies that signature or compares the signer's returned body against what was asked for. This
-is deliberate: the system checks a signature exactly once, at the edge where an event first enters,
-and never again, including never again for a signature its own signer just produced.
+A signer is asked for a signature over an already-fixed payload and returns a signature string,
+which Accounts attaches to the event as it stands. A locally produced signature is not verified;
+verification happens on a relay connection, over events arriving from that relay (§3).
 
-A signing attempt that actually comes back with an error — including a remote signer that was asked
-and could not be reached — is a distinct, momentary fact about that one attempt, not a durable state
-written into the publication. It never gets recorded as if a relay had refused the event, because
-only a relay's own answer can occupy a destination's answer, and it does not rewrite the publication
-into some terminal "rejected by signing" state. This guide does not promise any particular retry
-behavior, automatic or otherwise, after a signing error — only that the error itself is not confused
-with a refusal, and does not foreclose the publication. Internally that distinction already holds:
-asking for a signature and getting nothing back is handled as its own case, separate from a relay's
-answer. Exposing it to an app as an observable, in-the-moment fact — rather than something only
-visible by its absence — is the part that has not landed; see §9. Waiting for a signer that simply
-isn't available yet is not a failure at all; a relay declining the event once it is signed, and an
-app explicitly stopping the publication, are two more states that are easy to mix up with a signing
-failure and are not one.
+A signing attempt that returns an error — a signer that declined, or a remote signer that could not
+be reached — is a runtime fact about that one attempt. It changes neither the durable intent nor any
+destination's answer, and it never occupies an answer slot. No retry policy follows from it.
+Accounts and Publications track it apart from any relay's answer; the interface an app reads it
+through has not landed (§9).
 
-### Delivery facts
+| State | Meaning | What an app sees |
+|---|---|---|
+| not yet asked | the publication has not needed a signature yet (unusual — acceptance asks immediately) | an unsigned event, visible |
+| asked, waiting | the attached signer is not available right now | an unsigned event, visible, no error |
+| asked, answered with an error | the signer declined, or a remote signer could not be reached | a distinct signing-failure fact, internal today (§9) |
+| stopped or cancelled | the app ended the publication | that publication's destinations and answers stop changing, and what it had stays. The *event's* relay facts are separate (§3) and can still gain an observation — a relay delivering it after all, another subscription seeing it |
+| signed, then refused | the event has a signature and one relay said no | that one destination's answer is `Refused{message}` |
 
-Only two things count as evidence about a destination, and both come from the relay itself:
+Publication facts are observed through the same live mechanism as everything else (§4).
+
+### What counts as delivery
+
+Two facts, both from the relay itself:
 
 - the relay's own `OK` answering `true` for that event, or
-- the event actually observed coming back from that relay (a relay fact on the combined record,
-  distinct from — but consistent with — the per-destination answer).
+- the event arriving back from that relay.
 
-A relay's refusal is equally a fact; it's just not success. None of the following are evidence of
-anything on their own: the event's id, an intended destination that hasn't been confirmed, a
-committed-but-unsent destination, or a REQ's `EOSE`. A publication's own per-destination answers and
-the combined record's relay observations are tracked as two distinct kinds of fact that happen to
-usually agree — the publication knows what it asked and what came back for that ask; the event
-record knows everything anyone has ever observed about that event, including from relays no
-publication of this app's ever targeted.
+Either one makes that relay observed on the record, stamped with the time it happened (§3): an `OK`
+true settles the destination's answer and stamps the record's relay map in the same step. A refusal
+is equally a fact; it is just not success. None of these is evidence of delivery: the
+event's id, an intended destination, a committed destination that has not been written to, or a
+REQ's `EOSE`. `EOSE` says one relay finished replaying its backlog for one request.
 
-### One sink, both producers
+A publication's per-destination answers and the event record's relay observations are two kinds of
+fact that usually agree. The publication knows what it asked and what came back for that ask; the
+record knows everything anyone has observed about that event, including from relays no publication
+of this app's ever targeted.
 
-Relay connections and Publications are the two things in fava2 that hand events to Events, and they
-both do it the same way: by emitting a full record onto the one shared, asynchronous sink `fava`
-built at assembly time. There is no direct call from a relay connection into Events, and Publications
-never becomes a source Events reads from — it emits on admission and again on every later change
-(a signature arriving, a destination's answer landing), and a single background thread drains that
-sink into Events, one record at a time, in arrival order. Because that hop is asynchronous, nothing
-in this guide promises that the instant `publish` returns, every open observer has already seen the
-new record — only that it will, shortly, through the ordinary update path like any other event.
+### One sink, two producers
 
-### What an app can distinguish about signing, over time
+Relay connections and Publications both reach Events only through the shared sink, by emitting a
+full record on it. A connection emits a verified inbound event; Publications emits on acceptance and
+again on every later change — a signature arriving, a destination's answer landing. One background
+thread drains the sink into `Events::update`, one record at a time, in arrival order.
 
-| State | What it means | What an app sees |
-|---|---|---|
-| not yet asked | the publication hasn't needed a signature yet (unusual — admission asks right away) | unsigned event, visible |
-| asked, waiting | the attached signer isn't available right now | unsigned event, visible, no error |
-| asked, answered with an error | the signer was reached and declined, or a remote signer couldn't be reached | a distinct signing-failure fact, internally — not yet exposed as something an app observes directly (§9) |
-| stopped or cancelled | the app ended the publication | that publication's own destinations and answers stop changing; what it had stays. The *event's* combined relay facts are a separate thing (§3) and can still gain an observation from elsewhere — a relay delivering it after all, or another subscription seeing it — even after this publication has stopped watching |
-| signed, then refused by a relay | the event has a signature; one relay said no | that one destination's answer is `Refused{message}` |
+That hop is asynchronous, so an open observer has not necessarily seen the record the instant
+`publish` returns. It will, shortly, through the ordinary update path.
 
-### Publication facts, without naming an interface
+## 6. Reaching relays
 
-Publication facts — the durable intent, and each destination's answer — are observed through the
-same live mechanism as everything else in §4. An actual signing failure is a different, narrower
-fact than those, for the reasons above. A reviewed direction for exposing this exists but has not
-landed yet, so this guide deliberately names no specific type or method for it: doing so here would
-commit to an interface the design doesn't need this guide to commit to. What's settled is the shape
-of the facts; what's open is only their exact spelling.
+Three owners stand between an operation and a socket.
 
-## 6. Reaching relays: routing, connections, and authentication
+### Routing answers from memory
 
-Three separate owners stand between an operation and a socket, and none of them knows the others'
-business.
-
-**Routing** answers "which relays?" by running the app's installed routers, in the order the app
-installed them, in one pass, entirely from memory — it never waits on the network or the disk to
-produce an answer. That answer only grows: a router can add a destination later as it learns more
-(a relay list arrives, a referenced event turns up), and anything already holding that route sees
-the addition without asking again. A read or a send never waits for every router to finish; an
-unfinished routing result is still usable the moment it has anything in it.
+Routing runs the app's installed routers, in install order, in one pass, entirely from memory. It
+waits on neither the network nor the disk. The answer grows: a router adds a destination later as it
+learns more — a relay list arrives, a referenced event turns up — and anything holding that route
+sees the addition without asking again. A read or a send uses an unfinished route the moment it has
+anything in it.
 
 ```rust
-// crates/fava-router-outbox, real shape.
 let outbox = Outbox::new(&fava, [indexer_relay], OutboxConfig::default());
 fava.routing().install(Routers::new().with(outbox).with(fallback));
 ```
 
-`Outbox` is a clean example of the "routers are consumers too" rule: it's built entirely out of two
-ordinary scoped subscriptions of its own — one with relay work off, just watching selected relay
-lists already in the cache; one with relay work on, against a fixed set of indexer relays, for
-authors it hasn't resolved yet. Neither of those subscriptions is allowed to trigger routing itself,
-which is what keeps router → subscription → routing from becoming a cycle.
+`Outbox` is built from two ordinary scoped subscriptions of its own: one with relay work off,
+watching relay lists already in the cache, and one with relay work on, against fixed indexer relays,
+for authors it has not resolved. Neither may trigger routing, which keeps router → subscription →
+routing acyclic.
 
-A worked routing pass, three relays known over time, one slow lookup:
+One route, two passes, with a slow lookup in between:
 
 ```
-pass 1 (from memory, at route-open time):
-    Outbox   → B1  (covers bob, whose list is already cached)
-    Fallback → F   (covers alice, uncovered so far)
-    route so far: {B1, F}             — already usable; a read places demands now
+pass 1 (from memory, when the route opens):
+    Outbox   → B1  (bob's relay list is already cached)
+    Fallback → F   (alice is uncovered so far)
+    route: {B1, F}                    — usable now; a read places its demands
 
-... Alice's relay list arrives ...
+... alice's relay list arrives ...
 
-pass 2 (Outbox's `changes()` fires):
+pass 2 (the route wakes):
     Outbox   → A1 {alice}, B1 {bob}
     Fallback → nothing left uncovered
-    route now: {A1, B1, F}            — A1 added; B1 and F were never removed
+    route: {A1, B1, F}                — A1 added; B1 and F stay
 ```
 
-"Nothing is removed" describes *this* scenario — one route growing as routers learn more. It is not
-a standing promise that a route never shrinks under any circumstance: if the operation's own filters
-or account change, that's a different read with its own demands, and the old ones are released only
-after the new ones are in place.
+That is one route growing within one read. A changed filter or a changed account starts a different
+read with its own demands, and the old demands are released only once the new ones are held.
 
-**A relay connection** is identified by exactly one thing: its URL plus the account its AUTH must
-answer as, if any. The object with that identity owns everything about that one connection — its
-wire traffic, its REQs and their progress, its sends, its NIP-11 document, its connected state. It
-needs no knowledge that Events, routing, or publications exist at all. There are no per-event-author
-sockets: a publication's author never, by itself, opens a connection.
+### A connection is a URL and a required account
+
+A connection's identity is its URL plus the account its AUTH must answer as, if any. Those two
+things are the whole key; an event's author plays no part in which connection carries it.
 
 | Scope | Connection | Demands it holds |
 |---|---|---|
-| no account named | `wss://relay.example`, unauthenticated | whatever REQs/sends ask for it with no account |
+| no account named | `wss://relay.example`, with no required account | REQs and sends that ask for it with no account |
 | `account: alice` | `wss://relay.example` as Alice | Alice's REQs and sends |
 | `account: bob` | `wss://relay.example` as Bob | Bob's REQs and sends |
 
-Those are three separate connections to the same URL, each with its own demand and its own
-lifetime — closing when the last thing holding it releases. Merely observing a connection — reading
-its connected state, or its NIP-11 document — is passive: it places no demand and opens no
-connection of its own. And "connected" tracks actual physical completion, not the start of an
-attempt: it stays true across a failed write, a stall, or a read failure until that one attempt has
-actually finished, not from the first sign of trouble.
+Those are three connections to one URL, each with its own demand and its own lifetime, closing when
+the last thing holding it releases. The object with that identity owns everything about that one
+connection: wire traffic, REQs and their progress, sends, its NIP-11 document, its connected state.
 
-**Registry, creation, and lifetime** of that set of relays is a separate concern from any one
-relay's own work, and belongs in its own crate rather than inside the connection owner or inside the
-assembly (see §1's caveat about where it lives today).
+A connection with no required account can still end up authenticated: when it is challenged, the
+policy may authenticate it as an account of its own choosing. A required account constrains *which*
+account a connection can authenticate as; whether it authenticates at all is the policy's decision
+(see Authentication below).
 
-**Request sharing, in part.** Two reads that end up wanting *exactly* the same filters on the same
-relay already share one wire request today: the second one reuses the first's subscription id, and
-the two are kept in sync — each still has its own `Value` to read progress from, but both are
-updated to the same facts together — and the request only closes once the last of them releases it.
-Once written, a wire request is never rewritten in place to take on new demand: if one reader's
-filters change, that reader moves onto a new or another already-matching wire request, acquired
-before it lets go of the old one, so any other reader still relying on the old request is
-undisturbed by the change and the old request stays open until nothing references it anymore. What
-the settled design also calls for, and what the current slice does not yet do, is the broader form:
-debouncing a short window of new, not-necessarily-identical requests into one union before anything
-is sent, and letting an already-sent *broader* request silently cover a new, *narrower* one instead
-of writing anything new for it. Exact-match sharing and the never-rewritten rule are built; union,
-debounce and coverage across non-identical requests are not yet.
+Observing a connection is passive. Reading its connected state or its NIP-11 document places no
+demand and opens no connection. And `connected` tracks physical completion rather than the start of
+an attempt: it stays true across a failed write, a stall or a read failure until that attempt has
+actually finished.
 
-**Authentication** is not a fourth owner crate — the wire mechanics of answering a challenge live
-with the relay connection that received it, and the app's only contribution is policy. Signer
-availability doesn't gate whether the policy runs at all: a connection with no required account asks
-it even when the app has no signer attached. What does change its behavior is its own past answer
-on that same connection: once it has declined a challenge with no required account, it isn't asked
-again there until the connection reconnects — every challenge before that point reaches it, not
-every challenge forever. What it can decide also depends on which connection asked: a connection
-that requires a specific account can only be authenticated as that one account, or declined — the
-policy has no freedom to pick someone else for it — while a connection with no required account lets
-the policy choose any account it likes.
+Creation and lifetime of the whole set of relays is the registry's concern (§1).
 
-The design calls for an ordered chain of policies: each is asked in turn, asynchronously, and may
-answer with a decision or decline to answer at all, in which case the next policy in the chain is
-tried; the first real decision wins, and an app can end the chain with an explicit fallback. A
-policy that's still thinking blocks nothing — the connection keeps reading and writing while it
-waits, and shutdown proceeds regardless. **This chain is settled design that master does not build
-at all today** — there is currently no authentication handling in the wire protocol or the
-connection owner.
+### Requests shared on one connection
+
+Two reads that want exactly the same filters on the same relay share one wire request: the second
+reuses the first's subscription id, both are updated to the same facts together while each keeps its
+own progress value to read, and the request closes when the last of them releases it.
+
+A sent wire request is never rewritten in place to carry new demand. When one reader's filters
+change, that reader moves to a new or another already-matching request — acquired before it releases
+the old one — so a reader still relying on the old request is undisturbed, and that request stays
+open until nothing references it.
+
+The finished design goes further: a short debounce window combines new, not-necessarily-identical
+requests into one union before anything is sent, and an already-sent broader request silently covers
+a new narrower one instead of producing a new request. Exact-match sharing and the never-rewritten
+rule are built; union, debounce and coverage across non-identical requests are not (§9).
+
+### Authentication
+
+Answering a relay's challenge is the receiving connection's own work. The app's contribution is
+policy: which account to answer as, or whether to answer at all.
+
+Signer availability does not gate whether the policy runs: a connection with no required account
+asks it even when no signer is attached. The policy's own past answer on that connection does change
+things — once it has declined a challenge on a connection with no required account, it is not asked
+again there until that connection reconnects. What it may decide depends on which connection asked:
+a connection that requires a specific account can be authenticated as that account or not at all,
+while a connection with no required account lets the policy choose any account.
+
+The design calls for an ordered chain of policies, asked in turn and asynchronously. Two outcomes
+are different things. A policy that reaches no decision falls through, and the next policy is asked.
+A policy that decides — authenticate as this account, or decline — ends the chain, and a decline is
+as final there as an authentication. An app can close the chain with an explicit fallback so some
+decision is always reached. Master builds none of this today (§9).
 
 ```
 challenge arrives on a connection
         │
         ▼
-policy 1 asked (async) ─ declines to answer ─► policy 2 asked ─ decides ─► done (or an explicit
-        │                                                                   fallback ends the chain)
-   (meanwhile: reads, writes, and shutdown on this connection are unaffected)
+policy 1 asked (async) ─ no decision ─► policy 2 asked ─ decides ─► done
+        │                                   (authenticate or decline; an explicit fallback can
+        │                                    close the chain so a decision is always reached)
+   meanwhile: reads, writes and shutdown on this connection are unaffected
         │
         ▼
-on a decision to authenticate: the relay builds its AUTH event, Accounts signs it for the
-required account, the relay writes it
+on a decision to authenticate: the connection builds its AUTH event, Accounts signs it for the
+account the policy named — on a connection that requires an account, only that account — and the
+connection writes it
         │
         ▼
-relay's own answer settles it: on success, every open request on that connection is written again;
-on failure, only the requests, counts and sends that were actually waiting on *this* challenge end
-with the relay's message — anything else still open on the connection is untouched
+the relay's answer settles it. On success, every open REQ on that connection is written again under
+its own id, and the counts and sends that were waiting are written again too. On failure, the
+requests, counts and sends that were waiting on *this* challenge end with the relay's message;
+anything else open on the connection is untouched.
 ```
-
-**Who owns what, reaching a relay:**
 
 | Question | Owner |
 |---|---|
 | which relays? | Routing |
-| this one connection's wire traffic and demands | that `Relay` |
-| the set of relays an app holds | the relay-pool concern |
+| one connection's wire traffic and demands | that `Relay` |
+| the set of relays an app holds | the relay registry |
 | whether to authenticate, and as whom | the app's policy, run inside the connection |
 
-## 7. Offline-first: what holds without a network, and where the limits really are
+## 7. Offline
 
-fava2 treats being offline as an ordinary state, not an error path. An app can publish with no
-network at all and a signer that's attached but temporarily unavailable — offline, say; the event
-becomes visible, unsigned until that signer answers, in whatever reads it actually matches; and
-publishing simply continues once the world allows it.
-Entry into the read level happens through the same asynchronous record sink as any other event
-(§5), and once there, the event still has to satisfy each read's own filter and relay admission like
-anything else (§3) — a read with no interest in this author, or an exclusive read naming other
-relays, simply won't show it; the rest of this section doesn't repeat that qualifier every time.
-This follows directly from three things already described: intent is durable from the moment it's
-accepted (§5), an unsigned event is an ordinary event that reads already know how to show (§3), and
-resuming stalled work is an owner reacting to a changed input rather than a caller retrying anything
-(§8).
+Being offline is an ordinary state. An app with no network and a signer that is attached but
+unavailable can publish: the intent is durable from acceptance, the event reaches the read level
+unsigned through the same asynchronous sink as any other event, and delivery continues when the
+world allows it. Nothing in that path is a retry by the caller — each owner resumes when the input
+it was waiting on changes.
 
-The limits matter just as much, and they aren't separate rules either — they follow from the same
-sections.
+Three limits follow from the same mechanics.
 
-**Local acceptance is not confirmation.** Accepting a publish, and even delivering it to the read
-level, establishes nothing about whether any relay has it. Confirmation needs an actual fact from a
-relay: its own `OK` true, or the event genuinely observed back from it. A refusal is a fact too, and
-it's a fact that isn't success. None of an id, a locally retained intention, or an `EOSE` establishes
-anything on their own.
+**A read's own rules still apply.** An offline-accepted event has to match the filter and satisfy
+admission like anything else. An exclusive read admits it once one of the relays that read named is
+among the event's own intended or observed relays; a publication with no destination yet has not
+earned a place in that read.
 
-**Visibility still obeys the read's own admission rule.** An exclusive read — one that names
-specific relays and wants nothing else — only admits a locally accepted event if one of *its*
-intended or observed relays is among the ones the read named. Publishing something with no
-destination yet, under an exclusive read somewhere else that doesn't name any relay this event is
-headed for, does not make that event appear there. Bare local acceptance, on its own, is not a
-reason for an exclusive read to admit anything.
+**Confirmation takes a relay fact.** `OK` true, or the event observed back from that relay (§5).
 
-**A cache is one source of history, not the only one.** Without one, a read loses exactly what a
-cache would have contributed: older records from before this process's own memory. It does not lose
-restored publications (§8 — those come back from the publication store, not the cache) or anything
-any other attached source already knows; those keep answering under the same admission rule as
-always. A cache is one way a process recovers plain relay-sourced history from before it started;
-it is not the only way a process knows about anything old.
+**A cache is one source of history.** Without one, a read loses what the cache would have
+contributed: records from before this process's own memory. Restored publications (§8) and other
+attached sources answer the same either way.
 
-**Two independent failure stories, not one causal chain.** Reading the cache and writing to it fail
-independently, and one does not cause the other's symptom. A read that fails contributes nothing to
-*that* selection — an empty candidate set, exactly as if the cache had nothing, with no error
-surfaced to the caller. A write that fails is counted at the cache owner, as its own separate
-tally, and otherwise simply means that particular update didn't make it to disk this time; it does
-not make any concurrent or later read return empty, and a later read failing is its own read's
-problem, not evidence that an earlier write failed.
+Reading the cache and writing to it fail independently. A cache read normally contributes two
+things to a selection: candidate records, and supporting facts about the records the selection is
+already working with — which of them a stored deletion covers, and which stored version of a
+replaceable event is the newest. A failed read contributes neither of those. It is all or nothing,
+including when part of the read had already succeeded: if the candidate records came back and the
+supporting read then failed, the whole contribution is dropped rather than passed on in part. The
+caller sees no error, and the cache owner counts the failure. A failed write is counted the same
+way, and each later read still succeeds or fails on its own terms.
 
-What an accepted submission *is* guaranteed, within a running process: Events hands the cache
-exactly the records and retirements it already decided to keep, in the order it decided them, and
-that queuing never blocks Events or calls back into it — the write happens later, on its own
-worker, strictly in the order submissions arrived. None of that is a guarantee of physical
-persistence or of surviving a crash, which this guide does not make either way; it only means that,
-with the process alive, nothing queued is skipped or reordered, and a write that fails is recorded
-as a failure locally, with the worker continuing to attempt later submissions in order — not a
-guarantee that the backend itself stays atomic or immune to corruption. This is also not
-the same story as the *durable publication store* (§5, §8), a different owner entirely, whose write
-failure is reported straight back to the caller at the moment of publishing, not hidden as a silent
-counter.
+What a queued cache write does guarantee, within a running process: Events hands the adapter exactly
+the records and retirements it decided to keep, in the order it decided them, and that handoff
+neither blocks Events nor calls back into it. The write happens later, on its own worker, strictly
+in submission order, and a failed write is recorded locally while the worker continues with later
+submissions. That is a guarantee about ordering and loss inside a live process — not about the
+adapter's write atomicity, and not about surviving a crash. The durable publication store is a
+different owner with a different contract: its write failure is reported to the caller at the moment
+of publishing (§5).
 
-A full walkthrough, crossing nearly every section above:
+A full offline-to-delivered walkthrough:
 
 ```
 airplane mode, signer attached but unavailable
-  → publish("gm")                         accepted; enters the read level, unsigned
-  → app process restarts                  (no network either way)
+  → publish("gm")                     accepted; enters the read level, unsigned
+  → app process restarts              (still no network)
   → Publications reloads its store; re-emits the record; reads see it again, unchanged
-  → signer becomes available              signature arrives; same id, now signed; re-emitted
-  → network returns                       relay connections come up
-  → routing finishes discovering          destinations committed
-  → sends go out                          each relay's own answer settles its destination
+  → signer becomes available          signature arrives; same id, now signed; re-emitted
+  → network returns                   connections come up
+  → routing finishes discovering      destinations committed
+  → sends go out                      each relay's own answer settles its destination
 ```
 
-| You observed… | You may conclude | You may not conclude |
+| Observed | Supports | Does not support |
 |---|---|---|
-| `publish` returned | the intent is durable and will survive a restart | it reached any relay |
-| the event is visible in a read | it exists, with whatever author/content/signature it currently has | it's been delivered anywhere |
-| the event is signed | a signer answered successfully | any relay has seen it |
-| a destination is committed | routing (or an explicit scope) chose that relay | the send has started, or finished |
-| a relay answered `Accepted` | that one relay has it | any other relay does |
-| a relay's `EOSE` arrived | that relay finished replaying its backlog for that request | the request found everything that exists, or that any publication reached it |
+| `publish` returned | the intent is durable and survives a restart | that it reached any relay |
+| the event is visible in a read | it exists, with whatever author, content and signature it has now | that it was delivered anywhere |
+| the event is signed | a signer answered successfully | that any relay has seen it |
+| a destination is committed | routing or the scope chose that relay | that the send started or finished |
+| a relay answered `Accepted` | that one relay has it | that any other relay does |
+| a relay's `EOSE` arrived | that relay finished replaying its backlog for that request | that the request found everything that exists, or that a publication reached that relay |
 
-## 8. Starting, restoring, and stopping
+## 8. Starting, restoring, stopping
 
-fava2 keeps no persistence of its own. Everything that comes back after a restart comes from the
-app: its accounts and their signers, a cache adapter if it wants local history, a publication store,
-and its routers. Building `Fava` again assembles fresh owners and a fresh drain exactly as in §1 —
-restart is not a different code path from start.
+fava2 persists nothing of its own. What comes back after a restart comes from the app: its accounts
+and signers, a cache adapter if it wants local history, a publication store, and its routers.
+Building `Fava` again assembles fresh owners and a fresh drain exactly as in §1 — restart is the
+start path.
 
-**Accounts restore from the app.** Accounts remembers nothing between runs; an app that wants the
-same accounts back adds each key and re-attaches each signer itself, the same calls it used the
-first time.
+**Accounts come from the app.** Accounts remembers nothing between runs; an app that wants the same
+accounts back adds each key and attaches each signer again, with the calls it used the first time.
 
-**Publications restores from its own store.** On open, Publications loads every record its
-adapter kept and re-emits each one, in full, on the same sink everything else uses — which is why a
-restored publication becomes visible to reads through the perfectly ordinary read path, with no
-restoration-specific read needed anywhere. The facts those records already carry — destinations
-already committed, answers already received from a relay — are real facts and are not redone. What
-resumes is only the work that's genuinely still outstanding: a signature not yet obtained is asked
-for again; a route not yet finished keeps discovering; a send with no answer yet is retried. Nothing
-here replays a network exchange that already happened, and nothing fabricates an answer that was
-never actually received. Which records a store chooses to keep at all — whether it prunes a
-finished, terminal publication, say — is that adapter's own retention policy, not a rule this guide
-states.
+**Publications come from its store.** Publications is built during `Fava::new`, and it loads every
+record its adapter kept and re-emits each one in full on the shared sink right there, before the
+drain thread exists. The sink is unbounded, so those records wait in it in order and reach Events as
+soon as the drain starts; a restored publication becomes visible through the ordinary read path. The
+facts those records carry — destinations already committed, answers already received — are real
+facts and are not redone. What resumes is the work still outstanding: a signature not yet obtained
+is asked for again, a route not yet finished keeps discovering, a send with no answer is retried.
+Nothing replays an exchange that already happened, and nothing fabricates an answer never received.
+Which records a store keeps at all — whether it prunes a finished publication — is that adapter's
+retention policy.
 
 ```
 app supplies: accounts/signers, cache adapter (optional), publication store, routers
         │
         ▼
-Fava::new assembles owners + the one record sink + its drain thread      (§1)
-        │
-        ▼
-Publications loads every retained record, re-emits each one on the sink
-        │
-        ▼
-reads see restored publications the ordinary way — no special-case read
-        │
-        ▼
-outstanding work resumes by asking again: signing / routing / sending
+Fava::new                                                                    (§1)
+   │  owners and the one record sink are built
+   │  Publications loads every retained record and re-emits it on the sink
+   │  the drain thread starts and takes those records in the order they were enqueued
+   ▼
+reads see restored publications the ordinary way
+   │
+   ▼
+only the work still outstanding resumes: signing / routing / sending
 ```
 
-**Shutdown is explicit, and it's a single, shared completion.** Calling it closes admission
-immediately — no further relay can be created, no further publication accepted — and the future it
-returns only resolves once every owner has actually finished stopping. That result is retained, so
-if shutdown is called more than once, or awaited from more than one place, every caller observes the
-same single completion rather than racing a second attempt. The immediate cleanup — releasing
-retained demand handles, closing what can close right away — happens as part of *calling* shutdown,
-not as part of awaiting it: a caller that drops the returned future without awaiting it does not
-leave that cleanup undone, only misses finding out when the rest has finished.
+**Shutdown is explicit, and it is one shared completion.** Calling it closes admission at once — no
+further relay is created, no further publication accepted — and the future it returns resolves once
+every owner has finished stopping. That result is retained, so calling shutdown twice, or awaiting
+it from two places, gives every caller the same single completion rather than a second attempt. The
+immediate cleanup — releasing retained demand handles, closing what can close right away — happens
+as part of *calling* shutdown: a caller that drops the returned future leaves no cleanup undone and
+only misses learning when the rest finished.
 
 ```
 shutdown() called
@@ -733,72 +685,51 @@ shutdown() called
 admission closes at once (new work refused from here on)
         │
         ▼
-stop, and wait for: Publications → Subscriptions → every relay → Routing → Accounts
+stop and wait for: Publications → Subscriptions → every relay → Routing → Accounts
         │
         ▼
 drain whatever is still in the record channel; stop that thread
         │
         ▼
-close Events last — every other owner may still have been handing it records until this point
+close Events last — every other owner may have been handing it records until now
         │
         ▼
 shutdown() resolves — every awaiter, present and future, sees this one completion
 ```
 
-Events closes last on purpose: every other owner can still be handing it records right up until it
-stops, so it has to be the one thing still listening when everything else goes quiet. An open relay
-send that hasn't heard back by the time shutdown reaches it resolves with no answer at all, never a
-manufactured refusal — a refusal is a fact a relay states, and nothing stands in for a relay that
-was never asked.
+Events closes last because every other owner can hand it records right up until it stops. A relay
+send that has not heard back when shutdown reaches it resolves with no answer, never a manufactured
+refusal: a refusal is something a relay states.
 
-**What fava2 does not persist, as a standing rule rather than a gap:** accounts and signers,
-subscriptions, routes, and relay connections all simply don't exist once a process ends and have to
-be asked for again on the next one. The optional cache's *contents* surviving a crash is a different
-kind of statement — this guide makes no promise about it either way; durable publication intent is
-the one thing restart is actually built around.
+Accounts and signers, subscriptions, routes and relay connections do not exist once a process ends,
+and are asked for again on the next one. Whether the optional cache's contents survive a crash is
+the adapter's question. Durable publication intent is the one thing restart is built around.
 
-## 9. What's settled but unbuilt, and what's genuinely undecided
+## 9. Implementation status
 
-Two different kinds of status, kept separate: a requirement that's decided but not yet
-implemented, and a question nobody has answered yet.
+**Settled design, not built yet:**
 
-**Settled design, not yet built:**
-
-- **The relay-pool concern living in its own crate (§1, §6).** Registry, creation, and lifetime of
-  the set of relays an app holds are settled to belong there, separate from the connection owner and
-  from the assembly. Today that registry lives inside `fava`'s own assembly code instead.
-- **One asynchronous, scope-respecting signing door for apps in general.** Signing is required to
-  be asynchronous — a signer can take real time, or be temporarily unavailable, and an app operation
-  should be able to wait for it rather than fail outright. Today's scoped-handle `sign` does the
-  opposite: it fails immediately if no signer is attached or available right now. The wait-for-a-
-  signer path exists, but only internally, used by Publications for its own delivery — it is not
-  exposed as something any app operation can do. This is a requirement to build, not an open
-  question about how many signing calls to have.
+- **The relay registry as its own crate (§1, §6).** Creation and lifetime of the relay set belong
+  there, separate from the connection owner and from the assembly. Today the registry is a map
+  inside `fava`'s assembly code.
+- **One asynchronous, scope-respecting signing door for app operations.** A signer can take real
+  time or be temporarily unavailable, and an app operation should be able to wait for one. Today the
+  scoped handle's `sign` fails immediately when no signer is available; the waiting path exists but
+  only inside Publications, for its own delivery.
 - **The ordered, asynchronous AUTH policy chain (§6).** Master has no authentication handling at
-  all today — no challenge handling, no policy trait, nothing in the wire protocol for it.
-- **Debounce, union, and coverage across non-identical requests on one relay (§6).** Requests that
-  ask for exactly the same thing already share one wire request and its progress today; what's
-  missing is combining different-but-overlapping requests before sending, and letting an
-  already-sent broader request cover a new, narrower one.
-- **The precise app-facing surface for publication facts (§5).** The facts themselves (durable
-  intent, distinct per-destination answers, an actual signing failure as a fact in its own right,
-  separate from waiting or a relay's refusal) are settled, and the internal mechanism already keeps
-  them apart. The exact interface for an app to read them hasn't landed.
+  all: no challenge handling, no policy, nothing for it in the wire protocol.
+- **Debounce, union and coverage across non-identical requests on one relay (§6).** Identical
+  requests already share one wire request and its progress; combining different-but-overlapping
+  requests before sending, and letting an already-sent broader request cover a narrower one, are not
+  built.
+- **The app-facing surface for publication facts (§5).** The facts are settled — durable intent,
+  distinct per-destination answers, a signing failure as its own fact separate from waiting and from
+  a relay's refusal — and the internal mechanism already keeps them apart. The interface an app
+  reads them through has not landed.
 
-**Genuinely undecided:**
+**Undecided:**
 
-- Which call an app uses to obtain a single `Relay`, once the pool registry moves to its own crate
-  (§1, §6). The ownership split itself is settled; only this one entry point isn't.
-- The exact shape of a batch of events arriving together at Events' admission boundary (§3, §5) —
-  what such a batch looks like, and how a non-validation error in it is reported, is still being
-  worked out.
-
-One naming question is explicitly not treated as open here: the scoped handle's exact public name
-is a documentation choice for this guide, not a product decision this section tracks.
-
-## Guides that go deeper
-
-This overview hands off depth to guides of their own: Offline-first; Event lifecycle; Queries and
-subscriptions; Live state and notifications; Scopes and request context; Routing; Accounts and
-signing; Publishing and delivery; Relay connections and shared requests; Relay authentication; Local
-data and persistence; Startup and shutdown; Building features from the core.
+- Which call an app uses to obtain a single `Relay` once the registry moves to its own crate (§1,
+  §6). The ownership split is settled; this entry point is not.
+- The shape of a batch of events arriving together at Events' admission boundary (§3, §5), and how a
+  non-validation error in such a batch is reported.
