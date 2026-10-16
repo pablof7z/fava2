@@ -16,11 +16,17 @@ reader always reads the same way regardless of which crate produced the value.
   *derived* view computed from other views (`Live::map`, `Live::zip`, `Live::all`,
   `Live::derived`). `Live` is also `Clone`; a clone gets its own independent wake cursor starting
   at the clone's current value, not the original's history.
-- A `Changes` is a type-erased, wake-only cursor taken from a view with `Live::changes()`. It
-  carries no value and starts at the view's current value, so it does not wake for changes made
-  before it was taken.
+- A `Changes` is a type-erased, wake-only cursor. Taking one fresh from a view with
+  `Live::changes()` starts it caught up to the view's current value, so it never wakes for
+  changes made before it was taken. Cloning an *existing* `Changes` (or `Live`) is different: the
+  clone inherits the exact same cursor position, including any wake that landed but hasn't been
+  consumed yet, so a clone taken right after a change still observes that same pending wake once
+  awaited (see Using it). A derived view's `Changes::is_closed()` follows the same all-inputs rule
+  as `Live::is_closed()`: closed only once every input it reads is closed.
 - A `Level<T>` is one coherent snapshot: a value, its revision, and whether the producer had
-  closed, all read together so they can never disagree with each other.
+  closed, all read together so they can never disagree with each other. `value_arc()` clones the
+  retained `Arc<T>` itself — the same payload instance behind `snapshot()` — not the data, so
+  holding onto it is cheap and keeps that exact value alive past the level's own scope.
 - `Closed` is the error every wait and every rejected write returns once a producer has closed for
   good; it implements `std::error::Error`.
 
@@ -30,17 +36,23 @@ A wake means only "this may have changed, read again"; it never carries the new 
 derived view wakes whenever any of its inputs wakes even if its own computed result would not
 change (see Derived values). `Value::set(value)` installs a value and wakes every attached view
 immediately; it returns `Err(Closed)` once the producer has closed, without touching the current
-value. Several `set` calls that land before a reader gets to check again coalesce into one wake;
-no update is ever silently skipped from the value readers eventually see, only the intermediate
-wake-ups are. Each view's `changed()` is a separate cursor: two views (or a view and its clone)
-each see only wakes that happen after they were created.
+value. Several `set` calls that land before a reader gets around to reading again coalesce into
+one wake — and the intermediate values are genuinely gone, not merely un-notified: a reader that
+only reads after the coalesced wake sees the latest level and nothing in between (see Using it).
+Each view's `changed()` is a separate cursor: two views (or a view and its clone) each see only
+wakes that happen after they were created.
 
-`Value::replace(value)` installs the value the same way but returns a `Notification` instead of
-waking anyone; nothing wakes until `notification.notify()` runs. This lets an owner finish its own
-multi-step transition (for example, updating more than one related piece of state) before readers
-see any of it move. Dropping a `Notification` without calling `notify()` leaves the new value
-installed but never wakes anyone for it — a later wake (from some other `set`/`replace`/`notify`)
-still picks up the latest value, since reads always read the current level, not a queued one.
+`Value::replace(value)` installs the value and bumps the revision immediately — a direct
+`snapshot()`/`level()` read already sees it — but returns a `Notification` instead of waking
+anyone right away: no wake happens, and the value it replaced isn't dropped, until
+`notification.notify()` runs. This only defers the *wake and the retired value's destructor*, not
+the value becoming current; it lets an owner decide when wake-driven readers learn about an
+already-installed change, not stage several values behind one atomic switch.
+`Notification` holds its producer only weakly, so a pending one does not keep a `Value` with no
+other clones open (see Using it). Dropping a `Notification` without calling `notify()` leaves the
+new value installed but never wakes anyone for it specifically — a later wake from some other
+`set`/`replace`/`notify` still picks it up, since every wake just means "read the current level
+again."
 
 ## Derived values
 
@@ -62,7 +74,10 @@ A derived view computes its value lazily, on read, and keeps the result until an
 moves; if nobody reads it, `compute` never runs. After computing, a read checks that no input
 moved while `compute` ran; if one did, it computes again, so a read never mixes values from
 different instants of the same input (reading a `zip` of "follows" and "mutes" derived from one
-switching account never returns Bob's follows next to Alice's mutes).
+switching account never returns Bob's follows next to Alice's mutes). A derived view's own
+`revision()` is a separate counter of how many times *it* has actually recomputed — not a copy or
+sum of its inputs' revisions — so it only advances on an actual recompute, never merely because an
+input woke it without the result changing.
 
 ## Lifetime
 
@@ -71,16 +86,27 @@ switching account never returns Bob's follows next to Alice's mutes).
   once no further wake can come (a final value installed by a `set`/`replace` that raced the close
   is still delivered first — see Using it).
 - Dropping the last `Value` clone has the same effect as calling `close()`, even if `close()` is
-  never called explicitly: views keep working because each one holds its own state, not a
-  borrow of the `Value`.
+  never called explicitly: views keep working afterward because each one holds its own strong
+  reference to the shared current-value state, not a borrow of the `Value` itself — that shared
+  state outlives the producer. Only the wake cursor each view or clone holds is actually
+  independent per-view; the value, revision and closure flag are one state every view of it
+  shares.
 - A derived view is closed once every one of its inputs is closed; a `derived` built with no
   inputs starts out already closed.
 - `Live::retain_registration` (used by producer crates, not ordinary application code — see
-  below) ties an arbitrary `Arc<R>` registration's lifetime to this view: it is dropped once the
-  view is dropped, or immediately once the underlying producer is already closed. This is how a
-  crate that owns some other resource (a subscription's registration, say) can hand out a
-  `Live<T>` that keeps that resource alive for as long as the view is held, without exposing a
-  second API for it.
+  below) ties an arbitrary `Arc<R>` registration's lifetime to this view, and clones share one
+  retained registration either way, but the release trigger depends on which kind of view it's
+  called on:
+  - On a *source* view (one following a `Value` directly), the registration releases at
+    whichever comes first: the last clone of that view being dropped, or the underlying producer
+    closing — even while clones of the view are still alive. Calling it on a view whose producer
+    has *already* closed drops the registration immediately, before the call even returns.
+  - On a *derived* view, there is no producer to close early: the registration releases only once
+    the last clone of that view is dropped.
+
+  This is how a crate that owns some other resource (a subscription's registration, say) can hand
+  out a `Live<T>` that keeps that resource alive for as long as the view is held (and, for a
+  source view, no longer than the producer itself), without exposing a second API for it.
 
 ## API
 
@@ -165,12 +191,60 @@ assert_eq!(*live.snapshot(), "bob");
 # }
 ```
 
+### Cloning an existing Changes cursor inherits its pending wake
+
+A fresh `live.changes()` always starts caught up; cloning a `Changes` you already hold is
+different — the clone starts at the exact same position, including a wake that landed on the
+original but hasn't been consumed yet:
+
+```rust
+# #[tokio::main]
+# async fn main() {
+use fava_live::Value;
+
+let value = Value::new(0);
+let live = value.live();
+let mut original = live.changes();
+value.set(1).unwrap(); // a wake is now pending, not yet consumed by `original`
+
+let mut cloned = original.clone(); // starts at the exact same (unconsumed) position
+cloned.changed().await.unwrap(); // sees the same pending wake `original` has
+original.changed().await.unwrap(); // and `original` still observes it too, independently
+# }
+```
+
+### Coalescing skips intermediate values entirely
+
+Several writes before anyone reads again collapse into one wake, and the values in between are
+gone, not just un-notified: a reader that only checks after the wake jumps straight to the
+latest.
+
+```rust
+# #[tokio::main]
+# async fn main() {
+use fava_live::Value;
+
+let value = Value::new(0);
+let mut live = value.live();
+let retained = live.snapshot(); // held separately, to show it doesn't block the writes below
+
+value.set(1).unwrap();
+value.set(2).unwrap();
+value.set(3).unwrap(); // three writes; nobody has read again yet
+
+live.changed().await.unwrap(); // one wake for all three
+assert_eq!(*retained, 0); // the old snapshot, held separately, is unaffected
+assert_eq!(*live.snapshot(), 3); // the reader jumps straight to 3: 1 and 2 are never seen
+# }
+```
+
 ### Read value, revision and closure together with level()
 
 `level()` is the one call that can't disagree with itself: a plain `snapshot()` followed by
 `is_closed()` could observe a close in between the two reads, but `level()` can't.
 
 ```rust
+use std::sync::Arc;
 use fava_live::Value;
 
 let counter = Value::new(0);
@@ -179,6 +253,9 @@ assert_eq!(*before.value(), 0);
 assert_eq!(before.revision(), 0);
 assert!(!before.is_closed());
 
+let retained = before.value_arc(); // clones the Arc<T> itself, not the data
+assert!(Arc::ptr_eq(&retained, &before.value_arc())); // same payload instance, cheap to clone
+
 counter.set(1).unwrap();
 counter.close();
 
@@ -186,6 +263,7 @@ let after = counter.level();
 assert_eq!(*after.value(), 1);
 assert_eq!(after.revision(), 1);
 assert!(after.is_closed());
+assert_eq!(*retained, 0); // held separately: unaffected by the later set/close
 ```
 
 ### Derive values: map, zip, and consistent reads across a switch
@@ -241,6 +319,38 @@ assert_eq!(runs.load(Ordering::SeqCst), 0); // so compute() never ran
 assert_eq!(*doubled.snapshot(), 8);
 assert_eq!(*doubled.snapshot(), 8); // memoized: still revision-current
 assert_eq!(runs.load(Ordering::SeqCst), 1);
+let first_revision = doubled.revision(); // its own recompute counter: this is its first recompute
+
+source.set(5).unwrap();
+assert_eq!(*doubled.snapshot(), 10); // a real recompute now
+assert_eq!(runs.load(Ordering::SeqCst), 2);
+assert_eq!(doubled.revision(), first_revision + 1); // advanced by exactly one actual recompute
+```
+
+### Build a derived view directly with derived() and Input
+
+`map`/`zip`/`all` are all built on `Live::derived`; calling it directly is how a view with more
+than two declared inputs, or a custom combination, is built. `compute` must read only the `Input`s
+given to it. A `derived` with no inputs at all is closed from the start — nothing could ever wake
+it.
+
+```rust
+use fava_live::{Input, Live, Value};
+
+let left = Value::new(2);
+let right = Value::new(3);
+let (left_live, right_live) = (left.live(), right.live());
+let sum = Live::derived([Input::from(&left_live), Input::from(&right_live)], {
+    let (left_live, right_live) = (left_live.clone(), right_live.clone());
+    move || *left_live.snapshot() + *right_live.snapshot()
+});
+
+assert_eq!(*sum.snapshot(), 5);
+left.set(10).unwrap();
+assert_eq!(*sum.snapshot(), 13); // recomputed because a declared input's revision moved
+
+let closed: Live<i32> = Live::derived([], || 0);
+assert!(closed.is_closed()); // no declared inputs: closed from the start
 ```
 
 ### Combine a live list of live values with all()
@@ -309,19 +419,51 @@ assert!(mapped_a.ptr_eq(&mapped_a.clone()));
 
 ### Control when readers wake with replace() and Notification
 
-`set` wakes immediately; `replace` lets the caller finish other work first and wake everyone in
-one step afterward.
+`replace` installs the new value immediately — any direct `snapshot()`/`level()` read already
+sees it — but defers only the wake (and the retired value's destructor) until `notify()` runs:
+
+```rust
+# #[tokio::main]
+# async fn main() {
+use fava_live::Value;
+
+let value = Value::new(0);
+let live = value.live();
+let mut changes = live.changes(); // armed before the replace below
+
+let notification = value.replace(1).unwrap();
+assert_eq!(*value.snapshot(), 1); // already current for every direct reader...
+assert_eq!(*live.snapshot(), 1);
+
+// ...but nobody has woken yet: racing the armed cursor against an already-ready future must
+// pick the already-ready one, proving `changes` has not fired.
+tokio::select! {
+    biased;
+    () = std::future::ready(()) => {}
+    _ = changes.changed() => panic!("woke before notify() ran"),
+}
+
+notification.notify(); // only now does the armed cursor wake
+changes.changed().await.unwrap();
+# }
+```
+
+A pending `Notification` holds its producer only weakly, so it does not keep an otherwise-unheld
+`Value` open, and `notify()` after the producer is already gone is harmless — it only releases the
+retired value, since there is nothing left to wake:
 
 ```rust
 use fava_live::Value;
 
 let value = Value::new(0);
-let mut live = value.live();
+let live = value.live();
+let notification = value.replace(1).unwrap(); // installed; notification still pending
+drop(value); // the only Value clone: this closes the producer despite the pending notification
 
-let notification = value.replace(1).unwrap(); // installed, nobody woken yet
-assert_eq!(*value.snapshot(), 1); // the new value already reads back as current
+assert!(live.is_closed());
+assert_eq!(*live.snapshot(), 1); // the replaced value is still visible
 
-notification.notify(); // wakes every attached view now
+notification.notify(); // harmless now: only drops the retired value, wakes nobody
 ```
 
 ### Close explicitly, or let the last Value clone drop
@@ -344,6 +486,42 @@ assert_eq!(live.changed().await, Ok(())); // the pre-close update is still deliv
 assert_eq!(*live.snapshot(), 1);
 assert_eq!(live.changed().await, Err(Closed)); // no further wake can ever come now
 # }
+```
+
+### A source view's retained registration can release before its clones do
+
+On a source view, `retain_registration`'s release races the producer's `close()` against the last
+clone dropping — whichever comes first. Attaching to an already-closed producer releases the
+registration immediately, before the call even returns.
+
+```rust
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use fava_live::Value;
+
+struct DropFlag(Arc<AtomicBool>);
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+// Retained while open; released by close() even though both clones below are still alive.
+let dropped = Arc::new(AtomicBool::new(false));
+let value = Value::new(0);
+let first = value.live().retain_registration(Arc::new(DropFlag(Arc::clone(&dropped))));
+let second = first.clone(); // shares the same retained registration as `first`
+
+value.set(1).unwrap();
+value.close();
+assert!(dropped.load(Ordering::SeqCst)); // released by close, not by a clone drop
+assert_eq!(*first.snapshot(), 1); // the view itself still reads its last value
+assert_eq!(*second.snapshot(), 1);
+
+// Attaching to an already-closed producer drops the registration immediately.
+let dropped_immediately = Arc::new(AtomicBool::new(false));
+value.live().retain_registration(Arc::new(DropFlag(Arc::clone(&dropped_immediately))));
+assert!(dropped_immediately.load(Ordering::SeqCst));
 ```
 
 ### A derived view's inputs stay alive while it is held

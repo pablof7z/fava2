@@ -21,6 +21,10 @@ own event shape.
   `event()`, `id()` and `relays()` read it back. `EventRecord` is `Clone` (it clones the
   `BTreeMap` and the `Arc`, not the event body) and compares by value (`PartialEq`/`Eq`).
 
+`Event` and `EventRecord` implement `Serialize`/`Deserialize` — a cache backend or a wire
+encoding can round-trip either directly. `Names` and `Supporting` do not: they are built fresh for
+one call and never stored or transmitted, so there's nothing to encode.
+
 ## The Source contract
 
 ```text
@@ -49,6 +53,14 @@ bodies, relay facts, deletions and current-coordinate-version facts the source h
 calls `select` for that path), so a source over a replaceable or addressable kind should answer
 `newest` even when it has no deletion or relay fact to add.
 
+`support`'s deletion and newest facts matter for ordinary admission too, not only for ephemeral
+delivery: a combining reader asks every attached source's `support` for the ids and coordinates
+the candidates from `select` carry, and a deletion or a newer coordinate version reported by *any*
+source — not necessarily the one that returned the candidate — can disqualify a record `select`
+returned. A source holding a NIP-09 deletion event, or a newer version of a replaceable or
+addressable coordinate, should report it from `support` even for candidates it did not itself
+select.
+
 ## NIP-09 and versioning rules
 
 Four free functions carry the rules a `Source` or a combining reader applies when deciding what a
@@ -64,9 +76,15 @@ record means, independent of where the record came from:
 - `expired(event: &Event, now: Timestamp) -> bool` — whether a NIP-40 `expiration` tag on `event`
   is in the past at `now`. An event with no `expiration` tag never expires.
 - `matches_filter(event: &Event, filter: &Filter) -> bool` — whether `event` matches one NIP-01
-  filter's `ids`, `authors`, `kinds`, `since`, `until` and single-letter tag sets. It ignores the
-  filter's `limit`; a caller applies `limit` itself, once, after combining every source (as
-  `fava-events`' `query` does).
+  filter's `ids`, `authors`, `kinds`, `since`, `until` and single-letter tag sets
+  (`filter.generic_tags`). It reads no other field: `limit` and the NIP-50 `search` string are
+  both ignored. `limit` is a caller's job to apply itself, once, after combining every source (as
+  `fava-events`' `query` does); `search` is out of scope entirely (`fava-events`' own README
+  explains where NIP-50 search is actually cleared upstream). `ids`, `authors` and `kinds` each
+  treat an *absent* field and an explicitly *empty* collection the same way — unconstrained,
+  matching anything — but a generic-tag entry with an empty value list is never satisfied: an
+  event needs an actual matching tag value, so a filter with `{'t': []}` in `generic_tags`
+  matches nothing, not everything (see Using it).
 
 ## Clock
 
@@ -81,10 +99,14 @@ pub trait Clock: Clone + Send + Sync + 'static {
 returns a future that resolves once `now()` would be at or past `deadline`. `SystemClock` backs
 it with the real wall clock and `tokio::time::sleep`. `ManualClock::new(initial)` backs it with a
 `tokio::sync::watch` channel a test (or any other caller) drives explicitly with `set(now)`;
-`wait_until` resolves as soon as a `set` reaches or passes the deadline, with no real delay. No
-other crate in this workspace depends on `Clock` today; it exists as a reusable deterministic-time
-contract for a future cache or expiry consumer to take as a generic parameter instead of calling
-`Timestamp::now()`/`tokio::time::sleep` directly.
+`wait_until` resolves as soon as a `set` reaches or passes the deadline, with no real delay.
+
+No crate in this workspace takes `Clock` as a generic parameter today. In particular, record
+expiry is `fava-events`' own responsibility (it tracks one shared expiry deadline and runs its
+own watch thread, as that crate's README describes) and does not go through this trait or through
+`fava-event-store`. `Clock`/`SystemClock`/`ManualClock` are a correct, self-contained time
+abstraction usable on their own for deterministic waits; this crate takes no position on whether,
+or where, anything should plug them in.
 
 ## API
 
@@ -268,6 +290,76 @@ let support = source.support(&Names {
 assert_eq!(support.events.get(&record.id()), Some(record.event()));
 ```
 
+### A source's support can disqualify a record it never selected
+
+A source that holds a deletion or a newer coordinate version reports it from `support` for any
+name a combining reader asks about — including a candidate id this source never `select`ed
+itself, which is how a deletion or a newer version from one source can reject a candidate another
+source returned:
+
+```rust
+use std::sync::Arc;
+
+use fava_event_model::{Event, Names, Source, Supporting};
+use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+
+/// Knows one deletion and one coordinate's current version; never selects anything itself.
+struct DeletionsAndVersions {
+    deletion: Arc<Event>,
+    newest: Arc<Event>,
+}
+
+impl Source for DeletionsAndVersions {
+    fn select(&self, _filters: &[Filter]) -> Vec<fava_event_model::EventRecord> {
+        Vec::new()
+    }
+
+    fn support(&self, names: &Names) -> Supporting {
+        let mut support = Supporting::default();
+        if names
+            .ids
+            .iter()
+            .any(|id| self.deletion.tags.event_ids().any(|target| target == *id))
+        {
+            support.deletions.push(Arc::clone(&self.deletion));
+        }
+        if let Some(coordinate) = self.newest.coordinate().filter(|c| names.addresses.contains(c)) {
+            support.newest.insert(coordinate, Arc::clone(&self.newest));
+        }
+        support
+    }
+}
+
+let keys = Keys::generate();
+let target: Event = EventBuilder::new(Kind::TextNote, "gm").finalize(&keys).unwrap().into();
+let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
+    .tags([Tag::event(target.id)])
+    .finalize(&keys)
+    .unwrap()
+    .into();
+let newer_profile: Event = EventBuilder::new(Kind::Metadata, "v2")
+    .custom_created_at(Timestamp::from_secs(2))
+    .finalize(&keys)
+    .unwrap()
+    .into();
+let coordinate = newer_profile.coordinate().unwrap();
+
+let source = DeletionsAndVersions {
+    deletion: Arc::new(deletion.clone()),
+    newest: Arc::new(newer_profile.clone()),
+};
+
+// One `support` call answers both: a candidate this source never selected (`target`) is still
+// reported as deleted, and the current version of a coordinate is still reported as newest —
+// exactly what a combining reader needs to reject a stale or deleted candidate from elsewhere.
+let support = source.support(&Names {
+    ids: [target.id].into(),
+    addresses: [coordinate.clone()].into(),
+});
+assert_eq!(support.deletions, vec![Arc::new(deletion)]);
+assert_eq!(support.newest.get(&coordinate), Some(&Arc::new(newer_profile)));
+```
+
 ### Decide whether a deletion applies
 
 ```rust
@@ -319,8 +411,10 @@ assert!(!supersedes(&v1, &v2));
 ### Check NIP-40 expiration and a NIP-01 filter match
 
 ```rust
+use std::collections::BTreeSet;
+
 use fava_event_model::{Event, expired, matches_filter};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, Tag, Timestamp};
+use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, SingleLetterTag, Tag, Timestamp};
 
 let keys = Keys::generate();
 let event: Event = EventBuilder::new(Kind::TextNote, "ephemeral note")
@@ -336,6 +430,15 @@ assert!(expired(&event, Timestamp::from_secs(1_001)));
 let filter = Filter::new().kind(Kind::TextNote).author(keys.public_key());
 assert!(matches_filter(&event, &filter));
 assert!(!matches_filter(&event, &Filter::new().kind(Kind::Metadata)));
+
+// An absent collection and an explicitly empty one both mean "unconstrained".
+let mut unconstrained = Filter::new();
+unconstrained.ids = Some(BTreeSet::new());
+assert!(matches_filter(&event, &unconstrained));
+
+// A generic-tag entry with an empty value list is different: it can never be satisfied.
+let impossible = Filter::new().custom_tags(SingleLetterTag::LOWERCASE_T, Vec::<String>::new());
+assert!(!matches_filter(&event, &impossible));
 ```
 
 ### Drive time deterministically with ManualClock

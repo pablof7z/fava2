@@ -5,8 +5,9 @@ owners (routing, subscriptions, publications). A `Scope` is what a caller suppli
 to act as, whether to touch relays at all, which relays to add explicitly, which relays are the
 *entire* work set, and whether to read stored history. A `ResolvedScope` is what an operation
 actually runs with, after a partial `Scope` has been applied over defaults. The crate is a leaf:
-it depends only on `nostr`, holds no runtime, store or connection, and performs no I/O — every
-example below is pure data.
+it depends only on `nostr` (for `PublicKey`/`RelayUrl`) and `serde` (for the
+`Serialize`/`Deserialize` derives on `Scope`, `Sources`, `Update` and `ResolvedScope`), holds no
+runtime, store or connection, and performs no I/O — every example below is pure data.
 
 ## State
 
@@ -41,7 +42,10 @@ pub enum Update<T> {
   *entire* relay work (no router participation at all, even if the set is empty); reads still
   admit matching records whose relay is in the union of this set and `on_relays`.
   `Update::Set(None)` clears a previously-set exclusive set back to router-discovered work.
-- `sources.cache`: whether stored history participates in a read; it never gates writes.
+- `sources.cache`: whether the physical event-store cache's stored history participates in a
+  read. It gates only that one input: records an attached `Source` contributes, and a retained
+  (not-yet-delivered) publication's event, reach a read the same way whatever `cache` says — and
+  `cache` never gates writes to the physical cache either.
 
 Every field is `Option`/`Update`-wrapped because a `Scope` is partial: an absent field means
 "inherit", not "off" or "empty". `Scope`, `Sources` and `Update<T>` are `Clone`, `Debug`,
@@ -120,9 +124,11 @@ impl ResolvedScope {
 ```
 
 `fava-scope` re-exports nothing of `nostr`; a caller names `PublicKey` and `RelayUrl` from its own
-`nostr` dependency. `fava-scope` only defines and resolves this context; applying a `ResolvedScope`
-to an actual read, publish or subscription is the consuming crate's job (Fava's public facade
-builds a `FavaHandle` from one; see the `fava` crate's own README for `scoped`/`default`).
+`nostr` dependency. `fava-scope` only defines and resolves this context; applying a
+`ResolvedScope` to an actual read, publish or subscription is the consuming crate's job. In the
+`fava` crate, `Fava::scoped(scope)` and `Fava::default()` both return a `Scoped` built from
+exactly the `ResolvedScope` this crate computes: `Scoped::query`/`count` read its `cache()` and
+`admitted_relays()` directly, and `Scoped::subscribe` passes the whole `ResolvedScope` through.
 
 ## Using it
 
@@ -196,9 +202,12 @@ assert_eq!(
 
 ### An empty exclusive set stops all relay work but keeps on_relays admission
 
-This is how "watch" (no network demand at all, but still see what other operations bring in)
-composes with an explicit relay set: nothing is asked of any relay, yet a record attributed to
-`on_relays` still gets admitted.
+An empty `exclusive_relays` set is still the operation's *entire* work set, so it's an entire set
+of nothing: no REQ, no router discovery — same as if `on_relays` named relays that happened not
+to exist. This is not the way to turn off relay work in general: a caller that wants no network
+demand at all uses `sources.relays = Some(false)` (next example), independent of either relay
+set. What an empty exclusive set changes on top of that is read admission: `on_relays` still
+names what a read may accept.
 
 ```rust
 use std::collections::BTreeSet;
@@ -251,22 +260,33 @@ assert!(resolved.uses_routers()); // router participation comes back
 assert_eq!(resolved.admitted_relays(), None); // unrestricted again
 ```
 
-### Disabling relays turns off network work without touching read admission
+### Disabling relays turns off network work — but callers must check relays(), not work_relays()
+
+`work_relays()` only ever looks at the exclusive/on_relays fields; it has no idea whether
+`sources.relays` is on or off, so it keeps reporting whatever set is configured even when relay
+work is disabled. `uses_routers()` is the one derived accessor that already folds both together.
+A caller that actually opens relay work must check `relays()` itself before using
+`work_relays()` for anything:
 
 ```rust
+use std::collections::BTreeSet;
 use fava_scope::{ResolvedScope, Scope, Sources};
+use nostr::prelude::RelayUrl;
 
+let a = RelayUrl::parse("wss://a.example").unwrap();
 let resolved = ResolvedScope::from(Scope {
     sources: Sources {
-        relays: Some(false),
+        relays: Some(false), // no relay work at all for this operation
+        on_relays: Some(BTreeSet::from([a.clone()])),
         ..Default::default()
     },
     ..Default::default()
 });
 
 assert!(!resolved.relays());
-assert!(!resolved.uses_routers()); // relays off takes priority over exclusivity either way
-assert_eq!(resolved.admitted_relays(), None); // admission is a separate question from `relays`
+assert_eq!(resolved.work_relays(), &BTreeSet::from([a])); // unchanged: doesn't consult relays()
+assert!(!resolved.uses_routers()); // uses_routers() does fold relays() in
+assert_eq!(resolved.admitted_relays(), None); // admission is a separate question entirely
 ```
 
 ### Composing a nested scope with merge(), equivalent to sequential apply()
@@ -342,4 +362,19 @@ let clearing_inner = outer.merge(&Scope {
     ..Default::default()
 });
 assert_eq!(ResolvedScope::from(clearing_inner).account(), None); // inner clears back to "current account"
+```
+
+### Reading a partial field directly with Update::setting()
+
+`setting()` is the plain accessor behind the `Inherit`/`Set` distinction: `None` for "nothing
+supplied, keep inheriting", `Some(&value)` for "this field is set to exactly this value".
+
+```rust
+use fava_scope::Update;
+
+let inherited: Update<bool> = Update::Inherit;
+let supplied = Update::set(true);
+
+assert_eq!(inherited.setting(), None);
+assert_eq!(supplied.setting(), Some(&true));
 ```
