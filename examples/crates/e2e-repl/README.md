@@ -78,11 +78,17 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-Two further `Commands` methods customize how the session's `Fava` is assembled, both optional:
-`Commands::configure(fava: Fava) -> Result<Fava, _>` completes the `Fava` the engine just built —
-installing routers with `fava.routing().install(..)` is the common case — and defaults to returning
-it unchanged; `Commands::event_cache() -> Result<Option<Arc<dyn EventCache>>, _>` supplies the
-optional physical cache the `Fava` is built with and defaults to `None`. See
+`Session::new` fixes two things itself, for every app: the publication store is always a fresh,
+volatile `MemoryPublicationStore` (see `e2e-support`'s README; nothing survives the session), and
+the transport is always a real `WebSocketTransport` (actual network connections, no fake
+transport option). Neither is configurable. Two further `Commands` methods customize what's built
+around those two fixed choices, both optional and distinct from each other:
+`Commands::event_cache() -> Result<Option<Arc<dyn EventCache>>, _>` is called *before*
+construction and supplies the optional physical cache `Fava::new` itself is built with (default
+`None`); `Commands::configure(fava: Fava) -> Result<Fava, _>` runs *after*, on the already-fully-
+built `Fava` — installing routers with `fava.routing().install(..)` is the common case — and so
+can't replace the publication store, the transport, or the cache `event_cache` already chose; it
+defaults to returning the `Fava` unchanged. See
 `examples/e2e/relay-query-routing-explorer/src/main.rs` for a real app using both, routing through
 `fava-router-outbox` and `fava-router-fallback` and opening a SQLite-backed cache.
 
@@ -101,9 +107,12 @@ optional physical cache the `Fava` is built with and defaults to `None`. See
 These are what an app's own commands call to open and wait on a read; none of them are commands
 themselves.
 
-None of these have a deadline of their own — the command engine's 30-second deadline (see
-Behaviour) is what actually bounds a call to one of them from inside a command; called from
-anywhere else, they wait exactly as long as the condition takes to become true.
+None of these have a deadline of their own — the command engine's existing 30-second command
+deadline (see Behaviour) is what actually bounds a call to one of them from inside a command,
+failing it with `/<path>: did not finish within the 30 s command deadline`; called from anywhere
+else, they wait exactly as long as the condition takes to become true. Each one's own failure
+message, below, is a different, narrower condition than that engine timeout, and is what an
+`/expect`/`/expect-failure` script actually matches on.
 
 - `subscribe_on` opens one scoped subscription restricted to exactly one relay (`exclusive_relays`
   set to that relay alone, `on_relays` cleared), the shape every shared read helper below assumes.
@@ -111,22 +120,27 @@ anywhere else, they wait exactly as long as the condition takes to become true.
   `Live<BTreeSet<PublicKey>>`: replacing the author set refilters the existing subscription instead
   of opening a new one.
 - `wait_for_eose` waits until every one of a subscription's current relay demands has reached
-  EOSE, failing if any closes first. Zero current demands is not vacuously complete — it keeps
-  waiting until at least one demand exists and every one of them has reached EOSE. EOSE only says
-  a relay caught up; it does not say a later accepted record has reached the observation (see
-  `wait_for_records`).
-- `wait_for_records` waits for that same EOSE condition on every current relay demand — likewise
-  not vacuously satisfied by zero demands — *and* a caller predicate over the current records and
-  demands holds at the same instant, re-checking both together on every record or demand change; a
-  route added after it starts is picked up and awaited too. It returns the exact `Level` that made
-  the predicate true; read that returned value instead of taking a fresh snapshot afterward, since
-  the live value can have already moved on by the time you look again.
+  EOSE, failing with `<relay> closed the query: <message>` if any closes first, or with
+  `the demand observation closed` if the demand observation itself closes. Zero current demands is
+  not vacuously complete — it keeps waiting until at least one demand exists and every one of them
+  has reached EOSE. EOSE only says a relay caught up; it does not say a later accepted record has
+  reached the observation (see `wait_for_records`).
+- `wait_for_records` waits for that same EOSE condition on every current relay demand — the same
+  `<relay> closed the query: <message>` and `the demand observation closed` failures apply, and
+  zero demands is likewise never vacuously satisfied — *and* a caller predicate over the current
+  records and demands holds at the same instant, re-checking both together on every record or
+  demand change (failing with `the record observation closed` if the record observation itself
+  closes); a route added after it starts is picked up and awaited too. It returns the exact `Level`
+  that made the predicate true; read that returned value instead of taking a fresh snapshot
+  afterward, since the live value can have already moved on by the time you look again.
 - `wait_until` is the lower-level primitive both build on: given a `&mut Live<T>` and a predicate,
-  it rereads the live value and awaits a change until the predicate holds (or returns `Err` to stop
-  early on a value that can never become right — two winners, a closed REQ), returning the `Level`
-  that satisfied it. It consumes wakes from the view's own cursor, so reuse the same `&mut Live<T>`
-  across calls that should pick up where the last one left off — a fresh `.records()`/`.changes()`
-  view starts its own cursor from the current snapshot and shares no history with it.
+  it rereads the live value and awaits a change until the predicate holds, failing with
+  `the observation closed` if the live value itself closes first (or returning a caller-supplied
+  `Err` to stop early on a value that can never become right — two winners, a closed REQ), and
+  otherwise returning the `Level` that satisfied it. It consumes wakes from the view's own cursor,
+  so reuse the same `&mut Live<T>` across calls that should pick up where the last one left off —
+  a fresh `.records()`/`.changes()` view starts its own cursor from the current snapshot and
+  shares no history with it.
 
 ```rust
 use std::collections::BTreeSet;
@@ -274,5 +288,5 @@ plumbing around them.
 `run`, `Commands`, `Session`, `States`, `Output`, `CommandError`, `event_output`, `tags_output`,
 `KeyCommand`, `AccountCommand`, `ScopeCommand`, `live_author_request`, `subscribe_on`,
 `wait_for_eose`, `wait_for_records`, `wait_until`. See
-`examples/e2e/relay-query-routing-explorer/src/main.rs` for the one example app in this workspace
-that currently builds against this surface.
+`examples/e2e/relay-query-routing-explorer/src/main.rs` for the only Cargo workspace-member E2E
+app using this surface.
