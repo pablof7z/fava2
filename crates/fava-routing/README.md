@@ -124,10 +124,9 @@ changes for this request's lifetime. Before the first `routes()` call runs at al
 already armed every work's `changes()` cursor, so there is no gap in which an update could land
 and go unnoticed before the first pass.
 
-`Router::shutdown()` synchronously stops the router's admission of new work; its default is `async
-{}` and is correct only for a router that starts no background work of its own (like `FixedRelay`
-above). A router that does (like `fava-router-outbox`) returns a future that completes once that
-work's own task destructors have run; `Routing::shutdown` awaits every installed router's future.
+`Router` has no shutdown or stop method: a router with background work of its own (like
+`fava-router-outbox`) relies on ordinary last-handle-drop cleanup — see that crate's README for its
+own concrete case — rather than an engine-driven admission/completion protocol.
 
 ## Multiple passes
 
@@ -262,12 +261,19 @@ subscription still holds open stays open — routing does not own relay connecti
 An app normally gets its one shared `Routing` from `Fava::routing()` rather than constructing one
 directly with `Routing::new()` (used standalone in this README's examples, and by `Fava` itself).
 
-`Routing::install(routers)` installs the app's routers exactly once; it **panics** if called twice,
-or after `Routing::shutdown()`. Install it right after building `Fava`, before opening any route
-whose correctness depends on routers being present (routes opened earlier simply stay unrouted
-until install runs).
+`Routing::install(routers)` installs the app's routers exactly once; it **panics** if called twice.
+Install it right after building `Fava`, before opening any route whose correctness depends on
+routers being present (routes opened earlier simply stay unrouted until install runs).
 
-## Shutdown
+## Dropping the last handle
+
+`Routing` has no shutdown method. `Routing` is a cheap `Clone` handle sharing one engine; once every
+clone is dropped, the engine itself drops, which synchronously closes every route still registered
+with it (ending their live updates — each `Route` handle still held keeps reading its frozen last
+snapshot) and drops the installed routers. There is nothing to call and nothing to await: cleanup
+is an ordinary last-handle drop, the same mechanism every other owner in fava2 uses for its own
+state (what exactly drops for a given owner is that owner's own concern — see, for instance,
+`fava-router-outbox`'s README for what dropping its last route does to its cache and held tasks).
 
 ```rust
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing};
@@ -287,8 +293,6 @@ impl RouterWork for NeverFinishesWork {
     }
 }
 
-# #[tokio::main]
-# async fn main() {
 let routing = Routing::new();
 routing.install(Routers::new().with(NeverFinishes));
 
@@ -296,33 +300,12 @@ let route = routing.route(RouteRequest::read([Filter::new()], []));
 assert!(!route.snapshot().finished());
 let weak = route.downgrade();
 
-// Every synchronous effect — closing routes, stopping new admission — has already happened by
-// the time `shutdown()` returns the completion future; nothing here is deferred to polling it.
-let completion = routing.shutdown();
-assert!(!route.snapshot().finished()); // shutdown freezes the last state; it does not force completion
-assert!(weak.upgrade().is_none()); // the retained registration is released when its producer closes,
-                                    // regardless of `route` itself still being held and readable
-
-routing.clone().shutdown(); // calling it again (even via a clone, same shared engine) is harmless
-drop(routing.clone()); // the completion future does not borrow `Routing`; dropping a handle changes nothing
-completion.await; // waits out any router shutdown futures and tracked tasks (none here)
-
-// A route opened after shutdown is not a panic: it comes back closed, empty and unfinished.
-let late = routing.route(RouteRequest::read([Filter::new()], []));
-# }
+// `routing` is the only handle to this engine; dropping it drops the engine.
+drop(routing);
+assert!(!route.snapshot().finished()); // frozen at its last value, not forced to completion
+assert!(weak.upgrade().is_none()); // the retained registration is released when its producer
+                                    // closes, regardless of `route` itself still being held
 ```
-
-Calling `Routing::shutdown()` immediately (before its returned future is ever polled) closes every
-open route — ending their live updates, though each `Route` handle still reads its frozen last
-snapshot — and stops the engine from admitting new router work; the returned future only covers
-waiting for routers' own async `shutdown()` completions and routing's own background tasks to
-finish, and does not borrow `Routing` (a caller may drop every `Routing` handle immediately after
-calling it and still await the completion future). Calling `shutdown()` more than once is
-harmless. Dropping the last `Routing` handle without calling `shutdown()` triggers the same
-synchronous close effects (routes stop, admission stops) but does not wait for outstanding router
-work to finish. `Routing::route()` called after `shutdown()` does not panic — only `install()`
-does — it returns a `Route` that is already closed, with empty destinations and `finished: false`
-(see the example's `late` route above).
 
 ## API
 
@@ -346,7 +329,6 @@ struct Destination { relay: RelayUrl, filters: Vec<Filter>, covers: BTreeSet<Pub
 
 trait Router: Send + Sync + 'static {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork>;
-    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> { .. } // default: no-op
 }
 
 struct RouterObservation { destinations: Vec<Destination>, finished: bool }
@@ -386,11 +368,10 @@ impl WeakRoute { // Clone
     fn upgrade(&self) -> Option<Route>
 }
 
-impl Routing { // Clone; all clones share one engine
+impl Routing { // Clone; all clones share one engine; dropping the last clone drops the engine
     fn new() -> Self
-    fn install(&self, routers: Routers) // panics if called twice or after shutdown
+    fn install(&self, routers: Routers) // panics if called twice
     fn route(&self, request: RouteRequest) -> Route
-    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static
 }
 ```
 

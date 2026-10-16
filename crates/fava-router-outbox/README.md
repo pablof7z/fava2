@@ -86,7 +86,10 @@ routing.install(
 keeps no `Outbox` value to inspect or call directly after `install` — its relay-list knowledge is
 reachable only through the routes it then serves. `Outbox` itself retains plenty internally,
 though: two `fava.scoped` handles (one relay-free/cache-only, one against the fixed indexers — see
-below), its LRU cache, and the tasks backing each pubkey's held subscription. Installing two
+below), its LRU cache, and the tasks backing each pubkey's held subscription. `Outbox` has no
+shutdown or stop method of its own: every route it serves shares the same internal state through a
+strong handle, so the held per-pubkey tasks are aborted by an ordinary `Drop` once the last such
+route is gone — no engine-driven admission or completion step is involved. Installing two
 `Outbox`es is unusual but not prevented by this crate: each keeps its own independent cache.
 
 ## How it learns relay lists
@@ -192,7 +195,7 @@ let (writes, mut written) = mpsc::unbounded_channel();
 let (incoming, receiver) = mpsc::channel(2);
 assert!(
     session
-        .send(TransportSession { writer: Arc::new(Writer(writes)), incoming: receiver, completion: Box::pin(async {}) })
+        .send(TransportSession { writer: Arc::new(Writer(writes)), incoming: receiver })
         .is_ok()
 );
 let OutboundFrame::Req { subscription_id, .. } = written.recv().await.unwrap() else {

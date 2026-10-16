@@ -136,7 +136,7 @@ before it, if the app wants destinations found before `Fallback` has to cover th
 impl Fallback {
     fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self
 }
-impl Router for Fallback { .. } // see fava-routing's README for the trait itself; no shutdown override
+impl Router for Fallback { .. } // see fava-routing's README for the trait itself
 ```
 
 `fava-router-fallback` re-exports nothing; an external crate names `Routers`/`Router`/`RouteRequest`
