@@ -4,10 +4,12 @@ Durable publication intents: an app hands `Publications` one event and a resolve
 retains everything about delivering that one event — its targets, each relay's answer, whether
 routing is finished, and whether the app stopped it — across restarts. Encoding, files and
 retention belong to an app-supplied `PublicationStore`; `Publications` only tells it what changed
-and loads what it returns. Signing an unsigned event, finding destinations through routers, and
-sending to relays are all optional: `Publications::open` tracks durable intent and relay answers on
-its own; `Publications::open_with_delivery` additionally assembles real `fava-accounts`,
-`fava-routing` and `fava-relay` values to drive all three automatically.
+and loads what it returns. The publication owner an app actually gets — what `fava` assembles —
+always has signing, routing and relay delivery wired in, through `Publications::open_with_delivery`.
+`Publications::open` is the lower-level constructor underneath that: the same durable save/sink/
+store seam, without the delivery assembly, for a caller that wants to drive signing, routing and
+sending itself, or that only needs the durable ledger. It isn't a second, equally-finished way to
+run publications — delivery is what the product's actual publication owner has.
 
 ## State
 
@@ -26,6 +28,14 @@ its own; `Publications::open_with_delivery` additionally assembles real `fava-ac
 - An optional delivery assembly (`Accounts`, `Routing`, and a `Fn(RelayUrl, Option<PublicKey>) ->
   Relay` factory), set once at construction. Present or absent for the whole lifetime of one
   `Publications` value — there's no way to attach or detach it later.
+- Needing a Tokio runtime tracks delivery, not `Publications` itself: `resume` — the thing that
+  starts one publication's delivery task — calls `tokio::spawn`, which panics outside a runtime.
+  `open_with_delivery` calls `resume` once per record its `load` actually returns (an empty store
+  needs no runtime just to open), and a `publish` call that admits successfully calls it once more;
+  a `publish` call that returns `Err` (either `PublishError` variant) never reaches `resume` at all.
+  Storage-only `Publications::open` never calls `resume` — its `delivery` is `None`, and `resume`
+  returns immediately whenever it is — so neither constructing nor publishing through it needs a
+  Tokio runtime.
 - One cancellation token per publication currently being delivered, shared across every `Clone` of
   one `Publications` value. A running delivery task holds its own clone of `Publications`, so
   dropping every clone the caller holds doesn't stop it by itself — only `stop`, or the task
@@ -47,11 +57,18 @@ relay it's supposed to reach), `answers` (what each relay that answered said), `
 (whether a router-discovered target set can still grow) and `stopped` (whether the app ended its
 delivery). `unanswered_relays()` is `targets` minus the keys of `answers`.
 
-`publish` can refuse admission before anything is retained, two ways: `PublishError::NoDeliveryPath`
-for a scope with relay work turned off entirely, or with an empty exclusive set and no routers in
-play (`ResolvedScope::relays()` false, or `work_relays()` empty with `uses_routers()` false),
-checked before the store is touched at all; and `PublishError::Store(StoreFailure)` when that first
-`save` fails. Neither leaves any trace in the store — there is no record to retry.
+`publish` can refuse admission before anything is retained, two ways. `PublishError::NoDeliveryPath`
+is for a scope with relay work turned off entirely, or with an empty exclusive set and no routers in
+play (`ResolvedScope::relays()` false, or `work_relays()` empty with `uses_routers()` false); it's
+checked before the store is touched at all, so it never calls `save` and leaves nothing to retry.
+`PublishError::Store(StoreFailure)` is for a failure of that first `save` itself. That failure means
+`Publications` retains no in-memory entry for the attempt, pushes nothing through the `RecordSink`,
+starts no delivery task, and returns no `PublicationId` — it does *not* mean the backend has no
+physical trace at all. Whether a failed `save` left a partially- or fully-written record on disk is
+the adapter's own write-atomicity contract, not something `Publications` controls or checks. If a
+later `load` (on a subsequent `open`/`open_with_delivery`) does find a record from it anyway, that
+record is loaded and treated exactly like any other restored one, resuming whatever work it's still
+missing if delivery is attached.
 
 ### The store contract
 
@@ -63,12 +80,18 @@ pub trait PublicationStore: Send + Sync + 'static {
 ```
 
 `load` runs exactly once, at `Publications::open`/`open_with_delivery`, to seed the in-memory
-ledger; the order of its result doesn't matter. `save` receives one publication's complete current
-record, every time anything about it changes durably — there is no partial update and no `delete`.
-An implementation already keyed by id is expected to replace whatever it has stored for that id each
-call; `fava-publications-store-json`'s `JsonPublicationStore` is the real, persistent one built this
-way (see that crate's own README); the in-memory stand-in in [Using it](#using-it) below does it
-with a `retain`-then-`push` and is only that — volatile, not a durable provider.
+ledger; the order of its result doesn't matter, but a `load` failure aborts construction entirely —
+`open`/`open_with_delivery` propagate it as `Err(StoreFailure)` and produce no `Publications` value
+at all, so there's nothing yet to call `publish`/`answer`/`stop`/`publication` on. `save` receives
+one publication's complete current record, every time anything about it changes durably — there is
+no partial update and no `delete`. An implementation already keyed by id is expected to replace
+whatever it has stored for that id each call; `fava-publications-store-json`'s
+`JsonPublicationStore` is the real, persistent one built this way (see that crate's own README); the
+in-memory stand-in in [Using it](#using-it) below does it with a `retain`-then-`push` and is only
+that — volatile, not a durable provider. `PublicationRecord`, `PublicationId` and `RelayAnswer` all
+derive `serde::{Serialize, Deserialize}` (so do `EventRecord` and `ResolvedScope`, the nested types
+a record carries) — an implementation can lean on that directly instead of writing its own
+encoding, which is exactly what `JsonPublicationStore` does.
 
 `save` runs under different conditions depending on the caller. `publish`'s own first `save` runs
 before the in-memory records map is touched at all, with no lock held. Every later
@@ -112,7 +135,12 @@ still does). An `Accepted` answer sets that relay's observed timestamp (`Refused
 i.e. still only "intended"). Nothing in `PublicationRecord` aggregates these into one pass/fail
 outcome for the whole publication — a `Refused` from one relay doesn't stop delivery to the others,
 and doesn't set any flag; a caller wanting "is this publication done" reads `targets`, `answers` and
-`unanswered_relays()` itself.
+`unanswered_relays()` itself. Two things the product's own spec states as settled requirements
+aren't implemented against today's `PublicationRecord`/`Publications` at all: watching one
+publication's destinations and answers change without re-reading `publication(id)` yourself
+(`docs/specs/publications.md` A16), and an app-defined "done" condition over them instead of a
+caller deriving one itself (A13a). Neither has a settled interface yet — this isn't a case of an
+existing method or field being incomplete, the capability itself doesn't exist here.
 
 With `open_with_delivery`, every destination without a settled answer is held with
 `relay.send(event)` (`fava-relay`'s own contract: it keeps the relay connected, resends after a
@@ -154,14 +182,23 @@ A missing or currently-unavailable signer for `author`, an unknown account, or n
 at all are **not** errors on this path: `fava-accounts`'s scheduler simply leaves the request
 waiting and re-checks it on every later account-state change, for as long as it's retained.
 `SignError::NoCurrentAccount`/`UnknownAccount`/`SignerUnavailable` come from `Accounts::sign`, the
-separate, immediate, non-waiting method `fava`'s own `Fava::sign` uses for interactive signing —
-`wait_and_sign` never produces them.
+separate, immediate, non-waiting method reachable as `Scoped::sign` (via `fava`'s `Fava::scoped`/
+`Fava::default`) for interactive signing — `wait_and_sign` never produces them. Whether that
+app-facing `sign` should itself become a thin wrapper over the same waiting request `wait_and_sign`
+uses, so there's one signing path instead of two, is flagged open in the product's own spec
+(`docs/specs/accounts.md` A6) — unresolved, not a settled design either way; that's a different,
+undecided question from whichever `Signer` trait async interface the spec separately parks
+(`docs/specs/accounts.md` A5), which this crate has no part in.
 
 Either of the last two outcomes above ends the per-publication delivery task the same way: nothing
 is written to `PublicationRecord` about why, no `PublishError`-like type is produced, and the draft
 stays unsigned. This is a runtime delivery failure, separate from durable intent and from relay
 answers: no relay is contacted for it, no `RelayAnswer::Refused` is recorded, and nothing marks the
-publication done or failed. There is no public method to retry it; `resume`, the only thing that
+publication done or failed. Making a signing failure like this visible to the app is a stated
+product requirement, not an implemented one: `docs/specs/publications.md` (A7) calls for the
+publication to end with a `PublicationError::Signing(message)` fact; today's `PublicationRecord` has
+no classification like it, and the interface that would add one is unsettled, not just missing.
+There is no public method to retry it; `resume`, the only thing that
 starts a delivery task for an already-admitted publication, is private. `stop(id)` cancels a
 publication's delivery task outright, including a signing wait still in progress, without erasing
 its durable intent; `answer(id, ...)` keeps working on it regardless — delivery state and the
@@ -178,6 +215,12 @@ adds every relay it names to `targets` as it reports them — including while th
 unsigned or other relays already have answers — until the route reports `finished()`, at which point
 `routing_finished` becomes `true` and the route is dropped. Publications knows nothing about how a
 router decides; that contract, and what a real one looks like, is `fava-routing`'s own README.
+
+Only delivery ever flips `routing_finished` — that happens inside `apply_route`, which only runs
+during `open_with_delivery`'s delivery work. A publication admitted through storage-only
+`Publications::open` with a non-exclusive scope (`uses_routers()` true) starts with
+`routing_finished: false` at `publish()` time and stays `false` forever on that `Publications`
+value: there's no delivery there to ever finish it.
 
 ## API
 
