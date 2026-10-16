@@ -604,7 +604,15 @@ impl Accounts {
                         .wake_generation
                         .lock()
                         .expect("Accounts worker wake poisoned");
-                    while *generation == observed_generation && inner.upgrade().is_some() {
+                    // `inner.upgrade()` would do here too, but it creates a
+                    // strong `Arc<Inner>`: if that upgrade is itself what
+                    // takes the strong count to zero on drop, `Drop for
+                    // Inner` runs on this same thread while `generation` is
+                    // still held, and it calls `wake_workers`, which locks
+                    // `wake_generation` itself — a self-deadlock on a
+                    // non-reentrant mutex. `strong_count` only reads the
+                    // count; it can't trigger a drop.
+                    while *generation == observed_generation && inner.strong_count() != 0 {
                         generation = scheduler_runtime
                             .wake
                             .wait(generation)
