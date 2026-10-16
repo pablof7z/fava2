@@ -30,11 +30,14 @@ backend's. `read_named` resolves the bodies and relay facts for `names.ids`, eve
 the backend holds, and — for each coordinate in `names.addresses` — whichever event it was last
 told is that coordinate's current fact. A backend does not recompute a "newest" itself by comparing
 `created_at`: it only remembers whatever its caller (ordinarily `fava-events`, which owns
-replacement and tie-breaking) most recently directed it to keep via `write`. `count`/`contains`/
-`remove` are physical bookkeeping over whatever the backend currently retains. What a backend keeps
-available after `remove` (for example, deletion or coordinate facts outlasting the removed record
-row) is each engine's own retention choice, not part of this contract — see
-`fava-event-store-sqlite`'s README for its own policy.
+replacement and tie-breaking) most recently directed it to keep via `write`. `count`/`contains` are
+physical bookkeeping over whatever the backend currently retains; `remove` retires current record
+rows, but a backend must still answer `read_named` correctly afterward — forgetting a deletion fact
+or a coordinate's last-directed fact once the record row that produced it is gone would let a
+deleted or already-superseded event resurrect if it ever arrived again, which is exactly what
+`remove`-ing the superseded row while keeping the fact is relied on to prevent. How a backend
+physically represents that retained state is its own choice; this contract neither mandates a
+layout for it nor any particular retention-limit or eviction policy.
 
 ### `EventCache` — what `Events` asks of a cache
 
@@ -67,17 +70,18 @@ thread and failure counters, generic over any `B: StoreBackend + Clone + Send + 
 - As an `EventCache`, `read` combines one candidate read with one support read into a `CacheRead`;
   if either physical call fails, the whole contribution is empty (see Using it). The support call
   always asks with `names.ids` empty: candidate bodies and relay facts already came from the
-  candidate read, so support only needs to supply what candidates cannot — deletion facts and
-  coordinate winners for the candidates' own coordinates.
+  candidate read, so support only needs to supply what candidates cannot — deletion facts and the
+  last-directed coordinate fact for the candidates' own coordinates.
 - `persist` only enqueues, over an unbounded channel, so it never blocks waiting for room or for the
-  write to land. A dedicated, detached writer thread (spawned by `EventStore::new`, with no join
-  handle kept) applies `write` then `remove`, in submission order, off the caller's path; a failed
-  write skips that command's `remove` too. There is no `shutdown`/`flush` method at all, here or
-  anywhere else in fava2: dropping every clone of the `EventStore` drops every clone of the
-  channel's sender, and once that count reaches zero the writer finishes draining whatever was
-  already queued and exits on its own — the same last-handle-drop pattern every owner in fava2
-  uses. There is no completion signal to await that drain, and no guarantee a queued-but-not-yet-
-  applied write survives the process exiting first.
+  write to land: the call does not *wait* for the write to apply, but it also makes no promise that
+  it returns *before* the write applies — the writer thread may already have applied it concurrently
+  by the time `persist` returns. A dedicated, detached writer thread (spawned by `EventStore::new`,
+  with no join handle kept) applies `write` then `remove`, in submission order, off the caller's
+  path; a failed write skips that command's `remove` too. `EventStore` has no `shutdown`/`flush`
+  method: dropping every clone of the `EventStore` drops every clone of the channel's sender, and
+  once that count reaches zero the writer finishes draining whatever was already queued, then exits
+  — with no signal back to any caller that the drain finished, and no guarantee a queued-but-not-
+  yet-applied write survives the process exiting first.
 - `status()` returns `EventStoreStatus { read_failures, write_failures }`, the only visibility into
   physical failures this crate gives; no query, selection or observation surfaces one.
 - `count` is deliberately not proxied: it is each backend's own operation, not runtime work.
@@ -224,20 +228,60 @@ assert_eq!(support.deletions, vec![Arc::clone(deletion.event())]); // retained p
 assert_eq!(support.newest.get(&coordinate), Some(new.event())); // the last-directed fact, not recomputed
 ```
 
-### Compose the runtime over a real backend
+### Compose the runtime over a real backend, and prove a queued write actually applies
 
 `EventStore::new` takes ownership of a backend and exposes it as an ordinary read-only `Source`
 and, through `EventCache`, as what `fava-events` composes a cache from. `fava-event-store-sqlite`'s
 `SqliteStoreBackend` is the real, production `StoreBackend`; wrapping it here is the same thing
 `fava-events` does.
 
+`persist` gives no flush, join or completion receipt (see Contracts), so proving a queued write
+actually reaches physical storage — rather than just showing the call compiles — needs a way to
+notice the real write happening without polling or guessing at timing. The backend below is a
+thin, test-only delegate: every physical method forwards unchanged to a real `SqliteStoreBackend`;
+`write` additionally signals a channel once the real, physical write call has returned. Waiting on
+that channel blocks until the actual write happened — not until some elapsed time has passed.
+
 ```rust
+use std::collections::BTreeSet;
+use std::sync::mpsc;
 use std::sync::Arc;
 
-use fava_event_model::{Event, EventRecord, Source};
+use fava_event_model::{Event, EventRecord, Names, Source, Supporting};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::SqliteStoreBackend;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, Timestamp};
+use nostr::prelude::{EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, Timestamp};
+
+#[derive(Clone)]
+struct ObservedWrites {
+    inner: SqliteStoreBackend,
+    applied: mpsc::Sender<()>,
+}
+
+impl StoreBackend for ObservedWrites {
+    type Error = <SqliteStoreBackend as StoreBackend>::Error;
+
+    fn write(&self, records: &[EventRecord]) -> Result<(), Self::Error> {
+        self.inner.write(records)?; // the real, physical write — not stubbed
+        let _ = self.applied.send(()); // signaled only once that write actually returned
+        Ok(())
+    }
+    fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
+        self.inner.read(filters)
+    }
+    fn read_named(&self, names: &Names) -> Result<Supporting, Self::Error> {
+        self.inner.read_named(names)
+    }
+    fn count(&self) -> Result<u64, Self::Error> {
+        self.inner.count()
+    }
+    fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
+        self.inner.contains(id)
+    }
+    fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
+        self.inner.remove(ids)
+    }
+}
 
 let keys = Keys::generate();
 let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "hello")
@@ -246,23 +290,17 @@ let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "hello")
     .unwrap();
 let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
 
-let backend = SqliteStoreBackend::open(":memory:").unwrap();
-let physical = backend.clone(); // every clone shares the same connection, not a copy of it
+let (applied_tx, applied_rx) = mpsc::channel();
+let backend = ObservedWrites { inner: SqliteStoreBackend::open(":memory:").unwrap(), applied: applied_tx };
 let store = EventStore::new(backend);
 let filter = Filter::new().kind(Kind::TextNote);
 
 assert!(store.select(&[filter.clone()]).is_empty());
 
-// `persist` only enqueues the write; there is no flush, join or completion receipt to wait on (see
-// Contracts). This call demonstrates that it compiles and returns immediately — not that the write
-// has landed by the time it returns.
-store.persist(vec![record.clone()], Default::default());
+store.persist(vec![record.clone()], BTreeSet::new()); // enqueued: does not wait for the write to apply
 
-// To prove a write is physically visible without relying on the writer thread's timing, write
-// through the retained backend clone directly instead: `StoreBackend::write` is synchronous, and
-// because clones share one connection, the store's own reads see it at once.
-physical.write(std::slice::from_ref(&record)).unwrap();
-assert_eq!(store.select(&[filter]), vec![record]);
+applied_rx.recv().unwrap(); // blocks until the real write actually ran — no polling, no fixed timeout
+assert_eq!(store.select(&[filter]), vec![record]); // the queued write really reached real SQLite
 ```
 
 ### Read one complete cache contribution

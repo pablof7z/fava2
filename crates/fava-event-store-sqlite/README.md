@@ -19,6 +19,28 @@ is a cheap `Clone`: every clone shares the same connection, behind the same mute
 There is one connection, not a pool: every read and every write serializes through that one mutex —
 two clones cannot read concurrently any more than one clone reading twice at once could.
 
+```rust
+use std::sync::Arc;
+
+use fava_event_model::{Event, EventRecord};
+use fava_event_store::StoreBackend;
+use fava_event_store_sqlite::SqliteStoreBackend;
+use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, Timestamp};
+
+let keys = Keys::generate();
+let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "hello")
+    .custom_created_at(Timestamp::from_secs(1))
+    .finalize(&keys)
+    .unwrap();
+let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
+
+let backend = SqliteStoreBackend::open(":memory:").unwrap();
+let other = backend.clone();
+
+backend.write(std::slice::from_ref(&record)).unwrap(); // written through one clone
+assert_eq!(other.read(&[Filter::new().kind(Kind::TextNote)]).unwrap(), vec![record]); // visible through another
+```
+
 ## Writing and reading records
 
 `write`, `read`, `count` and `contains` behave exactly as `StoreBackend` specifies: `write` persists
@@ -110,11 +132,15 @@ assert_eq!(stored.relays().get(&relay), Some(&Some(observed_at))); // the second
 ## Support facts outlive a removed record
 
 `read_named` resolves bodies/relay facts for `names.ids`, every deletion event the backend holds,
-and the newest event per coordinate in `names.addresses`. Deletion and coordinate facts are kept
-even after the record row they came from is physically `remove`d — `remove` only deletes the
-current-record row; it does not forget what that record most recently told the cache about
-deletions or replaceable/addressable coordinates. This is what lets a cache serve those facts to a
-caller like `fava-events` after it has already told the backend to retire the superseded rows.
+and — for each coordinate in `names.addresses` — whichever event this backend was last directed to
+keep as that coordinate's current fact (`fava-event-store`'s own contract: a backend never elects a
+"newest" itself by comparing `created_at`, it only remembers what it was last told). Deletion and
+coordinate facts are kept even after the record row they came from is physically `remove`d —
+`remove` only deletes the current-record row; it must not forget what that record most recently
+told the cache about deletions or replaceable/addressable coordinates, since forgetting either would
+let a deleted or already-superseded event resurrect if it arrived again. This is what lets a cache
+keep answering a caller like `fava-events` correctly after it has already told the backend to retire
+the superseded rows.
 
 ```rust
 use std::collections::BTreeSet;
@@ -141,7 +167,7 @@ fn record(event: Event) -> EventRecord {
 let backend = SqliteStoreBackend::open(":memory:").unwrap();
 let keys = Keys::generate();
 let old = record(event(&keys, Kind::Metadata, 1, [])); // replaceable coordinate, superseded
-let new = record(event(&keys, Kind::Metadata, 2, [])); // same coordinate, the winner
+let new = record(event(&keys, Kind::Metadata, 2, [])); // same coordinate, written after `old`
 let deletion = record(event(&keys, Kind::EventDeletion, 3, [Tag::event(old.id())]));
 let coordinate = old.event().coordinate().unwrap();
 
@@ -153,42 +179,27 @@ let support = backend
     .unwrap();
 
 assert_eq!(support.deletions, vec![Arc::clone(deletion.event())]); // the deletion fact survived removal
-assert_eq!(support.newest.get(&coordinate), Some(new.event())); // so did the coordinate's winner
+assert_eq!(support.newest.get(&coordinate), Some(new.event())); // so did the last-directed coordinate fact — `new` was written last, which is why it won, not because of its `created_at`
 ```
 
 ## Composing with `fava-event-store`
 
 `SqliteStoreBackend` is an ordinary `StoreBackend`; wrap it in `fava_event_store::EventStore` to get
-the asynchronous-write cache runtime `fava-events` expects (see that crate's own README for the
-runtime's own contract — only the backend is this crate's concern). `EventStore::persist` only
-enqueues a write for a detached background thread; it has no flush, join or completion receipt, so
-proving a write landed means writing through a retained backend clone directly instead — synchronous,
-and visible at once through any other clone, since every clone shares the one connection.
+the asynchronous-write cache runtime `fava-events` expects — only the backend is this crate's
+concern, so `persist`'s own asynchronous-queuing contract, and a real proof of a queued write
+reaching this same `SqliteStoreBackend`, are in `fava-event-store`'s own README rather than repeated
+here.
 
 ```rust
-use std::sync::Arc;
-
-use fava_event_model::{Event, EventRecord, Source};
-use fava_event_store::{EventCache, EventStore, StoreBackend};
+use fava_event_model::Source;
+use fava_event_store::EventStore;
 use fava_event_store_sqlite::SqliteStoreBackend;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, Timestamp};
-
-let keys = Keys::generate();
-let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "hello")
-    .custom_created_at(Timestamp::from_secs(1))
-    .finalize(&keys)
-    .unwrap();
-let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
+use nostr::prelude::{Filter, Kind};
 
 let backend = SqliteStoreBackend::open(":memory:").unwrap();
-let physical = backend.clone(); // shares the same connection as the one the store wraps
 let store = EventStore::new(backend);
-let filter = Filter::new().kind(Kind::TextNote);
 
-store.persist(vec![record.clone()], Default::default()); // enqueued; returns before the writer sees it
-
-physical.write(std::slice::from_ref(&record)).unwrap(); // synchronous: lands on the shared connection now
-assert_eq!(store.select(&[filter]), vec![record]);
+assert!(store.select(&[Filter::new().kind(Kind::TextNote)]).is_empty());
 ```
 
 ## Errors
