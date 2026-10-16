@@ -2249,9 +2249,10 @@ as directions on how agents work with the user.
   guide. The "Choosing relays" guide is renamed "Routing". The first guide is to be tracked,
   written as an outline first, reviewed, then written in full and reviewed again.
 
-- The user judged the merged pilot README's style settled but its coverage incomplete, and asked
-  for every public item explained with usage examples, authorizing the remaining crates' READMEs
-  once `fava-events` is corrected, without a further gate:
+- The user asked for fuller coverage of the merged pilot README — every public item explained with
+  usage examples, not just named — and authorized the remaining crates' READMEs once `fava-events`
+  is corrected, without a further gate. This is a coverage demand, not an approval of the pilot's
+  style:
 
   > the fava-events readme still needs work; any and all public functions, methods, APIs, tokio
   > channels, etc, should be explained, including code samples; right now it mentions a bunch of
@@ -2291,9 +2292,10 @@ as directions on how agents work with the user.
   >
   > are you going to do something or are you just amusing me?
 
-  Current conversation; exact message time and session are not established. The guide read as a
-  nearly-complete draft and a chronology of corrections instead of the requested outline (what
-  each section covers and what would illustrate it); it kept a rejected design ("a separate watch
-  call with its own code path") as a stated non-feature instead of simply not having it. Both
-  failures match the first `fava-events` README's rejection: narrated form over a normal technical
-  document, and restating a correction instead of just applying it.
+  Current conversation; exact message time and session are not established. Two separate
+  failures: the outline did not match what was asked (which sections, what each covers, what
+  would illustrate it) — what was delivered instead read like a nearly-complete guide draft. The
+  guide itself also failed on its own terms: it kept a rejected design ("a separate watch call
+  with its own code path") as a stated non-feature instead of simply not having it, and its prose
+  was narrated and noisy rather than a normal technical document — the same style failure as the
+  first `fava-events` README's rejection.

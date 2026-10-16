@@ -1660,12 +1660,12 @@ written first as a reviewed outline, then written in full and reviewed again bef
 >
 > correct fava-events and write/review the remaining crates' readmes
 
-Current conversation; exact message time and session are not established. The merged pilot's style
-(A9, A10) stands; this asks for completeness: every public function, method, trait and type a
-consumer touches, including anything that might look like a channel, gets its purpose, inputs,
-outputs, and a usable code example, not a signature catalogue. Fixing `fava-events` against this is
-no longer a pilot needing separate sign-off before the rest: the remaining crates' READMEs are
-authorized once it lands.
+Current conversation; exact message time and session are not established. This is a coverage
+demand, not an approval of the pilot's style (A9, A10 stand on their own, not because of this):
+every public function, method, trait and type a consumer touches, including anything that might
+look like a channel, gets its purpose, inputs, outputs, and a usable code example, not a signature
+catalogue. Fixing `fava-events` against this is no longer a pilot needing separate sign-off before
+the rest: the remaining crates' READMEs are authorized once it lands.
 
 > so I did ask for an outline and what each section would cover and, if any, what
 > artifacts/materail would be used to illustrate. But that's not what you gave me, is it?
@@ -1690,12 +1690,13 @@ authorized once it lands.
 > are you going to do something or are you just amusing me?
 
 Current conversation; exact message time and session are not established. Rejects the first
-internals architecture guide (landed in commit `2101225`) for the same failure as the first
-`fava-events` README (A10): it read as a nearly-complete draft and a chronology of corrections
-instead of the requested outline of what each section covers and what illustrates it, and it kept
-a rejected design ("a separate watch call with its own code path") stated as a non-feature instead
-of simply not having it. Also objects to a direct question being routed through a subagent instead
-of answered directly.
+internals architecture guide (landed in commit `2101225`) for two separate failures: the outline
+did not match what was asked (which sections, what each covers, what illustrates it) — what was
+delivered instead read like a nearly-complete guide draft; and the guide itself kept a rejected
+design ("a separate watch call with its own code path") stated as a non-feature instead of simply
+not having it, with prose that was narrated and noisy rather than a normal technical document — the
+same style failure as the first `fava-events` README (A10). Also objects to a direct question
+being routed through a subagent instead of answered directly.
 
 ### Unsourced
 
@@ -1823,6 +1824,7 @@ target-design authority, completeness, plain language, and no invented behavior 
 user sees it; it reads as state ownership and exposure, not a changelog.
 
 Names are reviewed and signed by the user through Symbol Gate ([Product](product.md)). The policy
-on `master` (`.symbol-gate/policy.toml`) covers all 21 current library crates;
+on `master` (`.symbol-gate/policy.toml`) covers all 18 current library crates (verified against its
+`roots` list; the crate-README rollout's 21-crate scope is a separate, independent count);
 no build or test step runs it, and merges do not
 wait on it (A7).
