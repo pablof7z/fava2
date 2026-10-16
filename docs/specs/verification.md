@@ -653,14 +653,10 @@ replaced. It does not withdraw eventual user-facing proof.
   target to the `//crates/...` pattern, so its tests do not run; nothing else checks parity between
   Cargo and Bazel.
 - A20. The test gate is a pattern, not a list: `//crates/...` and `//examples/...` cover every declared
-  test target, including `//crates/fava:scoped_api` and each crate's `doc`.
+  test target, including each crate's `doc`.
   `//examples/crates/event-samples:{fetch-events,sign-events,tests,doc}` were repaired so those
-  targets build and test again. Separately: `fava`'s multiplexing benchmark, `fava-events`'s matcher
-  module and ingest benchmark, and `fava-subscriptions`'s sync benchmark have no source files in the
-  current tree (A9/A10 describe what they measured when they existed), so there is currently no
-  benchmark capability for any of them; reconciling each crate's Bazel declarations with that and
-  restoring the capability, if wanted, are both separate, bounded work tracked elsewhere, not done
-  here.
+  targets build and test again. Current benchmark consumer capability is described in the
+  Benchmarks section below, not repeated here.
 - A21. fava2 has no gate against `_compat`, `_legacy` or deprecated code. Open: whether the user's
   2026-07-28 support for such a gate survives the user's 2026-08-15 demands to delete CI checks;
   recommendation: no gate, following the 2026-08-15 demands.
