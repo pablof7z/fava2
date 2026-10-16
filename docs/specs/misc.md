@@ -1824,7 +1824,8 @@ target-design authority, completeness, plain language, and no invented behavior 
 user sees it; it reads as state ownership and exposure, not a changelog.
 
 Names are reviewed and signed by the user through Symbol Gate ([Product](product.md)). The policy
-on `master` (`.symbol-gate/policy.toml`) covers all 18 current library crates (verified against its
-`roots` list; the crate-README rollout's 21-crate scope is a separate, independent count);
+on `master` (`.symbol-gate/policy.toml`) covers the 18 product library roots under `crates/`
+(verified against its `roots` list); README scope also includes three supporting libraries under
+`examples/crates/`, a separate, independent count;
 no build or test step runs it, and merges do not
 wait on it (A7).
