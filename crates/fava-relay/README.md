@@ -132,10 +132,6 @@ or the transport's error text. The first call to `nip11()` always starts one HTT
 without opening a WebSocket; it also arms every connection opened afterwards (for whatever reason)
 to fetch again once connected. See [State](#state).
 
-There is no explicit shutdown: a `Relay` (and everything it owns — its connection, its retained
-`Req`s and `Send`s) stops the same way everything else in `fava2` does, by its last strong handle
-dropping (see [State](#state)). An app that wants a relay to stop simply stops holding it.
-
 ## Scope
 
 - **NIP-42 AUTH, NIP-45 COUNT, observing `NOTICE`.** These belong to `Relay` — answering AUTH,
@@ -261,9 +257,7 @@ closure are that crate's contract, used here as shown below.
 ## Using it
 
 Every example below defines a small in-process `Transport` to stand in for a real network
-connection; `fava-transport-websocket`'s README shows the real one talking to an actual relay. None
-of these examples calls anything to stop the relay: each just stops giving it demand (dropping its
-`Req`/`Send` handles) or lets `main` end, which is how a real app ends one too — see [State](#state).
+connection; `fava-transport-websocket`'s README shows the real one talking to an actual relay.
 
 ### Send an event through a real sink, then watch the relay disconnect on its own
 
@@ -482,22 +476,47 @@ async fn main() {
     };
     assert_ne!(new_subscription_id, subscription_id);
 
-    // `second` was the last holder of the old (already-written) subscription:
-    // dropping it closes that one — the next frame read, not some earlier
-    // premature `CLOSE` a bug would have to produce out of order, since
-    // nothing else writes to this queue in between.
+    // A third, distinct-filter `Req` proves the old subscription is still
+    // untouched at this point, within one bounded pass: `write_pending`
+    // writes every subscription that needs one in a single call, in
+    // ascending subscription-id order (ids are assigned "fava-1", "fava-2", ...
+    // in this relay, and plain string order matches creation order for as
+    // long as none has reached two digits, true of this whole example). The
+    // old subscription's id sorts before this third one's, so if it had been
+    // wrongly left closable, its `CLOSE` would be written first in this same
+    // pass and show up here instead of the `REQ` this asserts on.
+    let third = relay.request(vec![Filter::new().kind(Kind::Reaction)]);
+    let third_subscription_id = match written.recv().await.unwrap() {
+        OutboundFrame::Req { subscription_id, filters } => {
+            assert_eq!(filters, vec![Filter::new().kind(Kind::Reaction)]);
+            subscription_id
+        }
+        other => panic!("expected REQ, got {other:?}"),
+    };
+
+    // `second` was the last holder of the old subscription: dropping it
+    // closes that one.
     drop(second);
     assert!(matches!(
         written.recv().await,
         Some(OutboundFrame::Close { subscription_id: closed }) if closed == subscription_id
     ));
-
-    // `first` is now the new subscription's only holder; dropping it closes that one too.
+    // `first` was the refiltered subscription's only holder; dropping it closes that one.
     drop(first);
     assert!(matches!(
         written.recv().await,
         Some(OutboundFrame::Close { subscription_id: closed }) if closed == new_subscription_id
     ));
+    // `third` was the reaction subscription's only holder; dropping it closes that one.
+    drop(third);
+    assert!(matches!(
+        written.recv().await,
+        Some(OutboundFrame::Close { subscription_id: closed }) if closed == third_subscription_id
+    ));
+
+    // Nothing else is retained now; the queue holds no further frames once
+    // the relay, with no demand left, drops this connection's writer.
+    assert_eq!(written.recv().await, None);
 }
 ```
 
@@ -690,6 +709,9 @@ async fn main() {
 
 ### Encode and decode NIP-01 frames
 
+`WireError` carries only encoding/decoding failures, nothing else, and has no public constructor —
+it only ever comes back from `encode`/`decode` themselves.
+
 ```rust
 use fava_relay::{InboundFrame, OutboundFrame, decode, encode};
 use nostr::prelude::{EventBuilder, FinalizeEvent, EventId, Keys, Kind};
@@ -710,4 +732,12 @@ assert_eq!(
         message: Some("stored".into()),
     })
 );
+
+// A well-formed frame of a kind this crate does not handle (NIP-42 `AUTH`,
+// unimplemented — see Scope) decodes to `Ok(None)`: recognized JSON, nothing
+// to report.
+assert_eq!(decode(r#"["AUTH","challenge-string"]"#).unwrap(), None);
+
+// Text that isn't even a JSON array is a decoding failure, not a missing frame.
+assert!(decode("not json").is_err());
 ```
