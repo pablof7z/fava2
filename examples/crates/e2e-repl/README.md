@@ -15,10 +15,14 @@ $me = /account add-signer $bob.secret_key
 ## Behaviour
 
 - **Lines.** `/command words`, `$name = /command words`, `#` comments, blank lines. A word in
-  double quotes keeps its spaces (`\"` and `\\` escape, and nothing else does); an unquoted word is
-  split on spaces. Only a whole unquoted word `$name(.field|.N)*` or `$env.NAME` is replaced, by a
-  scalar — a record or a list field can't be read mid-word, and a `$name` with no such binding
-  fails the line.
+  double quotes keeps its spaces (`\"` and `\\` escape, and nothing else does) and is never
+  resolved: a quoted `"$x"` is the literal text `$x`. `$` is special only at the very start of a
+  whole unquoted word: `$name(.field|.N)*` reads a bound variable, `$env.NAME` reads an
+  environment variable (erroring if it isn't set; `$env` itself can never be the target of a `=`
+  binding). A `$` anywhere else in an unquoted word (`a$l`, `-$l`, a reference with a malformed
+  trailing segment) is left as ordinary literal text, not an error. A well-formed reference does
+  fail the line, though: resolving to an unbound name, a missing field, or a value that is itself
+  a `Record`/`List` rather than a scalar (`Null` resolves to the text `null`) all fail it.
 - **Modes.** A terminal runs interactively: line editing and session history (`reedline`), Tab
   completes command names and flags from the app's own `clap` tree, and a missing required argument
   is asked for instead of failing the line. Any other input (a pipe, a file) runs as a script: each
@@ -97,22 +101,32 @@ optional physical cache the `Fava` is built with and defaults to `None`. See
 These are what an app's own commands call to open and wait on a read; none of them are commands
 themselves.
 
+None of these have a deadline of their own — the command engine's 30-second deadline (see
+Behaviour) is what actually bounds a call to one of them from inside a command; called from
+anywhere else, they wait exactly as long as the condition takes to become true.
+
 - `subscribe_on` opens one scoped subscription restricted to exactly one relay (`exclusive_relays`
   set to that relay alone, `on_relays` cleared), the shape every shared read helper below assumes.
 - `live_author_request` builds a `fava::Request` whose filter's `authors` tracks a
   `Live<BTreeSet<PublicKey>>`: replacing the author set refilters the existing subscription instead
   of opening a new one.
 - `wait_for_eose` waits until every one of a subscription's current relay demands has reached
-  EOSE, failing if any closes first. EOSE only says a relay caught up; it does not say a later
-  accepted record has reached the observation (see `wait_for_records`).
-- `wait_for_records` waits until every current relay demand has reached EOSE *and* a caller
-  predicate over the current records and demands holds, re-checking both on every record or demand
-  change; a route added after it starts is picked up and awaited too.
+  EOSE, failing if any closes first. Zero current demands is not vacuously complete — it keeps
+  waiting until at least one demand exists and every one of them has reached EOSE. EOSE only says
+  a relay caught up; it does not say a later accepted record has reached the observation (see
+  `wait_for_records`).
+- `wait_for_records` waits for that same EOSE condition on every current relay demand — likewise
+  not vacuously satisfied by zero demands — *and* a caller predicate over the current records and
+  demands holds at the same instant, re-checking both together on every record or demand change; a
+  route added after it starts is picked up and awaited too. It returns the exact `Level` that made
+  the predicate true; read that returned value instead of taking a fresh snapshot afterward, since
+  the live value can have already moved on by the time you look again.
 - `wait_until` is the lower-level primitive both build on: given a `&mut Live<T>` and a predicate,
   it rereads the live value and awaits a change until the predicate holds (or returns `Err` to stop
-  early on a value that can never become right — two winners, a closed REQ). It consumes wakes from
-  the view's own cursor, so a later `live.changed()` on the same view waits only for a change after
-  this call returned.
+  early on a value that can never become right — two winners, a closed REQ), returning the `Level`
+  that satisfied it. It consumes wakes from the view's own cursor, so reuse the same `&mut Live<T>`
+  across calls that should pick up where the last one left off — a fresh `.records()`/`.changes()`
+  view starts its own cursor from the current snapshot and shares no history with it.
 
 ```rust
 use std::collections::BTreeSet;
@@ -129,15 +143,15 @@ async fn read_for_author(
     transport: Arc<dyn Transport>,
     relay: RelayUrl,
     author: PublicKey,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<usize, Box<dyn std::error::Error>> {
     let fava = Fava::new(MemoryPublicationStore::new(), None, transport)?;
     let authors = Value::new(BTreeSet::from([author]));
     let subscription = subscribe_on(&fava, relay, live_author_request(Kind::TextNote, authors.live()));
 
     wait_for_eose(&subscription).await?; // every current demand reached EOSE
-    let mut records = subscription.records();
-    wait_for_records(&subscription, &mut records, |records, _| !records.is_empty()).await?;
-    Ok(())
+    let mut records = subscription.records(); // reused below, so its cursor keeps moving forward
+    let level = wait_for_records(&subscription, &mut records, |records, _| !records.is_empty()).await?;
+    Ok(level.value().len()) // the records that actually made the predicate true, not a reread
 }
 # fn main() {}
 ```
@@ -146,16 +160,19 @@ async fn read_for_author(
 
 `Output` is the `enum` every command returns: `Null`, `Bool`, `Number(u64)`, `Text(String)`,
 `List(Vec<Output>)`, `Record(Vec<(String, Output)>)` (fields keep the order given, not sorted).
-`Output::record([(name, value), ...])` builds a `Record` from fixed fields; `From` is implemented
-for `bool`, `u64`, `u16`, `&str`, `String`, `nostr`'s `PublicKey` (renders as bech32 `npub`) and
-`EventId` (renders as lowercase hex), `&RelayUrl`, and `Option<T>`/`Vec<T>` over anything that is
-itself `Into<Output>`. `CommandError` is the one error type every command returns:
-`CommandError::new(message)` for a message the command wrote itself, `CommandError::from_error(&e)`
-to name a fava2 error by its `Debug` form (what `/expect`-driven scripts actually match on).
-`event_output` renders a `nostr` `Event` as `{ id, author, kind, created_at, content, tags }`, and
-`tags_output` renders a `Tags` as a list of rows, each a list of strings (the tag's name, then its
-values) — both exist so an app's own event-reading commands render events the same way the shared
-commands do.
+It derives `Debug`, `Clone`, `PartialEq` and `Eq`, so a test can build an expected `Output` and
+compare it directly instead of rendering both sides to text. `Output::record([(name, value), ...])`
+builds a `Record` from fixed fields; `From` is implemented for `bool`, `u64`, `u16`, `&str`,
+`String`, `nostr`'s `PublicKey` (renders as bech32 `npub`) and `EventId` (renders as lowercase
+hex), `&RelayUrl`, and `Option<T>`/`Vec<T>` over anything that is itself `Into<Output>`.
+`CommandError` is the one error type every command returns: `CommandError::new(message)` for a
+message the command wrote itself, `CommandError::from_error(&e)` to name a fava2 error by its
+`Debug` form (what `/expect`-driven scripts actually match on). It implements `Display` (its
+message) and `std::error::Error`, so `?` works against it from a function returning
+`Result<_, Box<dyn std::error::Error>>`, as the examples in this README do. `event_output` renders
+a `nostr` `Event` as `{ id, author, kind, created_at, content, tags }`, and `tags_output` renders a
+`Tags` as a list of rows, each a list of strings (the tag's name, then its values) — both exist so
+an app's own event-reading commands render events the same way the shared commands do.
 
 ```rust
 use e2e_repl::Output;
@@ -173,10 +190,12 @@ assert_eq!(rendered.render(), format!(r#"{{"id":"{}","content":"hello"}}"#, even
 
 ## `run`, `Session` and `States`
 
-`run::<App>()` is the whole entry point: it builds a Tokio multi-thread runtime (fava2 starts its
-own tasks when `Fava` is built, so `Fava` is built on that runtime), assembles the session, then
-reads lines from a terminal or a script until input ends or, in a script, a line fails. It returns
-`ExitCode::SUCCESS` or `ExitCode::FAILURE` for `main` to return directly.
+`run::<App>()` is the whole entry point: it builds and owns a Tokio multi-thread runtime itself
+(fava2 starts its own tasks when `Fava` is built, so `Fava` is built on that runtime), assembles
+the session, then reads lines from a terminal or a script until input ends or, in a script, a line
+fails. Call it from a plain, non-`async` `fn main()`, as in every example here — calling it from
+inside a task already running on a Tokio runtime panics, since a runtime can't be started from
+within one. It returns `ExitCode::SUCCESS` or `ExitCode::FAILURE` for `main` to return directly.
 
 `Session` is one REPL session: `Session::fava() -> &Fava` is the app's assembled `Fava`, used to
 sign, publish, scope and read; `Session::state::<T>() -> &mut T` is the app's own per-type state
