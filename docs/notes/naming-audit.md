@@ -50,6 +50,10 @@ format and Clippy checks.
 | Composition, routing and relay activity | `fava`, `fava-scope`, `fava-routing`, `fava-router-{app,outbox,hints,fallback}`, `fava-relay`, `fava-relay-pools`, `fava-transport-websocket` | Every production Rust body read |
 | Examples, fixtures and tooling | All seven E2E apps; `e2e-repl`, `e2e-support`, `event-samples`; ordinary-relay fixture workspace; shell/Python/Bazel/Starlark tooling | Every production Rust body, Python/shell fixture body and ten scenario scripts read; root build/module and both relay BUILD files read |
 
+This table records what the `0ab7cce` baseline review covered, not current crate membership:
+`fava-simple-groups`, `fava-router-app`, `fava-router-hints` and `fava-relay-pools` have since
+been removed from the workspace.
+
 Every first-party non-test Rust body across all 21 library crates, `e2e-repl`, `event-samples`,
 `nip01_wire.rs` and seven app entrypoints was read by at least one pass. All Python/shell fixture
 bodies, ten scenario scripts, root build/module files, both relay BUILD files and the Symbol
@@ -80,14 +84,10 @@ source evidence, not successful execution of a future change. Links and line num
 |---|---|---|---|---|
 | 1 | [LevelIndex.merged](../../crates/fava-subscriptions/src/level.rs#L205), lines 205/231/434/481: four uses, no read. `apply`'s `changed.len()` return at 412 is discarded by its only caller (`lib.rs:651`). | Delete the unused retained map and return member. Removes a representation, per-record writes and an unused result. | Low / high | Subscription `tests`, `stream`, `doc`; selection oracle and incremental-work checks |
 | 2 | [CoreState.synced_relays/reported](../../crates/fava-subscriptions/src/lib.rs#L398): both are assigned the same `current` at 781/783; no independent production mutation. | Keep one `reported_relays` map. Rewrite/remove the test that hand-corrupts one copy. Keep distinct `synced_routing_pending`. | Low / high | Subscription relay result/delivery and unchanged-read scenarios |
-| 3 | [MetadataEdit](../../crates/fava-simple-groups/src/lib.rs#L692) duplicates all 12 fields/types/derives of `SimpleGroupMetadata` at 372. | `edit_metadata` takes `SimpleGroupMetadata`; delete the duplicate public type. Update package tests, app, README and Protocols spec. | Low / high | Simple-groups `tests`, `doc`, example app checks |
 | 4 | [main_auth](../../crates/fava-relay/src/relay/auth.rs#L237), lines 237–268: `Auth` is translated into integer states 0–3 before dispatch. | Match the existing enum directly. Deletes a second encoding of authentication state. | Low / high | Relay `tests`, including AUTH decline/reconnect outcomes |
-| 5 | [scope](../../crates/fava-simple-groups/src/lib.rs#L755) plus inline copies at 272/314. `ResolvedScope::apply` normalizes the omitted routing flag equivalently. | One `host_scope` helper, used by all three paths. Removes duplicated scope policy and explains which scope. | Low / high | Simple-groups `tests`, `doc`; scoped-read scenarios |
-| 6 | [Group constants and kind literals](../../crates/fava-simple-groups/src/lib.rs#L24), literals at 232/578–680; [construction kinds](../../crates/fava-publications/src/construction.rs); app-local `SAVED_GROUPS` | Use pinned nostr's `Kind::Group*`, `SimpleGroups`, `Comment`, `Repost`, `GenericRepost`. Delete redundant constants/literals; retain `GROUP_PINS` (39005) and `GROUP_EDIT_PINS` (9010), which nostr lacks. | Low / high | Simple-groups/Publications `tests`, `doc`; reactive-feed and simple-groups apps |
 | 8 | [ReaderQueue.eager_view](../../crates/fava-subscriptions/src/reader.rs#L119): production constructs only `eager()`; four unit tests use the alternate default mode. | Keep the production batch model; remove lazy pop/drain branches and mode flag. Adapt tests to exercise real batching. | Medium / high on unused mode | Subscription `tests`, `stream`; unread coalescing, ephemeral events, removals and stalled-reader shrinking |
 | 9 | [AppliedRequest](../../crates/fava-subscriptions/src/request.rs#L97), [SubscriptionReader](../../crates/fava-subscriptions/src/lib.rs#L1068), [ClockOwner](../../crates/fava-subscriptions/src/level.rs#L60) | Replace wrappers with `applied_filters: Vec<Filter>`, `reader_id: Option<usize>`, and a direct private `ExpiryClock` implementation for `C: Clock`. Preserve reader registration/drop and object-safe clock storage. | Low / high | Subscription `tests`, `stream`, `doc`; sharing, live-filter and expiry scenarios |
-| 10 | [Events::watch/watch_with_options](../../crates/fava-events/src/lib.rs#L640): one delegates to the other with defaults. | One `watch(filters, options)` door. Callers, including `event-samples/src/lib.rs:486`, supply defaults explicitly; no compatibility alias. | Low / high | Events `tests`, `watch`, `doc`; affected owner and example callers |
-| 11 | [Relay.inner/shared](../../crates/fava-relay/src/relay.rs#L306), [routing Work](../../crates/fava-routing/src/lib.rs#L242), [hints References](../../crates/fava-router-hints/src/lib.rs#L22), [websocket Command](../../crates/fava-transport-websocket/src/lib.rs#L17), [Update::setting](../../crates/fava-scope/src/lib.rs#L42), [Condition](../../crates/fava-publications/src/lib.rs#L331) | Relay field `shared`; `Arc<[Box<dyn RouterWork>]>`; plain hints map; `WriteRequest { frame, completion }`; fold the single-caller helper into `normalized`; `closed: Mutex<bool>`. Preserve lifecycle/locking. Each is independently useful. | Low / high | Affected owner `tests`/`doc`; routing retention, transport completion and closure outcomes |
+| 11 | [Relay.inner/shared](../../crates/fava-relay/src/relay.rs#L306), [routing Work](../../crates/fava-routing/src/lib.rs#L242), [websocket Command](../../crates/fava-transport-websocket/src/lib.rs#L17), [Update::setting](../../crates/fava-scope/src/lib.rs#L42), [Condition](../../crates/fava-publications/src/lib.rs#L331) | Relay field `shared`; `Arc<[Box<dyn RouterWork>]>`; `WriteRequest { frame, completion }`; fold the single-caller helper into `normalized`; `closed: Mutex<bool>`. Preserve lifecycle/locking. Each is independently useful. | Low / high | Affected owner `tests`/`doc`; routing retention, transport completion and closure outcomes |
 | 12 | [AcceptError](../../crates/fava-events/src/lib.rs#L32) repeats `VerifyEventError`; three consumers translate/match the same invalid-ID/signature facts. | `AcceptError::Invalid(VerifyEventError)`; delete the duplicate variants/translation. Preserve existing conflicting-copy handling and relay forged counts. | Low–medium / high | Events ingestion, Relay tests, Publications acceptance, Fava tests |
 | 13 | Duplicate app `fixture_url` and `answer_name`, explorer `fail`, [CommandError::from_error](../../examples/crates/e2e-repl/src/output.rs#L234) taking `&impl Debug` | Shared helpers in `e2e-repl`; `from_debug` takes the error by value and removes forwarding `fail`. | Low / high | REPL `tests`; relevant E2E app targets |
 | 14 | [relay_inspection.py](../../examples/crates/e2e-support/live/relay_inspection.py): importers use only WebSocket/error; `sign_auth` ×3 and `challenge` ×2 | Delete unused inspection code; rename file `ws_client.py`, `InspectionError → WebSocketError`; consolidate auth/challenge helpers there. | Low / high on helper usage | `e2e-support:{auth-profiles,ordinary-checks}` and fixture lifetime checks |
@@ -228,7 +228,7 @@ The audit makes no deletion recommendation for that config.
    table could remove repeated SQL; conformance and benchmark evidence must establish equivalent
    results and query-plan performance before changing this code.
 
-## First three coherent slices
+## First coherent slices
 
 1. **Remove unused subscription representations.** Delete `merged`, its writes, the unused
    `changed.len()` return, and one duplicate relay-report map. One behavior remains, with fewer
@@ -237,10 +237,6 @@ The audit makes no deletion recommendation for that config.
    accessor, accepted-event `store`, `Held`/its module/task, result/support vocabulary and affected
    spec wording together. No ownership or selection algorithm changes.
    Run subscription/Fava/outbox targets and affected doctests.
-3. **Remove duplicate simple-group shapes/policy.** Use `SimpleGroupMetadata` directly, one
-   `host_scope`, and nostr's `Kind::Group*`/`SimpleGroups` variants, keeping only the two missing
-   pin kinds locally. Update protocol spec and apps together.
-   Run `//crates/fava-simple-groups:{tests,doc}` and the simple-groups/reactive-feed app targets.
 
 These are independent useful states, not one giant refactor. Queue-mode deletion and the small
 relay enum/accessor/module slice follow separately. Before implementing any slice, recheck current
@@ -251,3 +247,5 @@ callers and record changed design in its owning spec. Run the affected format/Cl
 
 - ✓ Done: [remove copied publication routing descriptions and duplicate author](naming-audit-publication-route.md).
 - ✓ Done: [consolidate event-samples onto the Fava facade](naming-audit-event-samples-composition.md).
+- ✗ Moot: [Events::watch/watch_with_options consolidation (item 10)](naming-audit-events-watch-moot.md).
+- ✗ Moot: [fava-simple-groups recommendations (items 3, 5, 6, slice 3)](naming-audit-simple-groups-removed.md).

@@ -35,55 +35,105 @@ fetch-events --out FILE [--limit N]
 `--limit N` defaults to 200,000. Run this by hand with network access; it is not part of the
 automated test suite.
 
-## Library surface
+## Library
 
 The two binaries are thin argument-parsing wrappers over this crate's public functions; a
 benchmark harness that wants its own corpus without shelling out to either binary calls these
 directly.
 
-```text
-struct SignOptions { count: usize, out: PathBuf, from: Option<PathBuf> }
-impl SignOptions {
-    fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, DynError>
-}
+### Generating, loading, signing and writing
 
-struct SignReport { events: usize, authors: usize, bytes: u64 }
+`sign_events` takes a `&SignOptions` (`count`, `out`, and an optional `from` template file) and
+returns a `SignReport` (`events`, `authors`, `bytes` written); `count: 0` still creates an empty
+file. Generating (no `from`) produces synthetic events; passing `from` loads an existing JSONL
+file's kind/content/tags as templates (cycling through it) and signs fresh copies with generated
+keys, as `--from` does for the `sign-events` binary:
 
-fn sign_events(options: &SignOptions) -> Result<SignReport, DynError>
+```rust
+let dir = std::env::temp_dir();
+let real = dir.join("event-samples-readme-real.jsonl");
+let derived = dir.join("event-samples-readme-derived.jsonl");
 
-struct FetchOptions { limit: usize, out: PathBuf }
-impl FetchOptions {
-    fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, DynError>
-}
+// Generate: synthetic events, no template source.
+let generated = event_samples::sign_events(&event_samples::SignOptions {
+    count: 5,
+    out: real.clone(),
+    from: None,
+})
+.unwrap();
+assert_eq!(generated.events, 5);
+assert_eq!(generated.authors, 5);
 
-struct RelayFetchReport { url: RelayUrl, events: usize, outcome: String }
-struct FetchReport { total: usize, bytes: u64, timed_out: bool, relays: Vec<RelayFetchReport> }
+// Load + sign: re-sign real.jsonl's kind/content/tags with fresh keys.
+let derived_report = event_samples::sign_events(&event_samples::SignOptions {
+    count: 3,
+    out: derived.clone(),
+    from: Some(real.clone()),
+})
+.unwrap();
+assert_eq!(derived_report.events, 3);
 
-async fn fetch_events(
-    transport: Arc<dyn Transport>,
-    relays: Vec<RelayUrl>,
-    out: &Path,
-    limit: usize,
-    timeout: Duration,
-) -> Result<FetchReport, DynError>
-
-const DEFAULT_RELAYS: [&str; 2]  // the two relays `fetch-events` fetches from
-const FETCH_KINDS: [u16; 9]      // the kinds `fetch-events` filters for
+std::fs::remove_file(&real).unwrap();
+std::fs::remove_file(&derived).unwrap();
 ```
 
 `SignOptions::parse`/`FetchOptions::parse` read `--flag value` pairs from an argument iterator
-(what `std::env::args().skip(1)` gives a binary's `main`) and return a usage error naming the
-missing or unknown flag; both recognize `--help`/`-h` the same way. `sign_events` writes `options.out`
-(creating its parent directories) and returns how many events, distinct authors, and bytes it wrote;
-given `count: 0` it still creates an empty file. `fetch_events` opens one subscription spanning
-every relay given, each event already verified by the time it reaches this crate (relays are the
-edge that checks a signature before its event becomes a record), appends every newly admitted
-record up to `limit` across all of them, and returns, per relay, how many of the written events
-that relay was a source for and why its read stopped: `"eose"` (that relay caught up; it may still
-be open), `"closed: <message>"` (the relay itself ended the subscription — the one signal this
-crate treats as final), `"limit reached"`, `"timed out"`, or `"connection ended"`. The one shared
-`out` file holds every relay's contribution once, deduplicated by event id, regardless of which
-relay's report it's counted under.
+(what `std::env::args().skip(1)` gives a binary's `main`), returning a usage error naming the
+missing or unknown flag; both recognize `--help`/`-h` the same way — this is what each binary's
+`main` calls before invoking the function above.
+
+### Fetching real events
+
+`fetch_events` takes a `Transport` (`fava_transport_websocket::WebSocketTransport` for a real
+connection), the relay list, an output path, an event `limit`, and a `timeout`. It opens one
+subscription spanning every relay given — each event is already verified by the time it reaches
+this crate, since a relay is the edge that checks a signature before its event becomes a record —
+and appends every newly admitted record, deduplicated by event id, up to `limit` across all of
+them. This needs a real relay, so it's `no_run` here, not executed by the doc test:
+
+```rust,no_run
+use std::sync::Arc;
+use std::time::Duration;
+
+use fava_transport_websocket::WebSocketTransport;
+
+# async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+let relays = event_samples::DEFAULT_RELAYS
+    .iter()
+    .map(|url| url.parse())
+    .collect::<Result<Vec<_>, _>>()?;
+let report = event_samples::fetch_events(
+    Arc::new(WebSocketTransport::new()),
+    relays,
+    std::path::Path::new("real.jsonl"),
+    200_000,
+    Duration::from_secs(15 * 60),
+)
+.await?;
+println!(
+    "fetched {} events across {} relays (timed_out={})",
+    report.total,
+    report.relays.len(),
+    report.timed_out
+);
+# Ok(())
+# }
+```
+
+### Output data
+
+A `FetchReport` carries `total` (events written to `out`), `bytes` (the output file's size),
+`timed_out`, and one `RelayFetchReport` per relay given: `events` and `outcome`. `outcome` is why
+that relay's read stopped — `"eose"` (it caught up; it may still be open), `"closed: <message>"`
+(the relay itself ended the subscription — the one per-relay signal this crate treats as final),
+`"limit reached"`, `"timed out"`, or `"connection ended"`.
+
+A relay's `events` count is the number of written events that had it among their sources **at the
+moment each event was first written**, not a final tally of everywhere an event was ever seen: once
+an event's id has been written once, a later relay fact for that same event (one relay confirming
+what another relay already delivered) doesn't add to any relay's count, including the one that
+confirmed it late. `total` and the file's contents are unaffected by this — every admitted event is
+written exactly once, in full, regardless of which relay gets credited.
 
 ## Errors
 

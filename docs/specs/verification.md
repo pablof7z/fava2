@@ -653,10 +653,11 @@ replaced. It does not withdraw eventual user-facing proof.
   target to the `//crates/...` pattern, so its tests do not run; nothing else checks parity between
   Cargo and Bazel.
 - A20. The test gate is a pattern, not a list: `//crates/...` and `//examples/...` cover every declared
-  test target, including `//crates/fava:scoped_api`, `//crates/fava-router-hints:tests` and each
-  crate's `doc`. `//crates/fava-events:workload` also runs, and its tests repeat those in
-  `//crates/fava-events:ingest_bench`, which compiles the same file. `//examples/crates/event-samples:fetch-events`
-  and the `//crates/fava-subscriptions:sync_bench` dependencies were repaired so that the pattern builds.
+  test target, including `//crates/fava:scoped_api` and each crate's `doc`. `//crates/fava-events:workload`
+  also runs, and its tests repeat those in `//crates/fava-events:ingest_bench`, which compiles the same
+  file. `//examples/crates/event-samples:{fetch-events,sign-events,tests,doc}` were repaired so the
+  pattern builds and tests them again; as of this check, `crates/fava-subscriptions` has no `tests/`
+  directory at all, so no `sync_bench` target exists to repair or build.
 - A21. fava2 has no gate against `_compat`, `_legacy` or deprecated code. Open: whether the user's
   2026-07-28 support for such a gate survives the user's 2026-08-15 demands to delete CI checks;
   recommendation: no gate, following the 2026-08-15 demands.
@@ -711,8 +712,13 @@ the reference for each profile. Test keys are generated per run (A7). What each 
 ### Benchmarks
 
 Performance runs are release-only and outside the gates (A8). `examples/crates/event-samples`
-produces the data: `fetch-events` collects real verified events from Damus and Primal, and
-`sign-events` signs a million-event corpus from them. The runs, in order:
+produces the data — `fetch-events` collects real verified events from Damus and Primal, and
+`sign-events` signs a million-event corpus from them — and this generator/fetcher is currently
+usable (A20). The consumer runs it was written for are not: as of this check, none of
+`crates/fava/tests/multiplexing.rs`, `fava-events`'s `matcher` module, `crates/fava-events/
+tests/ingest_bench.rs` or `crates/fava-subscriptions/tests/sync_bench.rs` exist in the tree, and
+`crates/fava-event-store` has no `tests/` directory at all. Restoring them is separate, unrelated
+work. The runs, in order, as last documented here:
 
 - `crates/fava/tests/multiplexing.rs`: events arriving on many relay REQs, often the same event from
   several relays, verified once and delivered to many subscriptions and observers: `fan_in`,

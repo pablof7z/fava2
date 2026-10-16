@@ -52,7 +52,7 @@ Bazel gives each test target its own timeout. The batch-head latency test in
 ## performance
 
 Performance runs are release-only diagnostics, not part of the gates above.
-Generate or refresh the corpora with network access:
+Generate or refresh the corpora with network access (`event-samples` is currently usable):
 
 ```sh
 mkdir -p tmp/bench
@@ -63,7 +63,11 @@ tools/cargow run -p event-samples --release --bin sign-events -- \
   --from tmp/bench/real.jsonl
 ```
 
-Run multiplexing first, then its secondary measures, from an otherwise idle
+As of this check, none of the consumer commands below have a target to run: `crates/fava/tests/
+multiplexing.rs`, `fava-events`'s `matcher` module, `crates/fava-events/tests/ingest_bench.rs` and
+`crates/fava-subscriptions/tests/sync_bench.rs` are not present in the tree. Restoring them is
+separate, unrelated work; the commands are kept here as the last-documented intent. Run
+multiplexing first, then its secondary measures, from an otherwise idle
 checkout. `FAVA_BENCH_EVENTS` may point at either corpus; threshold-scale runs
 need at least the requested number of removal-safe distinct events.
 

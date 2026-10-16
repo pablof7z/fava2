@@ -758,6 +758,13 @@ mod tests {
         assert!((0.01..=0.05).contains(&leading_share));
     }
 
+    /// `limit: 1` makes completion deterministic without any wall-clock
+    /// margin: `appender.total() >= limit` is only ever observed true in
+    /// the same loop iteration that already called `appender.append`, so
+    /// seeing that break is itself the positive evidence the valid record
+    /// was admitted and written — not an assumption that EOSE (or CLOSED)
+    /// implies it. No Eose/Closed is sent at all, so `"limit reached"` is
+    /// the one possible outcome, not a race between it and `"eose"`.
     #[tokio::test]
     async fn fetch_with_test_transport_writes_only_verified_events() {
         let path = temp_path("fetched");
@@ -771,8 +778,8 @@ mod tests {
                 transport,
                 vec![fetch_relay],
                 &fetch_path,
-                10,
-                Duration::from_millis(300),
+                1,
+                Duration::from_secs(5),
             )
             .await
         });
@@ -817,20 +824,91 @@ mod tests {
                 .await
                 .unwrap();
         }
-        incoming
-            .send(Ok(InboundFrame::Eose { subscription_id }))
-            .await
-            .unwrap();
 
-        let report = tokio::time::timeout(Duration::from_secs(3), fetch)
+        let report = tokio::time::timeout(Duration::from_secs(5), fetch)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
         assert_eq!(report.total, 1);
+        assert!(
+            !report.timed_out,
+            "the limit, not the deadline, must end this fetch"
+        );
         assert_eq!(report.relays[0].events, 1);
-        assert_eq!(report.relays[0].outcome, "eose");
+        assert_eq!(report.relays[0].outcome, "limit reached");
         assert_eq!(read_events(&path), [valid]);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// CLOSED is the one per-relay signal this crate treats as final
+    /// (`fetch_until_done`'s doc comment). Exercised with zero events, so
+    /// there is nothing racing a background admission thread: closing
+    /// alone must end the fetch and report it accurately.
+    #[tokio::test]
+    async fn fetch_reports_a_relay_that_closes_without_ever_sending_an_event() {
+        let path = temp_path("fetched-closed");
+        let relay: RelayUrl = "wss://relay.example".parse().unwrap();
+        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+        let transport = Arc::new(TestTransport { connects });
+        let fetch_path = path.clone();
+        let fetch_relay = relay.clone();
+        let fetch = tokio::spawn(async move {
+            fetch_events(
+                transport,
+                vec![fetch_relay],
+                &fetch_path,
+                10,
+                Duration::from_secs(5),
+            )
+            .await
+        });
+
+        let session = tokio::time::timeout(Duration::from_secs(2), awaiting_connection.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (written, mut outbound) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(8);
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(written)),
+                    incoming: received,
+                })
+                .is_ok(),
+            "test relay dropped the connection"
+        );
+        let subscription_id = match tokio::time::timeout(Duration::from_secs(2), outbound.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id,
+            frame => panic!("expected REQ, got {frame:?}"),
+        };
+        incoming
+            .send(Ok(InboundFrame::Closed {
+                subscription_id,
+                message: "rejected".into(),
+            }))
+            .await
+            .unwrap();
+
+        let report = tokio::time::timeout(Duration::from_secs(5), fetch)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.total, 0);
+        assert!(
+            !report.timed_out,
+            "CLOSED, not the deadline, must end this fetch"
+        );
+        assert_eq!(report.relays[0].events, 0);
+        assert_eq!(report.relays[0].outcome, "closed: rejected");
         fs::remove_file(path).unwrap();
     }
 }
