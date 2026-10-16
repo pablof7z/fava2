@@ -32,9 +32,7 @@ use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, Keys, Kind};
 
 let accounts = Accounts::new();
-let account = accounts
-    .add_signer(Arc::new(LocalSigner::new(Keys::generate())))
-    .expect("local signer attaches");
+let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
 accounts.select_account(account).expect("attached account is known");
 
 let event = accounts

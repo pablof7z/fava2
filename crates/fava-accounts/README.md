@@ -16,14 +16,17 @@ real signature; this crate neither re-derives nor re-checks one once a signer ha
   `add_account`/`add_signer`/`select_account` again to rebuild this live owner (see
   [Reconstruct accounts on startup](#reconstruct-accounts-on-startup)).
 - A background scheduler thread, started with `Accounts::new()`, dispatches each `wait_and_sign`
-  request onto its own worker thread once a signer becomes available for it. `shutdown()` stops the
-  scheduler; dropping the last `Accounts` handle does the same, synchronously — it blocks whichever
-  thread drops that last handle until every in-flight signer call (from `sign` or a `wait_and_sign`
-  request) has returned. Signer implementations themselves are never part of the snapshot and are
-  never handed back to a caller.
+  request onto its own worker thread once a signer becomes available for it. There is no explicit
+  shutdown: the scheduler keeps running for as long as any `Accounts` handle exists, and stops on
+  its own, asynchronously, once the last handle drops — without blocking the thread that drops it
+  and without waiting for anything first. A `wait_and_sign` request that is still unstarted and
+  still retained when the last handle drops eventually closes with `None` once the scheduler
+  notices; a request already dispatched to its own worker thread finishes signing regardless, since
+  that worker thread doesn't depend on any `Accounts` handle staying alive. Signer implementations
+  themselves are never part of the snapshot and are never handed back to a caller.
 
 `Accounts` is a cheap `Clone` handle (an `Arc` internally) and also implements `Default`,
-equivalent to `Accounts::new()`; clones share one owner, one scheduler and one shutdown.
+equivalent to `Accounts::new()`; clones share one owner and one scheduler.
 
 ## Signers
 
@@ -51,8 +54,8 @@ re-derives, or re-verifies a signer's output.
 
 - `sign(builder, account)` signs now: with `account` or (`None`) the current account, failing at
   once with `SignError::SignerUnavailable` if no signer is attached and available. It runs the
-  signer call on its own caller's thread, after releasing an internal bookkeeping lock, so a slow
-  signer blocks only that one caller, never another `sign`/`wait_and_sign` caller.
+  signer call on its own caller's thread, so a slow signer blocks only that one caller, never
+  another `sign`/`wait_and_sign` caller.
 - `wait_and_sign(builder, author)` fixes the event for `author` immediately (so later account
   changes can't retarget it) and returns a `SigningRequest` that waits, with no timeout, for a
   signer to attach and become available, however long that takes. Each waiting request's actual
@@ -81,26 +84,23 @@ drop or `release()` — an unfinished request closes with `None`; a result that 
 readable from any handle (see
 [Clone a signing request](#clone-a-signing-request-and-release-one-clone) below).
 
-`Accounts::shutdown()` stops accepting new calls: a new `sign` or account-change call after that
-returns `*Error::Closed`, while a new `wait_and_sign` call still returns a `SigningRequest`,
-immediately closed with `None` rather than refused. It also ends every already-waiting
-`SigningRequest` with `None`, and its returned future resolves once every signer call already
-running has returned.
+There is no `shutdown()`: dropping the last `Accounts` handle is the only way to stop the scheduler,
+and it happens asynchronously (see [State](#state) above), not synchronously with the drop.
 
 ## Errors
 
-- `AccountError::{UnknownAccount(key), Closed}` — `UnknownAccount` only from `remove_account`,
-  `select_account`, and `refresh_signer_availability`. `add_account` and `add_signer` never produce
-  `UnknownAccount`: they add the account if it's new. `clear_current_account` only ever returns
-  `Closed`. Every one of these returns `Closed` once `Accounts` is shut down.
-- `SignError::{Closed, NoCurrentAccount, UnknownAccount(key), SignerUnavailable(key),
-  Signer(SignerError)}` — all five are possible from `sign`. `wait_and_sign` returns a
-  `SigningRequest` directly, never a `Result`; its eventual value is
-  `Option<Result<Event, SignError>>`, and the only `Err` it can ever carry is `SignError::Signer` —
-  either the signer's own `sign` call returning `Err`, or `Accounts` failing to parse the string it
-  returned — a waiting request simply keeps waiting rather than
+- `AccountError::UnknownAccount(key)` is the only account error that exists; it comes only from
+  `remove_account`, `select_account`, and `refresh_signer_availability`. `add_account`, `add_signer`,
+  and `clear_current_account` are infallible: each returns its value directly (`()`, or the
+  `PublicKey` for `add_signer`), never a `Result`.
+- `SignError::{NoCurrentAccount, UnknownAccount(key), SignerUnavailable(key), Signer(SignerError)}`
+  — all four are possible from `sign`. `wait_and_sign` returns a `SigningRequest` directly, never a
+  `Result`; its eventual value is `Option<Result<Event, SignError>>`, and the only `Err` it can ever
+  carry is `SignError::Signer` — either the signer's own `sign` call returning `Err`, or `Accounts`
+  failing to parse the string it returned — a waiting request simply keeps waiting rather than
   failing with `NoCurrentAccount`, `UnknownAccount`, or `SignerUnavailable`. A request that closes
-  unfinished (shutdown, or every retaining handle gone) reads `None`, not an error.
+  unfinished (every retaining handle gone, or the last `Accounts` handle dropping while the request
+  is still unstarted) reads `None`, not an error.
 - `SignerError` wraps the message an application's `Signer` returned (constructed with
   `SignerError::new`), including the case where `Accounts` couldn't parse the returned string as a
   signature.
@@ -156,7 +156,7 @@ let mut live = accounts
     .live();
 
 // The signer is attached only now, after the request above was already made (and dropped).
-accounts.add_signer(Arc::new(LocalSigner::new(keys)))?;
+accounts.add_signer(Arc::new(LocalSigner::new(keys)));
 
 live.changed().await?;
 let event = live
@@ -263,9 +263,9 @@ use nostr::prelude::Keys;
 let accounts = Accounts::new();
 
 let read_only = Keys::generate().public_key();
-accounts.add_account(read_only)?; // known, but no signer attached
+accounts.add_account(read_only); // known, but no signer attached
 
-let signed_in = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())))?;
+let signed_in = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
 accounts.select_account(signed_in)?;
 
 for account in accounts.snapshot().accounts() {
@@ -326,7 +326,7 @@ let signer = Arc::new(TogglingSigner {
     available: Mutex::new(false),
 });
 let accounts = Accounts::new();
-let account = accounts.add_signer(Arc::clone(&signer) as Arc<dyn Signer>)?;
+let account = accounts.add_signer(Arc::clone(&signer) as Arc<dyn Signer>);
 assert!(!accounts.snapshot().account(account).unwrap().can_sign());
 
 // The signer's own availability changed; Accounts doesn't know until asked to reread it.
@@ -350,10 +350,10 @@ assert_eq!(event.pubkey, account);
 # use nostr::prelude::Keys;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let accounts = Accounts::new();
-let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())))?;
+let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
 accounts.select_account(account)?;
 
-accounts.clear_current_account()?;
+accounts.clear_current_account();
 assert_eq!(accounts.current_account(), None);
 
 accounts.select_account(account)?;
@@ -374,35 +374,35 @@ that account; clearing the current account on its own removes nothing. Selecting
 is refused; selecting the already-current account, or adding an already-known account, changes
 nothing (and is not an error).
 
-### Shut down
+### Drop the last handle while a request is pending
 
 ```rust
-# use std::sync::Arc;
-# use fava_accounts::{Accounts, AccountError, SignError};
-# use fava_signer_local::LocalSigner;
-# use nostr::prelude::{EventBuilder, Keys, Kind};
+use fava_accounts::Accounts;
+use nostr::prelude::{EventBuilder, Keys, Kind};
+
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 let accounts = Accounts::new();
-let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())))?;
-accounts.select_account(account)?;
-
-accounts.shutdown().await;
-
-assert!(accounts.is_shutdown());
-assert_eq!(
-    accounts
-        .sign(EventBuilder::new(Kind::TextNote, "too late"), None)
-        .unwrap_err(),
-    SignError::Closed
+// No account is ever known for this author, so the request stays unstarted.
+let request = accounts.wait_and_sign(
+    EventBuilder::new(Kind::TextNote, "pending"),
+    Keys::generate().public_key(),
 );
-assert_eq!(accounts.add_account(account).unwrap_err(), AccountError::Closed);
+let mut live = request.live();
+assert!(!live.is_closed());
+
+drop(accounts); // the last `Accounts` handle; nothing keeps the scheduler running now
+
+// The scheduler notices asynchronously, not synchronously with the drop above.
+live.changed().await.ok();
+assert!(live.is_closed());
+assert!(live.snapshot().is_none());
 # Ok(())
 # }
 ```
 
-Dropping the last `Accounts` handle instead of calling `shutdown()` runs the same shutdown and
-blocks the dropping thread the same way (see [State](#state) above).
+There is no `shutdown()` to call instead; see [State](#state) above for what dropping the last
+handle does, and does not, guarantee.
 
 ## Boundary
 
