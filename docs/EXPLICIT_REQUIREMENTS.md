@@ -2248,3 +2248,19 @@ as directions on how agents work with the user.
   one crate's own backend (SQLite, JSON). "Offline-first" is added to the guide set as its own
   guide. The "Choosing relays" guide is renamed "Routing". The first guide is to be tracked,
   written as an outline first, reviewed, then written in full and reviewed again.
+
+- The user judged the merged pilot README's style settled but its coverage incomplete, and asked
+  for every public item explained with usage examples, authorizing the remaining crates' READMEs
+  once `fava-events` is corrected, without a further gate:
+
+  > the fava-events readme still needs work; any and all public functions, methods, APIs, tokio
+  > channels, etc, should be explained, including code samples; right now it mentions a bunch of
+  > things but doesn't show how an external crate would use them and for what. Each crate's readme
+  > should give a very very very good level of understanding for an external crate to be able to
+  > understand what to do with that crate.
+  >
+  > correct fava-events and write/review the remaining crates' readmes
+
+  Current conversation; exact message time and session are not established. This authorizes
+  writing the remaining crates' READMEs once `fava-events` is corrected under it; no separate
+  permission gate follows the pilot.

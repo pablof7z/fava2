@@ -1652,6 +1652,21 @@ publishing are stored), never one crate's own backend implementation (SQLite, JS
 "Offline-first" guide is added. "Choosing relays" is renamed "Routing". The first guide is tracked,
 written first as a reviewed outline, then written in full and reviewed again before it lands.
 
+> the fava-events readme still needs work; any and all public functions, methods, APIs, tokio
+> channels, etc, should be explained, including code samples; right now it mentions a bunch of
+> things but doesn't show how an external crate would use them and for what. Each crate's readme
+> should give a very very very good level of understanding for an external crate to be able to
+> understand what to do with that crate.
+>
+> correct fava-events and write/review the remaining crates' readmes
+
+Current conversation; exact message time and session are not established. The merged pilot's style
+(A9, A10) stands; this asks for completeness: every public function, method, trait and type a
+consumer touches, including anything that might look like a channel, gets its purpose, inputs,
+outputs, and a usable code example, not a signature catalogue. Fixing `fava-events` against this is
+no longer a pilot needing separate sign-off before the rest: the remaining crates' READMEs are
+authorized once it lands.
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message
@@ -1771,9 +1786,11 @@ so other named crates can react, what external state it observes from other name
 public API, and, named plainly, what of this is not built yet (A9). It reads as an ordinary crate
 README: its own headings, not the request's wording or order; a structured API reference (types and
 signatures), not prose; what the crate does not do as a short bullet list, not narrated exceptions
-(A10). It is written by a Sonnet subagent and checked by a separate Opus review for target-design
-authority, completeness, plain language, and no invented behavior or API, before the user sees it;
-it reads as state ownership and exposure, not a changelog.
+(A10). Every public function, method, trait and type an external crate touches gets a usable code
+example showing what it is for, not just a signature; a reference without an example of use does
+not satisfy this. It is written by a Sonnet subagent and checked by a separate Opus review for
+target-design authority, completeness, plain language, and no invented behavior or API, before the
+user sees it; it reads as state ownership and exposure, not a changelog.
 
 Names are reviewed and signed by the user through Symbol Gate ([Product](product.md)). The policy
 on `master` (`.symbol-gate/policy.toml`) covers all 21 current library crates;
