@@ -199,7 +199,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   `routing.md:919-926`: target built-in router table. "no network, no disk, no waiting" is
   [current] — the contract comment at `crates/fava-routing/src/lib.rs:125`, not spec text.
 - [current] `crates/fava-routing/src/lib.rs:103-134` (`Router`/`RouterWork` contract), `:474-540`
-  (install/route/shutdown); `crates/fava-subscriptions/src/lib.rs:215-263` (route refresh);
+  (install/route); `crates/fava-subscriptions/src/lib.rs:215-263` (route refresh);
   `crates/fava-publications/src/lib.rs:383-410` (route and send concurrently). Two routers ship
   today: `fava-router-outbox`, `fava-router-fallback`.
 - [current, cleanest proof of §1's direction] `crates/fava-router-outbox/src/lib.rs:38-60`:
@@ -258,15 +258,12 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   record on the same sender before delivery resumes.
 - [current] `crates/fava-publications/src/lib.rs:196-214` (load/emit/resume), `:536-565`
   (resumption re-asks Accounts).
-- [current] `crates/fava/src/lib.rs:183-256`: the real stop order — admission closed at call time;
-  Publications, Subscriptions, each relay, Routing, Accounts stopped and awaited; the record channel
-  drained and its thread joined; then Events closed.
 
 ## Handoff notes
 
 Every evidence line above was read at the cited location when this research was compiled. Re-read
 each one again before relying on it for further writing: `event-store.md:121`,
-`product.md:1149-1156`, `live-values.md:462-481`, and several source ranges in the observation,
-signing, and shutdown sections were taken on trust by reviewers rather than independently
+`product.md:1149-1156`, `live-values.md:462-481`, and several source ranges in the observation and
+signing sections were taken on trust by reviewers rather than independently
 re-verified — review approval of the outline that preceded this split is not proof the citations
 still say what's claimed here.

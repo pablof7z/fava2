@@ -66,7 +66,7 @@ His words:
 > remove
 
 2026-09-14 16:24, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Answering an agent
-that recommended removing both, leaving `new`, `accept`, `watch`, `shutdown`.
+that recommended removing both, leaving `new`, `accept`, `watch`.
 
 Verdict: SETTLED.
 
@@ -310,7 +310,7 @@ can call `Events::accept` on the `Events` they built). Size S.
 Today: `Watch::current` (`crates/fava-events/src/lib.rs:259-266`). Every caller is a test:
 `fava-events/src/lib.rs:1305`, `fava-events/tests/watch.rs` (5), `fava-relay/src/tests.rs:582`,
 `fava-subscriptions/src/lib.rs:4844-4946` (inside `mod tests` from `:2923`),
-`fava/src/lib.rs:1288` (inside `mod tests` from `:377`), `fava/tests/shutdown_release.rs:461`.
+`fava/src/lib.rs:1288` (inside `mod tests` from `:377`).
 Production reads `drain().current` (`crates/fava-subscriptions/src/lib.rs:1866-1970`).
 `Watch::refilter` has three production callers (`crates/fava-subscriptions/src/lib.rs:1228`,
 `:1851`, `:2134`): request inputs that change (for example authors from a live follow list).
@@ -395,10 +395,9 @@ This also removes the per-tag hex decode on kind-3 lists with thousands of `p` t
 2026-09-15 09:14 question named. Re-run the multiplexing measure (`crates/fava/tests/multiplexing.rs`)
 before and after. Plain change.
 
-### events A25, A22, A23: no finding
+### events A25, A23: no finding
 
-`refilter` (A25) is covered above. A22 (shutdown): he said he does not care about shutdown semantics
-(this session, 2026-09-24/25). A23 (`Clock` in `fava-event-model`): stores share it; nothing
+`refilter` (A25) is covered above. A23 (`Clock` in `fava-event-model`): stores share it; nothing
 contradicts a rule. No work.
 
 ## Simplify / cohesion
@@ -439,7 +438,7 @@ contradicts a rule. No work.
 Counts: SETTLED 5 (A3 held copy, A13 query/count, A17 NIP-50, cache-off write, A24 repost check);
 RULE-DECIDED 4 (A12 sources, A11 expiry, `Watch::current`, A16 matcher); OPEN 3 (A19 unsigned
 through `fava-events`, A20 forged-event relay, `Fava::accept`); NOT-A-THING 3 (`Watch::refilter`,
-A5/A8 capacities, A22/A23/A25 group).
+A5/A8 capacities, A23/A25 group).
 
 Order (smallest and independent first):
 1. Delete `Events::query/count` and `Watch::current`; drop `WatchOptions.sources` and fold the two

@@ -72,37 +72,7 @@ Verdict: RULE-DECIDED. The shims exist because the library error cannot be `?`-e
 
 Work: code. Add `Display` and `std::error::Error` for `AccountError`, matching `SignError`. Delete
 the three `account_result` shims and use `?`. Size S, risk none. Do it together with the
-passthrough deletion (same files) and after the shutdown item, which adds a variant. A plain change
-is enough.
-
-### accounts A19 / pad 12: account changes panic after shutdown
-
-Today: `Owner::shutdown` closes the accounts value (`crates/fava-accounts/src/lib.rs:922`). Every
-transition goes through `mutate` → `commit`, which calls `value.replace(..)` and
-`.expect("Accounts live value remains open while its owner exists")` (:889-895). `Value::replace`
-returns `Err` once the producer is closed (`crates/fava-live/src/lib.rs:273-285`). So `add_account`,
-`add_signer`, `replace_signer`, `remove_account`, `select_account`, `clear_current_account` and
-`refresh_signer_availability` panic after `fava.shutdown()`, and the panic happens while the state
-lock is held. The account app checks that its watches close after `/shutdown`
-(`docs/specs/e2e-apps.md:596`), so no longer closing the value at shutdown is not an option. Also,
-`add_account` and `add_signer` return `Result<_, AccountError>` but never return `Err` (:460-496).
-
-His words:
-
-> I never said anything about "shutdown" because I don't give a fuck about it …
-
-2026-09-24 09:15, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`.
-
-Verdict: RULE-DECIDED. He leaves shutdown behaviour to the agent, and a panic is a defect, not a
-behaviour. The simplest coherent fix is to refuse, as `Events` does after shutdown: "`accept`
-returns `Closed`" (`docs/specs/events.md:654`, A22).
-
-Work: code. Add `AccountError::Closed`. In `mutate`, when the owner is shut down, return it before
-changing any state, so the check runs under the lock and nothing is half-applied.
-`clear_current_account` then returns `Result<(), AccountError>`. With this, the `Result`s on
-`add_account` and `add_signer` get a real error. Update A12/A19 in `docs/specs/accounts.md`. Add a
-REPL script line: `/expect-failure` on `/account add` after `/shutdown`. Size S. Risk low. Do this
-before the `AccountError` `Error` impl so `Display` covers `Closed`. A plain change is enough.
+passthrough deletion (same files). A plain change is enough.
 
 ### accounts A6 / "Requested, not met" #4: two signing calls, `sign` and `wait_and_sign`
 
@@ -285,7 +255,7 @@ passthrough/signing cleanup, so it does not grow those.
 Today: `add_signer` "attach or reattach" (`crates/fava-accounts/src/lib.rs:478-496`).
 `replace_signer` does the same but refuses an unknown key (:503-521). `git grep -n
 '\.replace_signer(' master` finds only tests (`crates/fava-accounts/tests/accounts.rs`,
-`crates/fava/tests/shutdown_release.rs:283`, test modules in `fava-follows`, `fava-publications`,
+test modules in `fava-follows`, `fava-publications`,
 `fava-publications-redb`), the README (`crates/fava-accounts/README.md:71`) and the `Fava`
 passthrough (:217). No app calls it.
 
@@ -373,19 +343,18 @@ Work: none here. Spec: drop A20 from accounts, or leave it as a pointer only.
 ## Summary
 
 Counts: SETTLED 6 (A6 one signing path; parked signer work; availability kept; A14; pad 21; the
-`log_in` half of A18). RULE-DECIDED 4 (the other eleven passthroughs; `AccountError` as an `Error`;
-the post-shutdown panic; `replace_signer`). OPEN 1 (A15 account vs session). NOT-A-THING 1 (A20 for
+`log_in` half of A18). RULE-DECIDED 3 (the other eleven passthroughs; `AccountError` as an `Error`;
+`replace_signer`). OPEN 1 (A15 account vs session). NOT-A-THING 1 (A20 for
 accounts).
 
 Order, smallest first, following dependencies:
-1. Post-shutdown panic: `AccountError::Closed`, `mutate` refuses (S).
-2. `AccountError`: `Display` + `Error`; delete the three `account_result` shims (S).
-3. Delete the twelve `Fava` passthroughs, `Accounts::replace_signer` and `Accounts::can_sign_as`;
-   repoint the apps, tests and READMEs (S). Steps 1-3 can be one plain change.
-4. One signing door: a single `Accounts` operation returning `SigningRequest` with one await;
+1. `AccountError`: `Display` + `Error`; delete the three `account_result` shims (S).
+2. Delete the twelve `Fava` passthroughs, `Accounts::replace_signer` and `Accounts::can_sign_as`;
+   repoint the apps, tests and READMEs (S). Steps 1-2 can be one plain change.
+3. One signing door: a single `Accounts` operation returning `SigningRequest` with one await;
    `FavaHandle::sign` async; Publications drops its admission copy; delete the immediate `sign`
    (M; run the design review first).
-5. Hand to e2e-apps: the current-account-following query in the account REPL (M). Hand to
+4. Hand to e2e-apps: the current-account-following query in the account REPL (M). Hand to
    live-values: the duplicate revision counters.
-6. Spec and pad updates: accounts A6, A10, A12, A14, A16, A18, A19, A20; fava A6/A7; remove pad
+5. Spec and pad updates: accounts A6, A10, A12, A14, A16, A18, A20; fava A6/A7; remove pad
    items 11, 12, the "Can this account sign" decision and the questions A14, A16, A18.
