@@ -1512,7 +1512,7 @@ writes:
   > or close the connections to the relays because the OS closes the connections; we don't need any
   > special "shutdown" bullshit. `$simplify`
 
-  Current conversation; exact UTC time and session attribution unavailable. This statement is the
+  2026-10-16, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. This statement is the
   standing authority and overrides any surviving shutdown-flavored machinery or wording, in code,
   docs, plans or pads, wherever found — not only the owner-level methods named in the entry above.
 - An agent called the `Fava::log_in` passthrough "a second door" beside Accounts and dropped the e2e
