@@ -18,29 +18,38 @@ storage formats; relay facts and cached records just arrive as data.
   Each also keeps its own cache snapshot, taken once at open/refilter and never reread after that
   (later updates/expiry can still shrink it or add deletion/newest-coordinate facts to it).
 - One shared expiry deadline across all open observations. When it fires, `Events` retires expired
-  records and refreshes every observation on its own, with no new input needed.
+  records and refreshes every observation on its own, with no new input needed. Construction starts
+  the thread that watches this deadline; `shutdown` closes it and waits for that thread to exit
+  before returning; dropping the last `Events` handle (see below) stops it too, but does not wait.
 
-`Events` and `Observation` are cheap, `Arc`-backed, `Clone` handles to the same shared state; pass
-clones into other threads rather than sharing a reference.
+`Events` is a cheap `Clone` handle: an `Arc` to the state above, safe to hand a clone to another
+thread. `Observation` and `Occurrences` are **not** `Clone`. `observation.records()` returns a
+fresh `Live` cursor each call — its own read position, over the same underlying value.
+`observation.occurrences()` returns a fresh `Occurrences` each call, but every `Occurrences` taken
+from the same `Observation` shares one underlying queue: draining through one handle drains it for
+every other handle too.
 
 ## Live updates
 
 - `admitted_relays: None` admits every record; `Some(set)` admits one only if at least one relay
   it's known on, intended or observed, is in the set.
 - `Observation::records() -> Live<Arc<[EventRecord]>>` is the combined, deduplicated,
-  newest-version-only set matching the observation's filters. React to it with
-  `records().changes()` (a wake-only cursor — arm it before reading the current snapshot) then
-  `await changed()`, then re-read `records().snapshot()`; a wake carries no payload and several
-  changes can coalesce into one. Opening an observation reads its cache snapshot before
+  newest-version-only set matching the observation's filters. A wake on it is advisory: `Events`
+  re-evaluates and re-sets *every* open observation on *every* admitted `update`, whether or not
+  that particular selection's result actually changed, so a wake only means "read again", never
+  "this selection's records changed." Opening an observation reads its cache snapshot before
   registering; a record admitted while that read is still in flight still lands in the first
   result.
 - `Observation::occurrences()` drains ephemeral-kind matches once each. Before matching one against
   open observations, `Events` merges in whatever its attached sources know about that event id (no
   cache read), then applies the same `admitted_relays` rule.
-- `fava-subscriptions` is the only reader: `Fava::scoped(scope).subscribe(...)` opens one
-  observation per app subscription and exposes its `records()`/`occurrences()` directly. Each
-  returned live value keeps its own registration alive independent of the `Subscription` handle,
-  until it's dropped or the producer closes.
+- Dropping every handle to an `Observation` — the `Observation` itself and anything taken from it —
+  drops its registration; `Events` notices and prunes it on a later admitted update, with no
+  explicit unregister call needed. A `Live`/`Changes` already taken from it keeps working after
+  that: each holds its own state independent of the `Observation`, so it keeps returning its last
+  value and correctly reports closure; it simply never wakes again, since nothing is left to
+  produce a later one. An explicit `close()` or `Events::shutdown` does the same thing immediately,
+  without waiting for every handle to drop.
 - `Events::query`/`count` are the one-shot, non-live form of the same selection: newest-first, ties
   broken by ascending event id; each filter's `limit` applies once every source is combined, never
   per source; `count` ignores limits entirely.
@@ -50,7 +59,10 @@ clones into other threads rather than sharing a reference.
 - Cache: `fava_event_store::EventStore`, via `Source`/`EventCache`, read only when the caller's
   scope has `cache` on. A successful read contributes candidate records plus deletion/newer-version
   support facts for them; a failed read contributes nothing, not an error.
-- `add_source`: implemented and tested, no production caller today.
+- `add_source` attaches a read-only external index — a caller's own derived store that `Events`
+  doesn't otherwise know about — into the one combined selection. The attached `Source` is asked
+  for candidates (`select`) and support facts (`support`) on every selection and observation, with
+  no `cache` flag gating it (see Live updates).
 - `fava-relay` and `fava-publications` push `EventRecord`s into `update()` through a shared
   channel; a `fava`-owned thread drains it and calls `update` once per record, in enqueue order,
   asynchronously (the enqueueing call returning proves nothing about delivery timing).
@@ -67,7 +79,8 @@ Out of scope:
 - NIP-50 `search` (cleared upstream by `fava-subscriptions`)
 - Relay-misbehavior flagging
 
-Open: whether `update` should take a batch instead of one record is unresolved.
+Open: whether `update` should take a batch instead of one record, and what a batch's own
+per-record error reporting would look like, is unresolved.
 
 ## API
 
@@ -95,8 +108,16 @@ impl Occurrences {
 }
 ```
 
-No method here returns a `Result`: a failed cache read is treated as "no cache facts this call",
-never surfaced to the caller (see Inputs); nothing else in this API can fail.
+No method here returns a `Result` today: a failed cache read contributes no facts rather than an
+error (see Inputs), and nothing else in this API currently has a failure mode of its own. That
+describes the present interface, not a promise against ever adding one — a batched `update` (Scope)
+is the one place a future error shape might land, and none is invented here for it.
+
+`fava-events` re-exports nothing; an external crate names each of these from its own dependency:
+
+- `fava-event-model`: `Event`, `EventRecord`, `Source`, `Names`, `Supporting`, `matches_filter`.
+- `fava-event-store`: `EventCache`, `EventStore`, `StoreBackend`, `CacheRead`.
+- `fava-live`: `Live`, `Changes`, `Closed`.
 
 Shared types (`fava-event-model`):
 
@@ -112,14 +133,15 @@ Shared types (`fava-event-model`):
 Cache types (`fava-event-store`):
 
 - `EventCache` — the `new`/constructor cache contract, a `Source` that also answers `read(filters)
-  -> CacheRead` and takes `persist(records, retired)`. `fava_event_store::EventStore` implements it
-  over any `StoreBackend`; that trait and its own errors are `fava-event-store`'s contract, not
-  this crate's.
+  -> CacheRead` and takes `persist(records, retired)`; this crate only ever calls those two
+  methods. `fava_event_store::EventStore` implements it over any `StoreBackend`; `StoreBackend`'s
+  own contract, and its `count`/`contains` (physical diagnostics `EventStore` itself uses, unrelated
+  to `Events::count`), belong to `fava-event-store`'s own README.
 - `CacheRead` — one cache read's `records: Vec<EventRecord>` and `support: Supporting`.
 
 Live values (`fava-live`): `Observation::records()` returns a `Live<Arc<[EventRecord]>>` and
-`Occurrences::changes()` returns a `Changes`; `snapshot()`, `changes()` and `changed()` are that
-crate's contract, used here as shown below.
+`Occurrences::changes()` returns a `Changes`; `snapshot()`, `changes()`/`changed()` and `Closed` are
+that crate's contract, used here as shown below.
 
 ## Using it
 
@@ -138,12 +160,48 @@ crate's contract, used here as shown below.
 let events = Events::new(None);
 let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
 
-let records = observation.records();
-let changes = records.changes(); // arm the cursor before the update that follows
 events.update(record);
 
-assert_eq!(records.snapshot().len(), 1);
-assert!(!changes.is_closed()); // a real reader now `await`s changes.changed()
+assert_eq!(observation.records().snapshot().len(), 1);
+```
+
+### React to live updates
+
+A real reader arms a cursor before the input that might satisfy it, `await`s a wake, then re-reads.
+A wake is advisory (see Live updates): below, `profiles`' wake fires from the same `update` even
+though nothing in its own selection changed.
+
+```rust
+# use std::sync::Arc;
+# use fava_event_model::{Event, EventRecord};
+# use fava_events::Events;
+# use fava_live::Closed;
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
+# #[tokio::main]
+# async fn main() -> Result<(), Closed> {
+# let keys = Keys::generate();
+# let signed: nostr::prelude::Event =
+#     EventBuilder::new(Kind::TextNote, "hello").finalize(&keys).unwrap();
+# let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
+let events = Events::new(None);
+let notes = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
+let profiles = events.observe(vec![Filter::new().kind(Kind::Metadata)], false, None);
+
+let mut notes_live = notes.records();
+let mut profiles_live = profiles.records(); // armed at the same starting revision
+
+events.update(record);
+
+notes_live.changed().await?;
+assert_eq!(notes_live.snapshot().len(), 1); // the selection notes actually asked for
+
+profiles_live.changed().await?; // woken anyway: every open observation is re-set on each update
+assert!(profiles_live.snapshot().is_empty()); // but its own selection is still empty
+
+notes.close();
+assert!(notes_live.changed().await.is_err()); // Closed: close() ends the producer for good
+# Ok(())
+# }
 ```
 
 ### One-shot query and count
@@ -174,7 +232,10 @@ assert_eq!(events.query(&[filter.limit(1)], false, None).len(), 1);
 ### Attach a source
 
 `add_source` folds a read-only `Source` into every selection, query and observation alike, with no
-`cache` flag to gate it. A source only needs to answer the filters and names it is asked about.
+`cache` flag to gate it. This source is append-only over a non-replaceable kind, so an empty
+`support()` is honest — there is no coordinate to supply a `newest` fact for, and it tracks no
+deletions. A source covering a replaceable/addressable kind must supply that kind's `newest` fact
+through `support()` too, or a newer version elsewhere can fail to supersede its stale one.
 
 ```rust
 # use std::sync::Arc;
@@ -199,43 +260,141 @@ impl Source for AttachedIndex {
 
 # let keys = Keys::generate();
 # let signed: nostr::prelude::Event =
-#     EventBuilder::new(Kind::Metadata, "profile").finalize(&keys).unwrap();
+#     EventBuilder::new(Kind::TextNote, "indexed elsewhere").finalize(&keys).unwrap();
 # let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
 let events = Events::new(None);
 events.add_source(Arc::new(AttachedIndex(record.clone())));
 
 assert_eq!(
-    events.query(&[Filter::new().kind(Kind::Metadata)], false, None),
+    events.query(&[Filter::new().kind(Kind::TextNote)], false, None),
     vec![record]
 );
+```
+
+### Access the records payload
+
+`records().snapshot()` returns `Arc<Arc<[EventRecord]>>`: `snapshot()` wraps the shared slice in its
+own `Arc` so the read has no lock held after it returns. Deref through both layers for the slice,
+clone the inner `Arc` to keep the data past this scope without copying it, or read `level().value()`
+to borrow it without taking a snapshot at all.
+
+```rust
+# use std::sync::Arc;
+# use fava_event_model::{Event, EventRecord};
+# use fava_events::Events;
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
+# let keys = Keys::generate();
+# let signed: nostr::prelude::Event =
+#     EventBuilder::new(Kind::TextNote, "hello").finalize(&keys).unwrap();
+# let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
+let events = Events::new(None);
+let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
+events.update(record.clone());
+
+let live = observation.records();
+let snapshot = live.snapshot(); // Arc<Arc<[EventRecord]>>
+assert_eq!(snapshot.as_ref().as_ref(), &[record.clone()]); // deref through both layers
+
+for found in snapshot.iter() {
+    assert_eq!(found.id(), record.id());
+}
+
+let kept: Arc<[EventRecord]> = snapshot.as_ref().clone(); // clones the inner Arc, not the records
+assert_eq!(kept.len(), 1);
+
+assert_eq!(live.level().value().len(), 1); // borrows the slice without taking a snapshot
+```
+
+### Drain ephemeral occurrences
+
+An ephemeral-kind record never joins the retained selection; it is delivered once, through
+`occurrences()`, to every observation whose filters and `admitted_relays` match it at that moment.
+`Occurrences` has no `Iterator` impl; drain it with `next()` until `None`. Its queue is shared by
+every `Occurrences` taken from the same `Observation`, and a coalesced wake never drops a queued
+arrival.
+
+```rust
+# use std::sync::Arc;
+# use fava_event_model::{Event, EventRecord};
+# use fava_events::Events;
+# use fava_live::Closed;
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
+# #[tokio::main]
+# async fn main() -> Result<(), Closed> {
+# let keys = Keys::generate();
+# fn custom(keys: &Keys) -> EventRecord {
+#     let signed: nostr::prelude::Event =
+#         EventBuilder::new(Kind::Custom(20_001), "").finalize(keys).unwrap();
+#     EventRecord::new(Arc::new(Event::from(signed)), Default::default())
+# }
+let events = Events::new(None);
+let observation = events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
+
+let occurrences = observation.occurrences();
+let mut changes = occurrences.changes(); // arm before the arrivals below
+
+events.update(custom(&keys)); // two arrivals; their wakes may coalesce into one
+events.update(custom(&keys));
+
+changes.changed().await?;
+
+let shared = observation.occurrences(); // a second handle, same underlying queue
+let mut drained = Vec::new();
+while let Some(occurrence) = shared.next() {
+    drained.push(occurrence);
+}
+assert_eq!(drained.len(), 2); // both arrivals survived the coalesced wake
+assert_eq!(occurrences.next(), None); // the first handle sees the same, now-empty queue
+# Ok(())
+# }
 ```
 
 ### Back it with a cache
 
 `Events::new` takes an optional `EventCache`; `fava_event_store::EventStore` builds one over any
-`StoreBackend` (that trait's own contract is `fava-event-store`'s README). The `cache: bool` on
-every call, not construction, decides whether a cache read is folded in.
+`StoreBackend` (see that crate's README for the trait itself). Writes reach the backend on every
+admitted record regardless of the `cache` flag on calls — only reads are gated by it — and a
+superseded record's retirement reaches the backend as a separate `remove`.
 
 ```rust
 # use std::collections::BTreeSet;
 # use std::convert::Infallible;
-# use std::sync::Arc;
+# use std::sync::{mpsc, Arc, Mutex};
+# use std::time::Duration;
 # use fava_event_model::{Event, EventRecord, Names, Supporting, matches_filter};
-# use fava_event_store::{EventStore, StoreBackend};
+# use fava_event_store::{EventStore, EventStoreStatus, StoreBackend};
 # use fava_events::Events;
 # use nostr::prelude::{EventBuilder, EventId, FinalizeEvent, Filter, Keys, Kind};
 #[derive(Clone)]
-struct SingleRecord(EventRecord);
+struct Logged {
+    stored: Arc<Mutex<Vec<EventRecord>>>,
+    written: mpsc::Sender<()>,
+    removed: mpsc::Sender<()>,
+}
 
-impl StoreBackend for SingleRecord {
+impl StoreBackend for Logged {
     type Error = Infallible;
 
-    fn write(&self, _records: &[EventRecord]) -> Result<(), Self::Error> {
+    fn write(&self, records: &[EventRecord]) -> Result<(), Self::Error> {
+        let mut stored = self.stored.lock().unwrap();
+        for record in records {
+            stored.retain(|held| held.id() != record.id());
+            stored.push(record.clone());
+        }
+        drop(stored);
+        let _ = self.written.send(());
         Ok(())
     }
 
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
-        Ok(matches_any(&self.0, filters).then(|| vec![self.0.clone()]).unwrap_or_default())
+        Ok(self
+            .stored
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|record| filters.iter().any(|filter| matches_filter(record.event(), filter)))
+            .cloned()
+            .collect())
     }
 
     fn read_named(&self, _names: &Names) -> Result<Supporting, Self::Error> {
@@ -243,30 +402,61 @@ impl StoreBackend for SingleRecord {
     }
 
     fn count(&self) -> Result<u64, Self::Error> {
-        Ok(1)
+        Ok(self.stored.lock().unwrap().len() as u64)
     }
 
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
-        Ok(*id == self.0.id())
+        Ok(self.stored.lock().unwrap().iter().any(|record| record.id() == *id))
     }
 
-    fn remove(&self, _ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
+    fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
+        self.stored.lock().unwrap().retain(|record| !ids.contains(&record.id()));
+        let _ = self.removed.send(());
         Ok(())
     }
 }
 
-# fn matches_any(record: &EventRecord, filters: &[Filter]) -> bool {
-#     filters.iter().any(|filter| matches_filter(record.event(), filter))
-# }
 # let keys = Keys::generate();
-# let signed: nostr::prelude::Event =
-#     EventBuilder::new(Kind::Metadata, "cached").finalize(&keys).unwrap();
-# let cached = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
-let events = Events::new(Some(Arc::new(EventStore::new(SingleRecord(cached.clone())))));
+# fn profile(keys: &Keys, created_at: u64, content: &str) -> EventRecord {
+#     let signed: nostr::prelude::Event = EventBuilder::new(Kind::Metadata, content)
+#         .custom_created_at(nostr::prelude::Timestamp::from_secs(created_at))
+#         .finalize(keys)
+#         .unwrap();
+#     EventRecord::new(Arc::new(Event::from(signed)), Default::default())
+# }
+let (written, write_landed) = mpsc::channel();
+let (removed, remove_landed) = mpsc::channel();
+let stored = Arc::new(Mutex::new(Vec::new()));
+let store = Arc::new(EventStore::new(Logged { stored: Arc::clone(&stored), written, removed }));
 
+// Seed the physical backend directly: data Events itself has never admitted via `update`.
+let pre_existing = profile(&keys, 1, "already cached");
+stored.lock().unwrap().push(pre_existing.clone());
+
+let events = Events::new(Some(Arc::clone(&store) as Arc<dyn fava_event_store::EventCache>));
 let filter = Filter::new().kind(Kind::Metadata);
+
 assert!(events.query(&[filter.clone()], false, None).is_empty()); // cache off: not read
-assert_eq!(events.query(&[filter], true, None), vec![cached]); // cache on: read and folded in
+assert_eq!(events.query(&[filter.clone()], true, None), vec![pre_existing.clone()]); // cache on: read
+
+// Admitting a record through `update` writes it to the backend regardless of any query's
+// `cache` flag; a later same-coordinate update retires the first, as a separate `remove`.
+let author = Keys::generate();
+let first = profile(&author, 1, "v1");
+let second = profile(&author, 2, "v2"); // same coordinate, newer: supersedes `first`
+
+events.update(first.clone());
+write_landed.recv_timeout(Duration::from_secs(1)).unwrap();
+
+events.update(second.clone());
+write_landed.recv_timeout(Duration::from_secs(1)).unwrap();
+remove_landed.recv_timeout(Duration::from_secs(1)).unwrap(); // `first`'s retirement
+
+let backend_now = stored.lock().unwrap().clone();
+assert_eq!(backend_now.len(), 2); // pre_existing (untouched) + second (first retired)
+assert!(backend_now.contains(&pre_existing));
+assert!(backend_now.contains(&second));
+assert_eq!(store.status(), EventStoreStatus { read_failures: 0, write_failures: 0 }); // local diagnostics
 ```
 
 ### Refilter and close an observation
@@ -299,40 +489,46 @@ events.update(note(&keys, Kind::TextNote));
 assert_eq!(observation.records().snapshot().len(), 1); // last snapshot stays readable, unchanged
 ```
 
-### Drain ephemeral occurrences
+### An observation's lifetime without an explicit close
 
-An ephemeral-kind record never joins the retained selection; it is delivered once, through
-`occurrences()`, to every observation whose filters and `admitted_relays` match it at that moment.
+Dropping the only handle to an `Observation` has the same practical effect as `close()`, even
+without calling it: a `Live` taken from it beforehand keeps its last value and correctly reports
+closure, because it holds its own state rather than borrowing the `Observation`'s.
 
 ```rust
-# use std::sync::Arc;
-# use fava_event_model::{Event, EventRecord};
 # use fava_events::Events;
-# use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
-# let keys = Keys::generate();
-# let signed: nostr::prelude::Event =
-#     EventBuilder::new(Kind::Custom(20_001), "").finalize(&keys).unwrap();
-# let occurrence = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
+# use nostr::prelude::{Filter, Kind};
 let events = Events::new(None);
-let observation = events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
+let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
+let live = observation.records();
 
-events.update(occurrence.clone());
+drop(observation); // the only handle to this registration
 
-assert!(observation.records().snapshot().is_empty()); // ephemeral kinds are never retained
-assert_eq!(observation.occurrences().next(), Some(occurrence));
-assert_eq!(observation.occurrences().next(), None); // drained once
+assert!(live.snapshot().is_empty()); // still readable: its own state, not borrowed
+assert!(live.is_closed()); // closed once nothing was left to produce a later value
 ```
 
 ### Shut down
 
-`shutdown` stops admitting further records and closes every open observation's live signals in one
-step; it does not forget what was already admitted.
+`shutdown` stops admitting further records, closes every open observation's live signals, and waits
+for the expiry thread (State) to exit before returning. After it, `add_source`, `update` and
+`refilter` are no-ops; a later `observe` still gets one populated read of whatever was already
+admitted, but that `Observation` starts out already closed.
 
 ```rust
 # use std::sync::Arc;
-# use fava_event_model::{Event, EventRecord};
+# use fava_event_model::{Event, EventRecord, Names, Source, Supporting};
 # use fava_events::Events;
 # use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
+# struct Empty;
+# impl Source for Empty {
+#     fn select(&self, _filters: &[Filter]) -> Vec<EventRecord> {
+#         Vec::new()
+#     }
+#     fn support(&self, _names: &Names) -> Supporting {
+#         Supporting::default()
+#     }
+# }
 # let keys = Keys::generate();
 # fn note(keys: &Keys, content: &str) -> EventRecord {
 #     let signed: nostr::prelude::Event =
@@ -340,11 +536,17 @@ step; it does not forget what was already admitted.
 #     EventRecord::new(Arc::new(Event::from(signed)), Default::default())
 # }
 let events = Events::new(None);
+let open_before = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
 events.update(note(&keys, "before shutdown"));
 
 events.shutdown();
-events.update(note(&keys, "after shutdown")); // ignored: Events is closed
 
-let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
-assert_eq!(observation.records().snapshot().len(), 1); // only the pre-shutdown record
+events.update(note(&keys, "after shutdown")); // no-op: Events is closed
+events.add_source(Arc::new(Empty)); // no-op: Events is closed
+open_before.refilter(vec![Filter::new().kind(Kind::Metadata)], false, None); // no-op too
+assert_eq!(open_before.records().snapshot().len(), 1); // unchanged: still the pre-shutdown record
+
+let late = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
+assert_eq!(late.records().snapshot().len(), 1); // one populated read of what was already admitted
+assert!(late.records().is_closed()); // but already closed: no further update will reach it
 ```

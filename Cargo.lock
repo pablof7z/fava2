@@ -635,6 +635,7 @@ dependencies = [
  "fava-event-store",
  "fava-live",
  "nostr",
+ "tokio",
 ]
 
 [[package]]
