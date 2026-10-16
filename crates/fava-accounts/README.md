@@ -15,69 +15,90 @@ real signature; nothing downstream re-derives or re-checks one.
   public keys, current selection and signer-restoration data it wants, and on startup calls
   `add_account`/`add_signer`/`select_account` again to rebuild this live owner (see
   [Reconstruct accounts on startup](#reconstruct-accounts-on-startup)).
-- A background thread, started with `Accounts::new()` and stopped by `shutdown()` or the last
-  `Accounts` handle dropping, runs every `wait_and_sign` request as it becomes signable. Signer
-  implementations themselves are never part of the snapshot and are never handed back to a caller.
+- A background scheduler thread, started with `Accounts::new()`, dispatches each `wait_and_sign`
+  request onto its own worker thread once a signer becomes available for it. `shutdown()` stops the
+  scheduler; dropping the last `Accounts` handle does the same, synchronously — it blocks whichever
+  thread drops that last handle until every in-flight signer call (from `sign` or a `wait_and_sign`
+  request) has returned. Signer implementations themselves are never part of the snapshot and are
+  never handed back to a caller.
 
-`Accounts` is a cheap `Clone` handle (an `Arc` internally); clones share one owner, one background
-thread and one shutdown.
+`Accounts` is a cheap `Clone` handle (an `Arc` internally) and also implements `Default`,
+equivalent to `Accounts::new()`; clones share one owner, one scheduler and one shutdown.
 
 ## Signers
 
-A signer is application code implementing the `Signer` trait: `public_key()`, `availability()`
-(`SignerAvailability::Available`/`Unavailable`), and a blocking `sign(UnsignedEvent) -> Result<String,
-SignerError>` that returns only a signature. `Accounts` runs every `sign`/`wait_and_sign` call's
-actual signer invocation on its own thread, so a slow signer blocks no other caller. `availability()`
-is asked, never pushed: a signer that starts reporting a different value has no way to tell
-`Accounts` on its own; the caller must call `refresh_signer_availability` to make `Accounts` reread
-it (see [Toggle and refresh a signer's availability](#toggle-and-refresh-a-signers-availability)).
+A signer is application code implementing the `Signer` trait: `public_key(&self)`,
+`availability(&self)` (`SignerAvailability::Available`/`Unavailable`), and a blocking
+`sign(&self, UnsignedEvent) -> Result<String, SignerError>` that returns only a signature.
+`Signer: Send + Sync + 'static`, so it can be shared as `Arc<dyn Signer>` across Accounts' worker
+threads. `availability()` is asked, never pushed: a signer that starts reporting a different value
+has no way to tell `Accounts` on its own; the caller must call `refresh_signer_availability` to make
+`Accounts` reread it (see
+[Toggle and refresh a signer's availability](#toggle-and-refresh-a-signers-availability)).
 
 `fava-signer-local` provides `LocalSigner`, the one signer fava2 ships, wrapping an in-memory
 `nostr::Keys`. Remote (NIP-46) and encrypting signers, and an asynchronous `Signer::sign`, do not
 exist yet.
 
-`Accounts` never verifies a returned signature. It takes the signer's `String`, parses it into the
-typed Nostr signature field, and attaches it to the event whose id was already fixed by the
-builder before the signer was ever called. A signer that returns a wrong or malformed signature is
-not caught here: a string that doesn't parse as a signature surfaces as `SignerError` (wrapped in
-`SignError::Signer`); a string that parses but is simply the wrong signature produces an event
-`Accounts` hands back as signed, unchecked. No other `fava-accounts` operation compares, re-derives,
-or verifies a signer's output.
+Accounts never verifies a returned signature, by design: it parses the signer's `String` into the
+typed Nostr signature field and attaches it to the event whose id the builder already fixed before
+any signer was called. A string that doesn't parse as a signature surfaces as `SignerError`
+(wrapped in `SignError::Signer`); a well-formed but wrong signature is attached without any
+cryptographic check. Accounts trusts its own configured signer's output exactly once — the same way
+an incoming relay event is checked once at its own edge, not re-checked by every owner it passes
+through. No `fava-accounts` operation compares, re-derives, or re-verifies a signer's output.
 
 ## Signing
 
 - `sign(builder, account)` signs now: with `account` or (`None`) the current account, failing at
-  once with `SignError::SignerUnavailable` if no signer is attached and available.
+  once with `SignError::SignerUnavailable` if no signer is attached and available. It runs the
+  signer call on its own caller's thread, after releasing an internal bookkeeping lock, so a slow
+  signer blocks only that one caller, never another `sign`/`wait_and_sign` caller.
 - `wait_and_sign(builder, author)` fixes the event for `author` immediately (so later account
   changes can't retarget it) and returns a `SigningRequest` that waits, with no timeout, for a
-  signer to attach and become available, however long that takes. `fava-relay`'s AUTH signing and
-  `fava-publications` both sign this way.
+  signer to attach and become available, however long that takes. Each waiting request's actual
+  signer call runs on its own background worker thread once a signer is available, so one waiting
+  request never blocks another, or `sign`.
 
-A `SigningRequest`'s `snapshot()`/`live()` read `Arc<Option<Result<Event, SignError>>>`: `None`
-while still waiting or signing, then the outcome once. `release()` consumes the request, stops
-retaining unfinished work, and returns a plain non-retaining `Live` that still reads the final
-value if one lands; dropping the request without calling `release()` does the same. Either way, a
-request that hasn't produced a result yet when it stops being retained ends with `None` — there is
-no late result to read afterward.
+An application normally reaches `sign` through `Fava`'s synchronous `Scoped::sign(builder)`, which
+resolves the scope's account and calls `Accounts::sign` for it. There is no equivalent app-facing
+door for `wait_and_sign` yet: relay authentication is specified to sign its AUTH event through
+`wait_and_sign` the same way, but `fava-relay` doesn't implement AUTH today, so `fava-publications`
+is the one real `wait_and_sign` caller (shown below). **Required, not yet implemented**: an
+asynchronous app-facing signing door that exposes `wait_and_sign` the way `Scoped::sign` exposes
+`sign`. Until it exists, code that wants to wait for a signer calls `accounts.wait_and_sign(..)`
+directly, without the scope's own account resolution. A fully asynchronous `Signer` trait — for a
+remote or hardware-backed signer whose own `sign` call must itself await something — is separate,
+parked work; it isn't required by the signing door above, and `Signer::sign` stays a blocking call
+either way.
+
+A `SigningRequest` is `Clone`; every clone, and every `Live` returned by its `live()`, carries its
+own clone of the same retained-work registration, so dropping one doesn't cancel work another is
+still retaining — `fava-publications` relies on exactly this (see
+[Wait for a signer](#wait-for-a-signer-keeping-only-its-live-view) below). `release()` consumes one
+such handle, gives up that handle's own retention, and returns a plain non-retaining `Live` that
+still reads a result if one lands. Once every retaining handle sharing one request is gone — by
+drop or `release()` — an unfinished request closes with `None`; a result that already landed stays
+readable from any handle (see
+[Clone a signing request](#clone-a-signing-request-and-release-one-clone) below).
 
 `Accounts::shutdown()` stops accepting new `sign`/`wait_and_sign`/account-change calls (every one
 after that returns `*Error::Closed`), ends every still-waiting `SigningRequest` with `None`, and its
 returned future resolves once every signer call already running has returned.
 
-**Not implemented**: `Fava` has no app-facing scoped `sign` yet that forwards to this crate's
-`sign`/`wait_and_sign` as one door; an application calls `Accounts` directly (as `fava-relay` and
-`fava-publications` already do) until that forwarding lands. There is also no asynchronous `Signer`
-trait: a remote or hardware-backed signer whose own `sign` call needs to await something has
-nowhere to plug in today; `wait_and_sign` only waits for an ordinary blocking signer to become
-available, it does not make the signer call itself asynchronous.
-
 ## Errors
 
-- `AccountError::{UnknownAccount(key), Closed}` — from `add_account`, `remove_account`,
-  `select_account`, `clear_current_account`, `refresh_signer_availability`.
-- `SignError::{Closed, NoCurrentAccount, UnknownAccount(key), SignerUnavailable(key), Signer(SignerError)}`
-  — from `sign`; a `wait_and_sign` request's eventual `Result` carries the same `SignError` (and a
-  stopped/unfinished request carries `None` instead, never an error).
+- `AccountError::{UnknownAccount(key), Closed}` — `UnknownAccount` only from `remove_account`,
+  `select_account`, and `refresh_signer_availability`. `add_account` and `add_signer` never produce
+  `UnknownAccount`: they add the account if it's new. `clear_current_account` only ever returns
+  `Closed`. Every one of these returns `Closed` once `Accounts` is shut down.
+- `SignError::{Closed, NoCurrentAccount, UnknownAccount(key), SignerUnavailable(key),
+  Signer(SignerError)}` — all five are possible from `sign`. `wait_and_sign` returns a
+  `SigningRequest` directly, never a `Result`; its eventual value is
+  `Option<Result<Event, SignError>>`, and the only `Err` it can ever carry is `SignError::Signer` (a
+  signer-returned string that doesn't parse) — a waiting request simply keeps waiting rather than
+  failing with `NoCurrentAccount`, `UnknownAccount`, or `SignerUnavailable`. A request that closes
+  unfinished (shutdown, or every retaining handle gone) reads `None`, not an error.
 - `SignerError` wraps the message an application's `Signer` returned (constructed with
   `SignerError::new`), including the case where `Accounts` couldn't parse the returned string as a
   signature.
@@ -110,7 +131,7 @@ assert_eq!(event.pubkey, account);
 `sign` can instead receive `Some(account)` for one explicit signing operation without changing the
 retained current selection.
 
-### Wait for a signer to become available, asynchronously
+### Wait for a signer, keeping only its live view
 
 ```rust
 use std::sync::Arc;
@@ -125,10 +146,16 @@ let accounts = Accounts::new();
 let keys = Keys::generate();
 let author = keys.public_key();
 
-// Requested before any signer for `author` exists; the request just waits.
-let request = accounts.wait_and_sign(EventBuilder::new(Kind::TextNote, "waits for its signer"), author);
-let mut live = request.live();
+// `wait_and_sign` returns a `SigningRequest`; keeping only its `live()` view and letting the
+// request itself drop right here is exactly how `fava-publications` uses it.
+let mut live = accounts
+    .wait_and_sign(
+        EventBuilder::new(Kind::TextNote, "waits for its signer"),
+        author,
+    )
+    .live();
 
+// The signer is attached only now, after the request above was already made (and dropped).
 accounts.add_signer(Arc::new(LocalSigner::new(keys)))?;
 
 live.changed().await?;
@@ -139,6 +166,34 @@ let event = live
     .expect("signer is attached")
     .expect("local signer signs");
 assert_eq!(event.pubkey, author);
+# Ok(())
+# }
+```
+
+### Clone a signing request and release one clone
+
+```rust
+use fava_accounts::Accounts;
+use fava_live::Closed;
+use nostr::prelude::{EventBuilder, Keys, Kind};
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let accounts = Accounts::new();
+let author = Keys::generate().public_key(); // no signer is ever attached for it
+
+let request = accounts.wait_and_sign(
+    EventBuilder::new(Kind::TextNote, "never signed"),
+    author,
+);
+let kept = request.clone();
+let mut released = request.release(); // gives up only this clone's own retention
+
+assert!(released.snapshot().is_none()); // `kept` still retains the pending request
+drop(kept); // the last retaining handle is gone; nothing keeps the request open now
+
+assert_eq!(released.changed().await, Err(Closed));
+assert!(released.snapshot().is_none());
 # Ok(())
 # }
 ```
@@ -199,6 +254,42 @@ assert!(accounts.snapshot().account(public_key).unwrap().can_sign());
 An application persists public keys, the current selection, and whatever its signers need to
 rebuild themselves, in its own storage; `Accounts` itself remembers none of it.
 
+### List known accounts and switch between them
+
+```rust
+use std::sync::Arc;
+
+use fava_accounts::{Accounts, SignerAvailability};
+use fava_signer_local::LocalSigner;
+use nostr::prelude::Keys;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let accounts = Accounts::new();
+
+let read_only = Keys::generate().public_key();
+accounts.add_account(read_only)?; // known, but no signer attached
+
+let signed_in = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())))?;
+accounts.select_account(signed_in)?;
+
+for account in accounts.snapshot().accounts() {
+    match account.signer_availability() {
+        None => assert_eq!(account.public_key(), read_only),
+        Some(SignerAvailability::Available) => {
+            assert_eq!(account.public_key(), signed_in);
+            assert!(account.can_sign());
+        }
+        Some(SignerAvailability::Unavailable) => unreachable!(),
+    }
+}
+assert_eq!(accounts.snapshot().accounts().len(), 2);
+# Ok(())
+# }
+```
+
+`Account::signer_availability()` returning `None` means no signer is attached at all — a different
+state from `Some(SignerAvailability::Unavailable)`, an attached signer that currently can't sign.
+
 ### Toggle and refresh a signer's availability
 
 ```rust
@@ -208,13 +299,13 @@ use fava_accounts::{Accounts, Signer, SignerAvailability, SignerError};
 use nostr::prelude::{Keys, PublicKey, UnsignedEvent};
 
 struct TogglingSigner {
-    public_key: PublicKey,
+    keys: Keys,
     available: Mutex<bool>,
 }
 
 impl Signer for TogglingSigner {
     fn public_key(&self) -> PublicKey {
-        self.public_key
+        self.keys.public_key()
     }
 
     fn availability(&self) -> SignerAvailability {
@@ -225,15 +316,17 @@ impl Signer for TogglingSigner {
         }
     }
 
-    fn sign(&self, _event: UnsignedEvent) -> Result<String, SignerError> {
-        Ok("00".repeat(64))
+    fn sign(&self, event: UnsignedEvent) -> Result<String, SignerError> {
+        Ok(self
+            .keys
+            .sign_schnorr(event.id.expect("Accounts finalizes before signing").as_bytes())
+            .to_string())
     }
 }
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let public_key = Keys::generate().public_key();
 let signer = Arc::new(TogglingSigner {
-    public_key,
+    keys: Keys::generate(),
     available: Mutex::new(false),
 });
 let accounts = Accounts::new();
@@ -244,6 +337,10 @@ assert!(!accounts.snapshot().account(account).unwrap().can_sign());
 *signer.available.lock().unwrap() = true;
 accounts.refresh_signer_availability(account)?;
 assert!(accounts.snapshot().account(account).unwrap().can_sign());
+
+accounts.select_account(account)?;
+let event = accounts.sign(nostr::prelude::EventBuilder::new(nostr::prelude::Kind::TextNote, "real signature"), None)?;
+assert_eq!(event.pubkey, account);
 # Ok(())
 # }
 ```
@@ -308,9 +405,12 @@ assert_eq!(accounts.add_account(account).unwrap_err(), AccountError::Closed);
 # }
 ```
 
+Dropping the last `Accounts` handle instead of calling `shutdown()` runs the same shutdown and
+blocks the dropping thread the same way (see [State](#state) above).
+
 ## Boundary
 
 This crate does not own event acceptance, publication intent, relay delivery, private-key storage,
 or network authentication policy — it only selects and runs the signer for whichever of those
-asked. See [Not implemented](#signing) above for the app-facing door and asynchronous signer work
-this crate does not yet provide.
+asked. See [Signing](#signing) above for the asynchronous app-facing door this crate requires but
+doesn't yet have, and the separately parked asynchronous-signer work it doesn't.

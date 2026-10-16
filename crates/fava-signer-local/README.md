@@ -15,8 +15,10 @@ clones); every clone signs with the same key.
 - `public_key()` returns the wrapped keys' public key — the account identity `Accounts` uses for
   this signer.
 - `availability()` always returns `Available`.
-- `sign(event)` returns the wrapped key's Schnorr signature over `event.id`, as a hex `String`, or
-  propagates nothing else: a `LocalSigner` call does not fail.
+- `sign(event)` returns the wrapped key's Schnorr signature over `event.id`, as a hex `String`; it
+  never returns `Err`, but it panics if `event.id` is `None` — it expects an already-finalized
+  event, exactly what `Accounts` always supplies (see [Calling `Signer` directly](#calling-signer-directly)
+  below for what finalizing means for a direct call).
 
 ## Using it
 
