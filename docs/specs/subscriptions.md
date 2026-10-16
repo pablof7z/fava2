@@ -688,8 +688,9 @@ declined them.
 > someone, perhaps fava-events, just asks to fava-publications, in the same way it asks to whatever event cache exists "hey, I have this new observation thingy with this filter, what events do you have stored that match it?" it also asks fava-publications "hey, do you have a filter that matches this thing?" and when a new fava-publication happens fava-publications sends it to fava-events accept() thing, yes, even before its fucking signature arrives. …
 
 2026-09-15 11:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. *Adjacent* (publications,
-events). Master reads retained publications into the level beside accepted events rather than
-passing unsigned events through `Events::accept` (A17).
+events). Master has Publications emit every record it holds, signed or not, on the shared sink
+that Fava's drain forwards into Events — the same path any other accepted event takes
+([Publications](publications.md) A8; A17 here).
 
 > no, nothing special should be in FavaHandle methods! it should all just fucking call fava.subscribe() -- ideally FavaHandle::subscribe doesn't even exist and fava.scoped({ use_relays: false }) produces some thingy that carries that whatever is called next (ie.. fava.scoped.....{subscribe,publish,sign,...} executes with whatever options were choosen in the scoped() call.
 > …
@@ -844,9 +845,9 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
   (both through `Subscriptions`). `query` and `count` take fixed `&[Filter]` and return at once;
   only `watch` and `subscribe` take a `Request` with live fields and stay open.
-- A2. Every result is an `EventRecord`: one `Event` and the set of `Source`s (`Source::Local`,
-  `Source::Relay(url)`) that contributed it ([Events](events.md)). There is no signed/unsigned
-  result variant.
+- A2. Every result is an `EventRecord`: one `Event` body and a relay map — `None` for an
+  intended relay, `Some(timestamp)` for one that observed it ([Events](events.md)). There is no
+  signed/unsigned result variant.
 - A3. `query` returns records in Nostr event order. `count` removes filter limits and counts
   distinct records; the other three apply each filter's `limit` to every reduction.
 - A4. A subscription is read two ways: `next()`, a stream of `Item`s, and `live()`, a
@@ -906,21 +907,22 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
 - A16. `Subscription::flat_map(f)` maps each current record to values with a closure and keeps a
   value while at least one current record gives it. In NMP the user agreed to a non-closure
   mapping (2026-08-12), where an FFI was involved; fava2 has none.
-- A17. A retained publication contributes one `Source::Local` record to every read from
-  admission, whatever its signing, acceptance or delivery state, for as long as Publications
-  retains it ([Publications](publications.md)), subject to the scope's admission rule.
-  An exclusive read requires actual matching relay provenance or matching retained publication
-  destinations ([Scope](scope.md) A6). Intent is derived from the Publications snapshot, not
-  encoded as relay provenance; destination-only changes also change membership (agent design).
+- A17. A publication's full record — body and relay map — is emitted on the shared sink from
+  admission and on every later change; Fava's drain forwards it into Events, which holds that
+  body and does the one combined selection every read shares ([Publications](publications.md)
+  A8). An exclusive read requires a relay-map entry, intended (`None`) or observed
+  (`Some(timestamp)`), in the admitted set ([Scope](scope.md) A6); a destination found later
+  re-emits the record with a new intended entry, which is what changes membership (agent
+  design).
   An unsigned event carries an absent signature: `fava_event_model::Event.sig: Option<Signature>`
   holds `None` before signing ([Accounts](accounts.md) A20, [Publications](publications.md) A4).
   The user asked for an event with an empty signature (2026-09-15) and earlier preferred null, ""
   or "signature-pending" to an all-zero value (2026-08-12); neither quote specifies this exact
   representation. Signing changes that record's signature, not its id. When an accepted copy of the
-  same id exists, the accepted body wins and the sources unite. The level reads retained
-  publications from Publications directly; the user's 2026-09-15 11:27 words had Publications send
-  each new publication to `Events::accept` before its signature arrives, and the 2026-09-19
-  agreement does not say which path.
+  same id exists, the accepted body wins and the sources unite. Publications' records reach the
+  level through that same drain, not a direct read of Publications; the user's 2026-09-15 11:27
+  words had Publications send each new publication to `Events::accept` before its signature
+  arrives, and the 2026-09-19 agreement does not say which path.
 - A18. Replacement, deletion (NIP-09) and expiry (NIP-40) apply to the whole level, queued
   publications included; an expired record leaves every open read as a removal. An incoming
   ephemeral event held by neither owner may reach reads already open but is never current state.
@@ -990,16 +992,17 @@ All four apply the same source admission, NIP-01 matching, replacement, deletion
 ordering and limits (A18). Each is called on a `FavaHandle` selected from an explicit scope or the
 configured defaults; `Fava` has no direct read door ([Scope](scope.md)). A read with relay work off asks no relay and consults no router, and still
 receives every qualifying matching event other operations bring in. Under `exclusive_relays`
-a read admits actual provenance or retained publication intent in the union of exclusive and
-on-relay sets. Network demand uses only the exclusive set and opens no router. Bare Local
-provenance is insufficient. All four reads use this rule before
+a read admits a record with a relay-map entry — observed (`Some(timestamp)`) or intended
+(`None`) — in the union of exclusive and on-relay sets. Network demand uses only the exclusive
+set and opens no router. An empty relay map is insufficient. All four reads use this rule before
 event reduction; actual sources stay unchanged by intended delivery, following the
 2026-09-30 correction.
 
-Every result is an `EventRecord` (A2). A publication is part of the level from admission, as one
-`Source::Local` record with its final id, its signature absent until signed (A17). The
-same Nostr rules apply to it as to accepted events, so a queued contact list replaces the older
-one and a queued deletion removes its target at once.
+Every result is an `EventRecord` (A2). A publication is part of the level from admission, as an
+ordinary record with its final id and a relay map that gains an intended entry as each
+destination is found, its signature absent until signed (A17). The same Nostr rules apply to it
+as to accepted events, so a queued contact list replaces the older one and a queued deletion
+removes its target at once.
 
 ### Requests and live filters
 

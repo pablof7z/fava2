@@ -754,13 +754,14 @@ also stops writes, is superseded by the 2026-10-12 correction quoted above.
   answers supersede the previous default-off normalization.
 - A5. Exclusive relays win. There is no routing flag to contradict them and no Scope rejection
   for that combination. Scope application is infallible.
-- A6. With `exclusive_relays`, reads admit records matching the union of the exclusive and
-  on-relay sets: an actual source is a listed relay, or a retained publication has a listed relay
-  among its intended destinations. `Source::Local` alone does not qualify: bare local acceptance
-  or a publication awaiting its first routed destination has no matching intent. This is the
+- A6. With `exclusive_relays`, reads admit a record that has a relay-map entry — observed
+  (`Some(timestamp)`) or intended (`None`) — for a relay in the union of the exclusive and
+  on-relay sets. An empty relay map does not qualify: bare local acceptance, or a publication
+  awaiting its first routed destination, has no entry for any relay yet. This is the
   intended-destination admission rule from the 2026-09-30 correction, extended to the mixed-set
   union by the 2026-10-07 answer.
-  Intent does not add relay provenance. The same event's retained publications contribute the
+  An intended entry stays distinct from an observed one; it does not become relay confirmation
+  on its own. The same event's retained publications contribute the
   union of their destinations (agent assumption). For publication, `exclusive_relays` is the
   complete destination set: it overrides `on_relays` and consults no routers, per the user's
   2026-10-07 correction. With no exclusive set, `on_relays` supplements destinations routers
