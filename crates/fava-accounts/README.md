@@ -391,7 +391,7 @@ assert!(!live.is_closed());
 
 drop(accounts); // the last `Accounts` handle; nothing keeps the scheduler running now
 
-// Closing isn't synchronous with the drop above; await it instead of assuming when it happens.
+// Closure timing isn't guaranteed; await it instead of assuming when it happens.
 live.changed().await.ok();
 assert!(live.is_closed());
 assert!(live.snapshot().is_none());
