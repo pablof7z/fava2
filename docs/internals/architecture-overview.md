@@ -36,7 +36,7 @@ only touches `fava` at all in its own tests. Either way the dependency points do
 | `fava-live` | one current value per producer, and views over it | nothing in fava2 | know what it's a value *of* |
 | `fava-event-model` | the `Event`/`EventRecord` shapes and the shared Nostr rules (replacement, deletion, expiry) | nothing in fava2 | run anything — it's types and pure functions |
 | `fava-scope` | the shape of an operation's context (`Scope`/`Sources`) | nothing in fava2 | run anything; it owns no runtime |
-| `fava-events` | which events are useful: matching, replacement, deletion, expiry, counts — the one event level | event-model, the optional cache boundary, live | validate an event, know about relays, routing, or publications |
+| `fava-events` | which events are useful: matching, replacement, deletion, expiry, counts — the one event level | event-model, the optional cache boundary, live | validate an event, or know about a relay as anything more than a plain URL in a record's relay map — no connection, no socket, no routing or publications knowledge |
 | the event cache boundary (`fava-event-store`, with an adapter such as `fava-event-store-sqlite`) | physical persistence of records Events has already decided to keep | event-model | decide what's useful, or let a physical failure reach a reader |
 | `fava-accounts` | known accounts, the current account, attached signers, signing | live | persist anything across a restart |
 | `fava-routing` | which relays answer a read or a publish, as a generic engine | event-model, live | touch the network or the disk itself |
@@ -326,6 +326,12 @@ A derived value only does work when something actually reads it, and it re-check
 inputs moved while it was computing — so reading "Alice's follows minus Alice's mutes" during an
 account switch can never produce a value that's half Alice's and half Bob's.
 
+Wakes coalesce rather than queue: several changes landing before a reader gets around to it produce
+exactly one wake, and reading after it always returns the current value, never a backlog of every
+value in between. A producer that closes stops waking anyone further — a waiting `changed()` call
+ends once no further wake can come — but the last value it ever held stays readable through
+`snapshot()`, closed or not.
+
 **Everything observed the same way:**
 
 | What changes | What a change means |
@@ -448,7 +454,7 @@ new record — only that it will, shortly, through the ordinary update path like
 | not yet asked | the publication hasn't needed a signature yet (unusual — admission asks right away) | unsigned event, visible |
 | asked, waiting | no signer attached, or the attached signer isn't available right now | unsigned event, visible, no error |
 | asked, answered with an error | the signer was reached and declined, or a remote signer couldn't be reached | a distinct signing-failure fact, internally — not yet exposed as something an app observes directly (§9) |
-| stopped or cancelled | the app ended the publication | the record stops changing; what it had stays |
+| stopped or cancelled | the app ended the publication | that publication's own destinations and answers stop changing; what it had stays. The *event's* combined relay facts are a separate thing (§3) and can still gain an observation from elsewhere — a relay delivering it after all, or another subscription seeing it — even after this publication has stopped watching |
 | signed, then refused by a relay | the event has a signature; one relay said no | that one destination's answer is `Refused{message}` |
 
 ### Publication facts, without naming an interface
@@ -518,7 +524,11 @@ sockets: a publication's author never, by itself, opens a connection.
 | `account: bob` | `wss://relay.example` as Bob | Bob's REQs and sends |
 
 Those are three separate connections to the same URL, each with its own demand and its own
-lifetime — closing when the last thing holding it releases.
+lifetime — closing when the last thing holding it releases. Merely observing a connection — reading
+its connected state, or its NIP-11 document — is passive: it places no demand and opens no
+connection of its own. And "connected" tracks actual physical completion, not the start of an
+attempt: it stays true across a failed write, a stall, or a read failure until that one attempt has
+actually finished, not from the first sign of trouble.
 
 **Registry, creation, and lifetime** of that set of relays is a separate concern from any one
 relay's own work, and belongs in its own crate rather than inside the connection owner or inside the
@@ -534,13 +544,21 @@ union before anything is sent, and letting an already-sent *broader* request sil
 and coverage across non-identical requests are not yet.
 
 **Authentication** is not a fourth owner crate — the wire mechanics of answering a challenge live
-with the relay connection that received it, and the app's only contribution is policy. The design
-calls for an ordered chain of policies: each is asked in turn, asynchronously, and may answer with a
-decision or decline to answer at all, in which case the next policy in the chain is tried; the first
-real decision wins, and an app can end the chain with an explicit fallback. A policy that's still
-thinking blocks nothing — the connection keeps reading and writing while it waits, and shutdown
-proceeds regardless. **This chain is settled design that master does not build at all today** —
-there is currently no authentication handling in the wire protocol or the connection owner.
+with the relay connection that received it, and the app's only contribution is policy. Every
+challenge a connection receives reaches that policy — whether or not anything is actually waiting
+on the connection, and whether or not the app has a signer attached at all; an app is expected to
+run its policy regardless, since it may still want to prompt a person to sign in. What the policy
+can decide depends on which connection asked: a connection that requires a specific account can only
+be authenticated as that one account, or declined — the policy has no freedom to pick someone else
+for it — while a connection with no required account lets the policy choose any account it likes.
+
+The design calls for an ordered chain of policies: each is asked in turn, asynchronously, and may
+answer with a decision or decline to answer at all, in which case the next policy in the chain is
+tried; the first real decision wins, and an app can end the chain with an explicit fallback. A
+policy that's still thinking blocks nothing — the connection keeps reading and writing while it
+waits, and shutdown proceeds regardless. **This chain is settled design that master does not build
+at all today** — there is currently no authentication handling in the wire protocol or the
+connection owner.
 
 ```
 challenge arrives on a connection
@@ -555,8 +573,9 @@ on a decision to authenticate: the relay builds its AUTH event, Accounts signs i
 required account, the relay writes it
         │
         ▼
-relay's own answer settles it: on success, every open request on that connection is re-sent;
-on failure, whatever was waiting ends with the relay's message
+relay's own answer settles it: on success, every open request on that connection is written again;
+on failure, only the requests, counts and sends that were actually waiting on *this* challenge end
+with the relay's message — anything else still open on the connection is untouched
 ```
 
 **Who owns what, reaching a relay:**
@@ -571,8 +590,9 @@ on failure, whatever was waiting ends with the relay's message
 ## 7. Offline-first: what holds without a network, and where the limits really are
 
 fava2 treats being offline as an ordinary state, not an error path. An app can publish with no
-network and no available signer at all; the event becomes visible, unsigned if that's what it is,
-in whatever reads it actually matches; and publishing simply continues once the world allows it.
+network at all and a signer that's attached but temporarily unavailable — offline, say; the event
+becomes visible, unsigned until that signer answers, in whatever reads it actually matches; and
+publishing simply continues once the world allows it.
 "Becomes visible" is doing real work in that sentence, not decoration: entry into the read level
 happens through the same asynchronous record sink as any other event (§5), and once there, the
 event still has to satisfy each read's own filter and relay admission like anything else (§3) — a
@@ -684,7 +704,10 @@ outstanding work resumes by asking again: signing / routing / sending
 immediately — no further relay can be created, no further publication accepted — and the future it
 returns only resolves once every owner has actually finished stopping. That result is retained, so
 if shutdown is called more than once, or awaited from more than one place, every caller observes the
-same single completion rather than racing a second attempt.
+same single completion rather than racing a second attempt. The immediate cleanup — releasing
+retained demand handles, closing what can close right away — happens as part of *calling* shutdown,
+not as part of awaiting it: a caller that drops the returned future without awaiting it does not
+leave that cleanup undone, only misses finding out when the rest has finished.
 
 ```
 shutdown() called
