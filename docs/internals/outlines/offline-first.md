@@ -14,75 +14,90 @@ repeated. Status beyond the final section.
 
 **Opening.** Nothing below is special-cased for being offline: every mechanism already has to
 work with a relay absent, slow, or mid-reconnect. Three things an app can rely on while offline:
-reading what the cache and its own unsent work already hold, publishing and seeing the result at
-once, and reconnecting resuming on its own.
+reading what the cache and its own unsent work already hold; publishing, which only ever needs a
+permitted delivery path and a successful local save, never a reachable connection or an attached
+signer; and reconnecting resuming on its own.
 
 ---
 
 ## 1. Reading without a relay
 
 Teaches Events' combined selection answering the same way with zero relays reachable: direct
-retained records and the cache are sources like any other; cache-off removes only the calling
-read's own cache contribution, never writes or another source; a failed cache read is that one
-caller's empty candidate/support set, not an error any other reader sees. Exclusive admission
-(an intended or an actually observed relay) applies the same whether or not a relay is reachable.
+retained records and an optional cache — supplied or not, by the app — are sources like any
+other; cache-off removes only the calling read's own cache contribution, never writes or another
+source; a failed cache read is that one caller's empty candidate/support set, not an error any
+other reader sees. Exclusive admission (an intended or an actually observed relay) applies the
+same whether or not a relay is reachable.
 
 - Trace: `subscribe` with relay work off — cache snapshot plus direct retained records, no REQ,
   no router consulted — reaching the same combined selection §3 of the architecture overview
   describes.
-- Table: three ways a read can come back empty (cache turned off, cache unreachable, no relay
-  reachable) against what each one actually removes.
+- Table: four ways a read can come back empty — no cache configured at all, this read's cache
+  turned off, a configured cache's read failing, no relay reachable — each removing only its own
+  contribution, never another source's.
 
 ## 2. Publishing as durable intent
 
-Teaches `publish` committing before any network operation: no signer, connection or route is
-needed to get a `Publication` handle back. The retained record — unsigned included — is visible
-at once in every open observation whose filters match it. Signing waits without blocking
-admission or exposing a signing state of its own; an app reads signer availability from Accounts,
-not from the publication. Destinations start from the scope and grow as routers resolve, queued
+Teaches `publish` committing before any network operation, with exactly two real admission
+failures — no permitted delivery path, or the initial store write failing — and nothing about a
+current account or an attached signer gating it: an unsigned event's author resolves from the
+scope's account, else the event body's own pubkey. The committed record then reaches Events
+through Fava's one ordered full-record drain, the same queue relay-sourced records use, so a read
+sees it once that drain delivers it, not necessarily the instant `publish` returns. Signing waits
+with an absent signature and exposes no state of its own on the publication; an app reads signer
+availability from Accounts. Destinations start from the scope and grow as routers resolve, queued
 the same way whether or not anything is reachable yet.
 
 - Worked scenario: offline, publish a note p-tagging three accounts — one relay list already
-  cached, two not. Admitted and visible unsigned at once; destinations grow across two passes as
-  the outbox router's lookups resolve, one relay at a time.
-- Illustration: a scoped publish call and reading the returned handle's event, destinations and
-  answers before any of them have a result yet.
-- Table: no signer attached / signer attached but unavailable / signer available — the same
-  waiting path and the same shown placeholder, until Accounts answers.
+  cached, two not. Admitted and committed to the drain at once; destinations grow across two
+  passes as the outbox router's lookups resolve, one relay at a time.
+- Illustration: `scoped.publish(record)` taking a ready `EventRecord` and returning a
+  `PublicationId`; `scoped.publication(id)` reading back the current snapshot — its targets, its
+  answers so far, whether routing has finished — a fresh read each time, not an owned reactive
+  handle.
 
 ## 3. Reconnecting
 
 Teaches a relay connection as something retried automatically while held, not re-established on
 request: a dropped connection backs off and retries; a fresh connection gets every subscription
-it held written again unchanged, and every unsettled send written again. Authentication belongs
-to the connection, not to what is waiting on it — a reconnect starts it over, and once it
-succeeds, every subscription and waiting send on that connection is written again. Routing keeps
-adding destinations as routers resolve, independent of any one relay's connection state.
+it held written again unchanged, and every unsettled send written again. The design gives
+authentication to the connection itself, not to what is waiting on it — a reconnect would start
+it over, and success would write every held subscription and waiting send again — but no part of
+that challenge/sign/answer flow exists in code yet, and nothing exposes an authentication status
+either. Routing keeps adding destinations as routers resolve, independent of any one relay's
+connection state.
 
-- Timeline figure: connection drops → backoff retries → reconnects → held subscriptions rewritten
-  → authentication challenge answered → waiting sends flush.
-- Table: what a reconnect restores on its own (subscription filters, pending sends,
-  authentication) against what only a restart restores instead (§4).
+- Timeline figure: connection drops → backoff retries → reconnects → held subscriptions
+  rewritten, with the designed-but-unbuilt authentication step marked as such.
+- Table: what a reconnect restores on its own today (subscription filters, pending sends)
+  against what only a restart restores instead (§4).
 
 ## 4. Starting and restoring
 
-Teaches that fava2 persists nothing of its own: the event cache and the publication store are
-both supplied by the app at construction. Restart resumes only unfinished work — a missing
-signature is asked for again, unfinished routing is asked for again, an event is sent again only
-to a destination that never answered — while a settled destination is not resent. Publications
-re-emits every retained record ahead of the relay drain, so reads see restored publications
-immediately rather than after whatever relay traffic arrives first. A crash can still lose the
-most recent writes to either store: the event cache is a rebuildable cache, and a publication
-write that never reached its store is simply gone.
+Teaches that fava2 persists nothing of its own: the publication store is required at
+construction, the event cache is optional. Restart resumes exactly the unfinished work its saved
+progress shows — a missing signature is asked for again, unfinished routing is asked for again,
+and an event is sent again to any destination with no saved answer, even one a relay already
+accepted before the crash, since an answer that was never saved does not count as settled; there
+is no retry policy or exactly-once guarantee beyond what was actually saved. Every restored
+record is placed on the same drain a new publish or a relay-sourced record uses, before resumed
+signing/routing/sends produce anything further — not a separate channel ahead of relay traffic,
+and not a guarantee of immediate visibility (§2). The app recreates its own subscriptions on
+startup; fava2 does not persist or reopen any subscription itself. A crash can still lose
+whatever a store's last write never durably committed: the event cache is a rebuildable cache,
+and an unsaved publication write simply does not resume.
 
-- Trace: a process restarts with two unsettled publications and one previously open subscription
-  — load, re-emit, resume signing/routing/sends, subscription reopens independently of any of it.
+- Trace: a process restarts with two unsettled publications — one already accepted by a relay
+  whose answer was never saved — and an app that recreates its one subscription afresh: load,
+  re-emit to the drain, resume signing/routing/sends, the recreated read finds what's already
+  there.
 - Short list: what the two app-supplied stores guarantee on restart, and what they don't
   (physical durability is the backend's contract, not fava2's).
 
 ## 5. Implementation status
 
 Teaches the difference between settled-but-unbuilt and undecided for this topic, in two short
-lists: the signing-side gaps that bear on publishing while offline (one asynchronous signing
-door, a real signing failure reaching the app), and what's still open about how directly Events
-may know about and coordinate with the cache.
+lists. Settled but not yet built: one asynchronous app-facing signing door, relay
+authentication's whole same-connection design, and a reactive destination/answer handle on a
+publication — today `publication(id)` is a one-shot snapshot read. Undecided: the interface a
+real signing failure uses to reach the app at all.
