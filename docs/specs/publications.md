@@ -1500,8 +1500,9 @@ completion advances its own publication (A26).
 
 ### Visibility
 
-A retained publication's event is visible in every qualifying matching read from the moment
-`publish` returns, unsigned or signed, whatever its delivery state (A21). An exclusive read
+A retained publication's event reaches every qualifying matching read through Events' one
+ordered full-record drain, unsigned or signed, whatever its delivery state (A21): visibility is
+asynchronous, not guaranteed at the moment `publish` returns. An exclusive read
 requires a matching intended destination or actual relay source. A routed publication with no
 destination yet does not qualify on local provenance alone. Signing replaces it in place:
 same id, new signature. The event level and how reads combine it with stored events are
