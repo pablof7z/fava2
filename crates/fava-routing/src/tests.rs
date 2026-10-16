@@ -157,14 +157,11 @@ impl Router for Include {
 }
 
 #[test]
-fn routers_without_changes_need_no_runtime_and_owner_drop_closes_views() {
+fn routers_without_changes_need_no_runtime() {
     let engine = Routing::new();
     engine.install(Routers::new().with(Include(relay("app"))));
     let route = engine.route(read([Keys::generate().public_key()]));
     assert_eq!(relays(&route), vec![relay("app")]);
-    drop(engine);
-    assert!(route.live().is_closed());
-    assert_eq!(route.snapshot().destinations().len(), 1);
 }
 
 #[tokio::test]
@@ -185,7 +182,6 @@ async fn each_router_sees_what_earlier_routers_picked_in_this_pass() {
     let seen = second.work(0).seen.lock().unwrap().last().cloned().unwrap();
     assert_eq!(seen, vec![pick("alice", [alice])]);
     assert!(first.work(0).seen.lock().unwrap().iter().all(Vec::is_empty));
-    engine.shutdown().await;
 }
 
 #[tokio::test]
@@ -228,7 +224,6 @@ async fn the_last_router_covers_only_what_nothing_earlier_covers_and_its_picks_s
         vec![relay("alice"), relay("bob"), relay("fallback")],
         "a route only grows: fallback stays after real relays arrive"
     );
-    engine.shutdown().await;
 }
 
 #[tokio::test]
@@ -242,7 +237,6 @@ async fn an_included_relay_that_covers_no_one_does_not_stop_the_last_router() {
     );
     let route = engine.route(read([alice]));
     assert_eq!(relays(&route), vec![relay("app"), relay("fallback")]);
-    engine.shutdown().await;
 }
 
 #[tokio::test]
@@ -278,7 +272,6 @@ async fn reads_and_publications_follow_the_same_rules() {
     refresh(&route);
     assert_eq!(relays(&route), vec![relay("author")]);
     assert!(route.snapshot().destinations()[0].filters().is_empty());
-    engine.shutdown().await;
 }
 
 #[tokio::test]
@@ -288,7 +281,6 @@ async fn routes_opened_before_installation_stay_empty_until_routers_arrive() {
     assert!(route.snapshot().destinations().is_empty());
     engine.install(Routers::new().with(CoverRest(relay("fallback"))));
     assert_eq!(relays(&route), vec![relay("fallback")]);
-    engine.shutdown().await;
 }
 
 #[test]
@@ -388,7 +380,6 @@ async fn a_route_is_finished_only_after_routers_are_installed_and_all_say_so() {
     assert!(state.finished());
     assert_eq!(state.revision().get(), before.get() + 1);
     assert_eq!(relays(&route), vec![relay("app"), relay("late")]);
-    engine.shutdown().await;
 }
 
 #[tokio::test]
@@ -398,7 +389,6 @@ async fn an_installed_empty_router_list_is_finished_at_once() {
     let route = engine.route(read([Keys::generate().public_key()]));
     assert!(route.snapshot().finished());
     assert!(route.snapshot().destinations().is_empty());
-    engine.shutdown().await;
 }
 
 struct Dropped(Arc<AtomicUsize>);
@@ -462,7 +452,6 @@ async fn final_route_release_drops_only_its_work_and_obsolete_updates_cannot_res
     assert!(second.snapshot().destinations().is_empty());
     drop(second);
     assert_eq!(dropped.load(Ordering::SeqCst), 2);
-    engine.shutdown().await;
 }
 
 struct Reenter {
@@ -507,7 +496,6 @@ async fn coalesced_router_updates_are_reread_and_route_notifications_allow_reent
         changed.as_mut().poll(&mut context),
         Poll::Ready(Ok(()))
     ));
-    engine.shutdown().await;
 }
 
 #[tokio::test]
@@ -528,100 +516,5 @@ async fn router_signals_trigger_a_new_pass_without_manual_refresh() {
         .unwrap()
         .unwrap();
     assert_eq!(relays(&route), vec![relay("alice")]);
-    engine.shutdown().await;
 }
 
-struct Counted(Arc<AtomicUsize>);
-impl Drop for Counted {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
-}
-struct HoldsSomething(#[allow(dead_code)] Counted);
-impl Router for HoldsSomething {
-    fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
-        Include(relay("held")).open(request)
-    }
-}
-#[tokio::test]
-async fn shutdown_drops_the_routers() {
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let engine = Routing::new();
-    engine.install(Routers::new().with(HoldsSomething(Counted(dropped.clone()))));
-    let keep = engine.clone();
-    engine.shutdown().await;
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "routers are dropped even while engine handles remain"
-    );
-    drop(keep);
-}
-
-struct HeldStart {
-    started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
-    dropped: Arc<AtomicUsize>,
-}
-impl Router for HeldStart {
-    fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
-        if let Some(started) = self.started.lock().unwrap().take() {
-            let _ = started.send(());
-        }
-        let (gate, signal) = &*self.gate;
-        let mut released = gate.lock().unwrap();
-        while !*released {
-            let (next, waited) = signal
-                .wait_timeout(released, Duration::from_secs(2))
-                .unwrap();
-            assert!(!waited.timed_out(), "test releases the held router start");
-            released = next;
-        }
-        Box::new(RetainingWork {
-            inner: ControlledWork {
-                picks: Value::new(vec![Destination {
-                    relay: relay("late"),
-                    filters: Vec::new(),
-                    covers: BTreeSet::new(),
-                }]),
-                seen: Arc::default(),
-            },
-            _dropped: Dropped(self.dropped.clone()),
-        })
-    }
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shutdown_during_install_waits_for_prepared_work_destruction() {
-    let engine = Routing::new();
-    let route = engine.route(read([Keys::generate().public_key()]));
-    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let (started, receive) = tokio::sync::oneshot::channel();
-    let installer = engine.clone();
-    let held = HeldStart {
-        started: Mutex::new(Some(started)),
-        gate: gate.clone(),
-        dropped: dropped.clone(),
-    };
-    let runtime = tokio::runtime::Handle::current();
-    let install = std::thread::spawn(move || {
-        let _entered = runtime.enter();
-        installer.install(Routers::new().with(held))
-    });
-    receive.await.unwrap();
-    let mut done = Box::pin(engine.shutdown());
-    let waker = Waker::noop();
-    let mut context = Context::from_waker(waker);
-    assert!(done.as_mut().poll(&mut context).is_pending());
-    assert!(route.live().is_closed());
-    {
-        *gate.0.lock().unwrap() = true;
-        gate.1.notify_all();
-    }
-    install.join().unwrap();
-    tokio::time::timeout(Duration::from_secs(1), done)
-        .await
-        .unwrap();
-    assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    assert!(route.snapshot().destinations().is_empty());
-}

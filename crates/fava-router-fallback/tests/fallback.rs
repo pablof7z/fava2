@@ -119,7 +119,6 @@ async fn later_coverage_refines_fallback_without_a_special_engine_path() {
             .any(|destination| destination.relay() == &relay("fallback")),
         "the route retains the first fallback selection after later coverage"
     );
-    routing.shutdown().await;
 }
 
 #[test]

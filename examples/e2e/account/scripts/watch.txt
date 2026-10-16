@@ -1,4 +1,4 @@
-# Accounts are watched across lines; closure and the final state are read after /shutdown.
+# Accounts are watched across lines.
 # Each run is a fresh process, so revisions start at 0.
 
 $alice = /key generate
@@ -41,21 +41,8 @@ $c2 = /account changed $two.watch
 /expect $c1.revision 7
 /expect $c2.revision 7
 
-# Shutdown closes every watch once, and the final state stays readable.
 /account remove $alice.public_key
 $c1 = /account changed $one.watch
 $c2 = /account changed $two.watch
 /expect $c1.revision 8
 /expect $c2.revision 8
-/shutdown
-$f1 = /account changed $one.watch
-$f2 = /account changed $two.watch
-$l = /account list
-/expect $f1.closed true
-/expect $f1.revision 8
-/expect $f2.closed true
-/expect $f2.revision 8
-/expect $l.revision 8
-/expect-failure /expect $f1.accounts.0.public_key $f1.accounts.1.public_key
-/expect-failure /expect $f1.accounts.2.public_key $f1.accounts.2.public_key
-/expect-failure /account changed $one.watch

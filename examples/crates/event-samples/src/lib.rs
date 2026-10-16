@@ -1,4 +1,5 @@
 //! Generation and collection of verified JSONL event samples for cache benchmarks.
+#![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -507,7 +508,6 @@ pub async fn fetch_events(
     let fava = Fava::new(NoPublications, None, transport)?;
     let (timed_out, outcomes) =
         fetch_until_done(&fava, &relays, filter, &appender, limit, timeout).await;
-    fava.shutdown().await;
     let (total, counts) = appender.finish()?;
     let relays = relays
         .into_iter()
@@ -788,7 +788,6 @@ mod tests {
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(written)),
                     incoming: received,
-                    completion: Box::pin(async {}),
                 })
                 .is_ok(),
             "test relay dropped the connection"

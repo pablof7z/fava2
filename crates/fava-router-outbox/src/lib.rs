@@ -2,9 +2,7 @@
 #![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
 use std::num::NonZeroUsize;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
 use fava::{Fava, Scope, Sources, Subscription, Update};
@@ -16,7 +14,6 @@ use lru::LruCache;
 use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
 use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
 use tokio::task::AbortHandle;
-use tokio_util::task::TaskTracker;
 
 const CAPACITY: usize = 1_000;
 const RELAYS_PER_AUTHOR: usize = 2;
@@ -73,7 +70,6 @@ impl Outbox {
                     NonZeroUsize::new(CAPACITY).expect("outbox capacity is nonzero"),
                 )),
                 changes: Value::new(0),
-                tasks: TaskTracker::new(),
             }),
         }
     }
@@ -118,7 +114,6 @@ impl Outbox {
                     lookup: Arc::downgrade(&lookup),
                 },
             );
-            let shared = Arc::clone(&self.shared);
             let records = held.records();
             if let Some(record) = records.snapshot().iter().find(|record| {
                 record.event().kind == Kind::RelayList && record.event().pubkey == *key
@@ -126,10 +121,7 @@ impl Outbox {
             {
                 entry.state = State::List(Arc::new(RelayList::parse(record)));
             }
-            let task = self
-                .shared
-                .tasks
-                .spawn(run_held(shared, *key, records))
+            let task = tokio::spawn(run_held(Arc::downgrade(&self.shared), *key, records))
                 .abort_handle();
             if let Some(entry) = entries.get_mut(key) {
                 entry.held = Some(task);
@@ -145,13 +137,10 @@ impl Outbox {
         let demands = lookup._indexer.demands().snapshot().as_ref().to_vec();
         let shared = Arc::clone(&self.shared);
         let keys = unknown;
-        let eose = self
-            .shared
-            .tasks
-            .spawn(async move {
-                wait_for_eose(shared, keys, demands).await;
-            })
-            .abort_handle();
+        let eose = tokio::spawn(async move {
+            wait_for_eose(shared, keys, demands).await;
+        })
+        .abort_handle();
         *lookup
             .eose
             .lock()
@@ -175,13 +164,6 @@ impl Router for Outbox {
             ]),
         })
     }
-
-    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
-        self.shared.stop();
-        self.shared.tasks.close();
-        let tasks = self.shared.tasks.clone();
-        Box::pin(async move { tasks.wait().await })
-    }
 }
 
 struct Shared {
@@ -191,11 +173,14 @@ struct Shared {
     author_max_write_relays: Option<usize>,
     entries: Mutex<LruCache<PublicKey, Entry>>,
     changes: Value<u64>,
-    tasks: TaskTracker,
 }
 
-impl Shared {
-    fn stop(&self) {
+impl Drop for Shared {
+    /// Aborts every held per-author task. `run_held` only holds a `Weak<Shared>`
+    /// (see its definition), so nothing it spawned keeps `Shared` itself alive;
+    /// this is ordinary cleanup of the abort handles `Shared` already tracks,
+    /// run once when the last strong `Shared` handle drops.
+    fn drop(&mut self) {
         let mut held = Vec::new();
         let mut entries = self.entries.lock().expect("outbox entries poisoned");
         while let Some((_, entry)) = entries.pop_lru() {
@@ -208,7 +193,9 @@ impl Shared {
             task.abort();
         }
     }
+}
 
+impl Shared {
     fn changed(&self) {
         self.changes
             .set(self.changes.snapshot().wrapping_add(1))
@@ -321,9 +308,18 @@ enum State {
     NoList,
 }
 
-async fn run_held(shared: Arc<Shared>, key: PublicKey, mut records: Live<Arc<[EventRecord]>>) {
+/// Holds only a `Weak<Shared>`: `Shared.local`/`on_indexers` reach back through
+/// `fava`/`fava-routing` to the engine that installed this `Outbox`, so a
+/// strong `Arc<Shared>` held here for this task's whole (unbounded) lifetime
+/// would keep that engine alive forever. `Shared`'s own `Drop` aborts this
+/// task via its tracked `AbortHandle`; the `Weak` upgrade below only guards
+/// against the brief window where that abort race loses.
+async fn run_held(shared: Weak<Shared>, key: PublicKey, mut records: Live<Arc<[EventRecord]>>) {
     let mut current = None;
     loop {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
         let next = records
             .snapshot()
             .iter()
@@ -339,6 +335,7 @@ async fn run_held(shared: Arc<Shared>, key: PublicKey, mut records: Live<Arc<[Ev
             }
             current = next_id;
         }
+        drop(shared);
         if records.changed().await.is_err() {
             return;
         }
@@ -691,9 +688,7 @@ mod tests {
             session
                 .send(TransportSession {
                     writer: Arc::new(Writer(writes)),
-                    incoming: receiver,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: receiver,                })
                 .is_ok()
         );
         let request = written.recv().await.expect("relay-list REQ");
@@ -778,31 +773,4 @@ mod tests {
         assert_eq!(limited.len(), RELAYS_PER_AUTHOR);
     }
 
-    #[tokio::test]
-    async fn shutdown_releases_held_subscriptions() {
-        let (connections, _pending) = mpsc::unbounded_channel();
-        let fava = Fava::new(
-            MemoryPublications,
-            None,
-            Arc::new(TestTransport(connections)),
-        )
-        .unwrap();
-        let routing = fava.routing();
-        routing.install(Routers::new().with(Outbox::new(
-            &fava,
-            [relay("indexer")],
-            OutboxConfig::default(),
-        )));
-        let author = Keys::generate();
-        let event: Event = EventBuilder::new(Kind::TextNote, "outbox")
-            .custom_created_at(Timestamp::from_secs(2))
-            .finalize(&author)
-            .unwrap()
-            .into();
-        let route = routing.route(RouteRequest::publication(event));
-        drop(route);
-        tokio::time::timeout(std::time::Duration::from_secs(2), routing.shutdown())
-            .await
-            .expect("routing shutdown releases Outbox work");
-    }
 }

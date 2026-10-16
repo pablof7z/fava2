@@ -96,15 +96,13 @@ contract.
 - Offline-to-delivered walkthrough, crossing most sections above.
 - "Observed / supports / does not support" table.
 
-## 8. Starting, restoring, stopping
+## 8. Starting and restoring
 
 Teaches that fava2 persists nothing of its own, that Publications re-emits every retained record
-during `Fava::new` — ahead of the drain, with the unbounded sink holding their order — that only
-outstanding work resumes, and that shutdown is one retained completion closing admission first and
-Events last.
+during `Fava::new` — ahead of the drain, with the unbounded sink holding their order — and that only
+outstanding work resumes.
 
 - Startup/restore trace.
-- Shutdown ladder with the reason for each step.
 
 ## 9. Implementation status
 

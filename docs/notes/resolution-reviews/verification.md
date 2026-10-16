@@ -4,7 +4,7 @@ Master is `40187b4`. Every master fact below was checked this turn with `git gre
 
 ### verification Not-met 1: live tests always run against a local relay, never opt-in (A3)
 
-Today: `crates/fava/tests/autonomous_relay.rs:20` and `:110` return at once unless `FAVA_TEST_RELAY_URL` / `FAVA_READ_RELAY` is set (`:21-22`, `:111-112`). `docs/testing.md:28` unsets both for the gates, so they always pass without testing anything. They are listed in `//:all` (`BUILD.bazel:44`) and declared at `crates/fava/BUILD.bazel:79`. Their checks already run elsewhere in the gates against the owned `nostr-rs-relay` fixture: the explorer (`examples/e2e/relay-query-routing-explorer/src/main.rs:155` NIP-11, `:191` `publish_owned` until `Sent::Accepted`, `:219` reads the stored events back by id; Bazel `:e2e` target). Shutdown ending a REQ is checked in `crates/fava/tests/shutdown_release.rs:784` (`read.state().is_closed()`).
+Today: `crates/fava/tests/autonomous_relay.rs:20` and `:110` return at once unless `FAVA_TEST_RELAY_URL` / `FAVA_READ_RELAY` is set (`:21-22`, `:111-112`). `docs/testing.md:28` unsets both for the gates, so they always pass without testing anything. They are listed in `//:all` (`BUILD.bazel:44`) and declared at `crates/fava/BUILD.bazel:79`. Their checks already run elsewhere in the gates against the owned `nostr-rs-relay` fixture: the explorer (`examples/e2e/relay-query-routing-explorer/src/main.rs:155` NIP-11, `:191` `publish_owned` until `Sent::Accepted`, `:219` reads the stored events back by id; Bazel `:e2e` target).
 
 His words:
 
@@ -23,7 +23,7 @@ His words:
 
 Verdict: SETTLED.
 
-Work: delete. Delete `crates/fava/tests/autonomous_relay.rs`, its `rust_test` in `crates/fava/BUILD.bazel`, its row in `//:all`, and the `unset` line in `docs/testing.md`. The owned-fixture explorer and `shutdown_release` already cover both checks, so rewriting them onto a fixture would duplicate those tests. Size S, risk low, depends on nothing. A plain change is enough.
+Work: delete. Delete `crates/fava/tests/autonomous_relay.rs`, its `rust_test` in `crates/fava/BUILD.bazel`, its row in `//:all`, and the `unset` line in `docs/testing.md`. The owned-fixture explorer already covers both checks, so rewriting them onto a fixture would duplicate those tests. Size S, risk low, depends on nothing. A plain change is enough.
 
 ### verification Not-met 2: a list of public symbols he can sign (A14)
 

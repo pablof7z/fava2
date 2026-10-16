@@ -520,7 +520,9 @@ dependencies = [
 name = "e2e-support"
 version = "0.1.0"
 dependencies = [
+ "fava-event-model",
  "fava-publications",
+ "fava-scope",
  "nostr",
  "serde",
  "serde_json",
@@ -630,6 +632,7 @@ name = "fava-event-store"
 version = "0.1.0"
 dependencies = [
  "fava-event-model",
+ "fava-event-store-sqlite",
  "nostr",
 ]
 
@@ -674,7 +677,6 @@ dependencies = [
 name = "fava-live"
 version = "0.1.0"
 dependencies = [
- "nostr",
  "tokio",
 ]
 
@@ -749,7 +751,6 @@ dependencies = [
  "nostr",
  "serde_json",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -760,7 +761,6 @@ dependencies = [
  "fava-live",
  "nostr",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -792,13 +792,13 @@ dependencies = [
  "nostr",
  "serde_json",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
 name = "fava-transport-websocket"
 version = "0.1.0"
 dependencies = [
+ "fava-event-model",
  "fava-relay",
  "futures-util",
  "nostr",
@@ -2190,7 +2190,6 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
- "futures-util",
  "pin-project-lite",
  "tokio",
 ]

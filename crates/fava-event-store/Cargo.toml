@@ -10,3 +10,6 @@ description = "Event-cache runtime over physical Fava event-record storage"
 [dependencies]
 fava-event-model.workspace = true
 nostr.workspace = true
+
+[dev-dependencies]
+fava-event-store-sqlite.workspace = true

@@ -2,8 +2,6 @@
 #![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_event_model::Event;
@@ -11,7 +9,6 @@ use fava_live::{Changes, Live, Value};
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::RelayUrl;
 use nostr::prelude::{Filter, PublicKey};
-use tokio_util::task::TaskTracker;
 
 /// Immutable input for one retained route, passed to every router untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,12 +100,6 @@ pub struct Destination {
 pub trait Router: Send + Sync + 'static {
     /// Starts work for one whole request. Dropping the result stops it.
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork>;
-
-    /// Synchronously stops admission and work; completion includes task destructors.
-    /// The default is appropriate only for routers that start no work.
-    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
-        Box::pin(async {})
-    }
 }
 
 /// Destinations and discovery completion from one router state read.
@@ -225,7 +216,6 @@ struct RouteTransition {
     tasks: Vec<tokio::task::AbortHandle>,
 }
 struct Registration {
-    owner: Weak<Owner>,
     request: RouteRequest,
     value: Value<RouteState>,
     transition: Mutex<RouteTransition>,
@@ -293,23 +283,7 @@ impl Registration {
                     }
                 }
             };
-            let Some(owner) = self.owner.upgrade() else {
-                self.close();
-                return;
-            };
-            let tracked = {
-                let state = owner.state.lock().expect("routing owner poisoned");
-                if state.closed {
-                    None
-                } else {
-                    Some(owner.tasks.track_future(future))
-                }
-            };
-            let Some(tracked) = tracked else {
-                self.close();
-                return;
-            };
-            let task = tokio::spawn(tracked).abort_handle();
+            let task = tokio::spawn(future).abort_handle();
             let rejected = {
                 let mut state = self.transition.lock().expect("route transition poisoned");
                 if state.closed {
@@ -411,38 +385,11 @@ impl Drop for Registration {
 }
 
 struct OwnerState {
-    closed: bool,
     routers: Option<Routers>,
     routes: Vec<Weak<Registration>>,
 }
 struct Owner {
     state: Mutex<OwnerState>,
-    tasks: TaskTracker,
-}
-impl Owner {
-    /// Closes every route and drops the routers, so a router holding an owner
-    /// that holds this engine cannot keep that owner alive.
-    fn stop(&self) -> Vec<Pin<Box<dyn Future<Output = ()> + Send + 'static>>> {
-        let (routes, routers) = {
-            let mut state = self.state.lock().expect("routing owner poisoned");
-            state.closed = true;
-            (std::mem::take(&mut state.routes), state.routers.take())
-        };
-        self.tasks.close();
-        for route in routes.into_iter().filter_map(|route| route.upgrade()) {
-            route.close();
-        }
-        routers
-            .into_iter()
-            .flat_map(|routers| routers.0)
-            .map(|router| router.shutdown())
-            .collect()
-    }
-}
-impl Drop for Owner {
-    fn drop(&mut self) {
-        drop(self.stop());
-    }
 }
 
 /// One shared routing owner. Routes opened before installation stay empty
@@ -461,47 +408,37 @@ impl Routing {
         Self {
             owner: Arc::new(Owner {
                 state: Mutex::new(OwnerState {
-                    closed: false,
                     routers: None,
                     routes: Vec::new(),
                 }),
-                tasks: TaskTracker::new(),
             }),
         }
     }
-    /// Installs the app's routers, once. Panics if routers are already
-    /// installed or the engine is shut down.
+    /// Installs the app's routers, once. Panics if routers are already installed.
     pub fn install(&self, routers: Routers) {
         let installed = {
             let mut state = self.owner.state.lock().expect("routing owner poisoned");
-            if state.closed {
-                Err("routers installed on a shut-down engine")
-            } else if state.routers.is_some() {
+            if state.routers.is_some() {
                 Err("routers installed twice")
             } else {
                 state.routers = Some(routers.clone());
-                Ok((
-                    state
-                        .routes
-                        .iter()
-                        .filter_map(Weak::upgrade)
-                        .collect::<Vec<_>>(),
-                    self.owner.tasks.token(),
-                ))
+                Ok(state
+                    .routes
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .collect::<Vec<_>>())
             }
         };
         // Panics outside the lock, so misuse does not poison the owner.
-        let (routes, reservation) = installed.unwrap_or_else(|misuse| panic!("{misuse}"));
+        let routes = installed.unwrap_or_else(|misuse| panic!("{misuse}"));
         for route in routes {
             route.start(&routers);
         }
-        drop(reservation);
     }
     pub fn route(&self, request: RouteRequest) -> Route {
-        let (registration, routers, reservation, closed) = {
+        let (registration, routers) = {
             let mut state = self.owner.state.lock().expect("routing owner poisoned");
             let registration = Arc::new(Registration {
-                owner: Arc::downgrade(&self.owner),
                 request,
                 value: Value::new(RouteState {
                     revision: RouteRevision::default(),
@@ -518,34 +455,14 @@ impl Routing {
                 }),
             });
             state.routes.retain(|route| route.strong_count() != 0);
-            if !state.closed {
-                state.routes.push(Arc::downgrade(&registration));
-            }
-            (
-                registration,
-                state.routers.clone(),
-                (!state.closed).then(|| self.owner.tasks.token()),
-                state.closed,
-            )
+            state.routes.push(Arc::downgrade(&registration));
+            (registration, state.routers.clone())
         };
         let route = registration.handle();
-        if closed {
-            registration.close();
-        } else if let Some(routers) = routers {
+        if let Some(routers) = routers {
             registration.start(&routers);
         }
-        drop(reservation);
         route
-    }
-    pub fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
-        let completions = self.owner.stop();
-        let tasks = self.owner.tasks.clone();
-        async move {
-            for completion in completions {
-                completion.await;
-            }
-            tasks.wait().await;
-        }
     }
 }
 
