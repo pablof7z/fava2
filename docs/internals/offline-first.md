@@ -168,8 +168,10 @@ overview §8). Two things follow from that for offline-first specifically.
 **Subscriptions are the app's to recreate.** fava2 holds no durable subscription of any kind —
 closing the process ends every open read, and nothing reopens on the next `Fava::new`. An app that
 wants the same read back issues the same `subscribe` call again. Its initial snapshot already
-reflects the cache the same way any fresh read's does (§1); a restored publication reaches it the
-same ordinary, asynchronous way any other update does (§2), not as part of that initial snapshot.
+contains the cache and whatever direct records — restored publications included — the drain has
+applied by then (§1); nothing guarantees that moment either way, so a record the drain hasn't
+reached yet simply arrives through an ordinary update instead, the same way any other update
+does (§2).
 
 **A publication resumes from what its store actually saved**, not from what might really have
 happened on a relay in the meantime. `Publications` loads every retained record and enqueues each
