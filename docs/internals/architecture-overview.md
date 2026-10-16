@@ -270,7 +270,7 @@ a wake does not drop anything from it, since wake delivery and queuing are separ
 
 The physical cache sits behind this selection, not inside it, and it's optional. An app that
 supplies none still gets the full read model; it only loses what *the cache specifically* would
-have contributed — older, relay-sourced records from before this process started. Restored
+have contributed — records retained by that cache from before this process started. Restored
 publications (§8) and anything any other attached source already knows are unaffected: they answer
 the same way with or without a cache. Turning the cache off for one operation (`cache: false`) removes
 exactly one contributor to that operation's result — its own cache snapshot. Direct records and any
@@ -633,7 +633,7 @@ reason for an exclusive read to admit anything.
 cache would have contributed: older records from before this process's own memory. It does not lose
 restored publications (§8 — those come back from the publication store, not the cache) or anything
 any other attached source already knows; those keep answering under the same admission rule as
-always. A cache is the way a process recovers plain relay-sourced history from before it started;
+always. A cache is one way a process recovers plain relay-sourced history from before it started;
 it is not the only way a process knows about anything old.
 
 **Two independent failure stories, not one causal chain.** Reading the cache and writing to it fail
@@ -649,8 +649,9 @@ exactly the records and retirements it already decided to keep, in the order it 
 that queuing never blocks Events or calls back into it — the write happens later, on its own
 worker, strictly in the order submissions arrived. None of that is a guarantee of physical
 persistence or of surviving a crash, which this guide does not make either way; it only means that,
-with the process alive, nothing queued is skipped or reordered, and a write that fails simply
-doesn't reach disk this time rather than corrupting or blocking the ones after it. This is also not
+with the process alive, nothing queued is skipped or reordered, and a write that fails is recorded
+as a failure locally, with the worker continuing to attempt later submissions in order — not a
+guarantee that the backend itself stays atomic or immune to corruption. This is also not
 the same story as the *durable publication store* (§5, §8), a different owner entirely, whose write
 failure is reported straight back to the caller at the moment of publishing, not hidden as a silent
 counter.
