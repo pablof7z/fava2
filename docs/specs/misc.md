@@ -1667,6 +1667,36 @@ outputs, and a usable code example, not a signature catalogue. Fixing `fava-even
 no longer a pilot needing separate sign-off before the rest: the remaining crates' READMEs are
 authorized once it lands.
 
+> so I did ask for an outline and what each section would cover and, if any, what
+> artifacts/materail would be used to illustrate. But that's not what you gave me, is it?
+>
+> can you fucking just answer to what I say? why on earth are you starting a subagent to reply to
+> that? you can't tell me hyourself directrly, without using any fucking tools a reply to my
+> fucking question???
+>
+> and does this fucking guide even look like a technical document or is it also a tolkien-like
+> bullshit like what you did with the fucking fava-events readme????
+>
+> and the guide fucking explicitly carries things that I corrected, instead of not having the
+> wrong thing it explicitly says that the wrong thing is not done.... "• A separate  watch  call
+> with its own code path." ---- isn't that just a fucking overfitted thing you are saying because,
+> at one point, I said that if there were some fucking watch() function it shouldn't have its own
+> code path... which is fucking obvious.... it pisses me off so much when you fucking act so
+> retarded and add bullshit that I said it was wrong and you simply fucking add noise instead of
+> removing wht was wrong!!!!
+>
+> and now you are just fucking parroting back to me what I say....
+>
+> are you going to do something or are you just amusing me?
+
+Current conversation; exact message time and session are not established. Rejects the first
+internals architecture guide (landed in commit `2101225`) for the same failure as the first
+`fava-events` README (A10): it read as a nearly-complete draft and a chronology of corrections
+instead of the requested outline of what each section covers and what illustrates it, and it kept
+a rejected design ("a separate watch call with its own code path") stated as a non-feature instead
+of simply not having it. Also objects to a direct question being routed through a subagent instead
+of answered directly.
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message

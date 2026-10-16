@@ -2264,3 +2264,36 @@ as directions on how agents work with the user.
   Current conversation; exact message time and session are not established. This authorizes
   writing the remaining crates' READMEs once `fava-events` is corrected under it; no separate
   permission gate follows the pilot.
+
+- The user rejected the first internals architecture guide (landed in commit `2101225`) for form,
+  the same complaint as the first `fava-events` README, and objected to an agent routing a direct
+  question through a subagent instead of answering it:
+
+  > so I did ask for an outline and what each section would cover and, if any, what
+  > artifacts/materail would be used to illustrate. But that's not what you gave me, is it?
+  >
+  > can you fucking just answer to what I say? why on earth are you starting a subagent to reply to
+  > that? you can't tell me hyourself directrly, without using any fucking tools a reply to my
+  > fucking question???
+  >
+  > and does this fucking guide even look like a technical document or is it also a tolkien-like
+  > bullshit like what you did with the fucking fava-events readme????
+  >
+  > and the guide fucking explicitly carries things that I corrected, instead of not having the
+  > wrong thing it explicitly says that the wrong thing is not done.... "• A separate  watch  call
+  > with its own code path." ---- isn't that just a fucking overfitted thing you are saying
+  > because, at one point, I said that if there were some fucking watch() function it shouldn't
+  > have its own code path... which is fucking obvious.... it pisses me off so much when you
+  > fucking act so retarded and add bullshit that I said it was wrong and you simply fucking add
+  > noise instead of removing wht was wrong!!!!
+  >
+  > and now you are just fucking parroting back to me what I say....
+  >
+  > are you going to do something or are you just amusing me?
+
+  Current conversation; exact message time and session are not established. The guide read as a
+  nearly-complete draft and a chronology of corrections instead of the requested outline (what
+  each section covers and what would illustrate it); it kept a rejected design ("a separate watch
+  call with its own code path") as a stated non-feature instead of simply not having it. Both
+  failures match the first `fava-events` README's rejection: narrated form over a normal technical
+  document, and restating a correction instead of just applying it.
