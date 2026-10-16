@@ -13,6 +13,8 @@ everything above the wire and this crate carries it.
   frame, and whose `incoming` is fed one `Result<InboundFrame, TransportError>` for each inbound
   text message `fava_relay::decode` turns into a frame. It performs none of the relay's own
   reconnect-and-retry logic; a `Relay` that wants to stay connected calls `connect` again itself.
+  An `encode` failure (as unlikely as it is for a well-formed frame) is itself treated as a write
+  failure: `write()` resolves `Err` with it, the same as an actual socket send error.
 - `document(relay)` fetches the relay's NIP-11 document over HTTP(S) — the same host and port, with
   `ws(s)://` rewritten to `http(s)://` — sending `Accept: application/nostr+json`, with a 20 second
   deadline and no size limit on the body.
@@ -46,11 +48,12 @@ everything above the wire and this crate carries it.
 ## Scope
 
 This crate implements exactly one `Transport`; it has no public API beyond `WebSocketTransport` and
-its `Transport` impl. It is not a relay pool, keeps no registry of relays, retries nothing itself,
-and makes no protocol decisions (what to send, when to reconnect, how REQs share a subscription) —
-all of that is `fava-relay`'s. See that crate's README, in particular "Implementing `Transport`",
-for the contract this crate fulfills and "Scope" for what neither crate does (NIP-42 AUTH, NIP-45
-COUNT, a relay registry).
+its `Transport` impl. It keeps no registry of relays itself, retries nothing, and makes no protocol
+decisions (what to send, when to reconnect, how REQs share a subscription) — all of that is
+`fava-relay`'s. A registry does exist in this workspace — `Fava::relay(url, required_account)` — it
+is simply nowhere in either of these two crates; see `fava-relay`'s README "Scope" for where it
+lives and what remains unsettled about it, and "Implementing `Transport`" for the contract this
+crate fulfills (also covering what genuinely isn't built yet: NIP-42 AUTH, NIP-45 COUNT).
 
 ## API
 
@@ -216,9 +219,9 @@ async fn main() {
         progress.changed().await.unwrap();
     }
 
-    // There is no relay shutdown to call: dropping the last thing that gives
-    // the relay demand is how an ordinary caller lets it disconnect. `relay`
-    // itself goes out of scope at the end of `main` the same way.
+    // Dropping `req` removes the only demand, so the relay disconnects this
+    // session — but `relay` is still held here, so its background task
+    // stays alive, idle, until `relay` itself drops too at the end of `main`.
     drop(req);
     server.await.unwrap();
 }

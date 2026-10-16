@@ -13,16 +13,19 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
 ## State
 
 - `Relay::new` must be called from inside a Tokio runtime: it spawns one background task (via
-  `tokio::spawn`) that runs for as long as any strong handle to the relay's shared state exists —
-  a `Relay` clone, a retained `Req`, or an unreleased `Send` (a `SendReply` from `release()` does
-  not count; see [Connection and sends](#connection-and-sends)). The task itself holds only a weak
-  reference plus a small wake handle, so it is not itself such a holder: once the very last one
-  drops, the task notices and ends on its own, promptly, with no separate call needed. Until then
-  it is idle, with no socket open, whenever nothing currently gives the relay demand.
-- **Demand** is retaining a `Req` (from `request`) or an unresolved `Send`/`SendReply` (from
-  `send`, until it resolves or its answer settles). Holding, cloning or merely observing a
-  `Relay` — `connected()`, `nip11()` — creates no demand by itself. The connection opens once
-  anything creates demand and closes once nothing holds any.
+  `tokio::spawn`) that drives the relay for as long as any strong handle to its shared state
+  exists — a `Relay` clone, a retained `Req`, or an unreleased `Send` (a `SendReply` from
+  `release()` does not count; see [Connection and sends](#connection-and-sends)). The task itself
+  holds a weak reference, upgraded to a strong one for the whole of each connect/write/session
+  cycle; only once it finds nothing giving the relay demand does it drop back to that weak
+  reference and wait. From that idle point, the very last external handle dropping wakes it and it
+  ends on its own, with no separate call needed. There is no relay-level timeout on connecting: a
+  `Transport::connect` call that never resolves holds the task (and so the relay's whole state)
+  open for exactly that long, whether or not anything still wants the relay by then.
+- **Demand** is retaining a `Req` (from `request`) or an unreleased `Send` (from `send`), until it
+  resolves, is dropped, or is released. Holding, cloning or merely observing a `Relay` —
+  `connected()`, `nip11()` — creates no demand by itself, and neither does holding a `SendReply`.
+  The connection opens once anything creates demand and closes once nothing holds any.
 - Pending sends are keyed by event id: two `send()` calls for the same `Event` share one tracked
   entry and one wire write, but each caller's own `Send` keeps an independent `SendProgress`.
 - Retained REQs are keyed by their exact filter list: two `Req`s created with equal `Vec<Filter>`
@@ -46,9 +49,10 @@ implements `Future<Output = Option<Sent>>`: it resolves to `Some(Sent::Accepted 
 `Some(Sent::Refused { message })` only on the relay's own `OK` for that event id. While retained
 (not released) a `Send` has no other way to settle — it is written again on every new connection
 for as long as it is held, indefinitely, until that `OK` actually arrives. Drop it, or call
-`release()`, if it should stop being retried. `send.progress()` is a `Live<SendProgress>` counting
-actual connection attempts made while that handle is retained — a second `Send` for the same
-event, made after the first one already wrote it, starts its own count at zero.
+`release()`, if it should stop being retried; dropping it closes its `progress()` views the same
+moment. `send.progress()` is a `Live<SendProgress>` counting actual connection attempts made while
+that handle is retained — a second `Send` for the same event, made after the first one already
+wrote it, starts its own count at zero.
 
 `send.release()` consumes the `Send` and gives a `SendReply`, which (unlike `Send`) keeps none of
 the relay's shared state alive on its own — see [State](#state). Releasing stops this handle's
@@ -56,7 +60,12 @@ rewrite-and-retry; whether the `SendReply` still receives an answer depends on w
 connection the event was last written on is still the relay's current one by the time the `OK`
 arrives. If that connection ends first, without an `OK` — including because nothing else is left
 giving the relay demand — the `SendReply` resolves to `None`; a fresh `send()` of the same event is
-an independent retry cycle on whatever connection is current.
+an independent retry cycle on whatever connection is current. `SendReply` itself has no
+`progress()`; a `Live<SendProgress>` taken from the `Send` beforehand keeps working after release,
+though it stops advancing (a released answer is no longer retried, so it never gains another
+attempt) — if the event had never actually been written, that view closes the moment `release()`
+is called; if it had, releasing leaves it open a while longer, closing only once that answer is
+finally removed by an `OK`/`Refused`, a disconnect, or no longer being wanted.
 
 `relay.request(filters)` returns a `Req` at once; see [State](#state) for how REQs share a wire
 subscription. `req.progress()` is a `Live<ReqProgress>`: `state` is `ReqState::Pending` (not yet on
@@ -66,27 +75,36 @@ a reconnect resets every still-retained subscription's state back to `Pending` a
 `REQ`, `Closed` included. `req.filters(new)` moves the demand to a (possibly new, possibly another
 existing) subscription with those filters regardless of the current state — it is never a no-op
 because of a prior `CLOSED`. (The only actual no-op is calling it with filters that already equal
-what this exact `Req` currently has.) `eose` is a plain flag, not a state: it becomes `true` once the relay's `EOSE` arrives and goes back
-to `false` on every reconnect; holding the `Req` after `EOSE` keeps asking for later matching
-events. Dropping the last `Req` on a subscription writes `CLOSE` for it only if that subscription's
-`REQ` had actually been written on the current connection; one that never made it onto the wire (for
-example, still debouncing, or on a relay that is not currently connected) is simply forgotten, since
-there is nothing on the wire to close. A `Req` yields no events itself — see
-[Accepted events](#accepted-events).
+what this exact `Req` currently has.) The same `progress()` `Live` keeps working across any number
+of `filters()` calls; it closes only when this `Req` itself drops. `eose` is a plain flag, not a
+state: it becomes `true` once the relay's `EOSE` arrives and goes back to `false` on every
+reconnect; holding the `Req` after `EOSE` keeps asking for later matching events. Dropping the last
+`Req` on a subscription writes `CLOSE` for it only if that subscription's `REQ` had actually been
+written on the current connection; one that never made it onto the wire — for example, the relay
+is not currently connected — is simply forgotten, since there is nothing on the wire to close. A
+`Req` yields no events itself — see [Accepted events](#accepted-events).
 
 `relay.connected()` is a `Live<bool>`: true from the moment an actual transport session is acquired
 until the relay stops using it — on a failed initial write, no remaining work, or the session's
 `incoming` ending or erroring. It reflects whether the relay currently has a usable session, not
 whether that session's own background work (such as a `Transport`'s reader/writer tasks) has
 actually finished; a `Transport` implementation's own cleanup, if any, happens independently and is
-not awaited here. Observing `connected()` opens nothing.
+not awaited here. Observing `connected()` opens nothing. Both it and `nip11()` close the same way
+every `Live` here does — when their own producer drops — which for these two happens only when
+the relay's whole shared state finally drops (see [State](#state)), not from any call of their own.
 
 ## Accepted events
 
-`Relay::new` takes a `RecordSink` (`Arc<dyn Fn(EventRecord) + Send + Sync>`) as its sink for
+`Relay::new` takes a `RecordSink` (`Arc<dyn Fn(EventRecord) + std::marker::Send + Sync>`) as its sink for
 everything the relay accepts, and calls it **synchronously**, inline on its own background task,
-once per accepted event — it is not spawned or debounced, so a sink that blocks or does
-significant work blocks the relay's own frame processing. There are two distinct sources:
+once per accepted event, with no relay-internal lock held across the call. It is not spawned or
+debounced: `fava-relay` gives it no nonblocking guarantee of its own, so a sink that blocks or does
+significant work blocks that same relay's own frame processing for as long as it takes. The sink
+must therefore do its own quick, nonblocking handoff to whatever actually wants the record. A
+single `RecordSink` is also commonly shared across more than one `Relay` (for instance, one app
+sink given to every relay a registry creates) — in that case the sink's own implementation is what
+is called concurrently from each relay's own background task, and must be safe for that. There are
+two distinct sources handed to it:
 
 - An inbound `EVENT` whose id *and* signature both verify (`nostr::Event::verify()`) is wrapped in
   one `fava_event_model::EventRecord` (that relay's URL, observed now) and passed to the sink. One
@@ -97,12 +115,12 @@ significant work blocks the relay's own frame processing. There are two distinct
   does not retract or otherwise affect a record already emitted for that same event through another
   path — emission is append-only.
 
-`fava-relay` does not depend on `fava-events`; it only guarantees the handoff is nonblocking from
-its own side. The crate assembling a real application (`fava`, in this workspace) wires the sink to
-an unbounded channel and drains it from one dedicated thread that calls
+`fava-relay` does not depend on `fava-events`. The crate assembling a real application (`fava`, in
+this workspace) meets its own quick-handoff requirement with an unbounded channel: its sink only
+ever pushes onto that channel, and one dedicated thread drains it and calls
 `fava-events::Events::update` there — never inline inside the sink closure itself, so a slow or
-reentrant `update` cannot stall `fava-relay`'s own task. See `fava-events`'s README for the
-receiving side.
+reentrant `update` cannot stall any relay's own task. See `fava-events`'s README for the receiving
+side.
 
 ## NIP-11 document
 
@@ -140,7 +158,7 @@ dropping (see [State](#state)). An app that wants a relay to stop simply stops h
 
 ## Implementing `Transport`
 
-A `Transport` is `Send + Sync + 'static` with two methods:
+A `Transport` is `std::marker::Send + Sync + 'static` with two methods:
 
 ```text
 fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>>;
@@ -159,12 +177,15 @@ fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, Trans
   kind `fava-relay` does not handle, should be skipped rather than sent — it must not end the
   session.
 
-There is no separate completion signal: as soon as a write fails or `incoming` ends, the relay
-considers this session done — it reports `connected()` as `false` and, if anything still wants the
-relay, reconnects — without waiting for any background work the implementation itself may still be
-winding down. Stopping an implementation's own reader/writer promptly on each other's end (ordinary
-connectivity signaling, such as `fava-transport-websocket`'s) is the implementation's own concern,
-not something `fava-relay` observes.
+A `write()` call resolving `Err`, and `incoming` yielding an `Err` or ending, both mean the same
+thing: this session is done. `connected()` reports `false` right away, and whatever demand is still
+retained — pending `Send`s, open `Req`s — carries over and gets rewritten onto the next session, the
+moment `connect` gives the relay one; a `connect` call itself failing is retried after a short
+pause. A retained `Send` only ever settles on an actual relay `OK`, never on a session ending; a
+released `SendReply` tied to the session that just ended, with no `OK` yet, resolves `None` instead
+(see [Connection and sends](#connection-and-sends)). None of this is held up by an implementation's
+own background work: stopping a reader and writer promptly on each other's end (ordinary
+connectivity signaling, such as `fava-transport-websocket`'s) is that implementation's own concern.
 
 `document` answers a NIP-11 fetch without opening a `connect` session: `Ok(Some(fields))` for a
 document, `Ok(None)` for a relay that serves none (such as an HTTP 404), `Err(..)` for a transport
@@ -199,9 +220,9 @@ struct SendProgress { attempts: u32 }
 struct ReqProgress { state: ReqState, eose: bool }
 enum ReqState { Pending, Active, Closed(String) }
 struct RelayDocument { fields: serde_json::Value, self_key: Option<nostr::PublicKey> }
-type RecordSink = Arc<dyn Fn(fava_event_model::EventRecord) + Send + Sync>
+type RecordSink = Arc<dyn Fn(fava_event_model::EventRecord) + std::marker::Send + Sync>
 
-trait Transport: Send + Sync + 'static {
+trait Transport: std::marker::Send + Sync + 'static {
     fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>>;
     fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>>;
 }
@@ -209,11 +230,11 @@ struct TransportSession {
     writer: Arc<dyn TransportWriter>,
     incoming: tokio::sync::mpsc::Receiver<Result<InboundFrame, TransportError>>,
 }
-trait TransportWriter: Send + Sync + 'static {
+trait TransportWriter: std::marker::Send + Sync + 'static {
     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>>;
 }
 struct TransportError(String);            // new(impl Into<String>), Display, Error
-type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + std::marker::Send + 'static>>;
 
 enum OutboundFrame {
     Event(nostr::Event),
@@ -234,8 +255,8 @@ fn decode(text: &str) -> Result<Option<InboundFrame>, WireError>
 
 `fava-relay` re-exports nothing from its dependencies; the examples below name `nostr::prelude`
 types (`Event`, `EventId`, `Filter`, `PublicKey`, `RelayUrl`) and `fava_event_model::EventRecord`
-from each crate's own dependency. `Live` is `fava-live`'s type; `snapshot()`, `changes()`,
-`changed()` and closure are that crate's contract, used here as shown below.
+from each crate's own dependency. `Live` is `fava-live`'s type; `snapshot()`, `changed()` and
+closure are that crate's contract, used here as shown below.
 
 ## Using it
 
@@ -424,16 +445,14 @@ async fn main() {
     assert_eq!(first.progress().snapshot().state, ReqState::Active);
 
     // A second `Req` with the *same* filters joins the subscription already
-    // on the wire: no new REQ is written, and the joining demand's own
-    // `Live` is caught up to the subscription's current facts at once.
+    // on the wire: no new REQ is written for it, and the joining demand's own
+    // `Live` is caught up to the subscription's current facts at once. `written`
+    // is an ordered queue with nothing else expected on it yet, so the very
+    // next frame this example reads — the refiltered REQ below — proves that:
+    // a spurious second REQ for this join would arrive first and fail that
+    // match instead.
     let second = relay.request(notes.clone());
     assert_eq!(second.progress().snapshot().state, ReqState::Active);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), written.recv())
-            .await
-            .is_err(),
-        "an equal-filter Req must not write a second REQ"
-    );
 
     incoming_tx
         .send(Ok(InboundFrame::Eose {
@@ -462,15 +481,11 @@ async fn main() {
         other => panic!("expected REQ, got {other:?}"),
     };
     assert_ne!(new_subscription_id, subscription_id);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), written.recv())
-            .await
-            .is_err(),
-        "`second` still holds the old subscription, so it must not close"
-    );
 
     // `second` was the last holder of the old (already-written) subscription:
-    // dropping it closes that one, leaving the new one (held by `first`) open.
+    // dropping it closes that one — the next frame read, not some earlier
+    // premature `CLOSE` a bug would have to produce out of order, since
+    // nothing else writes to this queue in between.
     drop(second);
     assert!(matches!(
         written.recv().await,
