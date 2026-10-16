@@ -141,7 +141,6 @@ by compatibility concerns. These are recommendations, not user-approved vocabula
 | [refresh_epoch](../../crates/fava-routing/src/lib.rs#L248) | Refresh identity | `refresh_number`; internal |
 | [Lists::routes](../../crates/fava-router-outbox/src/lib.rs#L687), [CAPACITY, changes](../../crates/fava-router-outbox/src/lib.rs#L24) | A relay-list value, list cache bound and revision | `relay_list`, `RELAY_LIST_CAPACITY`, `lists_revision`; delete stale step-number comments |
 | [relay_sources](../../crates/fava/src/lib.rs#L368) | Sources admitted under resolved scope | `admitted_sources`; internal |
-| [ReferenceError](../../crates/fava-simple-groups/src/lib.rs) | Decode a simple-group reference | `SimpleGroupReferenceError`; public |
 | [Any<C>, line::Command](../../examples/crates/e2e-repl/src/run.rs#L258) | REPL command union; parsed input line | `ReplCommand<C>`, `ParsedLine`; internal |
 | [Follows](../../examples/e2e/replaceable-update/src/main.rs#L88), [Desk](../../examples/e2e/relay-auth/src/main.rs#L92) | Follow edits; pending authentication prompts | `FollowEdits`, `PendingPrompts`; app-private |
 | [FAVA_E2E_FAILURE_URL](../../examples/crates/e2e-support/live/run-supervised.py#L637), [verify_bin](../../examples/crates/e2e-support/live/nip42_relay.py#L450) | Post-handshake closing fixture URL; wire/signing/key binary | `FAVA_E2E_POST_HANDSHAKE_CLOSE_URL` without alias; `wire_bin` |
@@ -153,7 +152,7 @@ Keep names that already expose a stable domain concept: `Fava`, `FavaHandle`, `S
 `ResolvedScope`, `Sources`, `Update`, `Routing`, `Router`, `RouterWork`, `RouteRequest`,
 `Relay`, `RelayPool`, `Req`, `EOSE`, `WebSocketTransport`, `Accounts`, `Signer`, `LocalSigner`,
 `Publications`, `PublicationId`, `EventRecord`, `VerifiedEvent`, `Source`, `EventStore`, `Clock`,
-`LiveFilter`, `Request`, `Value`, `Live`, `Input`, `follow_lists`, `SimpleGroupState` and the
+`LiveFilter`, `Request`, `Value`, `Live`, `Input`, `follow_lists` and the
 protocol builders. Crate names generally state their owner clearly; a repo-wide crate rename
 is not supported by this review.
 
@@ -247,5 +246,3 @@ callers and record changed design in its owning spec. Run the affected format/Cl
 
 - ✓ Done: [remove copied publication routing descriptions and duplicate author](naming-audit-publication-route.md).
 - ✓ Done: [consolidate event-samples onto the Fava facade](naming-audit-event-samples-composition.md).
-- ✗ Moot: [Events::watch/watch_with_options consolidation (item 10)](naming-audit-events-watch-moot.md).
-- ✗ Moot: [fava-simple-groups recommendations (items 3, 5, 6, slice 3)](naming-audit-simple-groups-removed.md).
