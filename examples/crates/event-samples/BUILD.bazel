@@ -19,7 +19,7 @@ rust_library(
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + LOCAL_DEPS,
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    compile_data = ["Cargo.toml", "README.md"],
+    compile_data = ["Cargo.toml"],
     visibility = ["//visibility:public"],
 )
 
@@ -54,5 +54,5 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + LOCAL_DEPS,
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
-    compile_data = ["Cargo.toml", "README.md"],
+    compile_data = ["Cargo.toml"],
 )

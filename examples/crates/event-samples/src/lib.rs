@@ -1,5 +1,4 @@
 //! Generation and collection of verified JSONL event samples for cache benchmarks.
-#![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
