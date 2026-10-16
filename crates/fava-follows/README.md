@@ -123,7 +123,7 @@ let (writes, mut outbound) = mpsc::unbounded_channel();
 let (incoming, received) = mpsc::channel(1);
 assert!(
     connection
-        .send(TransportSession { writer: Arc::new(TestWriter(writes)), incoming: received, completion: Box::pin(async {}) })
+        .send(TransportSession { writer: Arc::new(TestWriter(writes)), incoming: received })
         .is_ok()
 );
 let subscription_id = match outbound.recv().await.unwrap() {

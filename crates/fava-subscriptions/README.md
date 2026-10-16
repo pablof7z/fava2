@@ -9,22 +9,25 @@ read path for the same subscription.
 This crate owns none of what it reads or sends through: `Events`, `Routing` and each `Relay` are
 borrowed, not created here. What it does own is the bookkeeping needed to keep one subscription's
 observation, relay demand and background refresh task consistent with each other, and to stop all
-of that cleanly on `shutdown` or when a caller drops every handle that keeps a subscription alive.
+of that cleanly when a caller drops every handle that keeps a subscription alive.
 
 ## Constructing `Subscriptions`
 
 ```text
 impl Subscriptions {
-    fn new(events: Events, routing: Routing, relay_for: Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync>) -> Self
+    fn new(events: Events, routing: Routing, relay_for: Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>) -> Self
 }
 ```
 
 `events` and `routing` are cheap `Clone` handles this crate borrows for the lifetime of the
 `Subscriptions` value — it never constructs its own `Events` or `Routing`. `relay_for` is how this
 crate asks its caller for a `Relay` to hold demand on, without itself owning a relay registry: given
-a `RelayUrl` and the account a subscription is scoped to, it returns `Some(relay)` to hold demand
-there, or `None` to mean "no relay for this subscription" (legitimate, and used by this crate's own
-tests for cache-only or local-only subscriptions — `subscribe` simply opens no REQ for that relay).
+a `RelayUrl` and the account a subscription is scoped to, it infallibly returns the `Relay` to hold
+demand there. There is no "no relay for this subscription" return value — instead, `relay_for` is
+simply never called at all when the scope's `relays()` is `false` or its filters are empty (see
+"Subscribing..." below); this crate's own tests pass a `relay_for` that panics via `unreachable!()`
+for exactly those cache-only/local-only cases, since the contract guarantees it is never invoked
+then.
 
 `fava`'s own assembly passes a closure that looks up or lazily creates a `Relay` in its own
 registry (see `fava`'s README for that registry's current shape and the gap around its ownership);
@@ -83,17 +86,15 @@ impl TransportWriter for TestWriter {
 fn lazy_registry(
     transport: Arc<dyn Transport>,
     records: RecordSink,
-) -> Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync> {
+) -> Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync> {
     let relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>> = Mutex::new(BTreeMap::new());
     Arc::new(move |url, account| {
-        Some(
-            relays
-                .lock()
-                .unwrap()
-                .entry((url.clone(), account))
-                .or_insert_with(|| Relay::new(url.clone(), Arc::clone(&transport), Arc::clone(&records)))
-                .clone(),
-        )
+        relays
+            .lock()
+            .unwrap()
+            .entry((url.clone(), account))
+            .or_insert_with(|| Relay::new(url.clone(), Arc::clone(&transport), Arc::clone(&records)))
+            .clone()
     })
 }
 
@@ -173,10 +174,10 @@ use std::collections::BTreeSet;
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
 #     }
 # }
-# fn lazy_registry(transport: Arc<dyn Transport>, records: RecordSink) -> Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync> {
+# fn lazy_registry(transport: Arc<dyn Transport>, records: RecordSink) -> Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync> {
 #     let relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>> = Mutex::new(BTreeMap::new());
 #     Arc::new(move |url, account| {
-#         Some(relays.lock().unwrap().entry((url.clone(), account)).or_insert_with(|| Relay::new(url.clone(), Arc::clone(&transport), Arc::clone(&records))).clone())
+#         relays.lock().unwrap().entry((url.clone(), account)).or_insert_with(|| Relay::new(url.clone(), Arc::clone(&transport), Arc::clone(&records))).clone()
 #     })
 # }
 use fava_scope::{ResolvedScope, Scope, Sources, Update};
@@ -218,7 +219,6 @@ assert!(session
     .send(TransportSession {
         writer: Arc::new(TestWriter(writes)),
         incoming: received,
-        completion: Box::pin(async {}),
     })
     .is_ok());
 let subscription_id = match outbound.recv().await.unwrap() {
@@ -287,10 +287,10 @@ relay was connected) with no replacement.
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
 #     }
 # }
-# fn lazy_registry(transport: Arc<dyn Transport>, records: RecordSink) -> Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync> {
+# fn lazy_registry(transport: Arc<dyn Transport>, records: RecordSink) -> Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync> {
 #     let relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>> = Mutex::new(BTreeMap::new());
 #     Arc::new(move |url, account| {
-#         Some(relays.lock().unwrap().entry((url.clone(), account)).or_insert_with(|| Relay::new(url.clone(), Arc::clone(&transport), Arc::clone(&records))).clone())
+#         relays.lock().unwrap().entry((url.clone(), account)).or_insert_with(|| Relay::new(url.clone(), Arc::clone(&transport), Arc::clone(&records))).clone()
 #     })
 # }
 use fava_live::Value;
@@ -324,7 +324,7 @@ let session = awaiting_connection.recv().await.unwrap();
 let (writes, mut outbound) = mpsc::unbounded_channel();
 let (_incoming, received) = mpsc::channel(1);
 assert!(session
-    .send(TransportSession { writer: Arc::new(TestWriter(writes)), incoming: received, completion: Box::pin(async {}) })
+    .send(TransportSession { writer: Arc::new(TestWriter(writes)), incoming: received })
     .is_ok());
 let first_subscription_id = match outbound.recv().await.unwrap() {
     OutboundFrame::Req { subscription_id, .. } => subscription_id,
@@ -357,10 +357,10 @@ assert_eq!(subscription.demands().snapshot().len(), 1);
 # }
 ```
 
-A `relay_for` that returns `None` is legitimate and not an error: it just means this subscription
-holds no demand on that relay (e.g. a cache-only scope, or a relay this caller has chosen not to
-connect to). `subscribe` with such a `relay_for`, or with a scope whose `relays()` is `false` or
-whose filters are empty, opens the `Events` observation as usual and simply creates no `Demand`.
+A scope whose `relays()` is `false`, or whose filters are empty, never calls `relay_for` at all —
+`subscribe` still opens the `Events` observation as usual, it just creates no `Demand`. That's the
+only way to get a subscription with no relay demand; `relay_for` itself is infallible and never
+asked to report "no relay" for a relay the scope does want.
 
 ## `Demand` and relay progress
 
@@ -441,10 +441,10 @@ records and demand state to agree with each other at one instant.
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
 #     }
 # }
-# fn lazy_registry(transport: Arc<dyn Transport>, records: RecordSink) -> Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync> {
+# fn lazy_registry(transport: Arc<dyn Transport>, records: RecordSink) -> Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync> {
 #     let relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>> = Mutex::new(BTreeMap::new());
 #     Arc::new(move |url, account| {
-#         Some(relays.lock().unwrap().entry((url.clone(), account)).or_insert_with(|| Relay::new(url.clone(), Arc::clone(&transport), Arc::clone(&records))).clone())
+#         relays.lock().unwrap().entry((url.clone(), account)).or_insert_with(|| Relay::new(url.clone(), Arc::clone(&transport), Arc::clone(&records))).clone()
 #     })
 # }
 use fava_scope::{ResolvedScope, Scope, Sources, Update};
@@ -543,10 +543,10 @@ reports closure correctly afterward, the same as `fava-events`' own `Live`/`Occu
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
 #     }
 # }
-# fn lazy_registry(transport: Arc<dyn Transport>, records: RecordSink) -> Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Option<Relay> + Send + Sync> {
+# fn lazy_registry(transport: Arc<dyn Transport>, records: RecordSink) -> Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync> {
 #     let relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>> = Mutex::new(BTreeMap::new());
 #     Arc::new(move |url, account| {
-#         Some(relays.lock().unwrap().entry((url.clone(), account)).or_insert_with(|| Relay::new(url.clone(), Arc::clone(&transport), Arc::clone(&records))).clone())
+#         relays.lock().unwrap().entry((url.clone(), account)).or_insert_with(|| Relay::new(url.clone(), Arc::clone(&transport), Arc::clone(&records))).clone()
 #     })
 # }
 use fava_scope::{ResolvedScope, Scope, Sources, Update};
@@ -577,7 +577,7 @@ let session = awaiting_connection.recv().await.unwrap();
 let (writes, mut outbound) = mpsc::unbounded_channel();
 let (_incoming, received) = mpsc::channel(1);
 assert!(session
-    .send(TransportSession { writer: Arc::new(TestWriter(writes)), incoming: received, completion: Box::pin(async {}) })
+    .send(TransportSession { writer: Arc::new(TestWriter(writes)), incoming: received })
     .is_ok());
 let subscription_id = match outbound.recv().await.unwrap() {
     OutboundFrame::Req { subscription_id, .. } => subscription_id,
@@ -599,19 +599,3 @@ tokio::task::yield_now().await;
 assert_eq!(outbound.recv().await.unwrap(), OutboundFrame::Close { subscription_id });
 # }
 ```
-
-## Shutting down
-
-```text
-impl Subscriptions {
-    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static
-}
-```
-
-`shutdown` stops every subscription this `Subscriptions` still has a live weak reference to (the
-same stop every subscription's own `Drop` runs: abort its refresh task, drop its held `Req`s,
-close its observation), marks the owner closed so any later `subscribe` call opens an
-already-closed subscription, and returns a future that resolves once every live-refresh task has
-actually finished running — not merely been asked to stop. Calling `shutdown` without awaiting the
-returned future still runs the stop sequence; later awaiting it (or a clone's call) observes the
-same completion.

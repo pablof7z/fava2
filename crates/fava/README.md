@@ -23,7 +23,7 @@ publication store's own `load()` failing during assembly (`StoreFailure`, from `
 see that crate's own README for its contract — `fava` only ever calls `load`/`save` through it).
 
 `Fava` is `Clone` — a cheap handle over one `Arc`-backed assembly; cloning it does not duplicate
-any of the owners above, and any clone observes the same shutdown.
+any of the owners above, every clone shares the same ones.
 
 ```rust
 use std::sync::{Arc, Mutex};
@@ -66,7 +66,7 @@ let fava = Fava::new(MemoryStore::default(), None, Arc::new(UnavailableTransport
 
 let signer = Arc::new(LocalSigner::new(Keys::generate()));
 let public_key = signer.public_key();
-fava.accounts().add_signer(signer).unwrap();
+fava.accounts().add_signer(signer);
 fava.accounts().select_account(public_key).unwrap();
 ```
 
@@ -97,23 +97,22 @@ impl Fava {
 }
 ```
 
-Today, the relay registry is a map kept inside `Fava`'s own assembly, keyed by the exact
-`(RelayUrl, Option<PublicKey>)` pair: calling `relay` with a key not seen before creates a new
+Today, the relay registry is a small `RelayRegistry` struct (the transport, the
+`(RelayUrl, Option<PublicKey>) -> Relay` map, and the record sink relay construction needs) held
+inside `Fava`'s own assembly: calling `relay` with a key not seen before creates a new
 `fava_relay::Relay` over the transport given to `Fava::new` and remembers it; calling it again with
-the same key returns the same `Relay`, not a new connection. A `required_account` of `None` and
-`Some(key)` are different identities at the same URL — a scope that names an account gets its own
-relay object there, separate from the unscoped one, which is how per-account auth state (owned by
-`fava-relay`, not `fava`) stays isolated per account at the same URL. After `Fava::shutdown()` is
-called, `relay` for a key already in the registry still returns that same (now shutting-down)
-`Relay`; for a key never seen before, it panics — admission for genuinely new relays closes the
-moment `shutdown()` is called, not only once it completes.
+the same key returns the same `Relay`, not a new connection — infallibly, every call succeeds. A
+`required_account` of `None` and `Some(key)` are different identities at the same URL — a scope that
+names an account gets its own relay object there, separate from the unscoped one, which is how
+per-account auth state (owned by `fava-relay`, not `fava`) stays isolated per account at the same
+URL.
 
 Two settled-but-not-yet-built facts about this, from `docs/internals/architecture-overview.md` §9:
 the relay registry is meant to move into its own crate, with ownership separate from the connection
-owner and from this assembly — that move hasn't happened, so today's map-inside-`Fava` is the real
-mechanism, not a placeholder; and once it does move, which call an app uses to obtain a single
-`Relay` is itself still undecided — `Fava::relay` is the one real, working call today, and this
-README does not claim it is where that call will end up living.
+owner and from this assembly — that move hasn't happened, so today's `RelayRegistry`-inside-`Fava`
+is the real mechanism, not a placeholder; and once it does move, which call an app uses to obtain a
+single `Relay` is itself still undecided — `Fava::relay` is the one real, working call today, and
+this README does not claim it is where that call will end up living.
 
 `Relay` has no public identity-comparison method of its own, so the dedup claim above is shown
 indirectly, the same way `fava`'s own tests show it: `nip11()` fetches the relay's document exactly
@@ -359,9 +358,8 @@ assert_eq!(demands[0].relay, relay);
 `sign` is a direct, synchronous call into `fava_accounts::Accounts::sign` with this scope's
 resolved `account()`. It fails immediately — it never waits — if that account has no signer
 attached right now (`SignError::SignerUnavailable`), has no current/resolved account at all
-(`SignError::NoCurrentAccount`), names an account `Accounts` doesn't know
-(`SignError::UnknownAccount`), or if `Accounts` has been shut down (`SignError::Closed`); it
-succeeds with the signed `Event` otherwise. `Accounts::wait_and_sign` — an async call that returns a
+(`SignError::NoCurrentAccount`), or names an account `Accounts` doesn't know
+(`SignError::UnknownAccount`); it succeeds with the signed `Event` otherwise. `Accounts::wait_and_sign` — an async call that returns a
 `SigningRequest` and waits for a signer with no timeout instead of failing immediately — is real and
 already used today, but only internally, by `fava-publications` for its own delivery retries; it is
 reachable directly as `fava.accounts().wait_and_sign(builder, author)`, but that call takes an
@@ -409,7 +407,7 @@ assert!(matches!(
 
 let signer = Arc::new(LocalSigner::new(Keys::generate()));
 let public_key = signer.public_key();
-fava.accounts().add_signer(signer).unwrap();
+fava.accounts().add_signer(signer);
 fava.accounts().select_account(public_key).unwrap();
 
 let event = fava
@@ -423,7 +421,7 @@ assert_eq!(event.pubkey, public_key);
 
 `publish` delegates to `fava_publications::Publications::publish` with this scope: it admits and
 persists a `PublicationRecord` for the given `EventRecord` (by `Store(StoreFailure)` propagation of
-a persistence failure, or `PublishError::Closed`/`NoDeliveryPath` otherwise) and returns the
+a persistence failure, or `PublishError::NoDeliveryPath` otherwise) and returns the
 assigned `PublicationId`; delivery to each target relay happens asynchronously afterward, inside
 `fava-publications` (which also uses `Fava::relay`'s registry to reach them). `publication(id)`
 reads back the durable `PublicationRecord` — its `targets`, per-relay `answers`, and
@@ -483,77 +481,5 @@ let id = fava
 
 let publication = fava.default().publication(id).unwrap();
 assert_eq!(publication.targets, BTreeSet::from([relay]));
-# }
-```
-
-## Shutting down
-
-```text
-impl Fava {
-    fn shutdown(&self) -> impl Future<Output = ()> + Send + 'static
-}
-```
-
-Calling `shutdown` closes admission immediately and synchronously — a `Fava::relay` call for a key
-not already registered panics from that point on, `Scoped::sign` starts failing with
-`SignError::Closed`, and no later `Fava::apply` takes effect — then starts the stop sequence on a
-background task regardless of whether the returned future is ever awaited. That sequence stops
-`Publications`, then `Subscriptions`, then every already-registered `Relay`, then `Routing`, then
-`Accounts`, drains and stops the internal record channel, and closes `Events` last (deliberately:
-other owners may still hand it records while they themselves are stopping). `shutdown` is
-idempotent — every call, and every clone's call, shares the same completion signal (a
-`tokio::sync::watch` channel internally); awaiting any of them resolves once the whole sequence
-above has actually finished, not merely started.
-
-```rust
-# use std::sync::{Arc, Mutex};
-# use fava::Fava;
-# use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-# use fava_accounts::Signer;
-# use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
-# use fava_signer_local::LocalSigner;
-# use nostr::prelude::{EventBuilder, Keys, Kind, RelayUrl};
-# #[derive(Clone, Default)]
-# struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
-# impl PublicationStore for MemoryStore {
-#     fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> { Ok(self.0.lock().unwrap().clone()) }
-#     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
-#         let mut records = self.0.lock().unwrap();
-#         records.retain(|record| record.id != publication.id);
-#         records.push(publication.clone());
-#         Ok(())
-#     }
-# }
-# struct UnavailableTransport;
-# impl Transport for UnavailableTransport {
-#     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-#         Box::pin(async { Err(TransportError::new("no test connection")) })
-#     }
-#     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-#         Box::pin(async { Err(TransportError::new("no test document")) })
-#     }
-# }
-# #[tokio::main]
-# async fn main() {
-let fava = Fava::new(MemoryStore::default(), None, Arc::new(UnavailableTransport)).unwrap();
-let signer = Arc::new(LocalSigner::new(Keys::generate()));
-let public_key = signer.public_key();
-fava.accounts().add_signer(signer).unwrap();
-fava.accounts().select_account(public_key).unwrap();
-
-let scoped = fava.default();
-let subscription = scoped.subscribe(nostr::prelude::Filter::new().kind(Kind::TextNote));
-let records = subscription.records();
-
-let shutdown = fava.shutdown(); // admission closes now, synchronously
-assert!(matches!(
-    scoped.sign(EventBuilder::new(Kind::TextNote, "after shutdown")),
-    Err(fava_accounts::SignError::Closed)
-));
-
-shutdown.await; // completes once every owner above has actually stopped
-fava.shutdown().await; // idempotent: observes the same completion again
-
-assert!(records.changes().changed().await.is_err()); // Closed: no later update will reach it
 # }
 ```
