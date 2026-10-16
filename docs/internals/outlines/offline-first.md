@@ -49,8 +49,8 @@ availability from Accounts. Destinations start from the scope and grow as router
 the same way whether or not anything is reachable yet.
 
 - Worked scenario: offline, publish a note p-tagging three accounts — one relay list already
-  cached, two not. Admitted and committed to the drain at once; destinations grow across two
-  passes as the outbox router's lookups resolve, one relay at a time.
+  cached, two not. Admitted and committed to the drain at once; destinations grow as each
+  account's relay-list lookup resolves, not a fixed number of passes or one relay at a time.
 - Illustration: `scoped.publish(record)` taking a ready `EventRecord` and returning a
   `PublicationId`; `scoped.publication(id)` reading back the current snapshot — its targets, its
   answers so far, whether routing has finished — a fresh read each time, not an owned reactive
@@ -60,9 +60,9 @@ the same way whether or not anything is reachable yet.
 
 Teaches a relay connection as something retried automatically while held, not re-established on
 request: a dropped connection backs off and retries; a fresh connection gets every subscription
-it held written again unchanged, and every unsettled send written again. The design gives
+it held written again unchanged, and every send still held written again. The design gives
 authentication to the connection itself, not to what is waiting on it — a reconnect would start
-it over, and success would write every held subscription and waiting send again — but no part of
+it over, and success would write every held subscription and send again — but no part of
 that challenge/sign/answer flow exists in code yet, and nothing exposes an authentication status
 either. Routing keeps adding destinations as routers resolve, independent of any one relay's
 connection state.
