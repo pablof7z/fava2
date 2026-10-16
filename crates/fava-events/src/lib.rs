@@ -42,7 +42,6 @@ struct Expiry {
 #[derive(Default)]
 struct ExpiryState {
     deadline: Option<Timestamp>,
-    closed: bool,
 }
 
 impl Events {
@@ -70,13 +69,17 @@ impl Events {
 }
 
 impl Drop for Inner {
+    /// Locking before notifying (even though nothing here needs to write
+    /// `state`) is what makes the wake reliable: it serializes against
+    /// `expiry_worker`'s `wait(state)`, which atomically releases this same
+    /// lock as it registers as a waiter, so this notify can't fire in the
+    /// gap between the worker deciding to wait and actually doing so.
     fn drop(&mut self) {
-        let mut state = self
+        let _state = self
             .expiry
             .state
             .lock()
             .expect("event expiry lock poisoned");
-        state.closed = true;
         self.expiry.changed.notify_one();
     }
 }
@@ -392,7 +395,7 @@ fn expiry_worker(expiry: Arc<Expiry>, inner: Weak<Inner>) {
     loop {
         let mut state = expiry.state.lock().expect("event expiry lock poisoned");
         loop {
-            if state.closed {
+            if inner.upgrade().is_none() {
                 return;
             }
             let Some(deadline) = state.deadline else {
