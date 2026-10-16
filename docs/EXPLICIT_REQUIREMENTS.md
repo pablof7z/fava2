@@ -2210,3 +2210,19 @@ as directions on how agents work with the user.
   > fucking public API as a fucking story?!
 
   Current conversation; exact message time and session are not established.
+
+- The user asked for topical, cross-crate internals guides, and first wants a proposed list of
+  them, not guides written yet:
+
+  > also, work in a similar manner to create documentation explaining the internals throughout
+  > different topical guides in docs/internals/<guide>.md that explaining from different level of
+  > high-level view and lower-level views how these stuff will work once everything lands; the
+  > idea for these guides is to cover different things on how things that are core to fava work
+  > cross-crate, i.e. when we want to explain how crates work together. To make sure we are on the
+  > same page, give me a list of proposed guides you would write to cover the stuff we are
+  > re-architecting in this session. Include the title and a very brief description. These guides
+  > should include everything useful to explain, without relaying on internal jargon, including
+  > code samples/examples/diagrams/flow-charts and any other useful artifact to illustrate how
+  > things work.
+
+  Current conversation; exact message time and session are not established.
