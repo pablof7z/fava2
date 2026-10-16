@@ -1652,6 +1652,52 @@ publishing are stored), never one crate's own backend implementation (SQLite, JS
 "Offline-first" guide is added. "Choosing relays" is renamed "Routing". The first guide is tracked,
 written first as a reviewed outline, then written in full and reviewed again before it lands.
 
+> the fava-events readme still needs work; any and all public functions, methods, APIs, tokio
+> channels, etc, should be explained, including code samples; right now it mentions a bunch of
+> things but doesn't show how an external crate would use them and for what. Each crate's readme
+> should give a very very very good level of understanding for an external crate to be able to
+> understand what to do with that crate.
+>
+> correct fava-events and write/review the remaining crates' readmes
+
+Current conversation; exact message time and session are not established. This is a coverage
+demand, not an approval of the pilot's style (A9, A10 stand on their own, not because of this):
+every public function, method, trait and type a consumer touches, including anything that might
+look like a channel, gets its purpose, inputs, outputs, and a usable code example, not a signature
+catalogue. Fixing `fava-events` against this is no longer a pilot needing separate sign-off before
+the rest: the remaining crates' READMEs are authorized once it lands.
+
+> so I did ask for an outline and what each section would cover and, if any, what
+> artifacts/materail would be used to illustrate. But that's not what you gave me, is it?
+>
+> can you fucking just answer to what I say? why on earth are you starting a subagent to reply to
+> that? you can't tell me hyourself directrly, without using any fucking tools a reply to my
+> fucking question???
+>
+> and does this fucking guide even look like a technical document or is it also a tolkien-like
+> bullshit like what you did with the fucking fava-events readme????
+>
+> and the guide fucking explicitly carries things that I corrected, instead of not having the
+> wrong thing it explicitly says that the wrong thing is not done.... "• A separate  watch  call
+> with its own code path." ---- isn't that just a fucking overfitted thing you are saying because,
+> at one point, I said that if there were some fucking watch() function it shouldn't have its own
+> code path... which is fucking obvious.... it pisses me off so much when you fucking act so
+> retarded and add bullshit that I said it was wrong and you simply fucking add noise instead of
+> removing wht was wrong!!!!
+>
+> and now you are just fucking parroting back to me what I say....
+>
+> are you going to do something or are you just amusing me?
+
+Current conversation; exact message time and session are not established. Rejects the first
+internals architecture guide (landed in commit `2101225`) for two separate failures: the outline
+did not match what was asked (which sections, what each covers, what illustrates it) — what was
+delivered instead read like a nearly-complete guide draft; and the guide itself kept a rejected
+design ("a separate watch call with its own code path") stated as a non-feature instead of simply
+not having it, with prose that was narrated and noisy rather than a normal technical document — the
+same style failure as the first `fava-events` README (A10). Also objects to a direct question
+being routed through a subagent instead of answered directly.
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message
@@ -1771,11 +1817,15 @@ so other named crates can react, what external state it observes from other name
 public API, and, named plainly, what of this is not built yet (A9). It reads as an ordinary crate
 README: its own headings, not the request's wording or order; a structured API reference (types and
 signatures), not prose; what the crate does not do as a short bullet list, not narrated exceptions
-(A10). It is written by a Sonnet subagent and checked by a separate Opus review for target-design
-authority, completeness, plain language, and no invented behavior or API, before the user sees it;
-it reads as state ownership and exposure, not a changelog.
+(A10). Every public function, method, trait and type an external crate touches gets a usable code
+example showing what it is for, not just a signature; a reference without an example of use does
+not satisfy this. It is written by a Sonnet subagent and checked by a separate Opus review for
+target-design authority, completeness, plain language, and no invented behavior or API, before the
+user sees it; it reads as state ownership and exposure, not a changelog.
 
 Names are reviewed and signed by the user through Symbol Gate ([Product](product.md)). The policy
-on `master` (`.symbol-gate/policy.toml`) covers all 21 current library crates;
+on `master` (`.symbol-gate/policy.toml`) covers the 18 product library roots under `crates/`
+(verified against its `roots` list); README scope also includes three supporting libraries under
+`examples/crates/`, a separate, independent count;
 no build or test step runs it, and merges do not
 wait on it (A7).
