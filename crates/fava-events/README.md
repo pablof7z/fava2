@@ -71,8 +71,8 @@ A `Live` taken from `observation.records()`, or a `Changes` from `occurrences().
 - `fava-relay` and `fava-publications` push `EventRecord`s into `update()` through a shared
   channel; a `fava`-owned thread drains it and calls `update` once per record, in enqueue order,
   asynchronously (the enqueueing call returning proves nothing about delivery timing).
-- Publications pushes the same event twice through `update()` — unsigned, then signed once it is —
-  and `fava-events` merges the two bodies by id.
+- Publications can send successive unsigned and signed versions through `update()`; `fava-events`
+  merges their records by id.
 - No dependency on `fava-scope`, `fava-relay`, `fava-publications`, or `fava-subscriptions` — cache
   and relay admission are plain `bool`/`Option<BTreeSet<RelayUrl>>`.
 
