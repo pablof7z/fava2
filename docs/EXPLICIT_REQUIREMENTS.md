@@ -2186,3 +2186,27 @@ as directions on how agents work with the user.
 
   2026-10-15 13:23, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Quoted verbatim, including
   the message's own transcription errors ("rhythm" for "readme", "create" for "crate").
+
+- The user rejected the first `fava-events` README's prose outright: it read as point-by-point
+  replies to the request above, reused that request's own wording for section headings, narrated
+  non-scope items in full sentences instead of listing them, and wrote the public API as prose:
+
+  > the wording is very annoying; it doesn't read like a normal README, it reads like literal
+  > replies to the things I said, to the point where it's organized in sections that not only are
+  > structured overfitting to the list of things I mentioned that the readme should include, it
+  > even basically copies the way I said it should include for the titles!
+  >
+  > also, there are notes that are like "A few things that could look like gaps are deliberate
+  > boundaries instead:
+  >   signature and id verification are the job of whoever hands..." ----- things like this are
+  > fucking stupid notes. Just add things that are not in scope, it doesn't need to repeat in super
+  > long sentences every single thing in this fucking narration form. That could just have been a
+  > bullet point item in the list of things the crate doesnt own like "* Event verification"
+  >
+  > The whole fucking readme reads more like a tolkien book than a fucking readme of a fucking
+  > crate!
+  >
+  > Even the API exposed is in narration form!!! Have you ever seen a fucking readme define its
+  > fucking public API as a fucking story?!
+
+  Current conversation; exact message time and session are not established.

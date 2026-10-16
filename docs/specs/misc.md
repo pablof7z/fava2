@@ -1598,6 +1598,28 @@ message's own transcription errors ("rhythm" for "readme", "create" for "crate")
 for a first pilot, and the standard a crate README is held to, are an agent decision recorded below
 in Assumptions and Design, not part of this quote.
 
+> the wording is very annoying; it doesn't read like a normal README, it reads like literal replies
+> to the things I said, to the point where it's organized in sections that not only are structured
+> overfitting to the list of things I mentioned that the readme should include, it even basically
+> copies the way I said it should include for the titles!
+>
+> also, there are notes that are like "A few things that could look like gaps are deliberate
+> boundaries instead:
+>   signature and id verification are the job of whoever hands..." ----- things like this are
+> fucking stupid notes. Just add things that are not in scope, it doesn't need to repeat in super
+> long sentences every single thing in this fucking narration form. That could just have been a
+> bullet point item in the list of things the crate doesnt own like "* Event verification"
+>
+> The whole fucking readme reads more like a tolkien book than a fucking readme of a fucking crate!
+>
+> Even the API exposed is in narration form!!! Have you ever seen a fucking readme define its
+> fucking public API as a fucking story?!
+
+Current conversation; exact message time and session are not established. Rejects the first
+`fava-events` README's prose entirely: it read as point-by-point replies to this same request,
+reused this request's own wording for section headings, narrated non-scope items in full sentences
+instead of listing them, and described the public API as prose instead of a reference.
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message
@@ -1663,6 +1685,11 @@ confirms them.
   agent because it is a central owner whose changing state several other crates consume, before any
   other crate gets a README under this standard. No bulk rollout runs ahead of the user's feedback
   on the pilot.
+- A10. The pilot's first draft read as a direct, section-by-section reply to the crate-README
+  request rather than an ordinary crate README, and the user rejected that. A crate README's
+  headings and structure are the agent's own, not a restatement of the request's wording or order;
+  what the crate does not do is a short bullet list, not narrated exceptions; and its public API is
+  a structured reference (types and signatures), not prose.
 
 ## Design
 
@@ -1709,10 +1736,12 @@ before or with code (A6). This file holds the demands no area spec covers.
 A crate's `README.md` is written in plain language, with no jargon, for the agreed target design of
 that crate, not only its current source: what state the crate owns, what changing state it exposes
 so other named crates can react, what external state it observes from other named crates, its
-public API, and, named plainly, what of this is not built yet (A9). It is written by a Sonnet
-subagent and checked by a separate Opus review for target-design authority, completeness, plain
-language, and no invented behavior or API, before the user sees it; it reads as state ownership and
-exposure, not a changelog.
+public API, and, named plainly, what of this is not built yet (A9). It reads as an ordinary crate
+README: its own headings, not the request's wording or order; a structured API reference (types and
+signatures), not prose; what the crate does not do as a short bullet list, not narrated exceptions
+(A10). It is written by a Sonnet subagent and checked by a separate Opus review for target-design
+authority, completeness, plain language, and no invented behavior or API, before the user sees it;
+it reads as state ownership and exposure, not a changelog.
 
 Names are reviewed and signed by the user through Symbol Gate ([Product](product.md)). The policy
 on `master` (`.symbol-gate/policy.toml`) covers all 21 current library crates;
