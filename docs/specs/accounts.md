@@ -550,7 +550,11 @@ for where such a check would otherwise sit).
   SignerUnavailable, Signer}`. `SignerError` carries the signer's message, including an unparseable
   signature string when Accounts cannot represent it in the existing typed event field.
 - A13. An operation that names no account uses the current one. With neither, signing fails with
-  `NoCurrentAccount` and publishing with `PublishError::NoCurrentAccount`.
+  `NoCurrentAccount`. Publishing has no such gate: an admitted event's author resolves to the
+  scope's account, else the event's own `pubkey`, current account or not
+  ([Publications](publications.md) A2); its only two admission failures are
+  `PublishError::NoDeliveryPath` and `PublishError::Store`, neither about an account
+  ([Publications](publications.md) A17).
 - A14. An operation names its account by public key, in `Scope::account` (the user's 2026-07-28
   "internally it should be a pubkey" backs the key over any bech32 form). On 2026-09-17 08:07 the
   user said the scope's account "should be a signer or a session"; at 08:36 the user asked for minimal
@@ -643,9 +647,9 @@ signs its AUTH event the same way ([Authentication](authentication.md)).
 An operation names its account only through `Fava::scoped` with `Scope::account`
 ([Scope](scope.md)); naming none uses the current account (A13, A14). A scoped account never
 changes which account is current. The account signs and answers relay authentication; a read has no
-account of its own. Publishing through an account with no signer attached is refused at once with
-`PublishError::NoSigner`; an account whose signer is attached but unavailable is accepted and waits
-([Publications](publications.md)).
+account of its own. Publishing does not gate on whether a signer is attached or available: a
+builder or unsigned event admits either way, and `fava-publications` asks `Accounts::wait_and_sign`
+for the resolved author and keeps waiting until one answers ([Publications](publications.md) A6).
 
 Values that depend on the current account follow it by mapping `Accounts::live()` into a live
 input, for example the current account as a live author set for
