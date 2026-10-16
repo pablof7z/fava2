@@ -147,15 +147,20 @@ set, which both skips router discovery and is the scope's real relay work set; s
 own documentation for the full merge/resolution rules this crate just consumes.
 
 `subscribe` is a plain synchronous function, but two separate things inside it can call
-`tokio::spawn`, so it always needs an active Tokio runtime regardless of how the call is scoped:
-its own background watcher task, spawned only when the request can change later (`Request::live(..)`)
-or the scope uses routers (`uses_routers()`), to re-run `refresh` when that input changes; and,
-inside that same initial `refresh`, `relay_for` itself — called for every relay URL the scope wants
-demand on, `Request::Fixed` and non-router scopes included — which spawns via `Relay::new` (see
-`fava-relay`'s own documentation) whenever the URL/account key hasn't been seen before. A fixed
-request that only ever reuses already-constructed relays happens not to spawn via `relay_for`
-either, but that is a property of the registry already holding that entry, not of the request being
-fixed — there is no runtime-free case to rely on in general.
+`tokio::spawn`, and either one needs an active Tokio runtime around the call: its own background
+watcher task, spawned only when the request can change later (`Request::live(..)`) or the scope
+uses routers (`uses_routers()`), to re-run `refresh` when that input changes; and, inside that same
+initial `refresh`, `relay_for` itself — called for every relay URL the scope wants demand on —
+which spawns via `Relay::new` (see `fava-relay`'s own documentation) whenever the URL/account key
+hasn't been seen before.
+
+Neither has to happen: a `Request::Fixed` subscription whose scope has `relays()` false, or whose
+filters are empty, never enters the branch that calls `relay_for` at all, and never creates a route
+either, so it spawns nothing and genuinely needs no runtime. Even when `relay_for` is called, it
+only spawns on a cache miss — a key the registry already holds is just cloned, not recreated. These
+are real, checkable conditions, not a blanket "always" or "never" — the ordinary, simple default is
+still to call `subscribe` from within a Tokio runtime, since which of these cases applies depends on
+the scope and the registry's current contents at that moment, not on the shape of `subscribe` alone.
 
 ```rust
 use std::collections::BTreeSet;

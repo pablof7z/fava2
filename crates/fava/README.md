@@ -29,8 +29,9 @@ itself, before `new` returns. `Fava::new` is a plain synchronous call, but it st
 Tokio runtime around it whenever the store isn't empty. Every example below starts from an empty
 `MemoryStore`, which happens not to spawn anything on construction; that's a property of starting
 empty, not evidence `Fava::new` is runtime-independent in general — every example here still runs
-inside `#[tokio::main]` because other operations shown (`subscribe`, awaiting `publish`'s delivery)
-need the runtime regardless.
+inside `#[tokio::main]` because other operations shown need the runtime too: `subscribe` can spawn
+(see "Subscribing" below), and a successful `publish` call spawns its delivery task itself (see
+"Publishing" below).
 
 `Fava` is `Clone` — a cheap handle over one `Arc`-backed assembly; cloning it does not duplicate
 any of the owners above, every clone shares the same ones.
@@ -334,12 +335,13 @@ subscription alive — all of which apply unchanged here). One thing `fava` does
 `Occurrences`: calling `subscription.occurrences()` works with no extra dependency, but naming that
 return type in your own code (e.g. a struct field) needs `fava-subscriptions` added directly.
 
-`subscribe` is itself a plain synchronous call, but it always needs an active Tokio runtime around
-it: besides its own background watcher task (spawned only for a live request or a scope that uses
-routers), acquiring a relay through `relay_for` — which happens for a `Request::Fixed`, non-router
-scope too, whenever that call needs a relay — spawns on its own the first time a given URL/account
-key is seen, the same as `Fava::relay` does (see "`Fava::relay`" above and `fava-subscriptions`'
-README for exactly where each spawn comes from).
+`subscribe` is itself a plain synchronous call, but two things inside it can spawn: its own
+background watcher task (only for a live request or a scope that uses routers), and acquiring a
+relay through `relay_for` (only on a cache miss — the same new-key case `Fava::relay` spawns on
+above). A `Request::Fixed` subscription whose scope has `relays()` false, or whose filters are
+empty, triggers neither and needs no runtime; the simple default is still to call `subscribe` from
+within one, since which case applies depends on the scope and the registry's current contents (see
+`fava-subscriptions`' README for exactly where each spawn comes from).
 
 ```rust
 # use std::sync::{Arc, Mutex};
@@ -509,8 +511,9 @@ Past that gate, a successful `publish` spawns its delivery task — inside the c
 `PublicationId`; delivery then continues asynchronously inside `fava-publications` (which also uses
 `Fava::relay`'s registry to reach each target, each lookup carrying its own runtime requirement as
 described above). This is `fava`'s own assembled `Publications`, always constructed with delivery
-configured via `open_with_delivery`; a `Publications` built some other, storage-only way (if
-`fava-publications` exposes one) is that crate's own question, not restated here.
+via `open_with_delivery`; `fava-publications` also has a storage-only `Publications::open` with no
+delivery at all (`fava` never constructs one this way) — see that crate's own README for its
+contract.
 
 `publish` does not require `record`'s event to already be signed: an `EventRecord` built over an
 `Event` with `sig: None` is accepted. If delivery reaches a target relay before that event has a
