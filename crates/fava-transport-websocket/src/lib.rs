@@ -26,12 +26,12 @@ struct Writer {
 }
 
 struct Session {
-    shutdown: watch::Sender<bool>,
+    stopped: watch::Sender<bool>,
 }
 
 impl Session {
     fn stop(&self) {
-        self.shutdown.send_replace(true);
+        self.stopped.send_replace(true);
     }
 }
 
@@ -44,17 +44,17 @@ impl Drop for Writer {
 impl TransportWriter for Writer {
     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
         let commands = self.commands.clone();
-        let mut shutdown = self.session.shutdown.subscribe();
+        let mut stopped = self.session.stopped.subscribe();
         Box::pin(async move {
             let (completed, result) = oneshot::channel();
             tokio::select! {
-                _ = shutdown.changed() => return Err(TransportError::new("WebSocket connection is closed")),
+                _ = stopped.changed() => return Err(TransportError::new("WebSocket connection is closed")),
                 sent = commands.send(Command::Write { frame, completed }) => {
                     sent.map_err(|_| TransportError::new("WebSocket connection is closed"))?;
                 }
             }
             tokio::select! {
-                _ = shutdown.changed() => Err(TransportError::new("WebSocket connection is closed")),
+                _ = stopped.changed() => Err(TransportError::new("WebSocket connection is closed")),
                 result = result => result.map_err(|_| TransportError::new("WebSocket write task ended"))?,
             }
         })
@@ -85,11 +85,11 @@ impl Transport for WebSocketTransport {
             let (mut sink, mut stream) = socket.split();
             let (commands, mut command_rx) = mpsc::channel(32);
             let (incoming, incoming_rx) = mpsc::channel(32);
-            let (shutdown, _) = watch::channel(false);
-            let session = Arc::new(Session { shutdown });
+            let (stopped, _) = watch::channel(false);
+            let session = Arc::new(Session { stopped });
 
-            let writer_shutdown = Arc::clone(&session);
-            let mut writer_stopped = session.shutdown.subscribe();
+            let writer_stop = Arc::clone(&session);
+            let mut writer_stopped = session.stopped.subscribe();
             tokio::spawn(async move {
                 'writer: loop {
                     let command = tokio::select! {
@@ -119,11 +119,11 @@ impl Transport for WebSocketTransport {
                         break;
                     }
                 }
-                writer_shutdown.stop();
+                writer_stop.stop();
             });
 
-            let reader_shutdown = Arc::clone(&session);
-            let mut reader_stopped = session.shutdown.subscribe();
+            let reader_stop = Arc::clone(&session);
+            let mut reader_stopped = session.stopped.subscribe();
             tokio::spawn(async move {
                 loop {
                     let item = tokio::select! {
@@ -147,7 +147,7 @@ impl Transport for WebSocketTransport {
                         break;
                     }
                 }
-                reader_shutdown.stop();
+                reader_stop.stop();
             });
 
             let writer = Arc::new(Writer {
