@@ -505,9 +505,9 @@ account a connection can authenticate as; whether it authenticates at all is the
 (see Authentication below).
 
 Observing a connection is passive. Reading its connected state or its NIP-11 document places no
-demand and opens no connection. And `connected` tracks physical completion rather than the start of
-an attempt: it stays true across a failed write, a stall or a read failure until that attempt has
-actually finished.
+demand and opens no connection. And `connected` reflects whether an acquired session is still in
+use rather than the start of an attempt: it stays true across a failed write, a stall or a read
+failure, turning false as soon as that attempt ends.
 
 Creation and lifetime of the whole set of relays is the registry's concern (§1).
 

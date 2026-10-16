@@ -688,9 +688,7 @@ mod tests {
             session
                 .send(TransportSession {
                     writer: Arc::new(Writer(writes)),
-                    incoming: receiver,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: receiver,                })
                 .is_ok()
         );
         let request = written.recv().await.expect("relay-list REQ");

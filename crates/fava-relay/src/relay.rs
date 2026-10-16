@@ -9,7 +9,7 @@ use fava_event_model::{Event, EventRecord};
 use fava_live::{Live, Value};
 use nostr::prelude::{Event as NostrEvent, EventId, Filter, PublicKey, RelayUrl, Timestamp};
 use serde_json::Value as JsonValue;
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, oneshot};
 
 use crate::{InboundFrame, OutboundFrame, Transport, TransportSession};
 
@@ -199,13 +199,14 @@ struct Request {
     demands: BTreeMap<u64, Value<ReqProgress>>,
 }
 
-/// The demand-wake signal and its last-handle-drop flag. Held strongly by
-/// `run()` so it can wait for new demand without keeping the much larger
-/// `Inner` alive: `Drop for Inner` flips `closed` and wakes any waiter so
-/// an idle `run()` exits promptly once the last `Relay` handle is dropped.
+/// The demand-wake signal. Held strongly by `run()` so it can wait for new
+/// demand without keeping the much larger `Inner` alive: `Drop for Inner`
+/// calls `notify_one`, which stores a permit if `run()` isn't currently
+/// waiting, so an idle `run()` exits promptly once the last `Relay` handle
+/// is dropped. `run()` is `Wake`'s only consumer, so a single stored permit
+/// is always enough.
 struct Wake {
     notify: Notify,
-    closed: watch::Sender<bool>,
 }
 
 struct Inner {
@@ -225,8 +226,7 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        self.wake.closed.send_replace(true);
-        self.wake.notify.notify_waiters();
+        self.wake.notify.notify_one();
     }
 }
 
@@ -236,10 +236,8 @@ pub struct Relay(Arc<Inner>);
 
 impl Relay {
     pub fn new(relay: RelayUrl, transport: Arc<dyn Transport>, records: RecordSink) -> Self {
-        let (closed, _) = watch::channel(false);
         let wake = Arc::new(Wake {
             notify: Notify::new(),
-            closed,
         });
         let relay = Self(Arc::new(Inner {
             relay,
@@ -313,9 +311,8 @@ impl Relay {
     }
 
     /// Whether an actual transport session is open: true from the moment one
-    /// is acquired until its physical completion, including a completion
-    /// reached through a failed initial write, a stop, no work, or a read
-    /// failure. Observing it opens no connection.
+    /// is acquired until it ends, whether through a failed initial write, no
+    /// work, or a read failure. Observing it opens no connection.
     pub fn connected(&self) -> Live<bool> {
         self.0.connected.live()
     }
@@ -423,16 +420,11 @@ fn set_progress(request: &mut Request, progress: ReqProgress) {
 /// Runs for as long as at least one `Relay` handle (hence a strong `Inner`)
 /// exists. Holds only a `Weak<Inner>` plus the small, cycle-free `Wake`
 /// handle, so the last `Relay` handle dropping runs `Drop for Inner`, which
-/// flips `wake.closed` and wakes this loop; it then fails to upgrade (or
-/// observes `closed`) and returns, ending the task — ordinary last-handle
-/// cleanup, not a reintroduced shutdown signal.
+/// notifies this loop; it then fails to upgrade and returns, ending the
+/// task — ordinary last-handle cleanup, not a reintroduced shutdown signal.
 async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
     let mut connection = 0;
-    let mut closed = wake.closed.subscribe();
     loop {
-        if *closed.borrow() {
-            return;
-        }
         let Some(strong) = inner.upgrade() else {
             return;
         };
@@ -442,59 +434,28 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
             // here would keep `Inner` alive forever once the last `Relay`
             // handle is gone, defeating the exit this loop exists to take.
             drop(strong);
-            tokio::select! {
-                _ = wake.notify.notified() => {}
-                _ = closed.changed() => return,
-            }
+            wake.notify.notified().await;
             continue;
         }
         note_send_attempt(&strong);
-        let connect = strong.transport.connect(strong.relay.clone());
-        tokio::pin!(connect);
-        let result = loop {
-            tokio::select! {
-                _ = closed.changed() => return,
-                _ = wake.notify.notified() => {
-                    if *closed.borrow() {
-                        return;
-                    }
-                }
-                result = &mut connect => break result,
-            }
-        };
-        let Ok(session) = result else {
-            if *closed.borrow() {
-                return;
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
-                _ = closed.changed() => return,
-            }
+        let Ok(session) = strong.transport.connect(strong.relay.clone()).await else {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             continue;
         };
         let TransportSession {
             writer,
             mut incoming,
-            completion,
         } = session;
         connection += 1;
         let _ = strong.connected.set(true);
         note_connection_opened(&strong);
-        if write_pending_until_stopped(&strong, &writer, connection, &mut closed)
-            .await
-            .is_ok()
-            && !*closed.borrow()
+        if write_pending(&strong, &writer, connection).await.is_ok()
             && has_session_work(&strong, connection)
         {
             loop {
-                if *closed.borrow() {
-                    break;
-                }
                 tokio::select! {
-                    _ = closed.changed() => break,
                     _ = wake.notify.notified() => {
-                        if *closed.borrow()
-                            || write_pending_until_stopped(&strong, &writer, connection, &mut closed).await.is_err()
+                        if write_pending(&strong, &writer, connection).await.is_err()
                             || !has_session_work(&strong, connection)
                         {
                             break;
@@ -507,28 +468,9 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
                 }
             }
         }
-        completion.await;
         let _ = strong.connected.set(false);
         disconnect_pending(&strong, connection);
         disconnect_requests(&strong);
-    }
-}
-
-async fn write_pending_until_stopped(
-    inner: &Inner,
-    writer: &Arc<dyn crate::TransportWriter>,
-    connection: u64,
-    closed: &mut watch::Receiver<bool>,
-) -> Result<(), ()> {
-    if *closed.borrow() {
-        return Err(());
-    }
-    tokio::select! {
-        result = write_pending(inner, writer, connection) => result,
-        changed = closed.changed() => {
-            let _ = changed;
-            Err(())
-        }
     }
 }
 
@@ -798,8 +740,6 @@ mod tests {
         permits: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>>,
     }
 
-    struct ErrorWriter;
-
     fn record_sink(records: mpsc::UnboundedSender<EventRecord>) -> RecordSink {
         Arc::new(move |record| {
             let _ = records.send(record);
@@ -832,12 +772,6 @@ mod tests {
                     .await
                     .ok_or_else(|| TransportError::new("test connection closed"))
             })
-        }
-    }
-
-    impl TransportWriter for ErrorWriter {
-        fn write(&self, _: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-            Box::pin(async { Err(TransportError::new("controlled write failure")) })
         }
     }
 
@@ -994,7 +928,6 @@ mod tests {
             TransportSession {
                 writer: Arc::new(TestWriter(writes)),
                 incoming: received,
-                completion: Box::pin(async {}),
             },
         )
     }
@@ -1018,7 +951,6 @@ mod tests {
                     permits: Arc::new(tokio::sync::Mutex::new(permitted)),
                 }),
                 incoming: received,
-                completion: Box::pin(async {}),
             },
         )
     }
@@ -1304,49 +1236,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_acquired_session_completes_after_initial_failure_or_no_work() {
-        let (connects, mut requested) = mpsc::unbounded_channel();
-        let relay = Relay::new(
-            RelayUrl::parse("wss://relay.example").unwrap(),
-            Arc::new(TestTransport { connects }),
-            discarded_records(),
-        );
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
-        let session = requested.recv().await.unwrap();
-        let (_incoming, received) = mpsc::channel(1);
-        let (failed_completed, failed_completion) = oneshot::channel();
-        assert!(
-            session
-                .send(TransportSession {
-                    writer: Arc::new(ErrorWriter),
-                    incoming: received,
-                    completion: Box::pin(async move {
-                        let _ = failed_completed.send(());
-                    }),
-                })
-                .is_ok()
-        );
-        failed_completion.await.unwrap();
-
-        let next = requested.recv().await.unwrap();
-        drop(request);
-        let (writes, _written) = mpsc::unbounded_channel();
-        let (_incoming, received) = mpsc::channel(1);
-        let (idle_completed, idle_completion) = oneshot::channel();
-        assert!(
-            next.send(TransportSession {
-                writer: Arc::new(TestWriter(writes)),
-                incoming: received,
-                completion: Box::pin(async move {
-                    let _ = idle_completed.send(());
-                }),
-            })
-            .is_ok()
-        );
-        idle_completion.await.unwrap();
-    }
-
-    #[tokio::test]
     async fn refiltering_one_shared_request_keeps_the_other_on_its_old_wire_id() {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport { connects });
@@ -1541,63 +1430,6 @@ mod tests {
                 .await
                 .is_err()
         );
-    }
-
-    #[tokio::test]
-    async fn connected_becomes_true_once_a_session_is_acquired_and_false_only_after_its_physical_completion()
-     {
-        let (connects, mut requested) = mpsc::unbounded_channel();
-        let relay = Relay::new(
-            RelayUrl::parse("wss://relay.example").unwrap(),
-            Arc::new(TestTransport { connects }),
-            discarded_records(),
-        );
-        let mut connected = relay.connected();
-        assert!(!*connected.snapshot());
-
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
-        let session = requested.recv().await.unwrap();
-        let (writes, mut written) = mpsc::unbounded_channel();
-        let (_incoming, received) = mpsc::channel(1);
-        let (completion_started, started) = oneshot::channel();
-        let (completed, completion) = oneshot::channel();
-        assert!(
-            session
-                .send(TransportSession {
-                    writer: Arc::new(TestWriter(writes)),
-                    incoming: received,
-                    completion: Box::pin(async move {
-                        let _ = completion_started.send(());
-                        let _ = completion.await;
-                    }),
-                })
-                .is_ok()
-        );
-
-        connected.changed().await.unwrap();
-        assert!(*connected.snapshot());
-        assert!(matches!(
-            written.recv().await,
-            Some(OutboundFrame::Req { .. })
-        ));
-
-        drop(request);
-        assert!(matches!(
-            written.recv().await,
-            Some(OutboundFrame::Close { .. })
-        ));
-        started.await.unwrap();
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), connected.changed())
-                .await
-                .is_err(),
-            "connected must stay true until the acquired session's physical completion"
-        );
-        assert!(*connected.snapshot());
-
-        completed.send(()).unwrap();
-        connected.changed().await.unwrap();
-        assert!(!*connected.snapshot());
     }
 
     #[tokio::test]

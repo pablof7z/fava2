@@ -1108,9 +1108,7 @@ mod tests {
             request
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(writes)),
-                    incoming: received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: received,                })
                 .is_ok()
         );
         let event = match written.recv().await.unwrap() {
@@ -1287,9 +1285,7 @@ mod tests {
             connect
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(writes)),
-                    incoming: received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: received,                })
                 .is_ok()
         );
         let event = match written.recv().await.unwrap() {
@@ -1382,9 +1378,7 @@ mod tests {
             first
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(first_writes)),
-                    incoming: first_received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: first_received,                })
                 .is_ok()
         );
 
@@ -1467,9 +1461,7 @@ mod tests {
                 connection
                     .send(TransportSession {
                         writer: Arc::new(TestWriter(writes)),
-                        incoming: received,
-                        completion: Box::pin(async {}),
-                    })
+                        incoming: received,                    })
                     .is_ok()
             );
             let mut sent_event = None;
@@ -1503,9 +1495,7 @@ mod tests {
                 connection
                     .send(TransportSession {
                         writer: Arc::new(TestWriter(writes)),
-                        incoming: received,
-                        completion: Box::pin(async {}),
-                    })
+                        incoming: received,                    })
                     .is_ok()
             );
             let accepted_event = match written.recv().await.unwrap() {
@@ -1584,9 +1574,7 @@ mod tests {
                 connection
                     .send(TransportSession {
                         writer: Arc::new(TestWriter(writes)),
-                        incoming: received,
-                        completion: Box::pin(async {}),
-                    })
+                        incoming: received,                    })
                     .is_ok()
             );
             assert!(matches!(

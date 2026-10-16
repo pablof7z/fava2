@@ -1,6 +1,6 @@
 //! The production WebSocket transport for [`fava_relay::Relay`].
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use fava_relay::{
@@ -27,7 +27,6 @@ struct Writer {
 
 struct Session {
     shutdown: watch::Sender<bool>,
-    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl Session {
@@ -87,14 +86,11 @@ impl Transport for WebSocketTransport {
             let (commands, mut command_rx) = mpsc::channel(32);
             let (incoming, incoming_rx) = mpsc::channel(32);
             let (shutdown, _) = watch::channel(false);
-            let session = Arc::new(Session {
-                shutdown,
-                tasks: Mutex::new(Vec::new()),
-            });
+            let session = Arc::new(Session { shutdown });
 
             let writer_shutdown = Arc::clone(&session);
             let mut writer_stopped = session.shutdown.subscribe();
-            let writer_task = tokio::spawn(async move {
+            tokio::spawn(async move {
                 'writer: loop {
                     let command = tokio::select! {
                         _ = writer_stopped.changed() => break,
@@ -128,7 +124,7 @@ impl Transport for WebSocketTransport {
 
             let reader_shutdown = Arc::clone(&session);
             let mut reader_stopped = session.shutdown.subscribe();
-            let reader_task = tokio::spawn(async move {
+            tokio::spawn(async move {
                 loop {
                     let item = tokio::select! {
                         _ = reader_stopped.changed() => break,
@@ -153,29 +149,14 @@ impl Transport for WebSocketTransport {
                 }
                 reader_shutdown.stop();
             });
-            session
-                .tasks
-                .lock()
-                .expect("WebSocket task lock poisoned")
-                .extend([writer_task, reader_task]);
 
             let writer = Arc::new(Writer {
                 commands,
-                session: Arc::clone(&session),
-            });
-            let completion = Box::pin(async move {
-                session.stop();
-                let tasks = std::mem::take(
-                    &mut *session.tasks.lock().expect("WebSocket task lock poisoned"),
-                );
-                for task in tasks {
-                    let _ = task.await;
-                }
+                session,
             });
             Ok(TransportSession {
                 writer,
                 incoming: incoming_rx,
-                completion,
             })
         })
     }
