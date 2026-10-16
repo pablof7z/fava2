@@ -672,7 +672,6 @@ dependencies = [
  "fava-routing",
  "fava-scope",
  "fava-signer-local",
- "fava-transport-websocket",
  "nostr",
  "serde",
  "serde_json",
