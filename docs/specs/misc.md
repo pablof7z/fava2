@@ -1633,6 +1633,25 @@ instead of listing them, and described the public API as prose instead of a refe
 
 Current conversation; exact message time and session are not established.
 
+> 1. no need for guides on stuff like json, sqlite and things like that that are exclusive
+> concerns of a single crate; how cache works conceptually, how events that want to be published
+> are stored, all that is fair game, but how any particular implementation like sqlite, json; not
+> useful.
+> 2. we must have a guide on "offline-first" and how that works; even if it's a more higher-level
+> idea.
+> 3. "Choosing relays" guide should be called "Routing"
+>
+> track this work and get the first one written+reviewed. It must be exhaustive, absolutely
+> accurate (accurate = what will be, not necessarily what it is now), no hallucinations allowed.
+> Work with agents to first write an outline where each section lists the core idea to cover in it
+> and, when relevant, supporting artifacts/material that'd be used.
+
+Current conversation; exact message time and session are not established. Answering the proposed
+guide list above: a guide covers a cross-crate concept (how a cache behaves, how events meant for
+publishing are stored), never one crate's own backend implementation (SQLite, JSON). An
+"Offline-first" guide is added. "Choosing relays" is renamed "Routing". The first guide is tracked,
+written first as a reviewed outline, then written in full and reviewed again before it lands.
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message
