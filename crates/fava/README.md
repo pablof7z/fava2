@@ -111,7 +111,10 @@ Today, the relay registry is a small `RelayRegistry` struct (the transport, the
 `(RelayUrl, Option<PublicKey>) -> Relay` map, and the record sink relay construction needs) held
 inside `Fava`'s own assembly: calling `relay` with a key not seen before creates a new
 `fava_relay::Relay` over the transport given to `Fava::new` and remembers it; calling it again with
-the same key returns the same `Relay`, not a new connection — infallibly, every call succeeds. A
+the same key returns the same `Relay`, not a new connection — infallibly, every call succeeds. `relay`
+is itself a plain synchronous call, but creating that new `Relay` spawns a Tokio task (see
+`fava-relay`'s own documentation), so a call for a key not already in the registry needs an active
+Tokio runtime around it; a call for an already-known key does not spawn again. A
 `required_account` of `None` and `Some(key)` are different identities at the same URL — a scope that
 names an account gets its own relay *connection* object there, separate from the unscoped one. This
 is only connection identity, not a claim that a relay's AUTH challenge is already exchanged or
@@ -219,9 +222,10 @@ impl Fava {
 
 `fava` re-exports `fava_scope::{Scope, Sources, Update, ResolvedScope}`: a `Scope` is a partial
 override (every field optional/`Update::Inherit` by default); `Sources` holds the partial relay and
-cache configuration; `Update<T>` is `Inherit` (keep whatever the outer scope or current defaults
-say) or `Set(value)` (replace it); `ResolvedScope` is the fully-resolved result `Scoped` actually
-carries. `Fava::apply` mutates the defaults every later `default()`/`scoped()` call starts from, in
+cache configuration; `Scope.account: Update<Option<PublicKey>>` is the other field, overriding which
+account a scoped operation signs/publishes as (see "Signing" below for a worked override example);
+`Update<T>` is `Inherit` (keep whatever the outer scope or current defaults say) or `Set(value)`
+(replace it); `ResolvedScope` is the fully-resolved result `Scoped` actually carries. `Fava::apply` mutates the defaults every later `default()`/`scoped()` call starts from, in
 place. `Fava::scoped` clones the current defaults and applies the given `Scope` as one more overlay
 on top (via `ResolvedScope::apply`, which is `fava-scope`'s own merge rule — see that crate's
 documentation for the full resolution semantics; what matters here is that `scoped`'s `Scope`
@@ -330,10 +334,12 @@ subscription alive — all of which apply unchanged here). One thing `fava` does
 `Occurrences`: calling `subscription.occurrences()` works with no extra dependency, but naming that
 return type in your own code (e.g. a struct field) needs `fava-subscriptions` added directly.
 
-`subscribe` is itself a plain synchronous call, but it can call `tokio::spawn` before returning —
-whenever the request is `Request::live(..)` or the scope uses routers — so it needs an active Tokio
-runtime around it the same as `Fava::new` sometimes does (see `fava-subscriptions`' README for
-exactly when it spawns).
+`subscribe` is itself a plain synchronous call, but it always needs an active Tokio runtime around
+it: besides its own background watcher task (spawned only for a live request or a scope that uses
+routers), acquiring a relay through `relay_for` — which happens for a `Request::Fixed`, non-router
+scope too, whenever that call needs a relay — spawns on its own the first time a given URL/account
+key is seen, the same as `Fava::relay` does (see "`Fava::relay`" above and `fava-subscriptions`'
+README for exactly where each spawn comes from).
 
 ```rust
 # use std::sync::{Arc, Mutex};
@@ -393,12 +399,13 @@ assert_eq!(demands[0].relay, relay);
 
 `sign` is a direct, synchronous call into `fava_accounts::Accounts::sign` with this scope's
 resolved `account()`. It fails immediately — it never waits — on any of four `SignError`s: no
-current/resolved account at all (`NoCurrentAccount`); an account `Accounts` has never had a signer
-attached for (`UnknownAccount`); an account that *has* had a signer attached but isn't reporting
-`Available` right now (`SignerUnavailable` — this is "attached but currently unavailable", not only
-"never attached"); or the attached signer itself failing to produce a signature, or producing one
-that doesn't parse as valid (`Signer(SignerError)`, wrapping either case). Past all four, it returns
-the signed `Event`.
+current/resolved account at all (`NoCurrentAccount`); a public key `Accounts` has never heard of at
+all, via `add_account` or `add_signer` (`UnknownAccount`); a *known* account — one `add_account` or
+`add_signer` has registered — that currently has no signer attached, or has one not reporting
+`Available` right now (`SignerUnavailable` covers both: known-but-signerless and
+known-but-unavailable are the same error, not two); or the attached signer itself failing to produce
+a signature, or producing one that doesn't parse as valid (`Signer(SignerError)`, wrapping either
+case). Past all four, it returns the signed `Event`.
 
 `Accounts::wait_and_sign` — an async call that returns a `SigningRequest` and waits for a signer
 with no timeout instead of failing immediately — is real and already used today: `Scoped::publish`
@@ -496,9 +503,14 @@ it doesn't use routers (an explicit, empty `exclusive_relays` set does both at o
 uses routers but hasn't had any destination selected yet is accepted, not rejected — routing is
 expected to supply destinations later, the same way a subscription's relay demand can arrive after
 it opens (see `fava-subscriptions`' README). Only past that gate does it call the store: a real save
-failure comes back as `PublishError::Store(StoreFailure)`. On success it returns the assigned
-`PublicationId`; delivery to each target relay happens asynchronously afterward, inside
-`fava-publications` (which also uses `Fava::relay`'s registry to reach them).
+failure comes back as `PublishError::Store(StoreFailure)`. Neither rejection spawns anything.
+Past that gate, a successful `publish` spawns its delivery task — inside the call itself, before
+`publish` returns, not merely scheduled for some later point — and returns the assigned
+`PublicationId`; delivery then continues asynchronously inside `fava-publications` (which also uses
+`Fava::relay`'s registry to reach each target, each lookup carrying its own runtime requirement as
+described above). This is `fava`'s own assembled `Publications`, always constructed with delivery
+configured via `open_with_delivery`; a `Publications` built some other, storage-only way (if
+`fava-publications` exposes one) is that crate's own question, not restated here.
 
 `publish` does not require `record`'s event to already be signed: an `EventRecord` built over an
 `Event` with `sig: None` is accepted. If delivery reaches a target relay before that event has a

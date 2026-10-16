@@ -146,13 +146,16 @@ dropped), not two separate demands. The example below scopes with an explicit `e
 set, which both skips router discovery and is the scope's real relay work set; see `fava-scope`'s
 own documentation for the full merge/resolution rules this crate just consumes.
 
-`subscribe` is a plain synchronous function, but it calls `tokio::spawn` before returning whenever
-the request can change later (`Request::live(..)`) or the scope uses routers (`uses_routers()`) —
-either one needs a background task to re-run `refresh` when its input changes. A `Request::Fixed`
-subscription under a scope that doesn't use routers (an explicit `exclusive_relays` set, as in every
-example below) spawns nothing and would work even without a runtime active; don't rely on that,
-since it depends on exactly how a given call is scoped — call `subscribe` from within an active
-Tokio runtime regardless.
+`subscribe` is a plain synchronous function, but two separate things inside it can call
+`tokio::spawn`, so it always needs an active Tokio runtime regardless of how the call is scoped:
+its own background watcher task, spawned only when the request can change later (`Request::live(..)`)
+or the scope uses routers (`uses_routers()`), to re-run `refresh` when that input changes; and,
+inside that same initial `refresh`, `relay_for` itself — called for every relay URL the scope wants
+demand on, `Request::Fixed` and non-router scopes included — which spawns via `Relay::new` (see
+`fava-relay`'s own documentation) whenever the URL/account key hasn't been seen before. A fixed
+request that only ever reuses already-constructed relays happens not to spawn via `relay_for`
+either, but that is a property of the registry already holding that entry, not of the request being
+fixed — there is no runtime-free case to rely on in general.
 
 ```rust
 use std::collections::BTreeSet;
