@@ -1251,26 +1251,37 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
   plus a counter), distinct from the event id; the app supplies no id. It is allocated only after
   every check has passed, so no `PublishError` names an id.
-- A2. A builder's author is the scope's account, else the current account; with neither, the
-  publish returns `PublishError::NoCurrentAccount`. An input `Event` keeps its own author.
+- A2. A builder's author is the scope's account if one is set, else the event's own author as
+  already given. An input `Event` keeps its own author. There is no `PublishError::NoCurrentAccount`:
+  current code has no admission-time gate over who the author is (see A6 for the same correction on
+  the signer side).
 - A3. Admission selects the author and asks the event builder to finalize the unsigned payload
   once, including its time and id. Publications does not independently calculate or check the id,
   normalize tags, or reconstruct the payload. Signing attaches the signature to that payload,
   so an event written offline keeps its authoring time and id. The exact builder/signing types
   are implementation choices, not new consumer requirements.
-- A4. Until it is signed, the retained event carries an all-zero Schnorr signature. Open: the user
-  wished the pending signature were null, empty or "signature-pending" (predecessor, 2026-08-12)
-  and called the pre-signature value an event with "an empty sig field" (2026-09-15); the `nostr`
-  `Event` type has no empty signature, and the user has not ruled on the all-zero form.
-- A5. An input `Event` whose signature is all zeros is signed like a builder. Any other input
-  `Event` goes straight to Events acceptance and is never signed again; its signature is not
+- A4. Until it is signed, the retained event's signature is absent
+  (`fava_event_model::Event.sig: Option<Signature>`, `None` before signing) — not an all-zero
+  placeholder. This is what the user's predecessor wish for a null, empty or "signature-pending"
+  pending value (2026-08-12) and for "an empty sig field" (2026-09-15) already describes: the
+  retained type, unlike the wire `nostr::Event`, has a real absent state, so there is no remaining
+  open question about representability.
+- A5. An input `Event` whose signature is absent (`sig: None`) is signed like a builder. Any other
+  input `Event` goes straight to Events acceptance and is never signed again; its signature is not
   checked at admission; the source trust boundary is open in A8.
-- A6. A builder or all-zero `Event` whose author has no signer attached in Accounts is refused
-  before admission with `PublishError::NoSigner`, so publishing as an account that cannot sign fails
-  at once. An attached signer that is unavailable is admitted and waits: Publications asks
-  `Accounts::wait_and_sign`, which signs once the signer is available. A publication exposes no
-  signing state of its own: waiting shows as the all-zero signature, and whether the signer is
-  available is read from [Accounts](accounts.md).
+- A6. Current code has no pre-admission signer gate and no `PublishError::NoSigner`: a builder or
+  unsigned `Event` admits regardless of whether its author has any signer attached, and
+  `fava-publications` asks `Accounts::wait_and_sign`, which simply waits — signer available or not —
+  until one answers. A publication exposes no signing state of its own: waiting shows as an absent
+  signature (`sig: None`), and whether the signer is available is read from
+  [Accounts](accounts.md). This sits in real tension with an older, explicit user agreement that
+  publishing through a read-only session (no signer at all) fails immediately (an agent asked; the
+  user agreed, 2026-09-07), against the later offline-first material current code actually follows
+  (the event "becomes immediately visible (as unsigned if the signer is not yet available ...)",
+  2026-09-03) and the broader, later instruction to default to fewer checks ("err on the side of NOT
+  checking things rather than on pre-emptive checking/validating things", 2026-10-10, named as
+  applying to Publications). That tension is open, not decided here; nothing new is invented to
+  close it.
 - A7. Publications asks Accounts for the fixed payload's signature and continues when it arrives;
   it does not compare returned payload fields or verify the signature again. A signing error must
   be visible to the app somehow; no interface for that is settled, and none is invented here to
@@ -1405,7 +1416,7 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   `repost(&RepostTarget)` builds a kind-6 repost of a kind-1 target and kind 16 otherwise, and needs
   a relay hint. `EventTarget::from_record` takes the relay hint from a record with exactly one relay
   source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target that carries a signature
-  (not the all-zero placeholder of an unsigned local publication), so a repost never embeds an
+  (not the absent signature, `sig: None`, of an unsigned local publication), so a repost never embeds an
   unsigned event; it does not verify the signature again, since events are verified once, at ingest
   (`ConstructionError::UnsignedTarget`). They are free functions and a trait, not
   methods of a fava builder type. No mention substitution in content exists.
