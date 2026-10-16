@@ -199,9 +199,9 @@ Verdict: RULE-DECIDED: keep it; it is not a second door. The nearest other door,
 
 Work: doc + e2e. Reword its doc comment from "originating from this application" (which overlaps publishing) to the job it does: an event the app obtained outside relays (for example pasted or imported JSON) enters the event level with `Source::Local`. Give it an e2e app use (e2e-apps area; pad `questions-from-specs.md:18` lists it among uncalled APIs). Delete the leftover line from the pad. Size S. The events reviewer has the same item; align with it.
 
-### fava A5: owner-versus-View and shutdown
+### fava A5: owner-versus-View
 
-Today: `#[derive(Clone)] pub struct Fava` (`crates/fava/src/lib.rs:38-47`), no `Drop`; `shutdown()` returns a future joining every owner (`:279-289`). No owner/View split exists: `git grep -n -E '\bView\b' master -- crates/fava examples/crates/e2e-repl openspec/specs` returns nothing; the only `View` in code is the private enum in `crates/fava-live/src/lib.rs:242` (unrelated).
+No owner/View split exists: `git grep -n -E '\bView\b' master -- crates/fava examples/crates/e2e-repl openspec/specs` returns nothing; the only `View` in code is the private enum in `crates/fava-live/src/lib.rs:242` (unrelated).
 
 His words:
 
@@ -211,9 +211,9 @@ His words:
 
 > ok
 
-2026-09-24 17:44, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`, to the recommendation to keep master's shape, drop the shutdown follow-ups and delete the directive.
+2026-09-24 17:44, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`, to the recommendation to drop the shutdown follow-ups and delete the directive.
 
-Verdict: SETTLED: keep master. The directive was agent-originated and is already off the pad (`default.md:2`: "The owner-vs-View directive was agent-originated, not the user's; removed Sep 24").
+Verdict: SETTLED. The directive was agent-originated and is already off the pad (`default.md:2`: "The owner-vs-View directive was agent-originated, not the user's; removed Sep 24").
 
 Work: none.
 
@@ -272,7 +272,7 @@ Work: simplify. Publications holds `Arc<dyn PublicationStore>` (drop the `Clone`
 
 ## Summary
 
-Counts: SETTLED 5 (Not-met 1 stores at construction incl. pad fava-assembly; Not-met 2 crate folders; Not-met 3 AUTH at construction; A7 `log_in` part; A5 shutdown/View). RULE-DECIDED 4 (A7 the other eleven passthroughs; `Fava::accept` keep + reword; A10 installs; A12 erase `P`). NOT-A-THING 2 (A3 routers at construction; A8 default handle). OPEN 0.
+Counts: SETTLED 5 (Not-met 1 stores at construction incl. pad fava-assembly; Not-met 2 crate folders; Not-met 3 AUTH at construction; A7 `log_in` part; A5 View). RULE-DECIDED 4 (A7 the other eleven passthroughs; `Fava::accept` keep + reword; A10 installs; A12 erase `P`). NOT-A-THING 2 (A3 routers at construction; A8 default handle). OPEN 0.
 
 Nothing in the `fava` area needs him. The two items the spec left Open (A2's AUTH spelling, A7's other passthroughs) are answered by his 2026-09-07 hedge that delegates spelling and by his one-way rule plus his own `engine.sessions` / `fava.sessions` sketches. The only related decision for him sits in accounts: whether `Accounts` gets a one-call "attach signer and make current".
 

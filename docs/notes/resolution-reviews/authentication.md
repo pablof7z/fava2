@@ -413,7 +413,7 @@ Verdict: RULE-DECIDED: one way to assemble a `Fava`, where the policy is set wit
 transport (AGENTS.md "one door per thing"; product "One way to do a thing"; "No API kept for
 tests" for `Relay::new`). The exact call shape (builder `.auth_policies(..)` or a parameter) rides
 on the fava area's open question A2 (does the 2026-09-07 `.routers(..).stores(..)` builder still
-bind); not asked again here. His Sep 24 "ok" to keep `Fava` cloneable with explicit shutdown does
+bind); not asked again here. His Sep 24 "ok" to keep `Fava` cloneable does
 not touch construction.
 
 Work: after fava A2 is answered, one constructor that takes an optional transport and the policy

@@ -61,8 +61,7 @@ impl AccountCommand {
                 let public_key = session
                     .fava()
                     .accounts()
-                    .add_signer(Arc::new(LocalSigner::new(keys)))
-                    .map_err(|error| CommandError::from_error(&error))?;
+                    .add_signer(Arc::new(LocalSigner::new(keys)));
                 Ok(Output::record([("public_key", public_key.into())]))
             }
             Self::Select { public_key } => {
@@ -318,9 +317,7 @@ mod tests {
             session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(written)),
-                    incoming: received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: received,                })
                 .is_ok(),
             "relay dropped the test connection"
         );
@@ -433,9 +430,7 @@ mod tests {
             session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(written)),
-                    incoming: received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: received,                })
                 .is_ok(),
             "relay dropped the test connection"
         );
@@ -509,9 +504,7 @@ mod tests {
             session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(written)),
-                    incoming: received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: received,                })
                 .is_ok(),
             "relay dropped the test connection"
         );
@@ -589,9 +582,7 @@ mod tests {
             first_session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(first_written)),
-                    incoming: first_received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: first_received,                })
                 .is_ok()
         );
         let first_request = match first_outbound.recv().await.unwrap() {
@@ -642,9 +633,7 @@ mod tests {
             second_session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(second_written)),
-                    incoming: second_received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: second_received,                })
                 .is_ok()
         );
         let second_request = match second_outbound.recv().await.unwrap() {

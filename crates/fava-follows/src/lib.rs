@@ -265,9 +265,7 @@ mod tests {
             connection
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(writes)),
-                    incoming: received,
-                    completion: Box::pin(async {}),
-                })
+                    incoming: received,                })
                 .is_ok()
         );
         let (first_subscription_id, filters) =

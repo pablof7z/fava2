@@ -107,7 +107,6 @@ results.changed().await?; // wakes when the account switches or an event arrives
 /event read --kind <n> [--author <public_key>] [--relay <url>...] [--no-cache]
 /event follow --kind <n> [--relay <url>...] [--no-cache]
 /event changed <watch>
-/shutdown
 ```
 
 A publishing command returns once every destination answered. A reading command
@@ -126,8 +125,7 @@ tools/cargow run -p fava2-account < examples/e2e/account/scripts/accounts.txt
 ```
 
 - `scripts/accounts.txt`: keys, adding, selecting, removing and signing, errors.
-- `scripts/watch.txt`: two watches across a burst of transitions, closure and the
-  final state read after `/shutdown`.
+- `scripts/watch.txt`: two watches across a burst of transitions.
 - `scripts/events.txt`: publishing and reading against the ordinary fixture relay
   (`$env.FAVA_E2E_RELAY_URL`), and the followed query across an account switch.
 - `scripts/publish.txt`: publishing as the current or a named account, signing

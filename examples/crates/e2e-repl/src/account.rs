@@ -104,13 +104,11 @@ impl AccountCommand {
             Self::AddSigner { secret_key } => {
                 let keys =
                     Keys::parse(&secret_key).map_err(|error| CommandError::from_error(&error))?;
-                let added = accounts.add_signer(Arc::new(LocalSigner::new(keys)));
-                let public_key = added.map_err(|error| CommandError::from_error(&error))?;
+                let public_key = accounts.add_signer(Arc::new(LocalSigner::new(keys)));
                 Ok(Output::record([("public_key", public_key.into())]))
             }
             Self::Add { public_key } => {
-                let added = accounts.add_account(public_key);
-                added.map_err(|error| CommandError::from_error(&error))?;
+                accounts.add_account(public_key);
                 Ok(Output::record([("public_key", public_key.into())]))
             }
             Self::Select { public_key } => {
@@ -119,8 +117,7 @@ impl AccountCommand {
                 Ok(Output::record([("current", public_key.into())]))
             }
             Self::ClearCurrent => {
-                let cleared = accounts.clear_current_account();
-                cleared.map_err(|error| CommandError::from_error(&error))?;
+                accounts.clear_current_account();
                 Ok(Output::record([("current", Output::Null)]))
             }
             Self::Remove { public_key } => {

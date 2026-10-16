@@ -14,4 +14,3 @@ fava-event-model.workspace = true
 fava-live.workspace = true
 nostr.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true

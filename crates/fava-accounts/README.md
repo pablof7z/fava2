@@ -22,9 +22,7 @@ use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, Keys, Kind};
 
 let accounts = Accounts::new();
-let account = accounts
-    .add_signer(Arc::new(LocalSigner::new(Keys::generate())))
-    .expect("local signer attaches");
+let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
 accounts.select_account(account).expect("attached account is known");
 
 let event = accounts
@@ -46,7 +44,7 @@ that does not change the retained current selection.
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let accounts = Accounts::new();
-# let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())))?;
+# let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
 let direct = accounts.snapshot();
 let mut live = accounts.live();
 
@@ -76,17 +74,13 @@ Signer implementations and signing access are never part of the snapshot.
 # let public_key = keys.public_key();
 # let app_reconstructed_signer = Arc::new(LocalSigner::new(keys));
 let accounts = Accounts::new();
-accounts
-    .add_account(public_key)
-    .expect("new recovered account is accepted");
+accounts.add_account(public_key);
 accounts
     .select_account(public_key)
     .expect("recovered account is known");
 
 assert!(!accounts.snapshot().account(public_key).unwrap().can_sign());
-accounts
-    .add_signer(app_reconstructed_signer)
-    .expect("accounts are open");
+accounts.add_signer(app_reconstructed_signer);
 assert!(accounts.snapshot().account(public_key).unwrap().can_sign());
 ```
 

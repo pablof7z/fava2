@@ -30,8 +30,6 @@ impl std::error::Error for TransportError {}
 pub struct TransportSession {
     pub writer: Arc<dyn TransportWriter>,
     pub incoming: mpsc::Receiver<Result<InboundFrame, TransportError>>,
-    /// Stops and joins the physical work owned by this connection.
-    pub completion: BoxFuture<()>,
 }
 
 pub trait TransportWriter: Send + Sync + 'static {

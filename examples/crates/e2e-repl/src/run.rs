@@ -68,7 +68,6 @@ pub struct Session {
     fava: Fava,
     /// One value per type, made on first use.
     state: States,
-    shut_down: bool,
 }
 
 impl Session {
@@ -84,7 +83,6 @@ impl Session {
         Ok(Self {
             fava,
             state: States::default(),
-            shut_down: false,
         })
     }
 
@@ -95,7 +93,7 @@ impl Session {
 
     /// The app's own state of type `T`, kept across lines and made with
     /// `Default` the first time it is asked for. It is dropped when the
-    /// session ends, after `Fava` shuts down.
+    /// session ends.
     pub fn state<T: Default + Send + Sync + 'static>(&mut self) -> &mut T {
         self.state.get()
     }
@@ -110,17 +108,7 @@ impl Session {
             .map_or_else(|| "fava".to_owned(), |npub| format!("{}…", &npub[..12]))
     }
 
-    async fn shutdown(&mut self) {
-        if !self.shut_down {
-            self.fava.shutdown().await;
-            self.shut_down = true;
-        }
-    }
-
-    /// Ends the session through Fava's one lifecycle owner, then drops
-    /// app-owned state.
     async fn finish(mut self) {
-        self.shutdown().await;
         self.state.clear();
     }
 }
@@ -142,8 +130,6 @@ enum Builtin {
         #[arg(num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
         line: Vec<String>,
     },
-    /// Shuts the app's `Fava` down; the session keeps reading lines.
-    Shutdown,
 }
 
 #[derive(Subcommand)]
@@ -312,10 +298,6 @@ impl<C: Commands> Repl<C> {
                 }
                 Any::Builtin(Builtin::ExpectFailure { .. }) => {
                     unreachable!("`/expect-failure` is run before its words are parsed")
-                }
-                Any::Builtin(Builtin::Shutdown) => {
-                    self.session.shutdown().await;
-                    Ok(Output::Null)
                 }
                 Any::App(command) => command.run(&mut self.session).await,
             }
@@ -618,17 +600,6 @@ mod tests {
         assert!(!outcome.passed);
         assert!(outcome.err.starts_with("line 2: Boom"), "{}", outcome.err);
         assert!(!outcome.out.contains("three"));
-    }
-
-    #[tokio::test]
-    async fn shutdown_uses_fava_and_the_session_can_finish_afterward() {
-        let outcome = script(&["/shutdown", "/say after"]).await;
-        assert!(outcome.passed, "{}", outcome.err);
-        assert_eq!(
-            outcome.out,
-            "> /shutdown\nnull\n> /say after\n{\"text\":\"after\"}\n"
-        );
-        assert_eq!(outcome.err, "");
     }
 
     #[tokio::test]
