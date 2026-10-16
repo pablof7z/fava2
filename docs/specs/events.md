@@ -864,70 +864,38 @@ selection/observations continue. A scope's cache setting controls only whether E
 cache. It never suppresses this automatic persistence, including a relay-confirmed full event from
 a cache-off publication scope. No additional producer path or cache policy exists here.
 
-### Superseded one-store implementation
-
-`fava-events` previously owned admitted Nostr events and delivery to watches. The receiver that brings an event
-into fava2 decides any input checks before it hands the ordinary event on; Events makes no trust or
-validation judgment. A relay-facing receiver is a likely example for wire input, not a fixed crate
-assignment. A locally constructed event enters without a redundant check. Nothing reads relay
-subscription events directly. The store keeps events and applies the Nostr rules
-([Event store](event-store.md)); `fava-events` holds no events of its own beyond what its open
-watches hold.
-
 ### Shared values (`fava-event-model`)
 
-- `Source` is where an event came from: `Source::Local` (the app, or its publishing queue) or
-  `Source::Relay(url)`.
 - `EventRecord` is one current event with every source it was received from. Relay updates use the
   full event, relay and optional observation time: no time denotes intended publication and a time
   denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
 - `Clock`, `SystemClock` and `ManualClock` are the time source the stores share (A23).
 
-### Accepting events
+### Observations
 
-`Events::new(store)` builds the owner around one store (A1). Its admission entry takes ordinary
-events already accepted by their input (A2). The relay-facing receiver passes its events after its
-own input decision (A18); a local producer passes a constructed event without rechecking it (A21).
+`Events::observe(filters, cache, admitted_relays)` opens an `Observation`: it reads its cache
+snapshot, then registers and selects while holding Events' mutation gate, so a record admitted
+between those two steps still lands in the first result (A33). After that, an `Observation`
+exposes two independent views of the same registration:
 
-For each event of a batch:
+- `records()` returns a `Live<Arc<[EventRecord]>>` of the combined, deduplicated,
+  newest-version-only selection; it is re-set on every admitted update, source addition, or
+  retained expiry, whether or not that selection's own result changed (A29, A30).
+- `occurrences()` returns an `Occurrences`, drained one match at a time with `next()`; it carries
+  only ephemeral-kind matches, which never enter the retained selection or `records()` (A29, A34).
+  `changes()` gives a wake-only cursor over that queue.
+- `refilter(filters, cache, admitted_relays)` replaces the observation's filters, cache choice and
+  admission set in place, taking a fresh cache snapshot the same way `observe` does (A32, A33).
+- `close()`, or dropping every handle still retaining the registration, ends live signals for
+  good; the last snapshot stays readable.
 
-- **Ephemeral**: an id seen recently is ignored; otherwise the event is delivered once,
-  and never saved (A8).
-- **Held copy**: after the input edge's optional narrow duplicate check, Events applies provenance
-  and delivery rules without comparing signatures or otherwise judging the input (A3, A4).
-- **Replaceable or addressable**: compared with the best known version of its coordinate (A5). An
-  event that is not newer is ignored. A newer one is saved and delivered, and the replaced version's
-  removal goes to the watches that could hold it (A6).
-- **Deletion**: its targets are found (A7); saved; delivered, followed by each target's
-  removal.
-- **Anything else**: saved, delivered.
+Delivery never waits for an observation's occurrences to be drained. Every admitted record, and
+every source-merged ephemeral match, is checked against each open observation's current filters
+and admission set (A33, A34). How this fan-out is measured is in [Verification](verification.md).
 
-Events does not refuse an event for a bad id or signature; that belongs before this boundary.
-Malformed tags or content are never a reason for Events to refuse. All admitted events of a batch go
-to the store in one `save`, in order, with the batch's source; events are delivered only after the
-save (A9). No lock covers this sequence (A10). Expiry is the store's (A11).
-
-### Watches
-
-`Events::watch(filters)` returns a `Watch` and the stored events that match now;
-`watch_with_options` also takes `WatchOptions` (A12). The watch is registered before the store is
-read (A14). After that, a `Watch` receives every matching event as it is accepted:
-
-- `live()` wakes the holder when changes are waiting; `drain()` returns them as `Drained { changes,
-  current }`, each change `Change::Added(record)` or `Change::Removed(id)` (A15).
-- `current()` returns the records the watch holds now.
-- `refilter(filters)` swaps the filters, drops records that no longer match and reads only what the
-  new filters add (A25).
-- `close()`, or dropping the watch, unregisters it.
-
-Delivery never waits for a watch to be drained. A matcher indexes every open watch's filters (A16),
-so an incoming event is checked only against the watches its id, tags, author and kind can match;
-each candidate is checked once with its full filter, and every matching watch receives it however
-many relays sent it. How this fan-out is measured is in [Verification](verification.md).
-
-Subscriptions is the only reader of watches ([Subscriptions](subscriptions.md)); routers and apps
-observe through `fava.subscribe`.
+Subscriptions is the only reader of observations ([Subscriptions](subscriptions.md)); routers and
+apps observe through `fava.subscribe`.
 
 ### Requested, not met by master
 
