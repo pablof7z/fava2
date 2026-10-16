@@ -8,8 +8,7 @@ cover how any one crate does its own job internally: no SQLite schema, no JSON f
 WebSocket framing. Deeper guides, listed at the end, own that depth.
 
 A small number of pieces described here as settled design are not built yet. Each is called out
-plainly where it comes up, and gathered again in the closing section, so nothing reads as finished
-that master does not do.
+where it comes up, and gathered again in §9.
 
 ## 1. How fava2 is assembled
 
@@ -63,14 +62,12 @@ today disagree:
 ### Which way knowledge flows
 
 ```
-   fava-follows, fava-router-outbox          fava-router-fallback
-   (consume the full `fava` surface,              │
-    exactly as an app does)                        ▼  (consumes the engine directly,
-              │                                      `fava` only in its own tests)
-              ▼                                 fava-routing
-             fava                                   ▲
-    ┌────┬────┼────┬──────┬────────┬───────────┐    │
-    ▼    ▼    ▼    ▼      ▼        ▼           ▼    │
+fava-follows, fava-router-outbox  ──►  fava
+fava-router-fallback              ──►  fava-routing      (fava itself only in its own tests)
+
+             fava
+    ┌────┬────┼────┬──────┬────────┬───────────┐
+    ▼    ▼    ▼    ▼      ▼        ▼           ▼
 accounts events routing subscriptions publications relay (+ relay pool)
     │    │    │    │      │        │           │
     └────┴────┴────┴──────┴────────┴───────────┘
@@ -111,7 +108,7 @@ is no per-call relay argument, no account parameter, no "restricted sources" fla
 door for any one kind of read.
 
 ```rust
-// Illustrative; the Scope shape and the two calls below it are real.
+// Illustrative; the Scope shape and the call below it are real.
 let bob_on_relay1 = fava.scoped(Scope {
     account: Update::set(Some(bob)),
     sources: Sources {
@@ -120,8 +117,10 @@ let bob_on_relay1 = fava.scoped(Scope {
     },
 });
 
-bob_on_relay1.subscribe(request);   // returns a Subscription directly — reads with Bob's
-                                     // account, relay1 plus whatever routers add
+let reactions = bob_on_relay1.subscribe(request);   // Subscription, returned directly — reads
+                                                     // with Bob's account, relay1 plus whatever
+                                                     // routers add. Binding it matters: dropping
+                                                     // it immediately would release the read.
 ```
 
 Publishing through this same handle is conceptual here rather than shown as a literal call: today's
@@ -164,12 +163,13 @@ should not have to separately scope the follow-list lookup hiding inside it.
 The mechanism is unglamorous and already in use: a helper that needs to read takes the caller's
 scoped handle as a parameter, and opens its own read on it.
 
-```rust
-// crates/fava-follows, real signature.
-pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTreeSet<PublicKey>> {
-    // opens its own subscription through `scope`, not through `&Fava` or a separate default
-}
+```text
+fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTreeSet<PublicKey>>
 ```
+
+That's `fava-follows`' real signature, not an illustration — the point to notice is the first
+parameter: it takes the caller's scoped handle and opens its own subscription through it, not
+through `&Fava` or a separate default.
 
 That's the whole requirement: an operation's scope reaches the reads *it* causes while fulfilling
 itself. It is not a claim that some other, independently created live value gets retroactively
@@ -262,13 +262,17 @@ Ephemeral events (NIP-01's 20000–29999 range) are the one deliberate exception
 never enter the retained level at all, so they never show up in a later `query`, are never counted,
 and are never written to the physical cache. Each one is delivered exactly once, through a separate
 per-read occurrence queue rather than the retained "current state" a matching read otherwise
-maintains — a reader drains that queue explicitly rather than re-reading a coalesced snapshot, which
-matters because an ephemeral occurrence, unlike a retained record, has no later state to catch up on
-if one is missed.
+maintains. What's different from a retained record is how a reader catches up: re-reading a
+retained value's current snapshot shows the latest state regardless of how many wakes were missed
+in between, while an occurrence has no "current state" to re-read — each one has to be drained from
+the queue individually. The queue itself keeps everything that arrived until it's drained; missing
+a wake does not drop anything from it, since wake delivery and queuing are separate.
 
 The physical cache sits behind this selection, not inside it, and it's optional. An app that
-supplies none still gets the full read model, just with nothing contributing historical records
-before this process's own memory. Turning the cache off for one operation (`cache: false`) removes
+supplies none still gets the full read model; it only loses what *the cache specifically* would
+have contributed — older, relay-sourced records from before this process started. Restored
+publications (§8) and anything any other attached source already knows are unaffected: they answer
+the same way with or without a cache. Turning the cache off for one operation (`cache: false`) removes
 exactly one contributor to that operation's result — its own cache snapshot. Direct records and any
 other attached source still answer, under the same admission rule as any other read. Turning the
 cache off is never a write choice: a successful relay delivery is still cached, whatever that
@@ -314,8 +318,7 @@ view A     view B     view C      (each has its own cursor)
  reads     reads      reads      (back in on the same thread that woke them, if they want)
 ```
 
-Two guarantees matter at this level, not just as implementation trivia, because code elsewhere in
-this guide depends on them: a producer finishes its own transition — the lock is released — *before*
+Two guarantees matter here: a producer finishes its own transition — the lock is released — *before*
 any wake or any retired value's destructor runs, so a waker is free to turn around and read the
 value it was just woken about without deadlocking. And a view can retain the work that feeds it
 independent of whatever handle opened it, which is how a live read result stays alive after the code
@@ -346,8 +349,9 @@ ends once no further wake can come — but the last value it ever held stays rea
 No DTO or method name is promised by this table — only that each of these is observed through the
 same mechanism, not six different ones. Ephemeral occurrences (§3) are the exception worth flagging
 here: a wake still says "come read," but what's read is a queue to drain one event at a time, not a
-coalesced current state — there is nothing to "catch up to" if a wake is missed, so missing one
-loses that occurrence.
+coalesced current state. Occurrences stay queued until drained regardless of how many wakes were
+missed — a missed wake loses nothing; it just means several occurrences are waiting the next time
+the queue is drained.
 
 The *capability* this enables is firm and shows up everywhere: a subscription whose filter is built
 from a live input (the current account, a follow list) automatically tracks that input. When Alice
@@ -452,7 +456,7 @@ new record — only that it will, shortly, through the ordinary update path like
 | State | What it means | What an app sees |
 |---|---|---|
 | not yet asked | the publication hasn't needed a signature yet (unusual — admission asks right away) | unsigned event, visible |
-| asked, waiting | no signer attached, or the attached signer isn't available right now | unsigned event, visible, no error |
+| asked, waiting | the attached signer isn't available right now | unsigned event, visible, no error |
 | asked, answered with an error | the signer was reached and declined, or a remote signer couldn't be reached | a distinct signing-failure fact, internally — not yet exposed as something an app observes directly (§9) |
 | stopped or cancelled | the app ended the publication | that publication's own destinations and answers stop changing; what it had stays. The *event's* combined relay facts are a separate thing (§3) and can still gain an observation from elsewhere — a relay delivering it after all, or another subscription seeing it — even after this publication has stopped watching |
 | signed, then refused by a relay | the event has a signature; one relay said no | that one destination's answer is `Refused{message}` |
@@ -535,22 +539,29 @@ relay's own work, and belongs in its own crate rather than inside the connection
 assembly (see §1's caveat about where it lives today).
 
 **Request sharing, in part.** Two reads that end up wanting *exactly* the same filters on the same
-relay already share one wire request today: the second one reuses the first's subscription id and
-its progress — the same live value, not a copy — and the request only closes once the last of them
-releases it. What the settled design also calls for, and what the current slice does not yet do, is
-the broader form: debouncing a short window of new, not-necessarily-identical requests into one
-union before anything is sent, and letting an already-sent *broader* request silently cover a new,
-*narrower* one instead of writing anything new for it. Exact-match sharing is built; union, debounce
-and coverage across non-identical requests are not yet.
+relay already share one wire request today: the second one reuses the first's subscription id, and
+the two are kept in sync — each still has its own `Value` to read progress from, but both are
+updated to the same facts together — and the request only closes once the last of them releases it.
+Once written, a wire request is never rewritten in place to take on new demand: if one reader's
+filters change, that reader moves onto a new or another already-matching wire request, acquired
+before it lets go of the old one, so any other reader still relying on the old request is
+undisturbed by the change and the old request stays open until nothing references it anymore. What
+the settled design also calls for, and what the current slice does not yet do, is the broader form:
+debouncing a short window of new, not-necessarily-identical requests into one union before anything
+is sent, and letting an already-sent *broader* request silently cover a new, *narrower* one instead
+of writing anything new for it. Exact-match sharing and the never-rewritten rule are built; union,
+debounce and coverage across non-identical requests are not yet.
 
 **Authentication** is not a fourth owner crate — the wire mechanics of answering a challenge live
-with the relay connection that received it, and the app's only contribution is policy. Every
-challenge a connection receives reaches that policy — whether or not anything is actually waiting
-on the connection, and whether or not the app has a signer attached at all; an app is expected to
-run its policy regardless, since it may still want to prompt a person to sign in. What the policy
-can decide depends on which connection asked: a connection that requires a specific account can only
-be authenticated as that one account, or declined — the policy has no freedom to pick someone else
-for it — while a connection with no required account lets the policy choose any account it likes.
+with the relay connection that received it, and the app's only contribution is policy. Signer
+availability doesn't gate whether the policy runs at all: a connection with no required account asks
+it even when the app has no signer attached. What does change its behavior is its own past answer
+on that same connection: once it has declined a challenge with no required account, it isn't asked
+again there until the connection reconnects — every challenge before that point reaches it, not
+every challenge forever. What it can decide also depends on which connection asked: a connection
+that requires a specific account can only be authenticated as that one account, or declined — the
+policy has no freedom to pick someone else for it — while a connection with no required account lets
+the policy choose any account it likes.
 
 The design calls for an ordered chain of policies: each is asked in turn, asynchronously, and may
 answer with a decision or decline to answer at all, in which case the next policy in the chain is
@@ -593,15 +604,14 @@ fava2 treats being offline as an ordinary state, not an error path. An app can p
 network at all and a signer that's attached but temporarily unavailable — offline, say; the event
 becomes visible, unsigned until that signer answers, in whatever reads it actually matches; and
 publishing simply continues once the world allows it.
-"Becomes visible" is doing real work in that sentence, not decoration: entry into the read level
-happens through the same asynchronous record sink as any other event (§5), and once there, the
-event still has to satisfy each read's own filter and relay admission like anything else (§3) — a
-read with no interest in this author, or an exclusive read naming other relays, simply won't show
-it. The rest of this section takes that qualifier as read rather than repeating it in every sentence.
-Nothing here is a special case bolted onto the ordinary design — it's a consequence of three things
-already described: intent is durable from the moment it's accepted (§5), an unsigned event is an
-ordinary event that reads already know how to show (§3), and resuming stalled work is an owner
-reacting to a changed input rather than a caller retrying anything (§8).
+Entry into the read level happens through the same asynchronous record sink as any other event
+(§5), and once there, the event still has to satisfy each read's own filter and relay admission like
+anything else (§3) — a read with no interest in this author, or an exclusive read naming other
+relays, simply won't show it; the rest of this section doesn't repeat that qualifier every time.
+This follows directly from three things already described: intent is durable from the moment it's
+accepted (§5), an unsigned event is an ordinary event that reads already know how to show (§3), and
+resuming stalled work is an owner reacting to a changed input rather than a caller retrying anything
+(§8).
 
 The limits matter just as much, and they aren't separate rules either — they follow from the same
 sections.
@@ -632,9 +642,15 @@ independently, and one does not cause the other's symptom. A read that fails con
 surfaced to the caller. A write that fails is counted at the cache owner, as its own separate
 tally, and otherwise simply means that particular update didn't make it to disk this time; it does
 not make any concurrent or later read return empty, and a later read failing is its own read's
-problem, not evidence that an earlier write failed. Neither tally is a promise about what survives a
-crash, which this guide does not make either way — only that, with the process alive, a read or a
-write failing is invisible to anything except that one call and that one counter. This is also not
+problem, not evidence that an earlier write failed.
+
+What an accepted submission *is* guaranteed, within a running process: Events hands the cache
+exactly the records and retirements it already decided to keep, in the order it decided them, and
+that queuing never blocks Events or calls back into it — the write happens later, on its own
+worker, strictly in the order submissions arrived. None of that is a guarantee of physical
+persistence or of surviving a crash, which this guide does not make either way; it only means that,
+with the process alive, nothing queued is skipped or reordered, and a write that fails simply
+doesn't reach disk this time rather than corrupting or blocking the ones after it. This is also not
 the same story as the *durable publication store* (§5, §8), a different owner entirely, whose write
 failure is reported straight back to the caller at the moment of publishing, not hidden as a silent
 counter.
@@ -642,7 +658,7 @@ counter.
 A full walkthrough, crossing nearly every section above:
 
 ```
-airplane mode, no signer attached
+airplane mode, signer attached but unavailable
   → publish("gm")                         accepted; enters the read level, unsigned
   → app process restarts                  (no network either way)
   → Publications reloads its store; re-emits the record; reads see it again, unchanged
@@ -742,12 +758,14 @@ the one thing restart is actually built around.
 
 ## 9. What's settled but unbuilt, and what's genuinely undecided
 
-This section separates two different kinds of status, because conflating them misleads either way:
-a requirement that's decided but not yet implemented, and a question nobody has answered yet. Each
-list below is exactly one of those, not a mix.
+Two different kinds of status, kept separate: a requirement that's decided but not yet
+implemented, and a question nobody has answered yet.
 
 **Settled design, not yet built:**
 
+- **The relay-pool concern living in its own crate (§1, §6).** Registry, creation, and lifetime of
+  the set of relays an app holds are settled to belong there, separate from the connection owner and
+  from the assembly. Today that registry lives inside `fava`'s own assembly code instead.
 - **One asynchronous, scope-respecting signing door for apps in general.** Signing is required to
   be asynchronous — a signer can take real time, or be temporarily unavailable, and an app operation
   should be able to wait for it rather than fail outright. Today's scoped-handle `sign` does the
