@@ -3,6 +3,7 @@
 //! One line grammar serves a person and a script. An app implements
 //! [`Commands`] with one clap `Subcommand` enum, mounts [`KeyCommand`] and
 //! [`AccountCommand`], and calls [`run`].
+#![doc = include_str!("../README.md")]
 
 mod foundation;
 mod input;

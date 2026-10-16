@@ -1,71 +1,259 @@
 # e2e-repl
 
-The command engine every fava2 end-to-end REPL shares. A person types command
-lines and a script feeds the same lines. Nothing in fava2 depends on this crate.
+The command engine every fava2 end-to-end example app shares. A person types command lines and a
+script feeds the same lines; both run through the same grammar, the same `Fava`, and the same
+rendering. Nothing in fava2 depends on this crate: an app opts in by giving it one `clap`
+`Subcommand` enum and calling `run`.
 
 ```text
 # a comment
 $bob = /key generate
 $me = /account add-signer $bob.secret_key
 /expect $me.public_key $bob.public_key
-/expect-failure /account select $nobody.public_key
 ```
 
 ## Behaviour
 
-- **Lines.** `/command words`, `$name = /command words`, `#` comments, blank lines.
-  A word in double quotes keeps its spaces (`\"` and `\\` escape). Only a whole
-  unquoted word `$name(.field|.N)*` or `$env.NAME` is replaced, by a scalar.
-- **Modes.** A terminal runs interactively (line editing, session history, a
-  missing required argument is asked for). Any
-  other input is a script: each command line is echoed as `> line`, the run stops
-  at the first failure with `line N: message` on stderr and exit status 1.
-- **Results** in a script are one JSON value on one line on stdout: public keys as
-  `npub`, event ids as hex. Keys are test data and print in full. Errors name the
-  fava2 error's `Debug` form. At a terminal only, results are indented and
-  coloured, errors are red, Tab completes command names and flags, and the prompt
-  shows the current account.
-- **Built-ins.** `/expect <actual> <expected>`, `/expect-failure <line>`, `/help`.
-- **Authentication.** The session's `Fava` answers a relay's NIP-42 challenge as the account
-  the relay requires, else as the current account, and declines with neither, unless the app
-  supplies its own policy with `Commands::auth_policy`.
-- **Deadline.** Every command ends within 30 s or fails naming the deadline.
-- **Watches.** `/account watch` and `/event follow` keep a live view past their
-  line and return its number; `/account changed <n>` and `/event changed <n>` wait
-  for its next change. Both share one numbering.
+- **Lines.** `/command words`, `$name = /command words`, `#` comments, blank lines. A word in
+  double quotes keeps its spaces (`\"` and `\\` escape, and nothing else does); an unquoted word is
+  split on spaces. Only a whole unquoted word `$name(.field|.N)*` or `$env.NAME` is replaced, by a
+  scalar — a record or a list field can't be read mid-word, and a `$name` with no such binding
+  fails the line.
+- **Modes.** A terminal runs interactively: line editing and session history (`reedline`), Tab
+  completes command names and flags from the app's own `clap` tree, and a missing required argument
+  is asked for instead of failing the line. Any other input (a pipe, a file) runs as a script: each
+  command line is echoed as `> line` before it runs, a missing argument fails the line immediately,
+  and the run stops at the first failure with `line N: message` on stderr and exit status 1.
+- **Results.** A script's result is one JSON value on one line on stdout: public keys render as
+  `npub`, event ids as 64-character lowercase hex. A failure names the fava2 error's `Debug` form
+  (`CommandError::from_error`) unless the command built its own message. At a terminal only, results
+  are indented and coloured and errors are printed in red.
+- **Built-ins**, mounted beside an app's own commands: `/expect <actual> <expected>` fails unless
+  the two strings are equal and otherwise returns the value; `/expect-failure <line...>` runs the
+  rest of the line, which must itself fail, and returns `{ message }`; `/help` (clap's own) prints
+  the command tree at the current position.
+- **Deadline.** Every command — built-in or the app's own — is cancelled and fails naming the
+  deadline if it has not finished within 30 seconds.
+- **Session state.** `Session::state::<T>()` is one app-chosen `T: Default` value kept across
+  lines (a live composition, an accumulator), made with `Default` the first time it's asked for.
 
-## Modules
+## Building an app
 
-| Module | Holds |
-| --- | --- |
-| `line` | words, binding, references |
-| `output` | `Output`, `CommandError`, JSON rendering |
-| `input` | the input thread: `Terminal` (reedline, crossterm), `Script`, one request at a time |
-| `run` | modes, prompting, the deadline, `Session`, the built-ins |
-| `account` | `KeyCommand`, `AccountCommand` |
-| `event` | `EventCommand`: `/event publish`, `publish-signed`, `accept-signed`, `count`, `read`, `follow`, `changed`; the kind is always given, except to count |
-| `signed` | `SignedCommand`: `/signed create`, signing with a key that is not in Accounts; keeps the events `/account sign` and `/signed create` return by id, and `signed_event` reads one back |
-| `scope` | `ScopeCommand`: `/scope apply --relay`, the relays every operation asks by default |
-| `args` | `PublishArgs`, `ReadArgs`: the flags publishing and reading commands share; `--as`, `--tags <name> <value>... ; ...` and `--created-at` shape the published event; `publish_in`, the one publishing door, for a command whose destinations are its protocol's |
-| `sent` | `sent_by`: the events one relay sent, read by a subscription that asks only that relay |
-| `wait` | `wait_until`: waits on a `Live` until a predicate holds; the one wait every app uses |
+An app defines one `#[derive(Subcommand)]` enum whose variants are the shared commands it mounts
+(any of `KeyCommand`, `AccountCommand`, `ScopeCommand`) plus its own, implements `Commands::run` by
+delegating each shared variant to that command's own `run(session)` and handling its own variants
+directly, then calls `run::<App>()` from `main`. `Commands::run` returns whatever that line should
+print and (if the line was `$x = ...`) bind.
+
+```rust
+use clap::Subcommand;
+use e2e_repl::{AccountCommand, CommandError, Commands, KeyCommand, Output, Session};
+
+#[derive(Subcommand)]
+enum App {
+    #[command(subcommand)]
+    Key(KeyCommand),
+    #[command(subcommand)]
+    Account(AccountCommand),
+    /// Returns its argument unchanged.
+    Echo { text: String },
+}
+
+impl Commands for App {
+    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+        match self {
+            Self::Key(command) => command.run(session).await,
+            Self::Account(command) => command.run(session).await,
+            Self::Echo { text } => Ok(text.into()),
+        }
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    e2e_repl::run::<App>()
+}
+```
+
+Two further `Commands` methods customize how the session's `Fava` is assembled, both optional:
+`Commands::configure(fava: Fava) -> Result<Fava, _>` completes the `Fava` the engine just built —
+installing routers with `fava.routing().install(..)` is the common case — and defaults to returning
+it unchanged; `Commands::event_cache() -> Result<Option<Arc<dyn EventCache>>, _>` supplies the
+optional physical cache the `Fava` is built with and defaults to `None`. See
+`examples/e2e/relay-query-routing-explorer/src/main.rs` for a real app using both, routing through
+`fava-router-outbox` and `fava-router-fallback` and opening a SQLite-backed cache.
+
+## Shared commands
+
+- `KeyCommand::Generate` — a disposable key pair: `{ secret_key, public_key, public_key_hex }`,
+  secret key as bech32 `nsec`.
+- `AccountCommand` — backed by the session's `Fava::accounts()`: `AddSigner { secret_key }`
+  attaches a local secret key as a signer and returns `{ public_key }`; `Select { public_key }`
+  selects a known account for scoped signing and returns `{ public_key }`.
+- `ScopeCommand::Apply { relays }` — `/scope apply --relay URL...` adds relays that later
+  operations ask by default (`fava.apply`), without making them exclusive; returns `{ relays }`.
+
+## Read helpers
+
+These are what an app's own commands call to open and wait on a read; none of them are commands
+themselves.
+
+- `subscribe_on` opens one scoped subscription restricted to exactly one relay (`exclusive_relays`
+  set to that relay alone, `on_relays` cleared), the shape every shared read helper below assumes.
+- `live_author_request` builds a `fava::Request` whose filter's `authors` tracks a
+  `Live<BTreeSet<PublicKey>>`: replacing the author set refilters the existing subscription instead
+  of opening a new one.
+- `wait_for_eose` waits until every one of a subscription's current relay demands has reached
+  EOSE, failing if any closes first. EOSE only says a relay caught up; it does not say a later
+  accepted record has reached the observation (see `wait_for_records`).
+- `wait_for_records` waits until every current relay demand has reached EOSE *and* a caller
+  predicate over the current records and demands holds, re-checking both on every record or demand
+  change; a route added after it starts is picked up and awaited too.
+- `wait_until` is the lower-level primitive both build on: given a `&mut Live<T>` and a predicate,
+  it rereads the live value and awaits a change until the predicate holds (or returns `Err` to stop
+  early on a value that can never become right — two winners, a closed REQ). It consumes wakes from
+  the view's own cursor, so a later `live.changed()` on the same view waits only for a change after
+  this call returned.
+
+```rust
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use e2e_repl::{live_author_request, subscribe_on, wait_for_eose, wait_for_records};
+use e2e_support::MemoryPublicationStore;
+use fava::Fava;
+use fava_live::Value;
+use fava_relay::Transport;
+use nostr::prelude::{Kind, PublicKey, RelayUrl};
+
+async fn read_for_author(
+    transport: Arc<dyn Transport>,
+    relay: RelayUrl,
+    author: PublicKey,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fava = Fava::new(MemoryPublicationStore::new(), None, transport)?;
+    let authors = Value::new(BTreeSet::from([author]));
+    let subscription = subscribe_on(&fava, relay, live_author_request(Kind::TextNote, authors.live()));
+
+    wait_for_eose(&subscription).await?; // every current demand reached EOSE
+    let mut records = subscription.records();
+    wait_for_records(&subscription, &mut records, |records, _| !records.is_empty()).await?;
+    Ok(())
+}
+# fn main() {}
+```
+
+## Rendering a result
+
+`Output` is the `enum` every command returns: `Null`, `Bool`, `Number(u64)`, `Text(String)`,
+`List(Vec<Output>)`, `Record(Vec<(String, Output)>)` (fields keep the order given, not sorted).
+`Output::record([(name, value), ...])` builds a `Record` from fixed fields; `From` is implemented
+for `bool`, `u64`, `u16`, `&str`, `String`, `nostr`'s `PublicKey` (renders as bech32 `npub`) and
+`EventId` (renders as lowercase hex), `&RelayUrl`, and `Option<T>`/`Vec<T>` over anything that is
+itself `Into<Output>`. `CommandError` is the one error type every command returns:
+`CommandError::new(message)` for a message the command wrote itself, `CommandError::from_error(&e)`
+to name a fava2 error by its `Debug` form (what `/expect`-driven scripts actually match on).
+`event_output` renders a `nostr` `Event` as `{ id, author, kind, created_at, content, tags }`, and
+`tags_output` renders a `Tags` as a list of rows, each a list of strings (the tag's name, then its
+values) — both exist so an app's own event-reading commands render events the same way the shared
+commands do.
+
+```rust
+use e2e_repl::Output;
+use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+
+let event = EventBuilder::new(Kind::TextNote, "hello")
+    .finalize(&Keys::generate())
+    .unwrap();
+let rendered = Output::record([
+    ("id", event.id.into()),
+    ("content", event.content.as_str().into()),
+]);
+assert_eq!(rendered.render(), format!(r#"{{"id":"{}","content":"hello"}}"#, event.id.to_hex()));
+```
+
+## `run`, `Session` and `States`
+
+`run::<App>()` is the whole entry point: it builds a Tokio multi-thread runtime (fava2 starts its
+own tasks when `Fava` is built, so `Fava` is built on that runtime), assembles the session, then
+reads lines from a terminal or a script until input ends or, in a script, a line fails. It returns
+`ExitCode::SUCCESS` or `ExitCode::FAILURE` for `main` to return directly.
+
+`Session` is one REPL session: `Session::fava() -> &Fava` is the app's assembled `Fava`, used to
+sign, publish, scope and read; `Session::state::<T>() -> &mut T` is the app's own per-type state
+(see Behaviour). `States` backs it: `States::get::<T>() -> &mut T` does the same per-type
+`Default`-on-first-use lookup `Session::state` delegates to. An app can construct its own
+`States::default()` and call `get` on it directly, but there's no reason to — the engine already
+keeps one per session, reachable only through `Session::state::<T>()`.
+
+## API
+
+```text
+fn run<C: Commands>() -> ExitCode
+
+trait Commands: Subcommand + Send + 'static {
+    fn run(self, session: &mut Session) -> impl Future<Output = Result<Output, CommandError>> + Send;
+    fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> { .. }               // default: unchanged
+    fn event_cache() -> Result<Option<Arc<dyn EventCache>>, Box<dyn Error>> { .. } // default: None
+}
+
+impl Session {
+    fn fava(&self) -> &Fava
+    fn state<T: Default + Send + Sync + 'static>(&mut self) -> &mut T
+}
+
+struct States(..);
+impl States {
+    fn get<T: Default + Send + Sync + 'static>(&mut self) -> &mut T
+}
+
+enum KeyCommand { Generate }
+impl KeyCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
+
+enum AccountCommand { AddSigner { secret_key: String }, Select { public_key: PublicKey } }
+impl AccountCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
+
+enum ScopeCommand { Apply { relays: Vec<RelayUrl> } }
+impl ScopeCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
+
+fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<Request>) -> Subscription
+fn live_author_request(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> Request
+async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandError>
+async fn wait_for_records(
+    subscription: &Subscription,
+    records: &mut Live<Arc<[EventRecord]>>,
+    done: impl FnMut(&[EventRecord], &[fava::Demand]) -> bool,
+) -> Result<Level<Arc<[EventRecord]>>, CommandError>
+async fn wait_until<T: Send + Sync + 'static>(
+    live: &mut Live<T>,
+    done: impl FnMut(&T) -> Result<bool, CommandError>,
+) -> Result<Level<T>, CommandError>
+
+enum Output { Null, Bool(bool), Number(u64), Text(String), List(Vec<Output>), Record(Vec<(String, Output)>) }
+impl Output {
+    fn record<const N: usize>(fields: [(&str, Output); N]) -> Self
+    fn render(&self) -> String
+    // From<bool|u64|u16|&str|String|PublicKey|EventId|&RelayUrl> and From<Option<T>|Vec<T>> where T: Into<Output>
+}
+fn event_output(event: &nostr::Event) -> Output
+fn tags_output(tags: &nostr::Tags) -> Output
+
+struct CommandError(..);
+impl CommandError {
+    fn new(message: impl Into<String>) -> Self
+    fn from_error(error: &impl Debug) -> Self
+    fn message(&self) -> &str
+}
+```
+
+`Subscription`, `Fava`, `Request`, `fava::Demand` are `fava`'s own types; `Live<T>`, `Level<T>` are
+`fava_live`'s; `EventRecord` is `fava_event_model`'s; `EventCache` is `fava_event_store`'s —
+each crate's own README documents its own contract. This crate only adds the REPL-facing
+plumbing around them.
 
 ## Public surface
 
-`run`, `Commands`, `CurrentAccount`, `States`, `Session` (`fava()`, `state::<T>()`), `Output`, `CommandError`,
-`KeyCommand`, `AccountCommand`, `EventCommand`, `SignedCommand`, `ScopeCommand`, `PublishArgs`, `ReadArgs`,
-`publish_in`, `sent_by`, `wait_until`, and `event_output` and `tags_output`, which render an event as
-`{ id, author, kind, created_at, content, tags }` and tags as rows of text, as the shared
-commands do. An app defines one clap `Subcommand` enum that mounts the shared commands it
-needs beside its own, implements `Commands::run` and calls `e2e_repl::run::<App>()`. An app
-that routes also overrides `Commands::configure(fava)`, which completes the session's `Fava`
-while it is built (`fava.routers(..)`); the default leaves it as it is. An app that decides
-NIP-42 challenges itself overrides `Commands::auth_policy(current, states)`, which returns the
-policy the `Fava` is built with (the default answers as the required or current account);
-`current` reads the session's current account and `states` is the same `States` that
-`Session::state` reads, so the policy and the app's commands share one value. Its
-own state that outlives a line (a live composition, say) is `Session::state::<T>()`: one
-`Default` value per type, dropped before `Fava` shuts down. `/account list --account <key>`
-lists only that account. See
-`examples/e2e/account/src/main.rs`, `examples/e2e/reactive-feed/src/main.rs`,
-`examples/e2e/simple-groups/src/main.rs` and `examples/e2e/relay-auth/src/main.rs`.
+`run`, `Commands`, `Session`, `States`, `Output`, `CommandError`, `event_output`, `tags_output`,
+`KeyCommand`, `AccountCommand`, `ScopeCommand`, `live_author_request`, `subscribe_on`,
+`wait_for_eose`, `wait_for_records`, `wait_until`. See
+`examples/e2e/relay-query-routing-explorer/src/main.rs` for the one example app in this workspace
+that currently builds against this surface.

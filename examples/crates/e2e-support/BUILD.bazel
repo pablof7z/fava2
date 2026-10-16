@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_doc_test", "rust_library", "rust_test")
 
 rust_library(
     name = "lib",
@@ -6,7 +6,19 @@ rust_library(
     srcs = ["src/lib.rs"],
     edition = "2024",
     deps = ["//crates/fava-publications:lib"],
+    compile_data = ["Cargo.toml", "README.md"],
     visibility = ["//visibility:public"],
+)
+
+rust_doc_test(
+    name = "doc",
+    crate = ":lib",
+    deps = [
+        "@crates//:nostr",
+        "//crates/fava-event-model:lib",
+        "//crates/fava-publications:lib",
+        "//crates/fava-scope:lib",
+    ],
 )
 
 rust_binary(
