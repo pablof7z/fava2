@@ -549,8 +549,13 @@ for where such a check would otherwise sit).
   `std::error::Error` like `SignError`; `SignError::{NoCurrentAccount, UnknownAccount,
   SignerUnavailable, Signer}`. `SignerError` carries the signer's message, including an unparseable
   signature string when Accounts cannot represent it in the existing typed event field.
-- A13. An operation that names no account uses the current one. With neither, signing fails with
-  `NoCurrentAccount` and publishing with `PublishError::NoCurrentAccount`.
+- A13. `Accounts::sign` with no explicit account falls back to the current one; with neither, it
+  fails with `NoCurrentAccount`. `wait_and_sign` takes an explicit author and has no such
+  fallback. Publishing's own author fallback is narrower still and applies only to unsigned
+  input: an unsigned event signs as the scope's account, else the event's own `pubkey`
+  ([Publications](publications.md) A2); a signed input keeps its own author and is not signed
+  again. Publishing's only two admission failures are `PublishError::NoDeliveryPath` and
+  `PublishError::Store`, neither about an account ([Publications](publications.md) A17).
 - A14. An operation names its account by public key, in `Scope::account` (the user's 2026-07-28
   "internally it should be a pubkey" backs the key over any bech32 form). On 2026-09-17 08:07 the
   user said the scope's account "should be a signer or a session"; at 08:36 the user asked for minimal
@@ -568,13 +573,15 @@ for where such a check would otherwise sit).
   on a scoped/default operation handle ([Fava](fava.md) A6, A7). The user's "remove the seocnd door, fine" (2026-09-24) named
   `Fava::log_in`; the other eleven forwards went by the one-way rule. Logging in is `add_signer`
   then `select_account`.
-- A20. An event still waiting for its signer carries an all-zero signature. Open: the user called
-  the pre-signature value an event with "an empty sig field" (2026-09-15) and earlier wished for
-  `null`, `""` or `"signature-pending"` (2026-08-12); a `nostr` `Event` always holds a 64-byte
-  `Signature`, so zeros are its nearest empty value, and the user has not ruled on the zero form
-  ([Publications](publications.md) A4, [Subscriptions](subscriptions.md) A17). Publications owns
-  the placeholder and [Subscriptions](subscriptions.md) shows it; it never enters
-  [Events](events.md) (A19 there). Accounts only produces the real signature.
+- A20. An event still waiting for its signer carries an absent signature:
+  `fava_event_model::Event.sig: Option<Signature>` holds `None` before signing
+  ([Publications](publications.md) A4). The user wished for something other than an all-zero
+  value — `null`, `""` or `"signature-pending"` (2026-08-12) — and later called the
+  pre-signature value an event with "an empty sig field" (2026-09-15); neither quote specifies
+  this exact representation. Publications holds the absent value and emits it on the shared sink
+  the same as any other record, which Fava's drain forwards into Events
+  ([Publications](publications.md) A8); [Subscriptions](subscriptions.md) shows it too. Accounts
+  only produces the real signature.
 
 ## Design
 
@@ -635,17 +642,19 @@ The payload is fixed once by its builder. Accounts requests its signature, attac
 the fixed payload, and returns the result through the same signing path; Publications does not
 compare or verify it again (A8).
 [Publications](publications.md) waits on a `SigningRequest` for each publication built from an
-`EventBuilder`, and shows the event with a placeholder signature meanwhile (A20); relay authentication
+`EventBuilder`, and shows the event with its signature absent meanwhile (A20); relay authentication
 signs its AUTH event the same way ([Authentication](authentication.md)).
 
 ### Which account acts
 
 An operation names its account only through `Fava::scoped` with `Scope::account`
-([Scope](scope.md)); naming none uses the current account (A13, A14). A scoped account never
+([Scope](scope.md), A14); naming none leaves it empty, and what follows is each operation's own
+rule — `Accounts::sign`'s is A13 above, publishing's is [Publications](publications.md) A2, and a
+read's or an AUTH challenge's are [Authentication](authentication.md)'s. A scoped account never
 changes which account is current. The account signs and answers relay authentication; a read has no
-account of its own. Publishing through an account with no signer attached is refused at once with
-`PublishError::NoSigner`; an account whose signer is attached but unavailable is accepted and waits
-([Publications](publications.md)).
+account of its own. Publishing does not gate on whether a signer is attached or available: a
+builder or unsigned event admits either way, and `fava-publications` asks `Accounts::wait_and_sign`
+for the resolved author and keeps waiting until one answers ([Publications](publications.md) A6).
 
 Values that depend on the current account follow it by mapping `Accounts::live()` into a live
 input, for example the current account as a live author set for
