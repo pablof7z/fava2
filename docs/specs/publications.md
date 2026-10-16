@@ -1272,10 +1272,11 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   signing state of its own: waiting shows as the all-zero signature, and whether the signer is
   available is read from [Accounts](accounts.md).
 - A7. Publications asks Accounts for the fixed payload's signature and continues when it arrives;
-  it does not compare returned payload fields or verify the signature again. A signing error ends
-  the publication with `PublicationError::Signing(message)`. The old returned-event comparison is
-  superseded by the 2026-10-01 ruling. A signer returns only its signature string; Accounts
-  attaches it to the fixed payload ([Accounts](accounts.md) A8).
+  it does not compare returned payload fields or verify the signature again. A signing error must
+  be visible to the app somehow; no interface for that is settled, and none is invented here to
+  fill the gap. The old returned-event comparison is superseded by the 2026-10-01 ruling. A signer
+  returns only its signature string; Accounts attaches it to the fixed payload
+  ([Accounts](accounts.md) A8).
 - A8. **Producer integration (2026-10-14).** Publications emits its ordinary full `EventRecord`
   to the assembly-provided sender on admission and each record change. Fava's existing full-record
   drain forwards that record to Events; Publications neither calls Events nor becomes an Events

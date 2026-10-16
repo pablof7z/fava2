@@ -512,19 +512,23 @@ for where such a check would otherwise sit).
 - A5. `Signer::sign` is a plain blocking call. Accounts runs each waited-for signing on its own
   thread so a slow signer blocks no caller. An asynchronous signer trait belongs to the parked
   signer work.
-- A6. There are two signing calls: `sign` signs now and fails at once if the signer is unavailable;
-  `wait_and_sign` returns a request that waits for the signer with no timeout. The waiting request
-  is what Publications and relay authentication use; `sign` is for an app that wants a signed event
-  without publishing it. Open: the user asked for "one way of signing" and for "signing to go
-  through one door" (2026-08-19), and the user's own examples show only one app-facing sign
-  (`fava.with_account(bob).sign(builder)`, 2026-09-03). No statement of the user's settles a second,
-  waiting call. The 2026-09-10 "update the spec" approved a wait-and-sign operation in Accounts
-  after the user relayed a critique (agent text, not the user's words) that said "Accounts already has sign,
-  can_sign_as and live() … The only missing piece is "wait until the signer is available, then
-  sign" … That is one method on Accounts"; that proposal assumed `sign` stays, but the user did not say
-  so the user. Recommendation: make `sign` a thin reading of
-  `wait_and_sign` (the same request, answered once), so there is one signing path; ask the user if it
-  changes what an app sees.
+- A6. There are two signing calls today: `sign` signs now and fails at once if the signer is
+  unavailable; `wait_and_sign` returns a request that waits for the signer with no timeout. The
+  waiting request is what Publications and relay authentication use; `sign` is for an app that
+  wants a signed event without publishing it. Required, not open: the user asked for "one way of
+  signing" and for "signing to go through one door" (2026-08-19), and the user's own examples show
+  only one app-facing sign (`fava.with_account(bob).sign(builder)`, 2026-09-03) — a single, async,
+  waiting app-facing signing operation is settled; today's separate, immediate-fail `sign` is not
+  it. What stays open is only the reuse/exposure mechanism: no statement of the user's settles
+  whether that operation reuses `wait_and_sign`'s own request, redefines `sign` itself, or exposes
+  something else. The 2026-09-10 "update the spec" approved a wait-and-sign operation in Accounts
+  after the user relayed a critique (agent text, not the user's words) that said "Accounts already
+  has sign, can_sign_as and live() … The only missing piece is "wait until the signer is available,
+  then sign" … That is one method on Accounts"; that proposal assumed `sign` stays as today's
+  separate, immediate call, which the user has not confirmed. Recommendation: make `sign` a thin
+  reading of `wait_and_sign` (the same request, answered once), so there is one signing path; ask
+  the user if it changes what an app sees. The `Signer` trait's own sync/async interface is a
+  separate question, parked on its own (A5).
 - A7. A signing request lives only in memory. Releasing it ends it with
   no result; a publication after a restart asks again.
 - A8. Accounts selects the requested signer, waits for availability and passes the fixed payload to
