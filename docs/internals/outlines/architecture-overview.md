@@ -1,171 +1,116 @@
 # Architecture overview — section outline
 
-## What this outline is for
+Plans `docs/internals/architecture-overview.md`, the first internals guide. Verified research
+backing each section (spec/source citations, status labels) lives separately in
+`architecture-overview.research.md` — not part of this plan or the published guide.
 
-Plans `docs/internals/architecture-overview.md`, the first internals guide. It answers one
-question for someone who has to work across fava2's crates: *which owner is responsible for what,
-and how does one app operation move between them?* It describes the finished design — what fava2
-will be — at overview depth: responsibilities, cross-crate dependencies, the flows an app actually
-causes, offline behavior, and lifecycle.
+**Answers:** which owner is responsible for what, and how does one app operation move between
+them. **Depth:** responsibilities, cross-crate dependencies, app-visible flows, offline behavior,
+lifecycle — the finished design, not what's built today where the two differ.
 
-Out of scope: how any single crate does its own job alone (no SQLite schema, no JSON file layout,
-no WebSocket framing), and anything that is a documentation choice rather than a product decision
-(naming, API spellings, implementation-status reporting beyond the few places a settled behavior
-genuinely isn't built yet).
-
-For each section below: the core idea it covers, and the illustrative artifacts — diagrams,
-tables, worked examples — the guide uses to teach it. Verified research backing each section
-(spec citations, source citations, open questions resolved along the way) lives separately in
-`architecture-overview.research.md` and is not part of this outline or the published guide.
+**Out of scope:** single-crate implementation detail (SQLite schema, JSON layout, WebSocket
+framing), naming/API-spelling decisions, status reporting beyond the few places a settled behavior
+genuinely isn't built yet.
 
 ---
 
 ## 1. How fava2 is assembled
 
-**Core idea.** fava2 is a set of owners that each hold one fact and never ask each other about
-state they don't own; they publish current values and react to changes. The design goal is
-containment: a part that goes wrong can be rewritten without taking the rest with it, and a caller
-never has to know why its work isn't finished yet. `fava` itself is the assembly: it builds the
-owners, wires them once, hands each call to the owner that answers it, and holds no domain state.
-Protocol and router crates sit *above* that surface and consume it exactly as an app does.
+**Covers:** one owner per fact, never polling each other; containment as the design goal; `fava`
+as assembly-only, holding no domain state; protocol/router crates as consumers above the surface.
 
-**Illustrative artifacts.**
-- The ownership/dependency table — one row per owner: what it holds, what it depends on, what it
-  must never do.
-- A direction-of-knowledge figure — the arrow only ever pointing down into `fava`, with the
-  protocol/router tier on top and the dependency-free leaves at the bottom.
-- The `Fava::new` assembly trace, in order: build the record sink, build Events over the optional
-  cache, build Accounts/Routing and the relay registry, build Subscriptions and Publications, start
-  the drain thread.
+**Artifacts:**
+- Ownership/dependency table — holds / depends on / never does, one row per owner.
+- Direction-of-knowledge figure — the arrow only ever pointing down into `fava`.
+- The `Fava::new` assembly trace, in order.
 
 ## 2. One operation's context: the scope and the scoped handle
 
-**Core idea.** Every app operation carries a resolved context — which account acts, whether relay
-work happens at all, which relays, whether reads consult the cache — and that context travels one
-way: an app applies a scope and gets a handle, and every operation happens on that handle. There is
-no second way to express any of those constraints. The scope reaches the reads an operation causes
-internally, including inside a protocol helper.
+**Covers:** one scope → one handle → every operation is a method on it; what each field decides;
+a scope reaches the reads a helper opens inside the operation it's fulfilling.
 
-**Illustrative artifacts.**
-- The `Scope`/`Sources` field table — one row per field: what it decides, what it deliberately does
-  not decide.
-- A worked two-level example: one scope, a subscribe inside it, and `fava-follows`' real signature
-  showing a helper opening its own read on the caller's handle.
-- A short "what's deliberately not a parameter" list, each item paired with the rule it would
-  otherwise violate.
+**Artifacts:**
+- `Scope`/`Sources` field table.
+- Worked two-level example: a scope, a subscribe, `fava-follows`' real signature as the helper
+  mechanism.
 
 ## 3. The read: one event level, one matching owner
 
-**Core idea.** Every read resolves against one level of events, and `fava-events` is the one owner
-that decides what's in it: NIP-01 matching, replaceable/addressable replacement, NIP-09 deletion,
-NIP-40 expiry, and counts. An event record carries its body plus one relay-fact map, and that map
-is the entire vocabulary for "where did this come from" — absent, intended, or observed. The
-optional physical cache sits behind this selection, not inside it; turning it off removes exactly
-one contributor, never a write choice.
+**Covers:** Events as the sole matching/replacement/deletion/expiry/counts owner; the relay-fact
+map (absent/intended/observed) as the one admission vocabulary; the optional cache as one
+contributor to a read, not the read model itself; ephemeral events as the one exception to
+retained state.
 
-**Illustrative artifacts.**
-- The read-path figure: one-shot and live reads meeting at Events' one combined selection, then
-  reduce, then admit by the relay-fact map, then limits.
-- The relay-fact table: absent/intended/observed, crossed with what each admits under an ordinary
-  read versus an exclusive one.
-- A merge trace: one event id arriving unsigned, then signed, then confirmed by a relay — the same
-  record updated in place each time.
-- A "who owns which Nostr rule" list, for the deeper guides to point back to.
+**Artifacts:**
+- Read-path figure — one-shot and live reads meeting at one combined selection.
+- Relay-fact table.
+- A merge trace: one event id, unsigned → signed → confirmed by a relay.
+- A "who owns which Nostr rule" list.
 
 ## 4. The one way state is observed
 
-**Core idea.** Every changing value in fava2 is published the same way: one producer holds one
-current immutable value, any number of views observe it, and a wake carries no payload — only "read
-again." Derived values compose other live values and recompute only when read. A producer finishes
-its own transition before any wake runs, and a view can keep its own underlying work alive
-independent of the handle that opened it.
+**Covers:** one current value per producer, a payload-less wake, derived values recomputed on
+read; a producer's transition finishing before any wake runs; a view keeping its own work alive
+past the handle that opened it; ephemeral occurrence queues as the one exception.
 
-**Illustrative artifacts.**
-- A snapshot-and-wake sequence diagram, annotated with where the lock is and isn't held.
-- An "everything observed the same way" table: subscription results, connection state, REQ
-  progress, route destinations, account/signer state, publication facts.
-- A short note on the ephemeral-event exception: a per-read occurrence queue instead of a
-  coalesced current state.
+**Artifacts:**
+- Snapshot-and-wake sequence diagram.
+- "Everything observed the same way" table.
 
 ## 5. Publishing: an accepted intent, then signing, then delivery
 
-**Core idea.** A publish call hands over an event and nothing else; the account and destinations
-come from the scope. What it produces immediately is an accepted intent — a durable record holding
-the event, its destinations, and each destination's answer so far. From there, signing and routing
-proceed independently of each other and of the call itself. Delivery is only ever established by an
-actual fact from a relay. Relay connections and Publications both hand events to Events the same
-way, through one shared asynchronous sink.
+**Covers:** accept produces a durable intent before any network operation; signing and routing
+proceed independently of each other and of the call; delivery is only ever an actual relay fact;
+one shared sink carries both relay-sourced and published records into Events.
 
-**Illustrative artifacts.**
-- The publish sequence diagram: accept → emit on the sink → (concurrently) sign / route → send per
-  committed destination → record each relay's factual answer.
-- The one-sink, two-producer figure: Relay and Publications both emitting onto the sink that drains
-  into Events, with the verify-at-the-edge check drawn on the relay side only.
-- A facts-versus-inference list: what counts as evidence about a destination, and what doesn't.
-- A signing-state table: not yet asked / asked and waiting / asked and errored / stopped / signed
-  but refused.
+**Artifacts:**
+- Publish sequence diagram.
+- One-sink, two-producer figure.
+- A facts-versus-non-facts list for what counts as delivery evidence.
+- A signing-state table: not yet asked / waiting / errored / stopped / signed-but-refused.
 
 ## 6. Reaching relays: routing, connections, and authentication
 
-**Core idea.** Three owners stand between an operation and a socket. Routing answers "which
-relays?" from memory only, in one pass, and its answer only grows as routers learn more. A relay
-connection is identified by exactly `(URL, required account)` and owns everything about that one
-connection. Registry, creation, and lifetime of the set of relays is a separate concern, in its own
-crate. Authentication is policy only — the wire mechanics live with the connection that received the
-challenge — and is an ordered, asynchronous chain of policies that blocks nothing while it runs.
+**Covers:** Routing answers from memory only and grows as routers learn more; a relay connection
+identified by exactly `(URL, required account)`; registry/creation/lifetime as a separate,
+crate-level concern; authentication as an app policy chain that blocks nothing while it runs.
 
-**Illustrative artifacts.**
-- A routing-pass trace: three routers, two pubkeys, one slow lookup — the first pass returns what's
-  in memory, a later wake adds a destination, nothing already found is removed.
-- A relay-identity figure: one URL, three identities (no account, Alice, Bob), three separate
-  connections.
-- An AUTH timeline: challenge arrives → policies asked in order → first decision wins (or the
-  explicit fallback) → Accounts signs → the relay's own answer settles it.
-- A responsibility-split table: which relays / this connection's traffic / the set of relays / AUTH
-  policy, one owner per row.
+**Artifacts:**
+- A routing-pass trace: destinations growing over two passes.
+- A relay-identity figure: one URL, three separate connections.
+- An AUTH timeline: challenge → policy chain → sign → relay settles it.
+- A responsibility-split table.
 
 ## 7. Offline-first: what holds without a network, and where the limits really are
 
-**Core idea.** fava2 treats being offline as an ordinary state, not an error path: a publish with
-no network and no available signer becomes visible at once, unsigned, in every matching read, and
-continues once the world allows it. The limits follow from the same mechanics rather than being
-separate rules: local acceptance is not confirmation, visibility still obeys each read's own
-admission rule, and the optional cache is one source of history, not the only one.
+**Covers:** being offline as an ordinary state, reached through the same asynchronous path as any
+other event — not instant, not an error path; local acceptance versus actual relay confirmation;
+the read's own admission rule still applying to an offline-accepted event; the optional cache as
+one source of history among several; what's guaranteed about a queued cache write within a running
+process.
 
-**Illustrative artifacts.**
-- A full offline-publish walkthrough: airplane mode → publish → process restart → signer returns →
-  network returns → routing finishes → relays answer — one narrative crossing most of the sections
-  above.
-- A "what you observed vs. what you may conclude" table.
-- A short loss-boundaries note distinguishing runtime-queued cache work, the optional cache's
-  contents after a crash, and durable publication intent.
+**Artifacts:**
+- A full offline-publish walkthrough, crossing most sections above.
+- An "observed versus may conclude" table.
 
 ## 8. Starting, restoring, and stopping
 
-**Core idea.** fava2 holds no persistence of its own; everything that comes back after a restart
-comes from the app. Publications reloads every retained record and re-emits it on the ordinary
-path, so restored intent needs no special-case read; only genuinely outstanding work resumes.
-Shutdown is the mirror image: explicit, a single shared completion, closing admission immediately
-and stopping every owner in an order that leaves Events last.
+**Covers:** fava2 persists nothing of its own; Publications restores retained intent through the
+ordinary read path, no special-case read; only genuinely outstanding work resumes; shutdown as one
+explicit, shared completion that stops every owner in order, Events last.
 
-**Illustrative artifacts.**
-- A startup trace: app supplies accounts/cache/store/routers → assembly builds owners and the drain
-  → retained intents reload and re-emit → outstanding work resumes by asking again.
-- A shutdown ladder: the actual stop order, with the reason for each rung.
-- A short "what fava2 does not persist" list.
+**Artifacts:**
+- A startup trace.
+- A shutdown ladder, with the reason for each step.
+- A "what fava2 does not persist" list.
 
 ## 9. What's settled but unbuilt, and what's genuinely undecided
 
-**Core idea.** Two different kinds of status, kept apart so a reader doesn't mistake "not written
-yet" for "not decided yet": requirements that are settled design but not yet implemented, and the
-small number of questions that are genuinely still open.
+**Covers:** keeping "decided but not yet built" distinct from "nobody has decided this yet."
 
-**Illustrative artifacts.**
-- A "settled, not yet built" list: the relay-pool crate move, the async app-facing signing door, the
-  ordered AUTH policy chain, request debounce/union/coverage, the app-facing publication-facts
-  surface.
-- A short "genuinely undecided" list: the single-relay getter's eventual home, the admission-edge
-  batch shape.
+**Artifacts:**
+- A settled-but-unbuilt list.
+- A genuinely-undecided list.
 
 ---
 

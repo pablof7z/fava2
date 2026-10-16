@@ -102,10 +102,9 @@ An app then installs its routers on `fava.routing()`, and is ready to operate.
 
 Every app operation — signing, publishing, a one-shot read, a count, a live read — carries a
 resolved *scope*: which account acts, whether relay work happens at all and on which relays, and
-whether reads consult the cache. There is exactly one way to supply that context. An app applies a
-`Scope` and gets back a handle that carries it; every operation is a method on that handle. There
-is no per-call relay argument, no account parameter, no "restricted sources" flag, and no separate
-door for any one kind of read.
+whether reads consult the cache. An app supplies that scope once, by calling `scoped`, and every
+operation is then a method on the handle it gets back, carrying the same account and relay choices
+with it.
 
 ```rust
 // Illustrative; the Scope shape and the call below it are real.
@@ -171,20 +170,9 @@ That's `fava-follows`' real signature, not an illustration — the point to noti
 parameter: it takes the caller's scoped handle and opens its own subscription through it, not
 through `&Fava` or a separate default.
 
-That's the whole requirement: an operation's scope reaches the reads *it* causes while fulfilling
-itself. It is not a claim that some other, independently created live value gets retroactively
-rebound to a different scope later — a `Live` set built once and simply handed in as a filter input
-keeps whatever scope created it.
-
-### What is deliberately not a parameter
-
-- A relay argument on `query`, `count`, `subscribe`, or `publish` — relays are scope, not a call
-  argument.
-- An account argument on any operation — same reason.
-- A second code path for a read with relay work turned off — that's the same read path as any
-  other, just with `relays: false`.
-- A "restricted sources" flag distinct from scope — asking to read only from certain relays is what
-  `exclusive_relays` already is.
+That requirement covers a read a helper opens *while fulfilling* the operation it was handed. A
+`Live` value built independently, before the operation started, and simply passed in as a filter
+input keeps whatever scope created it — the operation doesn't rebind it.
 
 ## 3. The read: one event level, one matching owner
 
@@ -345,10 +333,10 @@ ends once no further wake can come — but the last value it ever held stays rea
 | the current account, or any account's signer availability | the account picture changed |
 | a publication's facts | its destinations or an answer changed |
 
-No DTO or method name is promised by this table — only that each of these is observed through the
-same mechanism, not six different ones. Ephemeral occurrences (§3) are the exception worth flagging
-here: a wake still says "come read," but what's read is a queue to drain one event at a time, not a
-coalesced current state. Occurrences stay queued until drained regardless of how many wakes were
+The table names roles, not types: each of these is observed through the one mechanism above, not
+six different ones. Ephemeral occurrences (§3) are the exception worth flagging here: a wake still
+says "come read," but what's read is a queue to drain one event at a time, not a coalesced current
+state. Occurrences stay queued until drained regardless of how many wakes were
 missed — a missed wake loses nothing; it just means several occurrences are waiting the next time
 the queue is drained.
 
@@ -369,16 +357,16 @@ onto — it does not mean signed, sent, or confirmed, and producing it involves 
 at all. From the moment of acceptance, three things proceed independently, in whatever order the
 world allows:
 
-- The record enters the read level immediately, so the event is locally visible like any other
-  event — unsigned, if that's what it is.
+- The record is emitted onto the record sink at once, so the event becomes locally visible —
+  unsigned, if that's what it is — through the same asynchronous path any other event takes into
+  Events (see "One sink, both producers" below).
 - Accounts is asked for a signature, and simply *waits* if no signer is available right now. Waiting
   is the ordinary state here, not a failure.
 - Routing grows the set of destinations, and each destination is sent to as soon as the event
   carries a signature and that destination is committed — discovery of one recipient's relays never
   holds up sending to another's.
 
-Delivery is only ever established by an actual fact from a relay. Nothing else — not the event's id,
-not the fact that it was accepted, not a relay subscription's EOSE — stands in for that.
+Delivery is only ever established by an actual fact from a relay — see "Delivery facts" below.
 
 ```
 accept                         (durable record; destinations stamped as intentions; no network yet)
@@ -404,23 +392,16 @@ accept                         (durable record; destinations stamped as intentio
 
 Signing goes through Accounts, and only Accounts, for every publication and for a relay's AUTH
 event alike. A signer is asked for a signature over an already-fixed payload and returns only a
-signature string; Accounts attaches it, and nothing downstream — not Publications, not Events —
-re-verifies that signature or compares the signer's returned body against what was asked for. This
-is deliberate: the system checks a signature exactly once, at the edge where an event first enters,
-and never again, including never again for a signature its own signer just produced.
+signature string, which Accounts attaches without re-verifying it or comparing it to what was
+asked for — a signature is checked exactly once, at the edge where an event first enters, and never
+again, including for one its own signer just produced.
 
-A signing attempt that actually comes back with an error — including a remote signer that was asked
-and could not be reached — is a distinct, momentary fact about that one attempt, not a durable state
-written into the publication. It never gets recorded as if a relay had refused the event, because
-only a relay's own answer can occupy a destination's answer, and it does not rewrite the publication
-into some terminal "rejected by signing" state, nor does it imply any particular retry behavior,
-automatic or otherwise. Internally that distinction already holds:
-asking for a signature and getting nothing back is handled as its own case, separate from a relay's
-answer. Exposing it to an app as an observable, in-the-moment fact — rather than something only
-visible by its absence — is the part that has not landed; see §9. Waiting for a signer that simply
-isn't available yet is not a failure at all; a relay declining the event once it is signed, and an
-app explicitly stopping the publication, are two more states that are easy to mix up with a signing
-failure and are not one.
+A signing attempt that returns an error — including a remote signer that couldn't be reached — is a
+momentary fact about that one attempt. Accounts and Publications track it apart from a relay's
+answer: it leaves the publication exactly where it was, free to keep waiting or to be retried, and
+it never occupies a destination's answer the way a relay's own refusal does. Today that fact stays
+internal to Accounts and Publications; an app can't yet read it directly (§9). The table below
+names the states an app can actually distinguish right now.
 
 ### Delivery facts
 
@@ -459,12 +440,8 @@ shortly, through the ordinary update path like any other event.
 | stopped or cancelled | the app ended the publication | that publication's own destinations and answers stop changing; what it had stays. The *event's* combined relay facts are a separate thing (§3) and can still gain an observation from elsewhere — a relay delivering it after all, or another subscription seeing it — even after this publication has stopped watching |
 | signed, then refused by a relay | the event has a signature; one relay said no | that one destination's answer is `Refused{message}` |
 
-### Publication facts, without naming an interface
-
 Publication facts — the durable intent, and each destination's answer — are observed through the
-same live mechanism as everything else in §4. An actual signing failure is a different, narrower
-fact than those, for the reasons above. The shape of all of these facts is settled; the app-facing
-interface for reading a signing failure directly has not landed yet (§9).
+same live mechanism as everything else in §4.
 
 ## 6. Reaching relays: routing, connections, and authentication
 
@@ -506,10 +483,9 @@ pass 2 (Outbox's `changes()` fires):
     route now: {A1, B1, F}            — A1 added; B1 and F were never removed
 ```
 
-"Nothing is removed" describes *this* scenario — one route growing as routers learn more. It is not
-a standing promise that a route never shrinks under any circumstance: if the operation's own filters
-or account change, that's a different read with its own demands, and the old ones are released only
-after the new ones are in place.
+"Nothing is removed" describes *this* scenario — one route growing as routers learn more, within a
+single read. A changed filter or account starts a different read with its own demands, and the old
+ones are released only once the new ones are in place.
 
 **A relay connection** is identified by exactly one thing: its URL plus the account its AUTH must
 answer as, if any. The object with that identity owns everything about that one connection — its
@@ -609,48 +585,33 @@ accepted (§5), an unsigned event is an ordinary event that reads already know h
 resuming stalled work is an owner reacting to a changed input rather than a caller retrying anything
 (§8).
 
-The limits matter just as much, and they aren't separate rules either — they follow from the same
-sections.
+The limits here follow from the same mechanics, not from separate rules.
 
-**Local acceptance is not confirmation.** Accepting a publish, and even delivering it to the read
-level, establishes nothing about whether any relay has it. Confirmation needs an actual fact from a
-relay: its own `OK` true, or the event genuinely observed back from it. A refusal is a fact too, and
-it's a fact that isn't success. None of an id, a locally retained intention, or an `EOSE` establishes
-anything on their own.
-
-**Visibility still obeys the read's own admission rule.** An exclusive read — one that names
-specific relays and wants nothing else — only admits a locally accepted event if one of *its*
-intended or observed relays is among the ones the read named. Publishing something with no
-destination yet, under an exclusive read somewhere else that doesn't name any relay this event is
-headed for, does not make that event appear there. Bare local acceptance, on its own, is not a
-reason for an exclusive read to admit anything.
+**Visibility follows each read's own admission rule (§3).** An exclusive read — one that names
+specific relays and wants nothing else — only admits a locally accepted event once one of its own
+intended or observed relays is among the ones it named; a publication with no destination yet
+simply hasn't earned a place in that read yet. Confirmation that any relay actually has the event
+takes the same two facts as any delivery (§5): the relay's own `OK` true, or the event genuinely
+observed back from it.
 
 **A cache is one source of history, not the only one.** Without one, a read loses exactly what a
-cache would have contributed: older records from before this process's own memory. It does not lose
-restored publications (§8 — those come back from the publication store, not the cache) or anything
-any other attached source already knows; those keep answering under the same admission rule as
-always. A cache is one way a process recovers plain relay-sourced history from before it started;
-it is not the only way a process knows about anything old.
+cache would have contributed: older records from before this process's own memory. Restored
+publications (§8 — those come from the publication store, not the cache) and anything any other
+attached source already knows answer the same way with or without a cache.
 
-**Two independent failure stories, not one causal chain.** Reading the cache and writing to it fail
-independently, and one does not cause the other's symptom. A read that fails contributes nothing to
-*that* selection — an empty candidate set, exactly as if the cache had nothing, with no error
-surfaced to the caller. A write that fails is counted at the cache owner, as its own separate
-tally, and otherwise simply means that particular update didn't make it to disk this time; it does
-not make any concurrent or later read return empty, and a later read failing is its own read's
-problem, not evidence that an earlier write failed.
+**Reading the cache and writing to it fail independently.** A read that fails contributes an empty
+candidate set to that one selection, with no error surfaced to the caller. A write that fails is
+counted at the cache owner as its own tally; each later read still succeeds or fails purely on its
+own terms.
 
 What an accepted submission *is* guaranteed, within a running process: Events hands the cache
 exactly the records and retirements it already decided to keep, in the order it decided them, and
 that queuing never blocks Events or calls back into it — the write happens later, on its own
-worker, strictly in the order submissions arrived. None of that is a guarantee of physical
-persistence or of surviving a crash, which this guide does not make either way; it only means that,
-with the process alive, nothing queued is skipped or reordered, and a write that fails is recorded
-as a failure locally, with the worker continuing to attempt later submissions in order — not a
-guarantee that the backend itself stays atomic or immune to corruption. This is also not
-the same story as the *durable publication store* (§5, §8), a different owner entirely, whose write
-failure is reported straight back to the caller at the moment of publishing, not hidden as a silent
-counter.
+worker, strictly in the order submissions arrived, and a write that fails is simply recorded as a
+failure locally while the worker keeps attempting later submissions in order. That's a guarantee
+about this process staying alive, not about physical persistence or surviving a crash — a separate
+story from the *durable publication store* (§5, §8), a different owner entirely, whose write
+failure is reported straight back to the caller at the moment of publishing.
 
 A full walkthrough, crossing nearly every section above:
 
@@ -694,8 +655,7 @@ resumes is only the work that's genuinely still outstanding: a signature not yet
 for again; a route not yet finished keeps discovering; a send with no answer yet is retried. Nothing
 here replays a network exchange that already happened, and nothing fabricates an answer that was
 never actually received. Which records a store chooses to keep at all — whether it prunes a
-finished, terminal publication, say — is that adapter's own retention policy, not a rule this guide
-states.
+finished, terminal publication, say — is that adapter's own retention policy.
 
 ```
 app supplies: accounts/signers, cache adapter (optional), publication store, routers
@@ -749,9 +709,9 @@ was never asked.
 
 **What fava2 does not persist, as a standing rule rather than a gap:** accounts and signers,
 subscriptions, routes, and relay connections all simply don't exist once a process ends and have to
-be asked for again on the next one. The optional cache's *contents* surviving a crash is a different
-kind of statement — this guide makes no promise about it either way; durable publication intent is
-the one thing restart is actually built around.
+be asked for again on the next one. Whether the optional cache's *contents* survive a crash is a
+separate question from this list; durable publication intent is the one thing restart is actually
+built around.
 
 ## 9. What's settled but unbuilt, and what's genuinely undecided
 
