@@ -1,4 +1,5 @@
 //! Shared fixtures for integration tests and examples.
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
