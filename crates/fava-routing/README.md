@@ -124,10 +124,6 @@ changes for this request's lifetime. Before the first `routes()` call runs at al
 already armed every work's `changes()` cursor, so there is no gap in which an update could land
 and go unnoticed before the first pass.
 
-`Router` has no shutdown or stop method: a router with background work of its own (like
-`fava-router-outbox`) relies on ordinary last-handle-drop cleanup — see that crate's README for its
-own concrete case — rather than an engine-driven admission/completion protocol.
-
 ## Multiple passes
 
 The engine reruns every router, in order, each time any router's `changes()` wakes — not just
@@ -265,48 +261,6 @@ directly with `Routing::new()` (used standalone in this README's examples, and b
 Install it right after building `Fava`, before opening any route whose correctness depends on
 routers being present (routes opened earlier simply stay unrouted until install runs).
 
-## Dropping the last handle
-
-`Routing` has no shutdown method. `Routing` is a cheap `Clone` handle sharing one engine; once every
-clone is dropped, the engine itself drops, which synchronously closes every route still registered
-with it (ending their live updates — each `Route` handle still held keeps reading its frozen last
-snapshot) and drops the installed routers. There is nothing to call and nothing to await: cleanup
-is an ordinary last-handle drop, the same mechanism every other owner in fava2 uses for its own
-state (what exactly drops for a given owner is that owner's own concern — see, for instance,
-`fava-router-outbox`'s README for what dropping its last route does to its cache and held tasks).
-
-```rust
-use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing};
-use nostr::prelude::Filter;
-
-// Never reports finished and never wakes: stands in for a router still mid-discovery.
-struct NeverFinishes;
-impl Router for NeverFinishes {
-    fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
-        Box::new(NeverFinishesWork)
-    }
-}
-struct NeverFinishesWork;
-impl RouterWork for NeverFinishesWork {
-    fn routes(&self, _: &[Destination]) -> RouterObservation {
-        RouterObservation { destinations: Vec::new(), finished: false }
-    }
-}
-
-let routing = Routing::new();
-routing.install(Routers::new().with(NeverFinishes));
-
-let route = routing.route(RouteRequest::read([Filter::new()], []));
-assert!(!route.snapshot().finished());
-let weak = route.downgrade();
-
-// `routing` is the only handle to this engine; dropping it drops the engine.
-drop(routing);
-assert!(!route.snapshot().finished()); // frozen at its last value, not forced to completion
-assert!(weak.upgrade().is_none()); // the retained registration is released when its producer
-                                    // closes, regardless of `route` itself still being held
-```
-
 ## API
 
 ```text
@@ -368,7 +322,7 @@ impl WeakRoute { // Clone
     fn upgrade(&self) -> Option<Route>
 }
 
-impl Routing { // Clone; all clones share one engine; dropping the last clone drops the engine
+impl Routing { // Clone; all clones share one engine
     fn new() -> Self
     fn install(&self, routers: Routers) // panics if called twice
     fn route(&self, request: RouteRequest) -> Route

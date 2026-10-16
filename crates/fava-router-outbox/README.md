@@ -85,12 +85,15 @@ routing.install(
 `Outbox::new` takes a `&Fava` and moves into `Routers::with` like any other `Router`; the caller
 keeps no `Outbox` value to inspect or call directly after `install` — its relay-list knowledge is
 reachable only through the routes it then serves. `Outbox` itself retains plenty internally,
-though: two `fava.scoped` handles (one relay-free/cache-only, one against the fixed indexers — see
-below), its LRU cache, and the tasks backing each pubkey's held subscription. `Outbox` has no
-shutdown or stop method of its own: every route it serves shares the same internal state through a
-strong handle, so the held per-pubkey tasks are aborted by an ordinary `Drop` once the last such
-route is gone — no engine-driven admission or completion step is involved. Installing two
-`Outbox`es is unusual but not prevented by this crate: each keeps its own independent cache.
+though, all reachable through one shared handle: two `fava.scoped` handles (one relay-free/cache-
+only, one against the fixed indexers — see below), its LRU cache, and the tasks backing each
+pubkey's held subscription. That shared handle has more than one holder: the installed `Router`
+itself keeps it alive for as long as `Outbox` stays installed, independent of any particular route;
+each currently open route's own work for it holds it too; and so does any outstanding lookup those
+routes still reference (below). `Outbox` has no shutdown or stop method — there is no single "last
+route" that alone triggers cleanup; only once every one of those holders has released it does an
+ordinary `Drop` abort whatever held per-pubkey tasks are still running. Installing two `Outbox`es
+is unusual but not prevented by this crate: each keeps its own independent cache.
 
 ## How it learns relay lists
 
@@ -101,10 +104,19 @@ cache belongs to the `Outbox` instance, not to any one route: every route this r
 and feeds the same cache, so a relay list resolved for one route's routing is already known to the
 next. Recency is driven by routes actually reading an entry (opening a route for a pubkey, or
 resolving its list, bumps it); the `finished` check below only peeks at an entry and does not bump
-it. Once the cache is full, the least-recently-read entry is evicted to make room for a newly
-looked-up pubkey — eviction also aborts that entry's held cache-only subscription (below) and drops
-the fact entirely, so a later route naming that pubkey finds it unknown again and starts a fresh
-lookup, exactly as if `Outbox` had never seen it.
+it.
+
+A resolved entry leaves the cache one of two ways, both with the same consequence — a later route
+naming that pubkey finds it unknown again and starts a fresh lookup, exactly as if `Outbox` had
+never seen it:
+
+- **Capacity eviction**: once the cache is full, the least-recently-read entry is evicted to make
+  room for a newly looked-up pubkey, aborting that entry's held cache-only subscription (below) and
+  dropping the fact entirely.
+- **The held list disappearing**: the same held cache-only subscription keeps watching its
+  pubkey's kind-10002 record after resolving it; the moment that record is no longer present (for
+  instance, superseded by one with no parseable relay tags), the entry is popped outright and its
+  held subscription aborted — noticed as it happens, not on any schedule.
 
 A pubkey `Outbox` has not seen before is looked up two ways at once, both through ordinary scoped
 subscriptions (`fava.scoped`) — `Outbox` opens no relay connection and sends no REQ of its own
@@ -125,11 +137,12 @@ outside that mechanism:
   is marked `State::NoList` — not retried — so routing stops waiting on it.
 
 Once an entry is `State::List` or `State::NoList`, further routing for that pubkey reads the cache
-directly: no new indexer request, no cache read — until it is evicted (above), at which point it is
-unresolved again. A `RouterObservation::finished` for a request is true only while every pubkey the
-request names is currently resolved, whether to a list or to "none found"; because eviction can
-return a resolved pubkey to unresolved, a route depending on `Outbox` can see `finished()` regress
-from `true` back to `false`, not just progress forward (see `fava-routing`'s own README on
+directly: no new indexer request, no event-store read — until it leaves the cache (either way,
+above), at which point it is unresolved again. A `RouterObservation::finished` for a request is
+true only while every pubkey the request names is currently resolved, whether to a list or to
+"none found"; because either removal path can return a resolved pubkey to unresolved, a route
+depending on `Outbox` can see `finished()` regress from `true` back to `false`, not just progress
+forward (see `fava-routing`'s own README on
 `finished` for why that's true of every route, not an `Outbox` quirk). `RouterWork::changes()`
 wakes whenever the cache's resolved/pending state changes for any pubkey it has heard about — a
 route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
