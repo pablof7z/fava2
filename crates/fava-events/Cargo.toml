@@ -14,4 +14,5 @@ fava-live.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]
+fava-event-store-sqlite.workspace = true
 tokio.workspace = true

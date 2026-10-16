@@ -13,8 +13,9 @@ storage formats; relay facts and cached records just arrive as data.
 - One optional cache, given once at construction. Reads are gated per call by `cache: bool`; writes
   happen on every admitted, useful record regardless of that flag.
 - Every open `Observation`. `close`, or `Events::shutdown`, ends its live signals (last snapshot
-  stays readable) without unregistering it; once the last handle to it drops, its registration is
-  pruned on a later pass.
+  stays readable) without unregistering it; once the last `Observation`/`Occurrences` handle
+  retaining that registration drops, it's pruned on a later pass over observations (an `update`,
+  `add_source`, a new `observe`, or an expiry sweep — not only an admitted update).
   Each also keeps its own cache snapshot, taken once at open/refilter and never reread after that
   (later updates/expiry can still shrink it or add deletion/newest-coordinate facts to it).
 - One shared expiry deadline across all open observations. When it fires, `Events` retires expired
@@ -23,11 +24,14 @@ storage formats; relay facts and cached records just arrive as data.
   before returning; dropping the last `Events` handle (see below) stops it too, but does not wait.
 
 `Events` is a cheap `Clone` handle: an `Arc` to the state above, safe to hand a clone to another
-thread. `Observation` and `Occurrences` are **not** `Clone`. `observation.records()` returns a
-fresh `Live` cursor each call — its own read position, over the same underlying value.
-`observation.occurrences()` returns a fresh `Occurrences` each call, but every `Occurrences` taken
-from the same `Observation` shares one underlying queue: draining through one handle drains it for
-every other handle too.
+thread. `Observation` holds its own `Events` clone internally, so dropping every `Events` handle
+the caller holds does not stop the expiry thread while any `Observation` is still alive.
+`Observation` and `Occurrences` are **not** `Clone`, but both retain the same underlying
+registration: `observation.occurrences()` returns a fresh `Occurrences` each call, and every
+`Occurrences` taken from one `Observation` keeps that registration alive on its own (see Using it)
+and shares one underlying queue — draining through one handle drains it for every other handle too.
+A `Live` taken from `observation.records()`, or a `Changes` from `occurrences().changes()`, does
+**not** retain the registration; each holds its own independent state instead (see Live updates).
 
 ## Live updates
 
@@ -43,13 +47,14 @@ every other handle too.
 - `Observation::occurrences()` drains ephemeral-kind matches once each. Before matching one against
   open observations, `Events` merges in whatever its attached sources know about that event id (no
   cache read), then applies the same `admitted_relays` rule.
-- Dropping every handle to an `Observation` — the `Observation` itself and anything taken from it —
-  drops its registration; `Events` notices and prunes it on a later admitted update, with no
-  explicit unregister call needed. A `Live`/`Changes` already taken from it keeps working after
-  that: each holds its own state independent of the `Observation`, so it keeps returning its last
-  value and correctly reports closure; it simply never wakes again, since nothing is left to
-  produce a later one. An explicit `close()` or `Events::shutdown` does the same thing immediately,
-  without waiting for every handle to drop.
+- Dropping every `Observation`/`Occurrences` handle retaining a registration (see State) ends its
+  live signals, same as an explicit `close()`, as soon as that last handle's drop runs — `Events`
+  only notices and prunes the dead weak entry later, on its next pass over observations. A `Live`
+  taken from `records()`, or a `Changes` from `occurrences().changes()`, keeps working after that:
+  each holds its own state independent of the registration, so it keeps returning its last value
+  and correctly reports closure; it simply never wakes again, since nothing is left to produce a
+  later one. An explicit `close()` or `Events::shutdown` ends live signals the same way, whether or
+  not every handle has dropped.
 - `Events::query`/`count` are the one-shot, non-live form of the same selection: newest-first, ties
   broken by ascending event id; each filter's `limit` applies once every source is combined, never
   per source; `count` ignores limits entirely.
@@ -79,8 +84,8 @@ Out of scope:
 - NIP-50 `search` (cleared upstream by `fava-subscriptions`)
 - Relay-misbehavior flagging
 
-Open: whether `update` should take a batch instead of one record, and what a batch's own
-per-record error reporting would look like, is unresolved.
+Open: whether `update` should take a batch instead of one record, what shape that batch would have,
+and how a non-validation error would be reported for it, are all unresolved.
 
 ## API
 
@@ -108,10 +113,9 @@ impl Occurrences {
 }
 ```
 
-No method here returns a `Result` today: a failed cache read contributes no facts rather than an
-error (see Inputs), and nothing else in this API currently has a failure mode of its own. That
-describes the present interface, not a promise against ever adding one — a batched `update` (Scope)
-is the one place a future error shape might land, and none is invented here for it.
+No method here returns a `Result` today; a failed cache read contributes no facts rather than an
+error (see Inputs). Whether a future batched `update` (Scope) would need an error type of its own
+is unresolved.
 
 `fava-events` re-exports nothing; an external crate names each of these from its own dependency:
 
@@ -135,8 +139,8 @@ Cache types (`fava-event-store`):
 - `EventCache` — the `new`/constructor cache contract, a `Source` that also answers `read(filters)
   -> CacheRead` and takes `persist(records, retired)`; this crate only ever calls those two
   methods. `fava_event_store::EventStore` implements it over any `StoreBackend`; `StoreBackend`'s
-  own contract, and its `count`/`contains` (physical diagnostics `EventStore` itself uses, unrelated
-  to `Events::count`), belong to `fava-event-store`'s own README.
+  own contract (including `count`/`contains`, unrelated to `Events::count`) belongs to
+  `fava-event-store`'s own README.
 - `CacheRead` — one cache read's `records: Vec<EventRecord>` and `support: Supporting`.
 
 Live values (`fava-live`): `Observation::records()` returns a `Live<Arc<[EventRecord]>>` and
@@ -188,7 +192,7 @@ let notes = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None
 let profiles = events.observe(vec![Filter::new().kind(Kind::Metadata)], false, None);
 
 let mut notes_live = notes.records();
-let mut profiles_live = profiles.records(); // armed at the same starting revision
+let mut profiles_live = profiles.records(); // each armed before the same update below (independent producers)
 
 events.update(record);
 
@@ -232,10 +236,14 @@ assert_eq!(events.query(&[filter.limit(1)], false, None).len(), 1);
 ### Attach a source
 
 `add_source` folds a read-only `Source` into every selection, query and observation alike, with no
-`cache` flag to gate it. This source is append-only over a non-replaceable kind, so an empty
-`support()` is honest — there is no coordinate to supply a `newest` fact for, and it tracks no
-deletions. A source covering a replaceable/addressable kind must supply that kind's `newest` fact
-through `support()` too, or a newer version elsewhere can fail to supersede its stale one.
+`cache` flag to gate it. An empty `Supporting` is not a free pass for a source to return by
+default: `support()` must return the real body/relay facts it knows for any id in `names.ids`, and
+the newest-coordinate fact for any address in `names.addresses` it has an opinion on — ephemeral
+delivery calls `support` without ever calling `select` (see Live updates), so a source that only
+answers through `select` silently drops its own facts from that path. This one tracks a single
+non-replaceable record, so it has no coordinate/deletion fact to add; a source over a
+replaceable/addressable kind would also supply that coordinate's `newest` fact, or a newer version
+elsewhere can fail to supersede its stale one.
 
 ```rust
 # use std::sync::Arc;
@@ -253,8 +261,16 @@ impl Source for AttachedIndex {
             .unwrap_or_default()
     }
 
-    fn support(&self, _names: &Names) -> Supporting {
-        Supporting::default()
+    fn support(&self, names: &Names) -> Supporting {
+        names
+            .ids
+            .contains(&self.0.id())
+            .then(|| Supporting {
+                events: std::collections::BTreeMap::from([(self.0.id(), Arc::clone(self.0.event()))]),
+                relays: std::collections::BTreeMap::from([(self.0.id(), self.0.relays().clone())]),
+                ..Default::default()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -273,10 +289,11 @@ assert_eq!(
 
 ### Access the records payload
 
-`records().snapshot()` returns `Arc<Arc<[EventRecord]>>`: `snapshot()` wraps the shared slice in its
-own `Arc` so the read has no lock held after it returns. Deref through both layers for the slice,
-clone the inner `Arc` to keep the data past this scope without copying it, or read `level().value()`
-to borrow it without taking a snapshot at all.
+`records().snapshot()` returns `Arc<Arc<[EventRecord]>>`: `snapshot()` always returns `Arc<T>` by
+cloning the existing outer `Arc` the producer already holds, and here `T` is itself
+`Arc<[EventRecord]>` — hence the double `Arc`, not an extra wrapping step. Deref through both
+layers for the slice, clone the inner `Arc` to keep the data past this scope without copying it, or
+read `level().value()` to borrow it without taking a snapshot at all.
 
 ```rust
 # use std::sync::Arc;
@@ -352,111 +369,41 @@ assert_eq!(occurrences.next(), None); // the first handle sees the same, now-emp
 ### Back it with a cache
 
 `Events::new` takes an optional `EventCache`; `fava_event_store::EventStore` builds one over any
-`StoreBackend` (see that crate's README for the trait itself). Writes reach the backend on every
-admitted record regardless of the `cache` flag on calls — only reads are gated by it — and a
-superseded record's retirement reaches the backend as a separate `remove`.
+`StoreBackend` — `fava-event-store-sqlite`'s `SqliteStoreBackend` is a real, production one (see
+that crate's own README for its contract; only `Events`' own use of it is shown here). Writes reach
+the backend on every admitted record regardless of the `cache` flag on calls — only reads are
+gated by it — asynchronously, on the worker thread `EventStore::new` starts (see Inputs).
 
 ```rust
-# use std::collections::BTreeSet;
-# use std::convert::Infallible;
-# use std::sync::{mpsc, Arc, Mutex};
-# use std::time::Duration;
-# use fava_event_model::{Event, EventRecord, Names, Supporting, matches_filter};
-# use fava_event_store::{EventStore, EventStoreStatus, StoreBackend};
+# use std::sync::Arc;
+# use fava_event_model::{Event, EventRecord};
+# use fava_event_store::{EventStore, StoreBackend};
+# use fava_event_store_sqlite::SqliteStoreBackend;
 # use fava_events::Events;
-# use nostr::prelude::{EventBuilder, EventId, FinalizeEvent, Filter, Keys, Kind};
-#[derive(Clone)]
-struct Logged {
-    stored: Arc<Mutex<Vec<EventRecord>>>,
-    written: mpsc::Sender<()>,
-    removed: mpsc::Sender<()>,
-}
-
-impl StoreBackend for Logged {
-    type Error = Infallible;
-
-    fn write(&self, records: &[EventRecord]) -> Result<(), Self::Error> {
-        let mut stored = self.stored.lock().unwrap();
-        for record in records {
-            stored.retain(|held| held.id() != record.id());
-            stored.push(record.clone());
-        }
-        drop(stored);
-        let _ = self.written.send(());
-        Ok(())
-    }
-
-    fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
-        Ok(self
-            .stored
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|record| filters.iter().any(|filter| matches_filter(record.event(), filter)))
-            .cloned()
-            .collect())
-    }
-
-    fn read_named(&self, _names: &Names) -> Result<Supporting, Self::Error> {
-        Ok(Supporting::default())
-    }
-
-    fn count(&self) -> Result<u64, Self::Error> {
-        Ok(self.stored.lock().unwrap().len() as u64)
-    }
-
-    fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
-        Ok(self.stored.lock().unwrap().iter().any(|record| record.id() == *id))
-    }
-
-    fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
-        self.stored.lock().unwrap().retain(|record| !ids.contains(&record.id()));
-        let _ = self.removed.send(());
-        Ok(())
-    }
-}
-
-# let keys = Keys::generate();
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, Timestamp};
 # fn profile(keys: &Keys, created_at: u64, content: &str) -> EventRecord {
 #     let signed: nostr::prelude::Event = EventBuilder::new(Kind::Metadata, content)
-#         .custom_created_at(nostr::prelude::Timestamp::from_secs(created_at))
+#         .custom_created_at(Timestamp::from_secs(created_at))
 #         .finalize(keys)
 #         .unwrap();
 #     EventRecord::new(Arc::new(Event::from(signed)), Default::default())
 # }
-let (written, write_landed) = mpsc::channel();
-let (removed, remove_landed) = mpsc::channel();
-let stored = Arc::new(Mutex::new(Vec::new()));
-let store = Arc::new(EventStore::new(Logged { stored: Arc::clone(&stored), written, removed }));
+let keys = Keys::generate();
+let old = profile(&keys, 1, "v1");
+let new = profile(&keys, 2, "v2"); // same coordinate, newer: supersedes `old`
 
-// Seed the physical backend directly: data Events itself has never admitted via `update`.
-let pre_existing = profile(&keys, 1, "already cached");
-stored.lock().unwrap().push(pre_existing.clone());
+// Seed the physical backend directly, in write order, ahead of any `Events` instance.
+let backend = SqliteStoreBackend::open(":memory:").unwrap();
+backend.write(&[old.clone()]).unwrap();
+backend.write(&[new.clone()]).unwrap();
 
-let events = Events::new(Some(Arc::clone(&store) as Arc<dyn fava_event_store::EventCache>));
+let events = Events::new(Some(Arc::new(EventStore::new(backend))));
 let filter = Filter::new().kind(Kind::Metadata);
 
-assert!(events.query(&[filter.clone()], false, None).is_empty()); // cache off: not read
-assert_eq!(events.query(&[filter.clone()], true, None), vec![pre_existing.clone()]); // cache on: read
+assert!(events.query(&[filter.clone()], false, None).is_empty()); // cache off: backend not read
 
-// Admitting a record through `update` writes it to the backend regardless of any query's
-// `cache` flag; a later same-coordinate update retires the first, as a separate `remove`.
-let author = Keys::generate();
-let first = profile(&author, 1, "v1");
-let second = profile(&author, 2, "v2"); // same coordinate, newer: supersedes `first`
-
-events.update(first.clone());
-write_landed.recv_timeout(Duration::from_secs(1)).unwrap();
-
-events.update(second.clone());
-write_landed.recv_timeout(Duration::from_secs(1)).unwrap();
-remove_landed.recv_timeout(Duration::from_secs(1)).unwrap(); // `first`'s retirement
-
-let backend_now = stored.lock().unwrap().clone();
-assert_eq!(backend_now.len(), 2); // pre_existing (untouched) + second (first retired)
-assert!(backend_now.contains(&pre_existing));
-assert!(backend_now.contains(&second));
-assert_eq!(store.status(), EventStoreStatus { read_failures: 0, write_failures: 0 }); // local diagnostics
+assert_eq!(events.query(&[filter.clone()], true, None), vec![new.clone()]); // cache on: current version
+assert!(events.query(&[Filter::new().id(old.id())], true, None).is_empty()); // stale id: suppressed by `new`
 ```
 
 ### Refilter and close an observation
@@ -506,6 +453,28 @@ drop(observation); // the only handle to this registration
 
 assert!(live.snapshot().is_empty()); // still readable: its own state, not borrowed
 assert!(live.is_closed()); // closed once nothing was left to produce a later value
+```
+
+An `Occurrences` taken from the same `Observation` is different: it retains the registration
+itself, so dropping the `Observation` alone does not end it.
+
+```rust
+# use std::sync::Arc;
+# use fava_event_model::{Event, EventRecord};
+# use fava_events::Events;
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
+# let keys = Keys::generate();
+# let signed: nostr::prelude::Event =
+#     EventBuilder::new(Kind::Custom(20_001), "").finalize(&keys).unwrap();
+# let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
+let events = Events::new(None);
+let observation = events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
+let occurrences = observation.occurrences(); // retains the same registration as `observation`
+
+drop(observation); // `occurrences` keeps the registration alive on its own
+
+events.update(record.clone()); // only delivered if the registration is still live
+assert_eq!(occurrences.next(), Some(record));
 ```
 
 ### Shut down
