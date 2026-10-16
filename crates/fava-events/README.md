@@ -71,8 +71,8 @@ A `Live` taken from `observation.records()`, or a `Changes` from `occurrences().
 - `fava-relay` and `fava-publications` push `EventRecord`s into `update()` through a shared
   channel; a `fava`-owned thread drains it and calls `update` once per record, in enqueue order,
   asynchronously (the enqueueing call returning proves nothing about delivery timing).
-- Publications never becomes a `Source` — it can push the same event twice, unsigned then signed;
-  `fava-events` merges the two by id.
+- Publications pushes the same event twice through `update()` — unsigned, then signed once it is —
+  and `fava-events` merges the two bodies by id.
 - No dependency on `fava-scope`, `fava-relay`, `fava-publications`, or `fava-subscriptions` — cache
   and relay admission are plain `bool`/`Option<BTreeSet<RelayUrl>>`.
 
@@ -121,6 +121,7 @@ is unresolved.
 
 - `fava-event-model`: `Event`, `EventRecord`, `Source`, `Names`, `Supporting`, `matches_filter`.
 - `fava-event-store`: `EventCache`, `EventStore`, `StoreBackend`, `CacheRead`.
+- `fava-event-store-sqlite`: `SqliteStoreBackend`, a `StoreBackend` implementation.
 - `fava-live`: `Live`, `Changes`, `Closed`.
 
 Shared types (`fava-event-model`):
@@ -236,14 +237,12 @@ assert_eq!(events.query(&[filter.limit(1)], false, None).len(), 1);
 ### Attach a source
 
 `add_source` folds a read-only `Source` into every selection, query and observation alike, with no
-`cache` flag to gate it. An empty `Supporting` is not a free pass for a source to return by
-default: `support()` must return the real body/relay facts it knows for any id in `names.ids`, and
-the newest-coordinate fact for any address in `names.addresses` it has an opinion on — ephemeral
-delivery calls `support` without ever calling `select` (see Live updates), so a source that only
-answers through `select` silently drops its own facts from that path. This one tracks a single
+`cache` flag to gate it. `support()` returns the body/relay facts it knows for any id in
+`names.ids`, the newest-coordinate fact for any address in `names.addresses` it has an opinion on,
+and any deletion facts it knows; ephemeral delivery calls `support` without ever calling `select`
+(see Live updates), so this is a source's only path to contribute there. This one tracks a single
 non-replaceable record, so it has no coordinate/deletion fact to add; a source over a
-replaceable/addressable kind would also supply that coordinate's `newest` fact, or a newer version
-elsewhere can fail to supersede its stale one.
+replaceable/addressable kind also supplies that coordinate's `newest` fact.
 
 ```rust
 # use std::sync::Arc;
@@ -372,7 +371,7 @@ assert_eq!(occurrences.next(), None); // the first handle sees the same, now-emp
 `StoreBackend` — `fava-event-store-sqlite`'s `SqliteStoreBackend` is a real, production one (see
 that crate's own README for its contract; only `Events`' own use of it is shown here). Writes reach
 the backend on every admitted record regardless of the `cache` flag on calls — only reads are
-gated by it — asynchronously, on the worker thread `EventStore::new` starts (see Inputs).
+gated by it — asynchronously, on the worker thread `EventStore::new` starts.
 
 ```rust
 # use std::sync::Arc;
