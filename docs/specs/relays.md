@@ -961,14 +961,15 @@ The user decided these; master does not do them.
   ignored; events from it are still accepted. The number is not on `Relay`; the AUTH policy
   sees it as `AuthenticationChallenge::attempt`.
 - A14. `Relay::count(filters)` asks NIP-45 `COUNT` and resolves to `Ok(Count { count,
-  approximate })`, `Err(message)` on the relay's `CLOSED`, `Err("no answer")` when nothing comes
-  within the reply timeout, or `Err("fava shut down")`. An open count is asked again on a new
+  approximate })`, `Err(message)` on the relay's `CLOSED`, or `Err("no answer")` when nothing comes
+  within the reply timeout. An open count is asked again on a new
   connection. Dropping the future stops it.
 - A15. The reply timeout for counts and sends is 30 s from the moment the frame is written; it is
   a constant, not settable.
 - A16. `Relay::send(event)` resolves only on the relay's `OK`: `Some(Sent::Accepted { message })`
-  or `Some(Sent::Refused { message })`, with the relay's message. It gives `None` only if fava
-  shuts down first. Its `progress()` reports each actual connection attempt while that send is
+  or `Some(Sent::Refused { message })`, with the relay's message. It gives `None` only when a
+  released or otherwise discarded send's answer sender drops without an answer having arrived.
+  Its `progress()` reports each actual connection attempt while that send is
   held; it does not decide when a caller stops holding it. The event is written again after a
   reconnect and after no answer within the reply timeout, for as long as the future is held;
   dropping the future stops it. **Agent implementation assumption (2026-10-14):**
@@ -1015,11 +1016,6 @@ The user decided these; master does not do them.
   over-validate and artificially limit shit"); a 404 means no document.
   A WebSocket close, socket read error or ended stream ends the session with a transport error;
   a text decoding error does not (A21). `channel_transport` is the test transport.
-- A24. Whole-Fava shutdown stops admission at once. Each managed relay closes its REQ state and
-  open sends resolve with `None`, never a synthetic refusal; its runtime and requested document
-  work finish before relay shutdown resolves. A REQ made on a shut-down relay has a closed state.
-  `Fava::relay` may return an already managed relay for inspection after shutdown but panics rather
-  than constructing a new one.
 - A25. Relays are named by `nostr::RelayUrl` everywhere; there is no separate type for relays
   read from and relays written to.
 - A26. A relay does not filter local or private addresses, has no blocklist gate, keeps no score
@@ -1145,12 +1141,6 @@ use the relay's verbs; nothing outside `fava-relay` builds a frame. `WebSocketTr
 production transport. It skips unreadable text and unhandled message types within the same
 session, delivers decoded `NOTICE` messages, and reports actual socket termination as a
 transport error (A18, A21, A23). The relay owns reconnection and protocol execution.
-
-### Shutdown
-
-Whole-Fava shutdown is separately tracked: when implemented, it stops admission at once and
-resolves only after every owner task has finished (A24). The current managed account-keyed relay
-registry has no shutdown API.
 
 ### Not part of relays
 

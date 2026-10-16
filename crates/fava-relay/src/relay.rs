@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
 use fava_event_model::{Event, EventRecord};
@@ -65,23 +65,15 @@ impl Req {
     }
 
     pub fn filters(&self, filters: Vec<Filter>) {
-        let _admission = self
-            .inner
-            .admission
-            .lock()
-            .expect("relay admission lock poisoned");
-        if self.inner.closed.load(Ordering::Acquire) {
-            return;
-        }
         move_demand(&self.inner, self.demand, self.progress.clone(), filters);
-        self.inner.wake.notify_one();
+        self.inner.wake.notify.notify_one();
     }
 }
 
 impl Drop for Req {
     fn drop(&mut self) {
         detach_demand(&self.inner, self.demand);
-        self.inner.wake.notify_one();
+        self.inner.wake.notify.notify_one();
     }
 }
 
@@ -156,7 +148,7 @@ impl Drop for Send {
             pending.remove(&self.event_id);
         } else {
             pending_answer.cancelled = !pending_answer.answers.iter().any(|answer| answer.active);
-            self.inner.wake.notify_one();
+            self.inner.wake.notify.notify_one();
         }
     }
 }
@@ -182,7 +174,7 @@ fn release_send(inner: &Inner, event_id: EventId, demand: u64) {
     if remove {
         pending.remove(&event_id);
     }
-    inner.wake.notify_one();
+    inner.wake.notify.notify_one();
 }
 
 struct Pending {
@@ -207,6 +199,15 @@ struct Request {
     demands: BTreeMap<u64, Value<ReqProgress>>,
 }
 
+/// The demand-wake signal and its last-handle-drop flag. Held strongly by
+/// `run()` so it can wait for new demand without keeping the much larger
+/// `Inner` alive: `Drop for Inner` flips `closed` and wakes any waiter so
+/// an idle `run()` exits promptly once the last `Relay` handle is dropped.
+struct Wake {
+    notify: Notify,
+    closed: watch::Sender<bool>,
+}
+
 struct Inner {
     relay: RelayUrl,
     transport: Arc<dyn Transport>,
@@ -219,16 +220,14 @@ struct Inner {
     document_requested: AtomicBool,
     document_fetch_order: Mutex<u64>,
     connected: Value<bool>,
-    wake: Notify,
-    #[cfg(test)]
-    before_idle_wait: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
-    admission: Mutex<()>,
-    closed: AtomicBool,
-    stopping: watch::Sender<bool>,
-    runtime: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    document_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    shutdown: Mutex<Option<watch::Receiver<bool>>>,
-    shutdown_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    wake: Arc<Wake>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.wake.closed.send_replace(true);
+        self.wake.notify.notify_waiters();
+    }
 }
 
 /// One shared reconnecting relay runtime.
@@ -237,7 +236,11 @@ pub struct Relay(Arc<Inner>);
 
 impl Relay {
     pub fn new(relay: RelayUrl, transport: Arc<dyn Transport>, records: RecordSink) -> Self {
-        let (stopping, _) = watch::channel(false);
+        let (closed, _) = watch::channel(false);
+        let wake = Arc::new(Wake {
+            notify: Notify::new(),
+            closed,
+        });
         let relay = Self(Arc::new(Inner {
             relay,
             transport,
@@ -250,42 +253,16 @@ impl Relay {
             document_requested: AtomicBool::new(false),
             document_fetch_order: Mutex::new(0),
             connected: Value::new(false),
-            wake: Notify::new(),
-            #[cfg(test)]
-            before_idle_wait: Mutex::new(None),
-            admission: Mutex::new(()),
-            closed: AtomicBool::new(false),
-            stopping,
-            runtime: Mutex::new(None),
-            document_tasks: Mutex::new(Vec::new()),
-            shutdown: Mutex::new(None),
-            shutdown_task: Mutex::new(None),
+            wake: Arc::clone(&wake),
         }));
-        let task = tokio::spawn(run(Arc::clone(&relay.0)));
-        *relay.0.runtime.lock().expect("relay runtime lock poisoned") = Some(task);
+        tokio::spawn(run(Arc::downgrade(&relay.0), wake));
         relay
     }
 
     pub fn send(&self, event: NostrEvent) -> Send {
-        let _admission = self
-            .0
-            .admission
-            .lock()
-            .expect("relay admission lock poisoned");
         let (answer, receiver) = oneshot::channel();
         let event_id = event.id;
         let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
-        let progress = Value::new(SendProgress::default());
-        if self.0.closed.load(Ordering::Acquire) {
-            drop(answer);
-            return Send {
-                answer: Some(receiver),
-                progress,
-                event_id,
-                demand,
-                inner: Arc::clone(&self.0),
-            };
-        }
         let progress = {
             let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
             pending
@@ -301,6 +278,7 @@ impl Relay {
                 .get_mut(&event_id)
                 .expect("pending event was inserted");
             pending.answers.retain(|answer| !answer.sender.is_closed());
+            let progress = Value::new(SendProgress::default());
             pending.answers.push(PendingAnswer {
                 demand,
                 sender: answer,
@@ -310,7 +288,7 @@ impl Relay {
             });
             progress
         };
-        self.0.wake.notify_one();
+        self.0.wake.notify.notify_one();
         Send {
             answer: Some(receiver),
             progress,
@@ -323,26 +301,10 @@ impl Relay {
     /// Retains one ordinary Nostr REQ. Events remain ordinary full records on
     /// the relay's record channel; EOSE never completes this demand.
     pub fn request(&self, filters: Vec<Filter>) -> Req {
-        let _admission = self
-            .0
-            .admission
-            .lock()
-            .expect("relay admission lock poisoned");
         let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
         let progress = Value::new(ReqProgress::default());
-        if self.0.closed.load(Ordering::Acquire) {
-            let _ = progress.set(ReqProgress {
-                state: ReqState::Closed("fava shut down".into()),
-                eose: false,
-            });
-            return Req {
-                demand,
-                inner: Arc::clone(&self.0),
-                progress,
-            };
-        }
         move_demand(&self.0, demand, progress.clone(), filters);
-        self.0.wake.notify_one();
+        self.0.wake.notify.notify_one();
         Req {
             demand,
             inner: Arc::clone(&self.0),
@@ -361,122 +323,12 @@ impl Relay {
     /// The NIP-11 document, fetched once on first observation and again when
     /// a later connection opens. Observing it does not open a connection.
     pub fn nip11(&self) -> Live<DocumentState> {
-        let fetch = {
-            let _admission = self
-                .0
-                .admission
-                .lock()
-                .expect("relay admission lock poisoned");
-            !self.0.closed.load(Ordering::Acquire)
-                && !self.0.document_requested.swap(true, Ordering::AcqRel)
-        };
-        if fetch {
+        if !self.0.document_requested.swap(true, Ordering::AcqRel) {
             fetch_document(Arc::clone(&self.0));
         }
         self.0.document.live()
     }
 
-    /// Stops new relay work, closes retained REQs and waits for runtime and
-    /// document tasks. Open sends complete with `None`, never a made-up reply.
-    pub fn shutdown(&self) -> impl Future<Output = ()> + std::marker::Send + 'static + use<> {
-        let _admission = self
-            .0
-            .admission
-            .lock()
-            .expect("relay admission lock poisoned");
-        let (mut complete, work) = {
-            let mut shutdown = self
-                .0
-                .shutdown
-                .lock()
-                .expect("relay shutdown lock poisoned");
-            if let Some(complete) = shutdown.as_ref() {
-                (complete.clone(), None)
-            } else {
-                let (done, complete) = watch::channel(false);
-                *shutdown = Some(complete.clone());
-                self.0.closed.store(true, Ordering::Release);
-                self.0.stopping.send_replace(true);
-                self.0.document.close();
-                self.0.wake.notify_waiters();
-                {
-                    let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
-                    pending.clear();
-                }
-                let demand_progress = {
-                    let mut requests = self
-                        .0
-                        .requests
-                        .lock()
-                        .expect("relay requests lock poisoned");
-                    let mut demand_progress = Vec::new();
-                    for request in requests.values_mut() {
-                        set_progress(
-                            request,
-                            ReqProgress {
-                                state: ReqState::Closed("fava shut down".into()),
-                                eose: false,
-                            },
-                        );
-                        demand_progress.extend(request.demands.values().cloned());
-                    }
-                    requests.clear();
-                    demand_progress
-                };
-                // Closing a demand releases consumers' retained Req handles.
-                // Do it after releasing the request map so Req::drop can
-                // detach without re-entering the same lock.
-                for demand in demand_progress {
-                    demand.close();
-                }
-                let runtime = self
-                    .0
-                    .runtime
-                    .lock()
-                    .expect("relay runtime lock poisoned")
-                    .take();
-                let documents = std::mem::take(
-                    &mut *self
-                        .0
-                        .document_tasks
-                        .lock()
-                        .expect("relay document tasks lock poisoned"),
-                );
-                let connected = self.0.connected.clone();
-                (complete, Some((done, runtime, documents, connected)))
-            }
-        };
-        if let Some((done, runtime, documents, connected)) = work {
-            let task = tokio::spawn(async move {
-                if let Some(runtime) = runtime {
-                    let _ = runtime.await;
-                }
-                for document in documents {
-                    document.abort();
-                    let _ = document.await;
-                }
-                // The run loop above has already returned, so any acquired
-                // transport session has already reached its physical
-                // completion and published `false`; closing here cannot
-                // precede that publish.
-                connected.close();
-                done.send_replace(true);
-            });
-            *self
-                .0
-                .shutdown_task
-                .lock()
-                .expect("relay shutdown task lock poisoned") = Some(task);
-        }
-        async move {
-            while !*complete.borrow() {
-                complete
-                    .changed()
-                    .await
-                    .expect("relay shutdown task ended before completion");
-            }
-        }
-    }
 }
 
 fn note_connection_opened(inner: &Arc<Inner>) {
@@ -486,13 +338,6 @@ fn note_connection_opened(inner: &Arc<Inner>) {
 }
 
 fn fetch_document(inner: Arc<Inner>) {
-    let _admission = inner
-        .admission
-        .lock()
-        .expect("relay admission lock poisoned");
-    if inner.closed.load(Ordering::Acquire) {
-        return;
-    }
     let fetch_order = {
         let mut latest = inner
             .document_fetch_order
@@ -504,7 +349,7 @@ fn fetch_document(inner: Arc<Inner>) {
     let transport = Arc::clone(&inner.transport);
     let relay = inner.relay.clone();
     let task_inner = Arc::clone(&inner);
-    let task = tokio::spawn(async move {
+    tokio::spawn(async move {
         let result = transport.document(relay).await;
         let latest = task_inner
             .document_fetch_order
@@ -525,15 +370,8 @@ fn fetch_document(inner: Arc<Inner>) {
             Err(_) if matches!(task_inner.document.snapshot().as_ref(), Some(Ok(_))) => return,
             Err(error) => Err(error.to_string()),
         };
-        if !task_inner.closed.load(Ordering::Acquire) {
-            let _ = task_inner.document.set(Some(state));
-        }
+        let _ = task_inner.document.set(Some(state));
     });
-    inner
-        .document_tasks
-        .lock()
-        .expect("relay document tasks lock poisoned")
-        .push(task);
 }
 
 fn detach_demand(inner: &Inner, demand: u64) {
@@ -582,40 +420,42 @@ fn set_progress(request: &mut Request, progress: ReqProgress) {
     }
 }
 
-async fn run(inner: Arc<Inner>) {
+/// Runs for as long as at least one `Relay` handle (hence a strong `Inner`)
+/// exists. Holds only a `Weak<Inner>` plus the small, cycle-free `Wake`
+/// handle, so the last `Relay` handle dropping runs `Drop for Inner`, which
+/// flips `wake.closed` and wakes this loop; it then fails to upgrade (or
+/// observes `closed`) and returns, ending the task — ordinary last-handle
+/// cleanup, not a reintroduced shutdown signal.
+async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
     let mut connection = 0;
-    let mut stopping = inner.stopping.subscribe();
+    let mut closed = wake.closed.subscribe();
     loop {
-        if inner.closed.load(Ordering::Acquire) || *stopping.borrow() {
+        if *closed.borrow() {
             return;
         }
-        discard_cancelled(&inner);
-        if !has_demand(&inner) {
-            #[cfg(test)]
-            let before_idle_wait = inner
-                .before_idle_wait
-                .lock()
-                .expect("relay idle-wait test hook poisoned")
-                .take();
-            #[cfg(test)]
-            if let Some((reached, release)) = before_idle_wait {
-                let _ = reached.send(());
-                let _ = release.await;
-            }
+        let Some(strong) = inner.upgrade() else {
+            return;
+        };
+        discard_cancelled(&strong);
+        if !has_demand(&strong) {
+            // Release the strong handle before an indefinite wait: holding it
+            // here would keep `Inner` alive forever once the last `Relay`
+            // handle is gone, defeating the exit this loop exists to take.
+            drop(strong);
             tokio::select! {
-                _ = inner.wake.notified() => {}
-                _ = stopping.changed() => return,
+                _ = wake.notify.notified() => {}
+                _ = closed.changed() => return,
             }
             continue;
         }
-        note_send_attempt(&inner);
-        let connect = inner.transport.connect(inner.relay.clone());
+        note_send_attempt(&strong);
+        let connect = strong.transport.connect(strong.relay.clone());
         tokio::pin!(connect);
         let result = loop {
             tokio::select! {
-                _ = stopping.changed() => return,
-                _ = inner.wake.notified() => {
-                    if inner.closed.load(Ordering::Acquire) {
+                _ = closed.changed() => return,
+                _ = wake.notify.notified() => {
+                    if *closed.borrow() {
                         return;
                     }
                 }
@@ -623,12 +463,12 @@ async fn run(inner: Arc<Inner>) {
             }
         };
         let Ok(session) = result else {
-            if inner.closed.load(Ordering::Acquire) {
+            if *closed.borrow() {
                 return;
             }
             tokio::select! {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
-                _ = stopping.changed() => return,
+                _ = closed.changed() => return,
             }
             continue;
         };
@@ -638,39 +478,39 @@ async fn run(inner: Arc<Inner>) {
             completion,
         } = session;
         connection += 1;
-        let _ = inner.connected.set(true);
-        note_connection_opened(&inner);
-        if write_pending_until_stopped(&inner, &writer, connection, &mut stopping)
+        let _ = strong.connected.set(true);
+        note_connection_opened(&strong);
+        if write_pending_until_stopped(&strong, &writer, connection, &mut closed)
             .await
             .is_ok()
-            && !inner.closed.load(Ordering::Acquire)
-            && has_session_work(&inner, connection)
+            && !*closed.borrow()
+            && has_session_work(&strong, connection)
         {
             loop {
-                if inner.closed.load(Ordering::Acquire) {
+                if *closed.borrow() {
                     break;
                 }
                 tokio::select! {
-                    _ = stopping.changed() => break,
-                    _ = inner.wake.notified() => {
-                        if inner.closed.load(Ordering::Acquire)
-                            || write_pending_until_stopped(&inner, &writer, connection, &mut stopping).await.is_err()
-                            || !has_session_work(&inner, connection)
+                    _ = closed.changed() => break,
+                    _ = wake.notify.notified() => {
+                        if *closed.borrow()
+                            || write_pending_until_stopped(&strong, &writer, connection, &mut closed).await.is_err()
+                            || !has_session_work(&strong, connection)
                         {
                             break;
                         }
                     },
                     frame = incoming.recv() => match frame {
-                        Some(Ok(frame)) => if !receive(&inner, frame, connection) { break; },
+                        Some(Ok(frame)) => if !receive(&strong, frame, connection) { break; },
                         Some(Err(_)) | None => break,
                     }
                 }
             }
         }
         completion.await;
-        let _ = inner.connected.set(false);
-        disconnect_pending(&inner, connection);
-        disconnect_requests(&inner);
+        let _ = strong.connected.set(false);
+        disconnect_pending(&strong, connection);
+        disconnect_requests(&strong);
     }
 }
 
@@ -678,14 +518,14 @@ async fn write_pending_until_stopped(
     inner: &Inner,
     writer: &Arc<dyn crate::TransportWriter>,
     connection: u64,
-    stopping: &mut watch::Receiver<bool>,
+    closed: &mut watch::Receiver<bool>,
 ) -> Result<(), ()> {
-    if *stopping.borrow() {
+    if *closed.borrow() {
         return Err(());
     }
     tokio::select! {
         result = write_pending(inner, writer, connection) => result,
-        changed = stopping.changed() => {
+        changed = closed.changed() => {
             let _ = changed;
             Err(())
         }
@@ -958,8 +798,6 @@ mod tests {
         permits: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>>,
     }
 
-    struct ErrorWriter;
-
     fn record_sink(records: mpsc::UnboundedSender<EventRecord>) -> RecordSink {
         Arc::new(move |record| {
             let _ = records.send(record);
@@ -992,12 +830,6 @@ mod tests {
                     .await
                     .ok_or_else(|| TransportError::new("test connection closed"))
             })
-        }
-    }
-
-    impl TransportWriter for ErrorWriter {
-        fn write(&self, _: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-            Box::pin(async { Err(TransportError::new("controlled write failure")) })
         }
     }
 
@@ -1464,193 +1296,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_closes_retained_requests_and_leaves_sends_unanswered() {
-        let (connects, mut requested) = mpsc::unbounded_channel();
-        let relay = Relay::new(
-            RelayUrl::parse("wss://relay.example").unwrap(),
-            Arc::new(TestTransport { connects }),
-            discarded_records(),
-        );
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
-        let send = relay.send(event("shutdown"));
-        let connect = requested.recv().await.unwrap();
-        let (_writes, _incoming, session) = session();
-        assert!(connect.send(session).is_ok());
-
-        let mut document = relay.nip11();
-        relay.shutdown().await;
-
-        assert_eq!(send.await, None);
-        assert!(matches!(
-            request.progress().snapshot().state,
-            ReqState::Closed(ref message) if message == "fava shut down"
-        ));
-        let closed = request.progress().snapshot();
-        request.filters(vec![Filter::new().kind(Kind::Metadata)]);
-        assert_eq!(*request.progress().snapshot(), *closed);
-        assert!(request.progress().changes().changed().await.is_err());
-        assert_eq!(relay.send(event("after shutdown")).await, None);
-        assert!(document.changed().await.is_err());
-        assert!(relay.nip11().changed().await.is_err());
-    }
-
-    #[tokio::test]
-    async fn shutdown_survives_the_idle_check_to_wait_registration_handoff() {
-        let (connects, _requested) = mpsc::unbounded_channel();
-        let relay = Relay::new(
-            RelayUrl::parse("wss://relay.example").unwrap(),
-            Arc::new(TestTransport { connects }),
-            discarded_records(),
-        );
-        let initial = relay
-            .0
-            .runtime
-            .lock()
-            .expect("relay runtime lock poisoned")
-            .take()
-            .unwrap();
-        initial.abort();
-        let _ = initial.await;
-
-        let (reached, handoff) = oneshot::channel();
-        let (release, continue_wait) = oneshot::channel();
-        *relay
-            .0
-            .before_idle_wait
-            .lock()
-            .expect("relay idle-wait test hook poisoned") = Some((reached, continue_wait));
-        let runtime = tokio::spawn(run(Arc::clone(&relay.0)));
-        *relay.0.runtime.lock().expect("relay runtime lock poisoned") = Some(runtime);
-        handoff.await.unwrap();
-
-        let shutdown = relay.shutdown();
-        release.send(()).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(1), shutdown)
-            .await
-            .expect("durable stop wakes an idle runtime after the notify handoff");
-    }
-
-    #[tokio::test]
-    async fn abandoned_shutdown_cancels_a_blocked_write_and_waits_for_physical_completion() {
-        let (connects, mut requested) = mpsc::unbounded_channel();
-        let relay = Relay::new(
-            RelayUrl::parse("wss://relay.example").unwrap(),
-            Arc::new(TestTransport { connects }),
-            discarded_records(),
-        );
-        let _request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
-        let session = requested.recv().await.unwrap();
-        let (writes, mut written) = mpsc::unbounded_channel();
-        let (_permits, permitted) = mpsc::unbounded_channel();
-        let (_incoming, received) = mpsc::channel(1);
-        let (completion_started, started) = oneshot::channel();
-        let (completed, completion) = oneshot::channel();
-        assert!(
-            session
-                .send(TransportSession {
-                    writer: Arc::new(GateWriter {
-                        writes,
-                        permits: Arc::new(tokio::sync::Mutex::new(permitted)),
-                    }),
-                    incoming: received,
-                    completion: Box::pin(async move {
-                        let _ = completion_started.send(());
-                        let _ = completion.await;
-                    }),
-                })
-                .is_ok()
-        );
-        assert!(matches!(
-            written.recv().await,
-            Some(OutboundFrame::Req { .. })
-        ));
-
-        let initiating = relay.shutdown();
-        let shutdown = relay.shutdown();
-        tokio::pin!(shutdown);
-        drop(initiating);
-        started.await.unwrap();
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), &mut shutdown,)
-                .await
-                .is_err()
-        );
-        completed.send(()).unwrap();
-        shutdown.await;
-    }
-
-    #[tokio::test]
-    async fn every_acquired_session_completes_after_initial_failure_or_no_work() {
-        let (connects, mut requested) = mpsc::unbounded_channel();
-        let relay = Relay::new(
-            RelayUrl::parse("wss://relay.example").unwrap(),
-            Arc::new(TestTransport { connects }),
-            discarded_records(),
-        );
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
-        let session = requested.recv().await.unwrap();
-        let (_incoming, received) = mpsc::channel(1);
-        let (failed_completed, failed_completion) = oneshot::channel();
-        assert!(
-            session
-                .send(TransportSession {
-                    writer: Arc::new(ErrorWriter),
-                    incoming: received,
-                    completion: Box::pin(async move {
-                        let _ = failed_completed.send(());
-                    }),
-                })
-                .is_ok()
-        );
-        failed_completion.await.unwrap();
-
-        let next = requested.recv().await.unwrap();
-        drop(request);
-        let (writes, _written) = mpsc::unbounded_channel();
-        let (_incoming, received) = mpsc::channel(1);
-        let (idle_completed, idle_completion) = oneshot::channel();
-        assert!(
-            next.send(TransportSession {
-                writer: Arc::new(TestWriter(writes)),
-                incoming: received,
-                completion: Box::pin(async move {
-                    let _ = idle_completed.send(());
-                }),
-            })
-            .is_ok()
-        );
-        idle_completion.await.unwrap();
-        relay.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn shutdown_owns_an_in_flight_document_after_the_first_waiter_is_dropped() {
-        let (connects, _connections) = mpsc::unbounded_channel();
-        let (documents, mut requested) = mpsc::unbounded_channel();
-        let relay = Relay::new(
-            RelayUrl::parse("wss://relay.example").unwrap(),
-            Arc::new(DocumentTransport {
-                connects,
-                documents,
-            }),
-            discarded_records(),
-        );
-        let mut document = relay.nip11();
-        let pending = requested.recv().await.unwrap();
-
-        let initiating = relay.shutdown();
-        drop(initiating);
-        relay.shutdown().await;
-
-        assert!(
-            pending
-                .send(Ok(Some(serde_json::json!({"name": "late"}))))
-                .is_err()
-        );
-        assert!(document.changed().await.is_err());
-    }
-
-    #[tokio::test]
     async fn refiltering_one_shared_request_keeps_the_other_on_its_old_wire_id() {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport { connects });
@@ -1935,66 +1580,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_does_not_close_connected_synchronously_and_publishes_false_from_physical_completion()
-     {
-        let (connects, mut requested) = mpsc::unbounded_channel();
+    async fn idle_run_task_ends_after_the_last_relay_handle_drops() {
+        let (connects, _requested) = mpsc::unbounded_channel();
         let relay = Relay::new(
             RelayUrl::parse("wss://relay.example").unwrap(),
             Arc::new(TestTransport { connects }),
             discarded_records(),
         );
-        let _request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
-        let session = requested.recv().await.unwrap();
-        let (writes, mut written) = mpsc::unbounded_channel();
-        let (_permits, permitted) = mpsc::unbounded_channel();
-        let (_incoming, received) = mpsc::channel(1);
-        let (completion_started, started) = oneshot::channel();
-        let (completed, completion) = oneshot::channel();
-        assert!(
-            session
-                .send(TransportSession {
-                    writer: Arc::new(GateWriter {
-                        writes,
-                        permits: Arc::new(tokio::sync::Mutex::new(permitted)),
-                    }),
-                    incoming: received,
-                    completion: Box::pin(async move {
-                        let _ = completion_started.send(());
-                        let _ = completion.await;
-                    }),
-                })
-                .is_ok()
-        );
-        assert!(matches!(
-            written.recv().await,
-            Some(OutboundFrame::Req { .. })
-        ));
-
-        let connected = relay.connected();
-        assert!(*connected.snapshot());
-
-        let shutdown = relay.shutdown();
-        tokio::pin!(shutdown);
-        started.await.unwrap();
-
-        // Shutdown admission closes retained REQs synchronously (asserted
-        // elsewhere), but must not falsify or close the physical connection
-        // fact before the acquired session actually, physically completes.
-        assert!(*relay.connected().snapshot());
-        assert!(!connected.is_closed());
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), &mut shutdown)
-                .await
-                .is_err()
-        );
-        assert!(*connected.snapshot());
-
-        completed.send(()).unwrap();
-        shutdown.await;
-
-        assert!(connected.is_closed());
-        assert!(!*connected.snapshot());
-        assert!(relay.connected().is_closed());
-        assert!(!*relay.connected().snapshot());
+        // A second, independently spawned `run()` over the same `Inner` and
+        // `Wake`, so this test does not depend on observing the handle
+        // `Relay::new` already spawned internally.
+        let probe = tokio::spawn(run(Arc::downgrade(&relay.0), Arc::clone(&relay.0.wake)));
+        drop(relay);
+        tokio::time::timeout(std::time::Duration::from_secs(1), probe)
+            .await
+            .expect("idle run task did not end after the last Relay handle dropped")
+            .unwrap();
     }
 }

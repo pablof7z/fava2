@@ -61,8 +61,7 @@ impl AccountCommand {
                 let public_key = session
                     .fava()
                     .accounts()
-                    .add_signer(Arc::new(LocalSigner::new(keys)))
-                    .map_err(|error| CommandError::from_error(&error))?;
+                    .add_signer(Arc::new(LocalSigner::new(keys)));
                 Ok(Output::record([("public_key", public_key.into())]))
             }
             Self::Select { public_key } => {

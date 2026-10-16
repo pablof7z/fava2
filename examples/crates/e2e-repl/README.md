@@ -25,9 +25,7 @@ $me = /account add-signer $bob.secret_key
   fava2 error's `Debug` form. At a terminal only, results are indented and
   coloured, errors are red, Tab completes command names and flags, and the prompt
   shows the current account.
-- **Built-ins.** `/expect <actual> <expected>`, `/expect-failure <line>`,
-  `/shutdown` (shuts the app's `Fava` down; lines keep running so closure can be
-  read), `/help`.
+- **Built-ins.** `/expect <actual> <expected>`, `/expect-failure <line>`, `/help`.
 - **Authentication.** The session's `Fava` answers a relay's NIP-42 challenge as the account
   the relay requires, else as the current account, and declines with neither, unless the app
   supplies its own policy with `Commands::auth_policy`.

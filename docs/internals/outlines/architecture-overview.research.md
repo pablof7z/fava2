@@ -249,7 +249,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   claim about crash survival, and not the durable publication store, whose write failure is reported
   at acceptance (`publications.md:1351-1360`).
 
-## 8. Startup, restore, shutdown
+## 8. Startup, restore
 
 - [target] `accounts.md:506-509` (A3): "Accounts keeps nothing across restarts."
 - [target] `publications.md:1550-1559`: restart restores the event and progress needed to resume
@@ -258,11 +258,6 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   record on the same sender before delivery resumes.
 - [current] `crates/fava-publications/src/lib.rs:196-214` (load/emit/resume), `:536-565`
   (resumption re-asks Accounts).
-- [target] `fava.md:413-420` (A18): shutdown is the single completion for the whole assembly;
-  `fava.md:479-482`: Events closes synchronously last. `relays.md:1018-1020` (A24): admission stops
-  at once; open sends resolve with no answer, not a synthetic refusal.
-- [target] `authentication.md:670-687, 703-709`: a pending AUTH decision cannot hold up receiving or
-  shutdown.
 - [current] `crates/fava/src/lib.rs:183-256`: the real stop order — admission closed at call time;
   Publications, Subscriptions, each relay, Routing, Accounts stopped and awaited; the record channel
   drained and its thread joined; then Events closed.

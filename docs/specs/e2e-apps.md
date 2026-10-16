@@ -547,8 +547,7 @@ The user decided these; master does not do them.
   and `/expect-failure <line>`. There is no `dump` of variables for an outside checker, which the
   user sketched on 2026-08-27; a relay's copy is checked by reading it back through fava2 with the
   cache off (`--no-cache`), not at the wire.
-- A16. Every command fails after 30 seconds. `/shutdown` is a built-in that shuts the app's `Fava`
-  down while lines keep running, so closure can be read; end of input shuts it down.
+- A16. Every command fails after 30 seconds.
 - A17. Two things are kept across lines, by one shared number: account watches (`/account watch`,
   `/account changed <number>`) and followed event subscriptions (`/event follow`,
   `/event changed <number>`).
@@ -749,7 +748,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
-| `account` | The account vertical's REPL: generating keys; adding, selecting, clearing and removing accounts through `Accounts`; two watches across a burst of transitions, and closure after `/shutdown`; signing as the current or a named account; publishing as the current or a named account on a fixture relay and reading it back from the relay with the cache off; signing without publishing and publishing an already signed event, including an author absent from Accounts; the refusals with no current account or no signer; a NIP-42 challenge that names the event author; a subscription that follows the current account across a switch. Driven by five checked-in scripts (A18, A21, A35). |
+| `account` | The account vertical's REPL: generating keys; adding, selecting, clearing and removing accounts through `Accounts`; two watches across a burst of transitions; signing as the current or a named account; publishing as the current or a named account on a fixture relay and reading it back from the relay with the cache off; signing without publishing and publishing an already signed event, including an author absent from Accounts; the refusals with no current account or no signer; a NIP-42 challenge that names the event author; a subscription that follows the current account across a switch. Driven by five checked-in scripts (A18, A21, A35). |
 | `reactive-feed` | A REPL (A27) over a feed that stays live as the current account changes: the current account feeds its follow list, whose authors feed their saved groups, and each group's state; relay connections open and close with that demand. |
 | `relay-auth` | A REPL (A33) for NIP-42 where the script is the app's policy: a pending read decision, author-bound publications, a send waiting for a signer, declines, relay rejections, and stale results after reconnect. |
 | `simple-groups` | A REPL (A30) for NIP-29 on two real group relays: group state, metadata and membership changes, one event posted to two groups, saved-group lists, and host keys checked against NIP-11, including a key that appears after the relay was first read. |
@@ -775,7 +774,7 @@ $me = /account add-signer $bob.secret_key
 
 A missing required argument is asked for at the terminal and fails a script (A13). Results are
 JSON (A14). Checks are `/expect` and `/expect-failure` (A15). Every command has a 30-second
-deadline, and `/shutdown` stops fava2 while the session keeps reading (A16). An app defines one
+deadline (A16). An app defines one
 clap command enum that mounts the shared `/key` and `/account` commands beside its own and calls
 `e2e_repl::run`. The engine builds its `Fava` inside the Tokio runtime, as every fava2 owner
 requires: `Publications::new` takes the current runtime once and panics off a runtime, as

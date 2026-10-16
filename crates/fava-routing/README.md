@@ -56,4 +56,4 @@ A read request is `RouteRequest::read(filters, event_references)`; the reference
 
 `RouteRequest::publication(event)` carries the retained `Event` in a shared, fixed snapshot when the route opens, including before signing. `as_publication()` returns that event; `recipients(&Event)` extracts its `p`-tagged public keys. Signing later does not update the request or reopen routing.
 
-A route only grows while held. `RouteState` exposes selected relays and, for reads, their filters; router identity, coverage and order are not consumer state. Dropping the last `Route` handle drops every router's work for it. `Routing::shutdown` closes routes and drops the routers. See [routing](../../docs/specs/routing.md).
+A route only grows while held. `RouteState` exposes selected relays and, for reads, their filters; router identity, coverage and order are not consumer state. Dropping the last `Route` handle drops every router's work for it. See [routing](../../docs/specs/routing.md).

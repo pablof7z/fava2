@@ -781,8 +781,8 @@ approving an entire replacement API.
   objection to source-restricted reads besides the scope and his 2026-09-11 rule that no API is
   kept because of a test. Folding `watch` and `watch_with_options` into one `watch(filters,
   include_history)` is still to do.
-- A13. `Events` has no `query` or `count`: `new`, `accept`, `watch`, `watch_with_options` and
-  `shutdown` are its operations. A test that needs the current records opens a watch and reads its
+- A13. `Events` has no `query` or `count`: `new`, `accept`, `watch` and
+  `watch_with_options` are its operations. A test that needs the current records opens a watch and reads its
   opening records. A `Watch` has no `current()` either: `drain().current` returns the same map.
 - A14. A watch registers before it reads the store, so nothing accepted in between is lost, and its
   opening records are returned together with it.
@@ -815,8 +815,6 @@ approving an entire replacement API.
 - A21. A local producer may pass its own constructed event into the normal event flow without a
   redundant check. The facade/handle placement of that producer call is an API choice, not a second
   admission path.
-- A22. After `shutdown`, Events stops accepting updates and every observation signal closes;
-  a watch keeps its last records readable. Dropping a watch unregisters it.
 - A23. `Clock`, `SystemClock` and `ManualClock` live in `fava-event-model` because stores share them;
   `fava-events` itself reads no clock.
 - A24. Stored events are handed to watches without any trust or validation judgment. A consumer may
@@ -930,7 +928,6 @@ many relays sent it. How this fan-out is measured is in [Verification](verificat
 
 Subscriptions is the only reader of watches ([Subscriptions](subscriptions.md)); routers and apps
 observe through `fava.subscribe`.
-`Events::shutdown()` closes the owner (A22).
 
 ### Requested, not met by master
 

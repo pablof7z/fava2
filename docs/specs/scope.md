@@ -665,7 +665,7 @@ choose whether `Fava` is one non-cloneable owner with separate views or stays cl
 
 2026-09-24 17:44, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. The agent reported that
 the non-cloneable-owner shape was an agent's design, not the user's, and recommended keeping master's
-shape (`Fava` cloneable, shutdown explicit); the user agreed ([Fava](fava.md)).
+shape (`Fava` cloneable); the user agreed ([Fava](fava.md)).
 
 > local events should only qualify if they want to publish in that relay when exclusive_relays is set -- send a subagent to $openspec-propose it
 
@@ -872,7 +872,7 @@ without normalization or rejection (A4, A5). `fava-scope` depends only on
 `Fava` holds configurable defaults and exposes no direct operation doors. Every `sign`, `publish`,
 `query`, `count`, `watch` and `subscribe` call is on a `FavaHandle`. An app gets one by applying an
 explicit scope or calling `fava.default()` for the currently configured scope. `FavaHandle` is
-cloneable and has exactly those six operations; it has no `apply`, `shutdown` or field shorthand.
+cloneable and has exactly those six operations; it has no `apply` or field shorthand.
 `scoped` is the only way to vary one operation's context: there is no `with_account`,
 `only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication input
 (`EventInput`) carries only the event.

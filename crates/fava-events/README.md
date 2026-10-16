@@ -12,16 +12,16 @@ storage formats; relay facts and cached records just arrive as data.
 - Attached read-only sources (`add_source`), folded into every selection unconditionally.
 - One optional cache, given once at construction. Reads are gated per call by `cache: bool`; writes
   happen on every admitted, useful record regardless of that flag.
-- Every open `Observation`. `close`, or `Events::shutdown`, ends its live signals (last snapshot
-  stays readable) without unregistering it; once the last `Observation`/`Occurrences` handle
+- Every open `Observation`. `close` ends its live signals (last snapshot stays readable) without
+  unregistering it; once the last `Observation`/`Occurrences` handle
   retaining that registration drops, it's pruned on a later pass over observations (an `update`,
   `add_source`, a new `observe`, or an expiry sweep — not only an admitted update).
   Each also keeps its own cache snapshot, taken once at open/refilter and never reread after that
   (later updates/expiry can still shrink it or add deletion/newest-coordinate facts to it).
 - One shared expiry deadline across all open observations. When it fires, `Events` retires expired
   records and refreshes every observation on its own, with no new input needed. Construction starts
-  the thread that watches this deadline; `shutdown` closes it and waits for that thread to exit
-  before returning; dropping the last `Events` handle (see below) stops it too, but does not wait.
+  the thread that watches this deadline; dropping the last `Events` handle (see below) stops it,
+  but does not wait for it to exit.
 
 `Events` is a cheap `Clone` handle: an `Arc` to the state above, safe to hand a clone to another
 thread. `Observation` holds its own `Events` clone internally, so dropping every `Events` handle
@@ -53,8 +53,7 @@ A `Live` taken from `observation.records()`, or a `Changes` from `occurrences().
   taken from `records()`, or a `Changes` from `occurrences().changes()`, keeps working after that:
   each holds its own state independent of the registration, so it keeps returning its last value
   and correctly reports closure; it simply never wakes again, since nothing is left to produce a
-  later one. An explicit `close()` or `Events::shutdown` ends live signals the same way, whether or
-  not every handle has dropped.
+  later one.
 - `Events::query`/`count` are the one-shot, non-live form of the same selection: newest-first, ties
   broken by ascending event id; each filter's `limit` applies once every source is combined, never
   per source; `count` ignores limits entirely.
@@ -97,7 +96,6 @@ impl Events {
     fn query(&self, filters: &[Filter], cache: bool, admitted_relays: Option<BTreeSet<RelayUrl>>) -> Vec<EventRecord>
     fn count(&self, filters: &[Filter], cache: bool, admitted_relays: Option<BTreeSet<RelayUrl>>) -> u64
     fn observe(&self, filters: Vec<Filter>, cache: bool, admitted_relays: Option<BTreeSet<RelayUrl>>) -> Observation
-    fn shutdown(&self)
 }
 
 impl Observation {
@@ -476,45 +474,3 @@ events.update(record.clone()); // only delivered if the registration is still li
 assert_eq!(occurrences.next(), Some(record));
 ```
 
-### Shut down
-
-`shutdown` stops admitting further records, closes every open observation's live signals, and waits
-for the expiry thread (State) to exit before returning. After it, `add_source`, `update` and
-`refilter` are no-ops; a later `observe` still gets one populated read of whatever was already
-admitted, but that `Observation` starts out already closed.
-
-```rust
-# use std::sync::Arc;
-# use fava_event_model::{Event, EventRecord, Names, Source, Supporting};
-# use fava_events::Events;
-# use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
-# struct Empty;
-# impl Source for Empty {
-#     fn select(&self, _filters: &[Filter]) -> Vec<EventRecord> {
-#         Vec::new()
-#     }
-#     fn support(&self, _names: &Names) -> Supporting {
-#         Supporting::default()
-#     }
-# }
-# let keys = Keys::generate();
-# fn note(keys: &Keys, content: &str) -> EventRecord {
-#     let signed: nostr::prelude::Event =
-#         EventBuilder::new(Kind::TextNote, content).finalize(keys).unwrap();
-#     EventRecord::new(Arc::new(Event::from(signed)), Default::default())
-# }
-let events = Events::new(None);
-let open_before = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
-events.update(note(&keys, "before shutdown"));
-
-events.shutdown();
-
-events.update(note(&keys, "after shutdown")); // no-op: Events is closed
-events.add_source(Arc::new(Empty)); // no-op: Events is closed
-open_before.refilter(vec![Filter::new().kind(Kind::Metadata)], false, None); // no-op too
-assert_eq!(open_before.records().snapshot().len(), 1); // unchanged: still the pre-shutdown record
-
-let late = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
-assert_eq!(late.records().snapshot().len(), 1); // one populated read of what was already admitted
-assert!(late.records().is_closed()); // but already closed: no further update will reach it
-```

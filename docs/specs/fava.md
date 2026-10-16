@@ -284,10 +284,10 @@ around 22:02 in Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, with
 asking for it.
 
 - An agent found no words of the user's behind that rule, recommended keeping master's shape (`Fava`
-  cloneable, shutdown explicit), dropping the shutdown follow-ups it had proposed, deleting the
+  cloneable), dropping the shutdown follow-ups it had proposed, deleting the
   rule from the standing-rules pad and rewording an e2e plan to say `FavaHandle` instead of
   `View`; the user agreed ("ok", 2026-09-24 17:44, Claude Code session
-  `79136afc-dd51-4119-a299-5ab0699429c6`). Shutdown semantics stay an agent choice (A5).
+  `79136afc-dd51-4119-a299-5ab0699429c6`).
 
 > remove the seocnd door, fine ,and yes, start building that e2e-account-repl thing; all the way, not just part 1
 
@@ -348,10 +348,8 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   `fava` signs that builder as the required account through Accounts and waits for the
   account's signer. That adapter is the only adapter `fava` keeps; `FavaHandle` passes its
   fixed `ResolvedScope` directly to Publications and Subscriptions, without relay-selection logic.
-- A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `shutdown()`
-  closes assembly admission at once and its shared future completes only after Subscriptions,
-  Publications, every managed Relay, Routing and Accounts have stopped; Events then closes
-  synchronously. `Fava` has no drop behaviour of its own.
+- A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `Fava` has no
+  drop behaviour of its own.
 - A6. `Fava` exposes `accounts()` as the one door to account operations. It has no account
   passthroughs; its own `sign` is the scoped signing door (A8).
 - A7. The user's "remove the seocnd door, fine" (2026-09-24 19:55) named `Fava::log_in`. The other
@@ -410,12 +408,6 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   Bob.
 - A17. **Agent assumption (2026-10-14).** `Scoped::publication(id)` is a direct inspection of the
   Publications-owned record. The facade does not retain or reconstruct a second publication view.
-- A18. **Assembly shutdown implementation assumption (2026-10-14).** `Fava::shutdown()` is the
-  single completion for whole assembly shutdown. It starts each owner's own stop operation,
-  waits for those operations, then closes Events. Fava does not enumerate subscription or
-  publication handles, translate owner results, flush caches, or change durable publication
-  intent. A managed relay may still be inspected after closure, but Fava does not construct a new
-  relay after shutdown begins.
 
 ## Design
 
@@ -475,8 +467,3 @@ The app installs its routers on `fava.routing()` after construction. A router th
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`) and the
 subscription types (`Subscription`, `Request`, `Demand`) used by normal scoped operations (A11).
-
-### Shutdown
-
-`Fava::shutdown()` starts whole-Fava closure and resolves after every owner has stopped; Events
-closes synchronously last (A5, A18, [Relays](relays.md) A24).

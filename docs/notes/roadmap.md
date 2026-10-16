@@ -316,7 +316,7 @@ subscriptions, verification) and delete the pad lines they answer. Delete what n
 3. NIP-50 leftovers in the store's conformance suite and benchmark, and the strips in `fava-events` and `fava-subscriptions` (event-store, events, subscriptions reviews). Basis: "completely remove from everything anything related to nip-50 search" (2026-09-15 15:06).
 4. `RelayReply::eose` and the per-relay status rework (subscriptions and relays reviews; M for the status rework). Basis: repo rule "add no compatibility code" (AGENTS.md). Master: `pub eose: bool` is present in `crates/fava-subscriptions/src/lib.rs`.
 5. `Fava::log_in` and the eleven other account passthroughs (accounts, fava, e2e-apps reviews). Basis: "remove the seocnd door, fine" (2026-09-24) and one way of doing a thing. Master: `Fava::log_in` is present in `crates/fava/src/lib.rs`.
-6. `AccountError` becomes an `Error` with `Display`; the post-shutdown panic becomes `AccountError::Closed` (accounts review). Master: no `Display` or `Error` impl for `AccountError` was found in `crates/fava-accounts/src`.
+6. `AccountError` becomes an `Error` with `Display` (accounts review). Master: no `Display` or `Error` impl for `AccountError` was found in `crates/fava-accounts/src`.
 7. `Scope::resolve`, `Scope::new` and their tests; `SqliteEventStore::open` and its refusal tests (scope, event-store reviews). Basis: no API kept for tests. Master: `Scope::resolve` is present.
 8. Old-format refusal tests, the fixture and the `"reasons"` assertion (product, verification, publications reviews). Basis: "I said no more schema versions" (2026-09-01 14:49, above).
 

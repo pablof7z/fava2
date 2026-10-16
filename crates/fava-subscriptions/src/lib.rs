@@ -1,8 +1,7 @@
 //! One retained Events observation and its relay demand.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::ThreadId;
+use std::sync::{Arc, Mutex};
 
 use fava_event_model::EventRecord;
 use fava_events::{Events, Observation, Occurrences as EventOccurrences};
@@ -11,7 +10,6 @@ use fava_relay::{Relay, Req, ReqProgress};
 use fava_routing::{Route, RouteRequest, Routing};
 use fava_scope::ResolvedScope;
 use nostr::prelude::{Filter, PublicKey, RelayUrl};
-use tokio_util::task::TaskTracker;
 
 /// The filters of one read. A live request changes its existing observation
 /// and relay demand; it does not create a second read path.
@@ -117,70 +115,6 @@ pub struct Subscriptions {
     events: Events,
     routing: Routing,
     relay_for: Arc<RelayFor>,
-    owner: Arc<Owner>,
-}
-
-struct Owner {
-    admission: Admission,
-    state: Mutex<OwnerState>,
-    tasks: TaskTracker,
-}
-
-#[derive(Default)]
-struct Admission {
-    state: Mutex<AdmissionState>,
-    available: Condvar,
-}
-
-#[derive(Default)]
-struct AdmissionState {
-    owner: Option<ThreadId>,
-    depth: usize,
-}
-
-struct AdmissionGuard<'a> {
-    admission: &'a Admission,
-    owner: ThreadId,
-}
-
-impl Admission {
-    fn lock(&self) -> AdmissionGuard<'_> {
-        let owner = std::thread::current().id();
-        let mut state = self.state.lock().expect("subscriptions admission poisoned");
-        while state.owner.as_ref().is_some_and(|held| *held != owner) {
-            state = self
-                .available
-                .wait(state)
-                .expect("subscriptions admission poisoned");
-        }
-        state.owner = Some(owner);
-        state.depth += 1;
-        AdmissionGuard {
-            admission: self,
-            owner,
-        }
-    }
-}
-
-impl Drop for AdmissionGuard<'_> {
-    fn drop(&mut self) {
-        let mut state = self
-            .admission
-            .state
-            .lock()
-            .expect("subscriptions admission poisoned");
-        assert_eq!(state.owner, Some(self.owner));
-        state.depth -= 1;
-        if state.depth == 0 {
-            state.owner = None;
-            self.admission.available.notify_one();
-        }
-    }
-}
-
-struct OwnerState {
-    closed: bool,
-    subscriptions: Vec<std::sync::Weak<SubscriptionOwner>>,
 }
 
 impl Subscriptions {
@@ -189,22 +123,10 @@ impl Subscriptions {
             events,
             routing,
             relay_for,
-            owner: Arc::new(Owner {
-                admission: Admission::default(),
-                state: Mutex::new(OwnerState {
-                    closed: false,
-                    subscriptions: Vec::new(),
-                }),
-                tasks: TaskTracker::new(),
-            }),
         }
     }
 
     pub fn subscribe(&self, request: impl Into<Request>, scope: ResolvedScope) -> Subscription {
-        // Routers may synchronously open their own scoped subscriptions while
-        // this admission is held. Nested calls on this thread share the gate;
-        // shutdown and other threads still wait for the whole construction.
-        let _admission = self.owner.admission.lock();
         let request = request.into();
         let filters = request.filters();
         let observation = Arc::new(self.events.observe(
@@ -220,35 +142,25 @@ impl Subscriptions {
             #[cfg(test)]
             refresh_pause: Mutex::new(None),
         });
-        let closed = self
-            .owner
-            .state
-            .lock()
-            .expect("subscriptions owner lock poisoned")
-            .closed;
-        if !closed {
-            refresh(
-                &request,
-                observation.as_ref(),
-                &scope,
-                route.as_ref(),
-                &self.relay_for,
-                &demands,
-            );
-        }
+        refresh(
+            &request,
+            observation.as_ref(),
+            &scope,
+            route.as_ref(),
+            &self.relay_for,
+            &demands,
+        );
         let mut request_changes = request.changes();
         let mut route = route;
         let mut route_changes = route.as_ref().map(|route| route.live().changes());
-        let task = (!closed && (request_changes.is_some() || route_changes.is_some())).then(|| {
+        let task = (request_changes.is_some() || route_changes.is_some()).then(|| {
             let request = request.clone();
             let scope = scope.clone();
             let observation = Arc::clone(&observation);
             let routing = self.routing.clone();
             let relay_for = Arc::clone(&self.relay_for);
             let demands = Arc::clone(&demands);
-            let ticket = self.owner.tasks.token();
             tokio::spawn(async move {
-                let _ticket = ticket;
                 loop {
                     let inputs_changed = tokio::select! {
                         result = async { match &mut request_changes { Some(changes) => changes.changed().await, None => std::future::pending().await } } => if result.is_err() { return; } else { true },
@@ -269,45 +181,7 @@ impl Subscriptions {
             demands,
             task: Mutex::new(task),
         });
-        let stopped = {
-            let mut state = self
-                .owner
-                .state
-                .lock()
-                .expect("subscriptions owner lock poisoned");
-            state
-                .subscriptions
-                .retain(|subscription| subscription.strong_count() != 0);
-            state.subscriptions.push(Arc::downgrade(&owner));
-            state.closed
-        };
-        if stopped {
-            owner.stop();
-        }
         Subscription { owner }
-    }
-
-    /// Stops every retained subscription and waits for its live request work.
-    pub fn shutdown(&self) -> impl std::future::Future<Output = ()> + Send + 'static + use<> {
-        let _admission = self.owner.admission.lock();
-        let subscriptions = {
-            let mut state = self
-                .owner
-                .state
-                .lock()
-                .expect("subscriptions owner lock poisoned");
-            state.closed = true;
-            std::mem::take(&mut state.subscriptions)
-        };
-        self.owner.tasks.close();
-        for subscription in subscriptions
-            .into_iter()
-            .filter_map(|subscription| subscription.upgrade())
-        {
-            subscription.stop();
-        }
-        let tasks = self.owner.tasks.clone();
-        async move { tasks.wait().await }
     }
 }
 
@@ -543,7 +417,7 @@ impl Occurrences {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+    use std::sync::{Arc, mpsc as std_mpsc};
     use std::time::Duration;
 
     use fava_event_model::{Event, EventRecord};
@@ -702,7 +576,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn current_blocks_old_eose_from_pairing_with_refiltered_records() {
-        let (events, subscriptions, relay, relay_url, mut awaiting) = subscriptions_with_relay();
+        let (events, subscriptions, _relay, relay_url, mut awaiting) = subscriptions_with_relay();
         let old = Keys::generate();
         let replacement = Keys::generate();
         let old_record = observed_record(&old, "old", &relay_url);
@@ -759,12 +633,11 @@ mod tests {
                 .author(replacement.public_key())]
         );
         assert!(!progress[0].1.value().eose);
-        relay.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn current_never_pairs_an_already_eose_shared_request_with_old_records() {
-        let (events, subscriptions, relay, relay_url, mut awaiting) = subscriptions_with_relay();
+        let (events, subscriptions, _relay, relay_url, mut awaiting) = subscriptions_with_relay();
         let old = Keys::generate();
         let replacement = Keys::generate();
         let old_record = observed_record(&old, "old", &relay_url);
@@ -820,12 +693,11 @@ mod tests {
         assert_eq!(demands[0].filters.as_ref(), &[replacement_filter]);
         assert!(progress[0].1.value().eose);
         drop(shared);
-        relay.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn current_progress_cursor_keeps_a_change_after_its_frozen_level() {
-        let (_events, subscriptions, relay, relay_url, mut awaiting) = subscriptions_with_relay();
+        let (_events, subscriptions, _relay, relay_url, mut awaiting) = subscriptions_with_relay();
         let subscription =
             subscriptions.subscribe(Filter::new().kind(Kind::TextNote), relay_scope(relay_url));
         let (mut outbound, incoming) = connect(&mut awaiting).await;
@@ -853,7 +725,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(changes.snapshot().eose);
-        relay.shutdown().await;
     }
 
     #[test]
@@ -980,62 +851,4 @@ mod tests {
         assert_eq!(records.snapshot().as_ref().as_ref(), &[record]);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn shutdown_waits_for_a_subscription_inside_admission_and_stops_its_live_task() {
-        let events = Events::new(None);
-        let (entered, admitted) = std_mpsc::channel();
-        let (release, blocked) = std_mpsc::channel();
-        let blocked = Arc::new(Mutex::new(blocked));
-        let subscriptions = Subscriptions::new(
-            events,
-            Routing::new(),
-            Arc::new(move |_, _| {
-                entered.send(()).unwrap();
-                blocked.lock().unwrap().recv().unwrap();
-                None
-            }),
-        );
-        let filters = Value::new(vec![nostr::prelude::Filter::new().kind(Kind::TextNote)]);
-        let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
-        let subscribing_owner = subscriptions.clone();
-        let subscribing = tokio::spawn(async move {
-            subscribing_owner.subscribe(
-                Request::live(filters.live()),
-                ResolvedScope::from(Scope {
-                    sources: Sources {
-                        exclusive_relays: Update::set(Some(std::collections::BTreeSet::from([
-                            relay,
-                        ]))),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
-            )
-        });
-        admitted.recv_timeout(Duration::from_secs(1)).unwrap();
-
-        let stopping_owner = subscriptions.clone();
-        let mut stopping = tokio::spawn(async move { stopping_owner.shutdown().await });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), &mut stopping)
-                .await
-                .is_err()
-        );
-        release.send(()).unwrap();
-        let subscription = subscribing.await.unwrap();
-        let mut record_changes = subscription.records().changes();
-        let mut demand_changes = subscription.demands().changes();
-        stopping.await.unwrap();
-        assert!(record_changes.changed().await.is_err());
-        assert!(demand_changes.changed().await.is_err());
-
-        let subscription = subscriptions.subscribe(
-            nostr::prelude::Filter::new().kind(Kind::TextNote),
-            ResolvedScope::default(),
-        );
-        let demands = subscription.demands();
-        let mut changes = demands.changes();
-        assert!(demands.snapshot().is_empty());
-        assert!(changes.changed().await.is_err());
-    }
 }

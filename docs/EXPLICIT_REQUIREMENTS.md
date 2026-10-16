@@ -1496,8 +1496,12 @@ writes:
 - Shutdown: the user never asked for anything about shutdown and does not care about it
   (2026-09-24). An agent had attributed to the user a design in which a non-cloneable `Fava` owns
   shutdown and shuts down when dropped; the user said it was not the user's. The agent recommended
-  keeping master's shape (`Fava` cloneable, shutdown explicit) and dropping its proposed shutdown
-  follow-ups; the user agreed (2026-09-24).
+  keeping master's shape (`Fava` cloneable) and dropping its proposed shutdown
+  follow-ups; the user agreed (2026-09-24). On 2026-10-16, given this standing absence of any user
+  requirement, the explicit shutdown/admission machinery it had grown (`Fava::shutdown`,
+  `Accounts::shutdown`, `Events::shutdown`, `Relay::shutdown`, `Subscriptions::shutdown`,
+  `Routing::shutdown`, `Router::shutdown`, and the e2e REPL's `/shutdown` built-in) was removed
+  entirely; every owner now stops only through its last handle dropping.
 - An agent called the `Fava::log_in` passthrough "a second door" beside Accounts and dropped the e2e
   REPL's log-in command that would use it; the user answered "remove the seocnd door, fine"
   (2026-09-24). The user did not say whether this also removes `Fava`'s other account passthroughs.

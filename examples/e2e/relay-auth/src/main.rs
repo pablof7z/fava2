@@ -429,7 +429,9 @@ impl SendCommand {
                 let sent = (&mut flight.0)
                     .await
                     .map_err(|error| CommandError::from_error(&error))?
-                    .ok_or_else(|| CommandError::new("fava shut down before the relay answered"))?;
+                    .ok_or_else(|| {
+                        CommandError::new("send was released or discarded before the relay answered")
+                    })?;
                 Ok(Output::record([
                     ("send", send.into()),
                     ("accepted", matches!(sent, Sent::Accepted { .. }).into()),
