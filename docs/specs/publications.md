@@ -138,8 +138,8 @@ agent's visualization of the publishing flow.
 
 2026-08-12 10:17, Codex session `019ff524-d366-7402-9195-71d530f8ebb8`. *Predecessor*, answering
 an agent's claim that an event waiting for an unavailable signer cannot be shown. The waiting event
-is shown; the user would rather its signature were empty than all zeros. Master uses all zeros
-(A4).
+is shown; the user would rather its signature were empty than all zeros. Master's retained
+signature is absent (A4).
 
 > … 10. group.publish, also taking engine, and authorPubkeyKey is stupid, same concept: should just use the active signer by default or accepts a signer when it will be signed with something else.
 > 11. kind of an addendum, but perhaps it would be better if EventBuilder allowed receiving a signer, and by consequence anything build on top of it like chat() or hwatever -- instead of group.publish(). What I'm thinking is, that we currently (I think) if we are offline and we attempt to publish an event and we are using a nip46 signer, we need to distribute the unsigned event (we don't have a signature from the remote signer until we go online, but if I say "hello" in a chat, while offline, it should show up on anything that has an nmp.observe() that matches it. But, obviously, it must carry the right pubkey, even though I don't have a signature yet. …
@@ -1251,26 +1251,32 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
   plus a counter), distinct from the event id; the app supplies no id. It is allocated only after
   every check has passed, so no `PublishError` names an id.
-- A2. A builder's author is the scope's account, else the current account; with neither, the
-  publish returns `PublishError::NoCurrentAccount`. An input `Event` keeps its own author.
+- A2. An unsigned event signs as the account `scope.account()` resolves to, else the event's own
+  `pubkey`. A signed input `Event` keeps its own author unchanged.
 - A3. Admission selects the author and asks the event builder to finalize the unsigned payload
   once, including its time and id. Publications does not independently calculate or check the id,
   normalize tags, or reconstruct the payload. Signing attaches the signature to that payload,
   so an event written offline keeps its authoring time and id. The exact builder/signing types
   are implementation choices, not new consumer requirements.
-- A4. Until it is signed, the retained event carries an all-zero Schnorr signature. Open: the user
-  wished the pending signature were null, empty or "signature-pending" (predecessor, 2026-08-12)
-  and called the pre-signature value an event with "an empty sig field" (2026-09-15); the `nostr`
-  `Event` type has no empty signature, and the user has not ruled on the all-zero form.
-- A5. An input `Event` whose signature is all zeros is signed like a builder. Any other input
-  `Event` goes straight to Events acceptance and is never signed again; its signature is not
+- A4. Until it is signed, the retained event's signature is absent:
+  `fava_event_model::Event.sig: Option<Signature>` holds `None` before signing. This is what the
+  user's predecessor wish for a null, empty or "signature-pending" pending value (2026-08-12) and
+  for "an empty sig field" (2026-09-15) describes, now realized directly in the retained type.
+- A5. An input `Event` whose signature is absent (`sig: None`) is signed like a builder. Any other
+  input `Event` goes straight to Events acceptance and is never signed again; its signature is not
   checked at admission; the source trust boundary is open in A8.
-- A6. A builder or all-zero `Event` whose author has no signer attached in Accounts is refused
-  before admission with `PublishError::NoSigner`, so publishing as an account that cannot sign fails
-  at once. An attached signer that is unavailable is admitted and waits: Publications asks
-  `Accounts::wait_and_sign`, which signs once the signer is available. A publication exposes no
-  signing state of its own: waiting shows as the all-zero signature, and whether the signer is
-  available is read from [Accounts](accounts.md).
+- A6. A builder or unsigned `Event` admits whether or not its author has any signer attached yet;
+  `fava-publications` asks `Accounts::wait_and_sign`, which waits — signer available or not — until
+  one answers. A publication exposes no signing state of its own: waiting shows as an absent
+  signature (`sig: None`), and whether the signer is available is read from [Accounts](accounts.md).
+  An older ledger quote agrees that publishing through a read-only session fails immediately (an
+  agent asked; the user agreed, 2026-09-07) — later, by date, than the offline-first material
+  current code actually follows (the event "becomes immediately visible (as unsigned if the signer
+  is not yet available ...)", 2026-09-03). Later still, the no-recheck ruling (2026-10-01, see A7)
+  and the broader instruction to default to fewer checks ("err on the side of NOT checking things
+  rather than on pre-emptive checking/validating things", 2026-10-10, named as applying to
+  Publications) push the other way. That three-dated tension is open, not decided here; nothing new
+  is invented to close it, and "read-only session" is not redefined beyond the ledger's own words.
 - A7. Publications asks Accounts for the fixed payload's signature and continues when it arrives;
   it does not compare returned payload fields or verify the signature again. A signing error must
   be visible to the app somehow; no interface for that is settled, and none is invented here to
@@ -1367,9 +1373,8 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   ([Verification](verification.md) A16, [Product](product.md) A9).
   The synchronous `PublicationStore` boundary loads records with `load()` and saves the one
   publication that changed with `save(PublicationRecord)`, including its terminal state. The canonical
-  `PublicationRecord` carries the event, public `PublicationProgress`, routing state, destinations and
-  relay answers; app-defined `published()` is derived alongside it. The record exposes the
-  Publications-owned terminal classification, so the adapter does not recreate that rule.
+  `PublicationRecord` carries the event, routing state, destinations and
+  relay answers; app-defined `published()` is derived alongside it.
   Status alone cannot resume signing or delivery. A whole-store persisted revision, opaque
   owner-map envelope, public core codec and embedded file store are removed.
   Runtime snapshots and revision signals still serve observation. The current caller contracts
@@ -1404,9 +1409,9 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   NIP-10 kind-1 reply to a kind-1 target and a NIP-22 kind-1111 comment to anything else.
   `repost(&RepostTarget)` builds a kind-6 repost of a kind-1 target and kind 16 otherwise, and needs
   a relay hint. `EventTarget::from_record` takes the relay hint from a record with exactly one relay
-  source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target that carries a signature
-  (not the all-zero placeholder of an unsigned local publication), so a repost never embeds an
-  unsigned event; it does not verify the signature again, since events are verified once, at ingest
+  source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target whose `sig` is
+  `Some` — an unsigned local publication's `sig` is `None` — so a repost always embeds a signed
+  event; it does not verify the signature again, since events are verified once, at ingest
   (`ConstructionError::UnsignedTarget`). They are free functions and a trait, not
   methods of a fava builder type. No mention substitution in content exists.
 - A23. For a routed publication, Publications passes its existing event information through
@@ -1478,16 +1483,16 @@ while publication.changed().await {
 ### One publication
 
 `PublicationState` is everything a publication is: `id()`, `author()`, `routing()` (whether
-routers may still add relays), `event()`, `error()` (`PublicationError::Signing` or
-`PublicationError::Event`), `destinations()`, `answers()` and `answer(relay)` (A9),
-`is_terminal()` and `published()` (A13, A13a). The event
-exists from admission; before signing it has an all-zero signature (A4). The adapter's
-`PublicationRecord` carries `PublicationProgress` (signing, accepting, accepted, failed);
+routers may still add relays), `event()`, `destinations()`, `answers()` and `answer(relay)` (A9),
+`is_terminal()` and `published()` (A13, A13a). A runtime signing failure must be visible to the app
+somehow; no interface for that is settled (A7). The event
+exists from admission; before signing its signature is absent (A4). The adapter's
+`PublicationRecord` carries what its owner needs to resume it;
 the runtime observation exposes the deliberate getters above rather than mutable record access.
 
 ### Signing and acceptance
 
-For a builder or all-zero event, Publications asks `Accounts::wait_and_sign` and keeps waiting
+For a builder or unsigned event, Publications asks `Accounts::wait_and_sign` and keeps waiting
 while the signer is unavailable (A6). Its signature completes the fixed payload (A7). The
 retained full record is updated in Publications; relay delivery and any Events composition consume
 that producer independently. An event already signed at admission skips signing (A5). Each

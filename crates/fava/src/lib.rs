@@ -1,4 +1,5 @@
 //! Thin assembly. Domain owners retain their own state and operations.
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
