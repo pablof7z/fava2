@@ -4,22 +4,24 @@ Plans `docs/internals/architecture-overview.md`. For each section: what it teach
 illustrations it uses. Citations and implementation-status labels live separately in
 `architecture-overview.research.md`.
 
-**Teaches:** which owner holds what, and how one app operation crosses crates. **Depth:**
-responsibilities, cross-crate dependencies, app-visible flows, offline behavior, lifecycle — the
-finished design. **Not covered:** single-crate internals (SQLite schema, publication store layout,
-WebSocket framing), API spellings for unsettled interfaces, status beyond §9.
+**Teaches:** which owner holds what, and how one app operation crosses crates.
+**Depth:** responsibilities, cross-crate dependencies, app-visible flows, offline behavior,
+lifecycle — the finished design.
+**Not covered:** a single crate's own internals (storage schemas, store file layouts, WebSocket
+framing), API spellings for unsettled interfaces, status beyond §9.
 
-**Opening.** The four mechanisms the whole document rests on: one scope per operation, one event
-level, one record sink, one way to observe a value.
+**Opening.** What the app supplies, split between runtime pieces (accounts and signers, a
+transport) and the stores that carry data across a restart. Then the four mechanisms the design
+rests on: one scope per operation, one event level, one record sink, one way to observe a value.
 
 ---
 
 ## 1. The owners
 
-Teaches the crate map and the boundaries the later sections cross: Events' world is events and relay
-URLs; the cache is a physical boundary behind it; Accounts is the one signing door; a `Relay` is one
-connection; the registry owns the relay set's lifetime while demand lives on each relay; `fava` is
-assembly.
+Teaches the crate map, and the two distinctions the table alone does not carry: the registry
+creates relays and bounds their lifetime while connection demand lives on each relay, and `fava`
+holds assembly and lifecycle state but no domain state. Also where protocol and router crates
+attach — Outbox on the full `fava` surface, Fallback on the routing engine alone.
 
 - Owner table — owns / built on, one row per crate.
 - Dependency figure — everything pointing down into the three leaf crates.
@@ -28,30 +30,32 @@ assembly.
 ## 2. A scope is one operation's context
 
 Teaches scope → handle → operations as methods on it, what each field selects, and that an
-operation's scope reaches the reads its helpers open.
+operation's scope reaches the reads its helpers open. The work set and the admission set are
+separate things, and each gets its own short passage.
 
 - Real `fava.scoped(...)` + `subscribe` sample.
-- Field table, with the work-set versus admission-set split called out under it.
+- Field table, with work set versus admission set spelled out under it.
 - `fava-follows`' signature as the helper-scope mechanism.
 
 ## 3. Reading events
 
 Teaches Events as the sole owner of matching, replacement, deletion, expiry, counts and relay
-admission; the relay-fact map as the one provenance vocabulary; ephemeral events as occurrences
-rather than retained state; the cache as one contributor to a read.
+admission; the relay-fact map as the one provenance vocabulary, with an observed timestamp coming
+from an arriving event or from that relay's `OK` true; ephemeral events as occurrences rather than
+retained state; the cache as one contributor to a read.
 
-- Cross-crate trace: `subscribe` → observation + route → REQ → verify at the edge → sink → drain →
-  `Events::update` → wake → app read. The document's centerpiece flow.
+- Cross-crate trace: `subscribe` → observation + route → REQ → verification at the receiving
+  connection → sink → drain → `Events::update` → wake → the app's bound records view.
 - Selection figure — one-shot and live reads meeting at one combined selection.
 - Relay-fact table (absent / intended / observed), ordinary versus exclusive read.
-- One id, three arrivals: unsigned → signed → observed back.
+- One id, three arrivals: unsigned → signed → observed.
 - Rule-ownership table.
 
 ## 4. Observing a value
 
-Teaches snapshot-and-wake: one current value per producer, payload-less wakes, coalescing, derived
-values recomputed on read, a view outliving the handle that opened it, and reactive filters as the
-capability this buys.
+Teaches snapshot-and-wake: one current value per producer, advisory payload-less wakes, coalescing,
+a view as a cursor that a reader binds once, derived values recomputed on read, a view outliving the
+handle that opened it, and reactive filters as the capability this buys.
 
 - Producer-to-views sequence figure.
 - "Everything observed the same way" table.
@@ -59,7 +63,8 @@ capability this buys.
 ## 5. Publishing
 
 Teaches acceptance as durable intent before any network operation, signing and routing proceeding
-independently, delivery as a relay fact only, and the shared sink carrying both producers.
+independently, a returned signing error as a runtime fact that changes neither intent nor answers,
+delivery as a relay fact only, and the shared sink carrying both producers.
 
 - Accept → sign → route → send figure.
 - Signing-state table: not asked / waiting / errored / stopped / signed-then-refused.
@@ -67,31 +72,35 @@ independently, delivery as a relay fact only, and the shared sink carrying both 
 
 ## 6. Reaching relays
 
-Teaches Routing answering from memory and growing, connection identity as `(URL, required account)`,
-passive observation, request sharing and the never-rewritten rule, and AUTH as an ordered async
-policy chain that blocks nothing.
+Teaches Routing answering from memory and growing, connection identity as `(URL, required
+account)` with the required account constraining which account may authenticate rather than whether
+one does, passive observation, request sharing and the never-rewritten rule, and AUTH as an ordered
+async policy chain that blocks nothing — falling through on no decision, ending on a decision either
+way.
 
 - `Outbox::new` + `install` sample.
 - Routing-pass trace: one route growing across two passes.
 - Connection-identity table: one URL, three connections.
-- AUTH timeline: challenge → chain → sign → the relay's answer settles it.
-- Responsibility table.
+- AUTH timeline: challenge → chain → sign → the relay's answer, with open REQs, waiting counts and
+  waiting sends written again on success.
 
 ## 7. Offline
 
 Teaches offline as an ordinary state and the three limits that follow from the mechanics: each
 read's own admission still applies, confirmation takes a relay fact, a cache is one source of
-history. Separates the in-process queued-write guarantee from crash durability and from the
-publication store's contract.
+history. A failed cache read contributes nothing — no candidates and no supporting facts. Separates
+the in-process queued-write guarantee from crash durability and from the publication store's
+contract.
 
 - Offline-to-delivered walkthrough, crossing most sections above.
 - "Observed / supports / does not support" table.
 
 ## 8. Starting, restoring, stopping
 
-Teaches that fava2 persists nothing of its own, that restore re-emits every retained publication
-record and resumes only outstanding work, and that shutdown is one retained completion closing
-admission first and Events last.
+Teaches that fava2 persists nothing of its own, that Publications re-emits every retained record
+during `Fava::new` — ahead of the drain, with the unbounded sink holding their order — that only
+outstanding work resumes, and that shutdown is one retained completion closing admission first and
+Events last.
 
 - Startup/restore trace.
 - Shutdown ladder with the reason for each step.
@@ -99,12 +108,3 @@ admission first and Events last.
 ## 9. Implementation status
 
 Teaches the difference between settled-but-unbuilt and undecided, in two short lists.
-
----
-
-## Guides that go deeper
-
-Offline-first; Event lifecycle; Queries and subscriptions; Live state and notifications; Scopes and
-request context; Routing; Accounts and signing; Publishing and delivery; Relay connections and
-shared requests; Relay authentication; Local data and persistence; Startup and shutdown; Building
-features from the core.
