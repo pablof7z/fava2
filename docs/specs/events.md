@@ -864,49 +864,13 @@ selection/observations continue. A scope's cache setting controls only whether E
 cache. It never suppresses this automatic persistence, including a relay-confirmed full event from
 a cache-off publication scope. No additional producer path or cache policy exists here.
 
-### Superseded one-store implementation
-
-`fava-events` previously owned admitted Nostr events and delivery to watches. The receiver that brings an event
-into fava2 decides any input checks before it hands the ordinary event on; Events makes no trust or
-validation judgment. A relay-facing receiver is a likely example for wire input, not a fixed crate
-assignment. A locally constructed event enters without a redundant check. Nothing reads relay
-subscription events directly. The store keeps events and applies the Nostr rules
-([Event store](event-store.md)); `fava-events` holds no events of its own beyond what its open
-watches hold.
-
 ### Shared values (`fava-event-model`)
 
-- `Source` is where an event came from: `Source::Local` (the app, or its publishing queue) or
-  `Source::Relay(url)`.
 - `EventRecord` is one current event with every source it was received from. Relay updates use the
   full event, relay and optional observation time: no time denotes intended publication and a time
   denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
 - `Clock`, `SystemClock` and `ManualClock` are the time source the stores share (A23).
-
-### Accepting events
-
-`Events::new(store)` builds the owner around one store (A1). Its admission entry takes ordinary
-events already accepted by their input (A2). The relay-facing receiver passes its events after its
-own input decision (A18); a local producer passes a constructed event without rechecking it (A21).
-
-For each event of a batch:
-
-- **Ephemeral**: an id seen recently is ignored; otherwise the event is delivered once,
-  and never saved (A8).
-- **Held copy**: after the input edge's optional narrow duplicate check, Events applies provenance
-  and delivery rules without comparing signatures or otherwise judging the input (A3, A4).
-- **Replaceable or addressable**: compared with the best known version of its coordinate (A5). An
-  event that is not newer is ignored. A newer one is saved and delivered, and the replaced version's
-  removal goes to the watches that could hold it (A6).
-- **Deletion**: its targets are found (A7); saved; delivered, followed by each target's
-  removal.
-- **Anything else**: saved, delivered.
-
-Events does not refuse an event for a bad id or signature; that belongs before this boundary.
-Malformed tags or content are never a reason for Events to refuse. All admitted events of a batch go
-to the store in one `save`, in order, with the batch's source; events are delivered only after the
-save (A9). No lock covers this sequence (A10). Expiry is the store's (A11).
 
 ### Observations
 
