@@ -390,10 +390,12 @@ the assembly's record sink at admission and on every subsequent change, and the 
   remote signer that could not be reached once asked (`publications.md:1274-1278`, A7). What is
   not a signing failure: a relay refusing the event, and a stop or cancellation of the
   publication. The guide must draw the line at "was the signer asked, and did the answer come back
-  an error?", not at "is the signer up?". Two things not to carry over from A7's wording: a
-  returned signing error is an **observable runtime fact**, not a terminal transition that
-  rewrites durable intent into a rejected state, and `PublicationError::Signing` is not presented
-  as the final surface. The guide promises no automatic retry semantics either way.
+  an error?", not at "is the signer up?". Three things not to carry over from A7's wording: a
+  returned signing error is a **runtime-observable fact**, not a durable terminal transition that
+  rewrites retained intent into a rejected state; it is never written into a destination's answer
+  slot as a refusal, because only a relay's own answer can occupy that fact
+  (`publications.md:1298-1300`, A11, on local give-up); and `PublicationError::Signing` is not
+  presented as the final surface. The guide promises no automatic retry semantics either way.
 - [target, surface deliberately unnamed] **publication facts use the common live mechanism of
   §4.** Durable intent and per-destination answers are one kind of fact; an actual runtime signing
   failure is another. The reviewed direction for exposing them exists but is unmerged, and this
