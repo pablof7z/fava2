@@ -8,19 +8,29 @@ drives it through the `Router` trait.
 
 ## Picks
 
-For a **read**, `Outbox` looks at each filter independently:
+For a **read**, `Outbox` looks at each filter independently — relay picks made for one filter are
+not shared with another filter in the same request, even when both name the same pubkeys:
 
 - A filter with `authors` set routes to those authors' **write** relays — "find what they
-  published where they publish it".
+  published where they publish it". `Destination.covers` here names the authors that relay was
+  picked for.
 - A filter with `#p` tags and no `authors` routes to those pubkeys' **read** relays instead —
-  "deliver to where they read, since the event names them but isn't necessarily theirs". A filter
-  with neither is not `Outbox`'s concern; it contributes no destinations for it.
-- Either way, at most two relays per pubkey are picked (more of a pubkey's relays do not add
-  coverage once two already serve it), and a relay already covering a pubkey for one filter is
-  preferred for others before picking a fresh one, so one relay commonly serves several pubkeys at
-  once. The filter sent to each picked relay is narrowed to the pubkeys it actually serves, unless
-  the filter has a `limit`, in which case it is sent unnarrowed (a `limit` prunes by recency across
-  the combined set, so splitting it by relay would double-count).
+  "deliver to where they read, since the event names them but isn't necessarily theirs". These
+  destinations always carry an **empty** `covers` — only author-based picks populate it — so a
+  router listed after `Outbox` (`fava-router-fallback`, for instance) still sees these pubkeys as
+  uncovered and may add its own relays for them too, unless something else already carries the
+  whole, unnarrowed filter (see that crate's README for exactly when that does and doesn't happen).
+  A filter with neither `authors` nor `#p` tags is not `Outbox`'s concern; it contributes no
+  destinations for it.
+- Either way, picking within a filter is greedy and cumulative across passes: on each pass,
+  `Outbox` repeatedly adds whichever remaining candidate relay would newly serve the most
+  still-under-two-relays pubkeys, until every pubkey named has two relays or no candidate relay is
+  left to add; ties (relays that would newly serve an equal number) break by relay URL,
+  lexicographically smallest first. A relay a previous pass already picked is never reconsidered or
+  dropped later — only pubkeys still short of two relays drive further picks as new data arrives.
+  The filter sent to each picked relay is narrowed to the pubkeys it actually serves, unless the
+  filter has a `limit`, in which case it is sent unnarrowed (a `limit` prunes by recency across the
+  combined set, so splitting it by relay would double-count).
 
 For a **publication**, `Outbox` adds:
 
@@ -32,9 +42,9 @@ For a **publication**, `Outbox` adds:
   — the kinds the outbox model itself treats as discovery data worth indexing, not an app or
   protocol-crate concern `Outbox` is guessing at.
 
-`Destination.covers` names the pubkeys a relay was picked for on reads and on the recipient/author
-side of publications; the indexer destinations added for kind 0/3/1xxxx publications cover nobody
-in particular (present, not targeted).
+`Destination.covers` is populated for author-based reads and for a publication's author/recipient
+relays; it stays empty for `#p`-tagged reads (above) and for the indexer destinations a kind
+0/3/1xxxx publication adds (present, not targeted at particular pubkeys).
 
 ```rust
 # use fava::Fava;
@@ -72,10 +82,12 @@ routing.install(
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`Outbox::new` takes a `&Fava` and moves into `Routers::with` like any other `Router`; a caller has
-no handle to it after `install` — its relay-list knowledge is reachable only through the routes it
-then serves, never by inspecting the `Outbox` value directly (there is none to keep). Installing
-two `Outbox`es is unusual but not prevented by this crate: each keeps its own independent cache.
+`Outbox::new` takes a `&Fava` and moves into `Routers::with` like any other `Router`; the caller
+keeps no `Outbox` value to inspect or call directly after `install` — its relay-list knowledge is
+reachable only through the routes it then serves. `Outbox` itself retains plenty internally,
+though: two `fava.scoped` handles (one relay-free/cache-only, one against the fixed indexers — see
+below), its LRU cache, and the tasks backing each pubkey's held subscription. Installing two
+`Outbox`es is unusual but not prevented by this crate: each keeps its own independent cache.
 
 ## How it learns relay lists
 
@@ -84,27 +96,40 @@ to its selected relay list (`State::List`, decoded from the newest kind 10002 ev
 seen for that pubkey) or "looked up, none found" (`State::NoList`), or still `State::Pending`. This
 cache belongs to the `Outbox` instance, not to any one route: every route this router serves reads
 and feeds the same cache, so a relay list resolved for one route's routing is already known to the
-next.
+next. Recency is driven by routes actually reading an entry (opening a route for a pubkey, or
+resolving its list, bumps it); the `finished` check below only peeks at an entry and does not bump
+it. Once the cache is full, the least-recently-read entry is evicted to make room for a newly
+looked-up pubkey — eviction also aborts that entry's held cache-only subscription (below) and drops
+the fact entirely, so a later route naming that pubkey finds it unknown again and starts a fresh
+lookup, exactly as if `Outbox` had never seen it.
 
 A pubkey `Outbox` has not seen before is looked up two ways at once, both through ordinary scoped
 subscriptions (`fava.scoped`) — `Outbox` opens no relay connection and sends no REQ of its own
 outside that mechanism:
 
-- A **cache-only, relay-free** subscription, held for as long as the pubkey stays in the cache,
-  keeps the entry current from whatever the cache already knows (including a list that was
+- A **cache-only, relay-free** subscription, held for as long as the pubkey's entry stays in the
+  cache, keeps it current from whatever the cache already knows (including a list that was
   authored after this `Outbox` started, since `fava-events` feeds every admitted record back to
   every open observation).
 - A **fixed-relay, exclusive** subscription against the configured indexers, shared across every
-  pubkey currently unresolved at once, asks the indexers for the missing kind-10002 events. Once
-  the shared subscription's demands all reach EOSE, any pubkey still unresolved is marked
-  `State::NoList` — not retried — so routing stops waiting on it.
+  pubkey unresolved at the moment the lookup started, asks the indexers for the missing kind-10002
+  events. This shared lookup is retained only by the routes that triggered it: once every route
+  holding it is dropped, its EOSE-waiting task is aborted and its shared indexer subscription is
+  released; any of its pubkeys still `State::Pending` at that moment are dropped from the cache
+  outright (not marked `NoList`), along with their held cache-only subscription — an abandoned
+  lookup doesn't linger. A pubkey that had already resolved by then is unaffected and stays cached.
+  Short of that, once the shared subscription's demands all reach EOSE, any pubkey still unresolved
+  is marked `State::NoList` — not retried — so routing stops waiting on it.
 
 Once an entry is `State::List` or `State::NoList`, further routing for that pubkey reads the cache
-directly: no new indexer request, no cache read. A `RouterObservation::finished` for a request is
-true once every pubkey the request names has left `State::Pending`, whether resolved to a list or
-to "none found". `RouterWork::changes()` wakes whenever the cache's resolved/pending state changes
-for any pubkey it has heard about — a route reading `Outbox`'s destinations re-runs its pass then,
-not on a timer.
+directly: no new indexer request, no cache read — until it is evicted (above), at which point it is
+unresolved again. A `RouterObservation::finished` for a request is true only while every pubkey the
+request names is currently resolved, whether to a list or to "none found"; because eviction can
+return a resolved pubkey to unresolved, a route depending on `Outbox` can see `finished()` regress
+from `true` back to `false`, not just progress forward (see `fava-routing`'s own README on
+`finished` for why that's true of every route, not an `Outbox` quirk). `RouterWork::changes()`
+wakes whenever the cache's resolved/pending state changes for any pubkey it has heard about — a
+route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
 
 ```rust
 # use fava::Fava;
@@ -191,10 +216,10 @@ assert!(live.snapshot().finished());
 
 ## Scope
 
-`Outbox` installs itself into a plain `Router`: it carries no retained handle, no inspection API,
-and no error type of its own — a resolution failure for a pubkey (no relay list ever found) is
-`State::NoList`, a fact the route's eventual `finished()` and destinations already reflect, not a
-`Result` this crate returns. It decodes NIP-65 relay-list events it is given through the ordinary
+`Outbox` installs itself into a plain `Router` and exposes nothing beyond that trait to a caller —
+no inspection API, and no error type of its own — a resolution failure for a pubkey (no relay list
+ever found) is `State::NoList`, a fact the route's eventual `finished()` and destinations reflect,
+not a `Result` this crate returns. It decodes NIP-65 relay-list events it is given through the ordinary
 subscription mechanism; it does not verify, fetch outside that mechanism, or replace a relay list
 by any means other than a newer kind-10002 event superseding the old one at the event-store level
 (ordinary kind replacement, not `Outbox`'s own rule).

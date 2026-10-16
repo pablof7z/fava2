@@ -5,9 +5,6 @@ rust_doc_test(
     name = "doc",
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + [
-        "//crates/fava:lib",
-        "//crates/fava-publications-store-json:lib",
-        "//crates/fava-relay:lib",
         "//crates/fava-routing:lib",
     ],
 )
