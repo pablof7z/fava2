@@ -1502,6 +1502,19 @@ writes:
   `Accounts::shutdown`, `Events::shutdown`, `Relay::shutdown`, `Subscriptions::shutdown`,
   `Routing::shutdown`, `Router::shutdown`, and the e2e REPL's `/shutdown` built-in) was removed
   entirely; every owner now stops only through its last handle dropping.
+- On 2026-10-16 the user restated this more strongly, naming code, docs, plans and pads explicitly
+  and giving the real-world reason no shutdown mechanism is needed:
+
+  > fava "shutdown" support is completely out of scope; anything that talks about it, anything that
+  > adds code to support it, anything like that is compeltely YAGNI; send a subagent to completely
+  > remove it from everything: code, docs, plans, pads, anything that has special machinery to
+  > "shutdown", "stop admitting", anything like that is YAGNI. When an app closes it'll stop writing
+  > or close the connections to the relays because the OS closes the connections; we don't need any
+  > special "shutdown" bullshit. `$simplify`
+
+  Current conversation; exact UTC time and session attribution unavailable. This statement is the
+  standing authority and overrides any surviving shutdown-flavored machinery or wording, in code,
+  docs, plans or pads, wherever found — not only the owner-level methods named in the entry above.
 - An agent called the `Fava::log_in` passthrough "a second door" beside Accounts and dropped the e2e
   REPL's log-in command that would use it; the user answered "remove the seocnd door, fine"
   (2026-09-24). The user did not say whether this also removes `Fava`'s other account passthroughs.
