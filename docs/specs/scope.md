@@ -761,8 +761,11 @@ also stops writes, is superseded by the 2026-10-12 correction quoted above.
   intended-destination admission rule from the 2026-09-30 correction, extended to the mixed-set
   union by the 2026-10-07 answer.
   An intended entry stays distinct from an observed one; it does not become relay confirmation
-  on its own. The same event's retained publications contribute the
-  union of their destinations (agent assumption). For publication, `exclusive_relays` is the
+  on its own. For one event id, Events' held record retains the intended entries learned from
+  each publication of that id, merged in as each arrives through the drain; ending that
+  publication's own retention in Publications does not withdraw them — only Events' ordinary
+  expiry, deletion or disposal of the record does (agent assumption). For publication,
+  `exclusive_relays` is the
   complete destination set: it overrides `on_relays` and consults no routers, per the user's
   2026-10-07 correction. With no exclusive set, `on_relays` supplements destinations routers
   discover incrementally. `on_relays` need not be inside

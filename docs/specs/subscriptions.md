@@ -919,7 +919,7 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
   The user asked for an event with an empty signature (2026-09-15) and earlier preferred null, ""
   or "signature-pending" to an all-zero value (2026-08-12); neither quote specifies this exact
   representation. Signing changes that record's signature, not its id. When an accepted copy of the
-  same id exists, the accepted body wins and the sources unite. Publications' records reach the
+  same id exists, the accepted body wins and relay maps combine. Publications' records reach the
   level through that same drain, not a direct read of Publications; the user's 2026-09-15 11:27
   words had Publications send each new publication to `Events::accept` before its signature
   arrives, and the 2026-09-19 agreement does not say which path.
@@ -998,11 +998,11 @@ set and opens no router. An empty relay map is insufficient. All four reads use 
 event reduction; actual sources stay unchanged by intended delivery, following the
 2026-09-30 correction.
 
-Every result is an `EventRecord` (A2). A publication is part of the level from admission, as an
-ordinary record with its final id and a relay map that gains an intended entry as each
-destination is found, its signature absent until signed (A17). The same Nostr rules apply to it
-as to accepted events, so a queued contact list replaces the older one and a queued deletion
-removes its target at once.
+Every result is an `EventRecord` (A2). A publication joins the level once Fava's drain applies
+its record, as an ordinary record with its final id and a relay map that gains an intended entry
+as each destination is found, its signature absent until signed (A17). The same Nostr rules act
+on it from there as on any accepted event, so a queued contact list replaces the older one and a
+queued deletion removes its target — neither waiting on a relay.
 
 ### Requests and live filters
 
