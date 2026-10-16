@@ -16,13 +16,14 @@ real signature; this crate neither re-derives nor re-checks one once a signer ha
   `add_account`/`add_signer`/`select_account` again to rebuild this live owner (see
   [Reconstruct accounts on startup](#reconstruct-accounts-on-startup)).
 - A background scheduler thread, started with `Accounts::new()`, dispatches each `wait_and_sign`
-  request onto its own worker thread once a signer becomes available for it. There is no explicit
-  shutdown: the scheduler keeps running for as long as any `Accounts` handle exists, and stops on
-  its own, asynchronously, once the last handle drops — without blocking the thread that drops it
-  and without waiting for anything first. A `wait_and_sign` request that is still unstarted and
-  still retained when the last handle drops eventually closes with `None` once the scheduler
-  notices; a request already dispatched to its own worker thread finishes signing regardless, since
-  that worker thread doesn't depend on any `Accounts` handle staying alive. Signer implementations
+  request onto its own worker thread once a signer becomes available for it. The scheduler's shared
+  state, including every still-pending request, stays alive as long as any strong reference to it
+  does: the scheduler thread's own, each in-flight signing worker thread's own, or the one inside
+  the last `Accounts` handle. Whichever of those drops last is what actually closes a still-unstarted
+  `wait_and_sign` request with `None` — depending on what else is running at the time, that can
+  happen inline on the thread that dropped the last `Accounts` handle, or later, on the scheduler or
+  a worker thread; no thread is joined or waited for. An already-dispatched worker thread keeps
+  whatever it needs to finish signing regardless of what else has dropped. Signer implementations
   themselves are never part of the snapshot and are never handed back to a caller.
 
 `Accounts` is a cheap `Clone` handle (an `Arc` internally) and also implements `Default`,
@@ -83,9 +84,6 @@ still reads a result if one lands. Once every retaining handle sharing one reque
 drop or `release()` — an unfinished request closes with `None`; a result that already landed stays
 readable from any handle (see
 [Clone a signing request](#clone-a-signing-request-and-release-one-clone) below).
-
-There is no `shutdown()`: dropping the last `Accounts` handle is the only way to stop the scheduler,
-and it happens asynchronously (see [State](#state) above), not synchronously with the drop.
 
 ## Errors
 
@@ -393,16 +391,13 @@ assert!(!live.is_closed());
 
 drop(accounts); // the last `Accounts` handle; nothing keeps the scheduler running now
 
-// The scheduler notices asynchronously, not synchronously with the drop above.
+// Closing isn't synchronous with the drop above; await it instead of assuming when it happens.
 live.changed().await.ok();
 assert!(live.is_closed());
 assert!(live.snapshot().is_none());
 # Ok(())
 # }
 ```
-
-There is no `shutdown()` to call instead; see [State](#state) above for what dropping the last
-handle does, and does not, guarantee.
 
 ## Boundary
 
