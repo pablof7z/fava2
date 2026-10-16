@@ -15,14 +15,17 @@ let backend = SqliteStoreBackend::open(":memory:").unwrap();
 
 `open(path)` creates the file (or opens it) and applies the current schema; opening the same path
 again is safe and idempotent — there is no separate schema version or migration. `SqliteStoreBackend`
-is a cheap `Clone`: every clone shares the same connection behind a mutex, not a copy of it.
+is a cheap `Clone`: every clone shares the same connection, behind the same mutex, not a copy of it.
+There is one connection, not a pool: every read and every write serializes through that one mutex —
+two clones cannot read concurrently any more than one clone reading twice at once could.
 
 ## Writing and reading records
 
 `write`, `read`, `count` and `contains` behave exactly as `StoreBackend` specifies: `write` persists
 full `EventRecord`s, `read` returns every stored record matching any of the given filters — newest
-`created_at` first, ties broken by ascending id — and `count`/`contains` report on what the table
-currently holds.
+`created_at` first, ties broken by ascending id, with no `limit` applied (a backend never enforces
+one; combining sources and applying each filter's `limit` is `fava-events`' job) — and
+`count`/`contains` report on what the table currently holds.
 
 ```rust
 use std::sync::Arc;
@@ -157,14 +160,16 @@ assert_eq!(support.newest.get(&coordinate), Some(new.event())); // so did the co
 
 `SqliteStoreBackend` is an ordinary `StoreBackend`; wrap it in `fava_event_store::EventStore` to get
 the asynchronous-write cache runtime `fava-events` expects (see that crate's own README for the
-runtime's own contract — only the backend is this crate's concern).
+runtime's own contract — only the backend is this crate's concern). `EventStore::persist` only
+enqueues a write for a detached background thread; it has no flush, join or completion receipt, so
+proving a write landed means writing through a retained backend clone directly instead — synchronous,
+and visible at once through any other clone, since every clone shares the one connection.
 
 ```rust
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use fava_event_model::{Event, EventRecord, Source};
-use fava_event_store::{EventCache, EventStore};
+use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, Timestamp};
 
@@ -175,15 +180,14 @@ let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "hello")
     .unwrap();
 let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
 
-let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
+let backend = SqliteStoreBackend::open(":memory:").unwrap();
+let physical = backend.clone(); // shares the same connection as the one the store wraps
+let store = EventStore::new(backend);
 let filter = Filter::new().kind(Kind::TextNote);
 
-EventCache::persist(&store, vec![record.clone()], Default::default()); // queued, written off-thread
+store.persist(vec![record.clone()], Default::default()); // enqueued; returns before the writer sees it
 
-let deadline = Instant::now() + Duration::from_secs(1);
-while store.select(&[filter.clone()]).is_empty() && Instant::now() < deadline {
-    std::thread::yield_now();
-}
+physical.write(std::slice::from_ref(&record)).unwrap(); // synchronous: lands on the shared connection now
 assert_eq!(store.select(&[filter]), vec![record]);
 ```
 

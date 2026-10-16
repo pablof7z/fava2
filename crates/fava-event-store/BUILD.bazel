@@ -4,7 +4,7 @@ load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library")
 rust_doc_test(
     name = "doc",
     crate = ":lib",
-    deps = all_crate_deps(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-event-store-sqlite:lib"],
 )
 
 rust_library(
