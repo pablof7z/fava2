@@ -15,26 +15,21 @@ its own; `Publications::open_with_delivery` additionally assembles real `fava-ac
   mirrored to the app's `PublicationStore` on every durable change.
 - One `RecordSink` (re-exported from `fava-relay`): it carries only the `EventRecord` — the event
   and its relay facts, not the `PublicationId`, `answers`, or `stopped`. Every retained record, on
-  creation and after every later durable change, is pushed through it. The call is synchronous and
-  not reentrant into the same `Publications` value (see the store contract below): `publish`'s own
-  push runs while it still holds the `admission` lock, and a change-driven push (from `answer`,
-  `stop`, or delivery progress) can run on whichever thread made that change, including a
-  background delivery task. `fava`'s own assembly wires this into `fava-events::Events::update` on
-  a background thread (see that crate's README). It's the only thing `Publications` itself offers
-  toward reacting to one publication's progress today — there's no retained per-publication
-  live/observation handle, and reading `publication(id)` again is a snapshot, not a finished design
-  for watching progress.
+  creation and after every later durable change, is pushed through it, synchronously, on whichever
+  thread made that change — the caller's own thread for `publish`/`answer`/`stop`, or a background
+  delivery task's thread for signing/routing/send progress. No lock is held during the push itself
+  (see the store contract below for what *is* locked just before it, during `save`). `fava`'s own
+  assembly wires this into `fava-events::Events::update` on a background thread (see that crate's
+  README). It's the only thing `Publications` itself offers toward reacting to one publication's
+  progress today — there's no retained per-publication live/observation handle, and reading
+  `publication(id)` again is a snapshot, not a finished design for watching progress.
 - An optional delivery assembly (`Accounts`, `Routing`, and a `Fn(RelayUrl, Option<PublicKey>) ->
   Relay` factory), set once at construction. Present or absent for the whole lifetime of one
   `Publications` value — there's no way to attach or detach it later.
-- One cancellation token per publication currently being delivered, and a `TaskTracker` tracking
-  the spawned per-publication work, both shared across every `Clone` of one `Publications` value. A
-  running delivery task holds its own clone of `Publications`, so dropping every clone the caller
-  holds doesn't stop it by itself — only `stop`, `shutdown`, or the task finishing on its own does.
-- A closed flag: `shutdown` sets it synchronously (under the `admission` lock) and cancels every
-  currently-running cancellation token, then returns a future the caller awaits for the tracked work
-  to actually finish; it does not touch any durable record or its `stopped` field. Only `publish`
-  checks the flag — `answer`, `stop` and `publication` keep working after `shutdown`.
+- One cancellation token per publication currently being delivered, shared across every `Clone` of
+  one `Publications` value. A running delivery task holds its own clone of `Publications`, so
+  dropping every clone the caller holds doesn't stop it by itself — only `stop`, or the task
+  finishing on its own, does.
 - `Publications` is a cheap `Clone` handle onto all of the above.
 
 ## Durable intent
@@ -52,11 +47,11 @@ relay it's supposed to reach), `answers` (what each relay that answered said), `
 (whether a router-discovered target set can still grow) and `stopped` (whether the app ended its
 delivery). `unanswered_relays()` is `targets` minus the keys of `answers`.
 
-`publish` can refuse admission before anything is retained: `PublishError::Closed` once
-`shutdown` has run, and `PublishError::NoDeliveryPath` for a scope with relay work turned off
-entirely, or with an empty exclusive set and no routers in play (`ResolvedScope::relays()` false,
-or `work_relays()` empty with `uses_routers()` false). Neither leaves any trace in the store —
-there is no record to retry.
+`publish` can refuse admission before anything is retained, two ways: `PublishError::NoDeliveryPath`
+for a scope with relay work turned off entirely, or with an empty exclusive set and no routers in
+play (`ResolvedScope::relays()` false, or `work_relays()` empty with `uses_routers()` false),
+checked before the store is touched at all; and `PublishError::Store(StoreFailure)` when that first
+`save` fails. Neither leaves any trace in the store — there is no record to retry.
 
 ### The store contract
 
@@ -75,8 +70,8 @@ call; `fava-publications-store-json`'s `JsonPublicationStore` is the real, persi
 way (see that crate's own README); the in-memory stand-in in [Using it](#using-it) below does it
 with a `retain`-then-`push` and is only that — volatile, not a durable provider.
 
-`save` runs under different locks depending on the caller. `publish`'s own first `save` happens
-under the `admission` lock, before the in-memory records map is touched at all. Every later
+`save` runs under different conditions depending on the caller. `publish`'s own first `save` runs
+before the in-memory records map is touched at all, with no lock held. Every later
 `save` — from `answer`, `stop`, or routing/signing progress during delivery — runs while the
 records `Mutex` is still held (it's released only afterward, before the `RecordSink` push): a slow
 or blocking `save` implementation delays every other `answer`/`stop`/`publication`/`publish` call on
@@ -152,8 +147,8 @@ README for when):
   replaces the unsigned one in the durable record (a real `save`, through the same `change` path as
   `answer`/`stop`), and sending proceeds.
 - a signer is available for `author` but its own `sign` call fails: `Err(SignError::Signer(error))`.
-- the request is released, or `Accounts` shuts down, while still waiting: its `Live` closes without
-  ever producing a value at all — not an `Err`, just nothing.
+- the request is released while still waiting (the caller drops its retaining handle): its `Live`
+  closes without ever producing a value at all — not an `Err`, just nothing.
 
 A missing or currently-unavailable signer for `author`, an unknown account, or no account selected
 at all are **not** errors on this path: `fava-accounts`'s scheduler simply leaves the request
@@ -221,7 +216,6 @@ trait PublicationStore: Send + Sync + 'static {
 }
 
 enum PublishError {
-    Closed,
     NoDeliveryPath,
     Store(StoreFailure),
 }
@@ -243,7 +237,6 @@ impl Publications { // Clone
     fn answer(&self, id: PublicationId, relay: RelayUrl, answer: RelayAnswer)
         -> Result<(), StoreFailure>
     fn stop(&self, id: PublicationId) -> Result<(), StoreFailure>
-    fn shutdown(&self) -> impl std::future::Future<Output = ()> + Send + 'static
 }
 
 type RecordSink = std::sync::Arc<dyn Fn(fava_event_model::EventRecord) + Send + Sync>;
@@ -423,16 +416,9 @@ assert!(matches!(
     publications.publish(record(), ResolvedScope::default()),
     Err(PublishError::Store(_))
 ));
-
-// Once shut down, nothing new is admitted either.
-let _ = publications.shutdown();
-assert!(matches!(
-    publications.publish(record(), ResolvedScope::default()),
-    Err(PublishError::Closed)
-));
 ```
 
-### Automatic signing, a relay's answer, shutdown, and reopening after
+### Automatic signing, a relay's answer, and reopening after
 
 `open_with_delivery` wires in real `fava-accounts` and `fava-routing` values, plus a relay factory.
 Standing up a real network relay isn't needed to exercise this honestly: the `Transport` below is a
@@ -558,7 +544,7 @@ let admitted = received.recv().await.unwrap();
 assert!(admitted.event().sig.is_none());
 
 // Attaching a signer for this exact account wakes the wait, and it signs.
-accounts.add_signer(Arc::new(LocalSigner::new(keys))).unwrap();
+accounts.add_signer(Arc::new(LocalSigner::new(keys)));
 let signed = received.recv().await.unwrap();
 assert!(signed.event().sig.is_some());
 
@@ -571,7 +557,6 @@ assert!(
         .send(TransportSession {
             writer: Arc::new(LoopbackWriter(writes)),
             incoming: received_frames,
-            completion: Box::pin(async {}),
         })
         .is_ok()
 );
@@ -598,12 +583,6 @@ assert!(matches!(
     Some(RelayAnswer::Accepted { message, .. }) if message == "stored"
 ));
 
-// This publication's one target is answered and routing needs nothing further,
-// so delivery has nothing left to do; shutdown's await finishes without cancelling
-// any live work.
-publications.shutdown().await;
-drop(publications);
-
 // Reopening the same store resumes only missing work. There is none here, so no
 // new connection is made — but open_with_delivery still re-emits every restored
 // record once, which `open` never does.
@@ -625,6 +604,5 @@ assert!(matches!(
     reopened.publication(id).unwrap().answers.get(&relay_url),
     Some(RelayAnswer::Accepted { .. })
 ));
-reopened.shutdown().await;
 # }
 ```
