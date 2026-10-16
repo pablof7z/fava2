@@ -18,17 +18,20 @@ reader always reads the same way regardless of which crate produced the value.
   at the clone's current value, not the original's history.
 - A `Changes` is a type-erased, wake-only cursor. Taking one fresh from a view with
   `Live::changes()` starts it caught up to the view's current value, so it never wakes for
-  changes made before it was taken. Cloning an *existing* `Changes` (or `Live`) is different: the
-  clone inherits the exact same cursor position, including any wake that landed but hasn't been
-  consumed yet, so a clone taken right after a change still observes that same pending wake once
-  awaited (see Using it). A derived view's `Changes::is_closed()` follows the same all-inputs rule
-  as `Live::is_closed()`: closed only once every input it reads is closed.
+  changes made before it was taken — the same way `Live::clone()` always starts its clone caught
+  up too, never carrying over a pending wake. Cloning an *existing* `Changes` you already hold is
+  different: the clone inherits the exact same cursor position, including any wake that landed
+  but hasn't been consumed yet, so a clone taken right after a change still observes that same
+  pending wake once awaited (see Using it). A derived view's `Changes::is_closed()` follows the
+  same all-inputs rule as `Live::is_closed()`: closed only once every input it reads is closed.
 - A `Level<T>` is one coherent snapshot: a value, its revision, and whether the producer had
   closed, all read together so they can never disagree with each other. `value_arc()` clones the
   retained `Arc<T>` itself — the same payload instance behind `snapshot()` — not the data, so
   holding onto it is cheap and keeps that exact value alive past the level's own scope.
-- `Closed` is the error every wait and every rejected write returns once a producer has closed for
-  good; it implements `std::error::Error`.
+- `Closed` is the error every wait, and `Value::set`, returns once a producer has closed for good;
+  it implements `std::error::Error`. `Value::replace` is different: once closed, it rejects with
+  `Err(value)` — the exact input handed back, not `Closed` — so the caller gets it back to reuse
+  or drop itself (see Using it).
 
 ## Change signals
 
@@ -76,8 +79,10 @@ moved while `compute` ran; if one did, it computes again, so a read never mixes 
 different instants of the same input (reading a `zip` of "follows" and "mutes" derived from one
 switching account never returns Bob's follows next to Alice's mutes). A derived view's own
 `revision()` is a separate counter of how many times *it* has actually recomputed — not a copy or
-sum of its inputs' revisions — so it only advances on an actual recompute, never merely because an
-input woke it without the result changing.
+sum of its inputs' revisions. A wake alone never triggers a compute; only a later *read* that
+finds an input's revision has moved does, and that read's recompute always advances the counter
+by one, even if the freshly computed value happens to equal the one before it — the counter
+tracks recomputation, not a change in the result.
 
 ## Lifetime
 
@@ -435,12 +440,13 @@ let notification = value.replace(1).unwrap();
 assert_eq!(*value.snapshot(), 1); // already current for every direct reader...
 assert_eq!(*live.snapshot(), 1);
 
-// ...but nobody has woken yet: racing the armed cursor against an already-ready future must
-// pick the already-ready one, proving `changes` has not fired.
+// ...but nobody has woken yet: under `biased`, `changes.changed()` is polled first; since
+// nothing has woken it, it's still Pending, so selection falls through to the already-ready
+// second branch instead of the panic.
 tokio::select! {
     biased;
-    () = std::future::ready(()) => {}
     _ = changes.changed() => panic!("woke before notify() ran"),
+    () = std::future::ready(()) => {}
 }
 
 notification.notify(); // only now does the armed cursor wake
@@ -464,6 +470,22 @@ assert!(live.is_closed());
 assert_eq!(*live.snapshot(), 1); // the replaced value is still visible
 
 notification.notify(); // harmless now: only drops the retired value, wakes nobody
+```
+
+Once a producer is closed, `replace` rejects outright — it hands the exact input value back as
+`Err`, not `Closed`, since there is no `Notification` to return for a write that never happened:
+
+```rust
+use fava_live::Value;
+
+let value = Value::new(0);
+value.close();
+
+match value.replace(1) {
+    Ok(_) => panic!("a closed producer accepted a replacement"),
+    Err(rejected) => assert_eq!(rejected, 1), // the exact input, handed back unchanged
+}
+assert_eq!(*value.snapshot(), 0); // unchanged: the rejected value was never installed
 ```
 
 ### Close explicitly, or let the last Value clone drop

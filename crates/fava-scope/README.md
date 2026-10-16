@@ -30,12 +30,18 @@ pub enum Update<T> {
 }
 ```
 
-- `account`: who signs, publishes, and answers relay AUTH for the operation. `Update::Inherit`
-  (the default) means "keep whatever the outer scope or current defaults already say";
-  `Update::Set(None)` explicitly clears an existing override back to no account (the operation
-  then uses the current account); `Update::Set(Some(key))` names one.
-- `sources.relays`: `Some(false)` turns off all relay work for the operation (no REQ, no delivery,
-  no router participation); `Some(true)` or `None` (inherit) leaves it on.
+- `account`: which account signs and publishes for this operation, and the required-account
+  identity of the relay connections its reads use — a connection opened under one account is kept
+  separate from one opened under another. This is not a claim that a relay's AUTH challenge is
+  already exchanged or answered anywhere in this codebase today; no AUTH exchange is implemented.
+  `Update::Inherit` (the default) means "keep whatever the outer scope or current defaults already
+  say"; `Update::Set(None)` explicitly clears an existing override back to no account (the
+  operation then uses the current account for signing and publication); `Update::Set(Some(key))`
+  names one.
+- `sources.relays`: `Some(true)` enables relay work for the operation; `Some(false)` disables all
+  of it (no REQ, no delivery, no router participation); `None` inherits whatever the outer scope
+  or current defaults already have for it — including an inherited `false`. `None` does not force
+  relay work back on by itself.
 - `sources.on_relays`: relay URLs added to the operation's work *in addition to* whatever routers
   discover, used only when no exclusive set is supplied.
 - `sources.exclusive_relays`: when `Update::Set(Some(set))`, `set` becomes the operation's
@@ -75,7 +81,9 @@ operation defaults: no account override (use the current account), `relays: true
 Three values are derived from a `ResolvedScope`, not stored on it directly:
 
 - `work_relays() -> &BTreeSet<RelayUrl>` — the exclusive set if one is supplied, otherwise
-  `on_relays`. This is what the operation actually asks relays for.
+  `on_relays`. It reports this set regardless of whether `relays()` is on or off — a caller must
+  check `relays()` itself before treating it as actual network work (see Using it for why this
+  distinction matters).
 - `uses_routers() -> bool` — `true` only when relay work is enabled and no exclusive set is
   supplied; an exclusive set (even an empty one) always suppresses routers.
 - `admitted_relays() -> Option<BTreeSet<RelayUrl>>` — `None` means "no restriction, admit
