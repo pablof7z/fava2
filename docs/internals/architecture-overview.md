@@ -23,9 +23,11 @@ whether the relay demanded authentication. When each of those resolves, the work
 
 `fava` itself is the assembly, not another owner. It builds every owner once, wires them together,
 and forwards each call to whichever owner answers it. It holds no domain state of its own. Protocol
-crates (`fava-follows`, and future ones for other kinds) and router crates (`fava-router-outbox`,
-`fava-router-fallback`) sit *above* this surface and consume it exactly the way an app does — the
-dependency only ever points from them down into `fava`, never back.
+crates (`fava-follows`, and future ones for other kinds) sit *above* this surface and consume it
+exactly the way an app does. Router crates are consumers too, but not uniformly through the same
+door: `fava-router-outbox` is built on the full `fava` surface, the same scoped reads an app would
+use; `fava-router-fallback` needs nothing but the lower-level routing engine (`fava-routing`) and
+only touches `fava` at all in its own tests. Either way the dependency points down, never back.
 
 ### Ownership map
 
@@ -33,17 +35,18 @@ dependency only ever points from them down into `fava`, never back.
 |---|---|---|---|
 | `fava-live` | one current value per producer, and views over it | nothing in fava2 | know what it's a value *of* |
 | `fava-event-model` | the `Event`/`EventRecord` shapes and the shared Nostr rules (replacement, deletion, expiry) | nothing in fava2 | run anything — it's types and pure functions |
+| `fava-scope` | the shape of an operation's context (`Scope`/`Sources`) | nothing in fava2 | run anything; it owns no runtime |
 | `fava-events` | which events are useful: matching, replacement, deletion, expiry, counts — the one event level | event-model, the optional cache boundary, live | validate an event, know about relays, routing, or publications |
 | the event cache boundary (`fava-event-store`, with an adapter such as `fava-event-store-sqlite`) | physical persistence of records Events has already decided to keep | event-model | decide what's useful, or let a physical failure reach a reader |
-| `fava-accounts` | known accounts, the current account, attached signers, signing | nothing in fava2 | persist anything across a restart |
-| `fava-subscriptions` | read *demand*, its progress, and its lifetime | events, relay, routing, scope, live | decide what matches — that's Events' |
+| `fava-accounts` | known accounts, the current account, attached signers, signing | live | persist anything across a restart |
+| `fava-routing` | which relays answer a read or a publish, as a generic engine | event-model, live | touch the network or the disk itself |
+| `fava-subscriptions` | read *demand*, its progress, and its lifetime | events, event-model, relay, routing, scope, live | decide what matches — that's Events' |
 | `fava-publications` | durable publish intent, destinations, and each destination's answer | accounts, event-model, relay, routing, scope | call Events directly, or become a source Events reads from |
-| `fava-routing` (+ router crates) | which relays answer a read or a publish | nothing in fava2 (routers depend on `fava`) | touch the network or the disk itself |
 | `fava-relay` | one connection's wire traffic, its REQs and their progress, its AUTH, its NIP-11 document | event-model, live | know Events, routing, or publications exist |
 | the relay-pool concern | registry, creation, and lifetime of the set of relays an app holds | — | hold a connection or place demand on one — that's each relay's job |
-| `fava-scope` | the shape of an operation's context (`Scope`/`Sources`) | nothing in fava2 | run anything; it owns no runtime |
 | `fava` | assembly only: builds every owner above once and forwards calls | all of the above | hold domain state |
-| protocol/router crates (`fava-follows`, `fava-router-outbox`, …) | one protocol's or one router's own logic, built from the surface above | `fava` | require `fava` or any sibling crate to know they exist |
+| router crates (`fava-router-outbox`, `fava-router-fallback`) | one router's own relay-selection logic | `fava` (Outbox) *or* `fava-routing` alone (Fallback) — not uniformly the same door | require `fava-routing` or any sibling crate to know they exist |
+| `fava-follows` (and future protocol crates) | one protocol's own logic, built from the surface above | `fava` | require any sibling crate to know it exists |
 
 Two things in that table are worth being explicit about because the written design and what's built
 today disagree:
@@ -60,22 +63,27 @@ today disagree:
 ### Which way knowledge flows
 
 ```
-   protocol / router crates   (fava-follows, fava-router-outbox, fava-router-fallback, …)
-              │
-              ▼  (consume fava exactly as an app does)
-             fava                                   (assembly only — no domain state)
-    ┌────┬────┼────┬──────┬────────┬───────────┐
-    ▼    ▼    ▼    ▼      ▼        ▼           ▼
+   fava-follows, fava-router-outbox          fava-router-fallback
+   (consume the full `fava` surface,              │
+    exactly as an app does)                        ▼  (consumes the engine directly,
+              │                                      `fava` only in its own tests)
+              ▼                                 fava-routing
+             fava                                   ▲
+    ┌────┬────┼────┬──────┬────────┬───────────┐    │
+    ▼    ▼    ▼    ▼      ▼        ▼           ▼    │
 accounts events routing subscriptions publications relay (+ relay pool)
     │    │    │    │      │        │           │
     └────┴────┴────┴──────┴────────┴───────────┘
                       │
                       ▼
-            fava-event-model · fava-live     (leaves — everything above may know these)
+   fava-event-model · fava-live · fava-scope     (leaves — everything above may know these)
 ```
 
 Nothing below `fava` imports anything above it. `fava-events`, in particular, does not depend on
-relay, routing, or publications — it only knows event-model and the optional cache boundary.
+relay, routing, or publications — it only knows event-model and the optional cache boundary. Not
+every router needs the full assembly either: `fava-router-fallback` is built directly on the
+routing engine and brings in `fava` only for its own tests, so "routers consume `fava`" is true of
+`fava-router-outbox` but not a blanket rule.
 
 ### What `Fava::new` actually does, in order
 
@@ -103,7 +111,7 @@ is no per-call relay argument, no account parameter, no "restricted sources" fla
 door for any one kind of read.
 
 ```rust
-// Illustrative.
+// Illustrative; the Scope shape and the two calls below it are real.
 let bob_on_relay1 = fava.scoped(Scope {
     account: Update::set(Some(bob)),
     sources: Sources {
@@ -112,9 +120,15 @@ let bob_on_relay1 = fava.scoped(Scope {
     },
 });
 
-bob_on_relay1.publish(EventBuilder::text_note("gm"))?;   // signs as Bob; relay1 plus whatever routers add
-bob_on_relay1.subscribe(request)?;                        // reads with Bob's account, relay1 plus router destinations
+bob_on_relay1.subscribe(request);   // returns a Subscription directly — reads with Bob's
+                                     // account, relay1 plus whatever routers add
 ```
+
+Publishing through this same handle is conceptual here rather than shown as a literal call: today's
+`publish` takes a fully admitted `EventRecord`, the internal shape Events already understands, not
+a plain builder — and this guide does not promise that staying the app-facing shape either. What's
+settled is only the trace: *apply a scope once, then publish through the handle it returns, and the
+account and relays it signs and sends with come from that scope, never from the call itself.*
 
 `fava.default()` returns a handle over whatever scope the app has configured as its defaults, so
 `fava.default().publish(...)` and a freshly scoped `fava.scoped(scope).publish(...)` run through
@@ -244,6 +258,14 @@ this concrete:
 At every step, an intention never erases an observation, and a newer body never discards an older
 relay fact it doesn't contradict — the combination only ever adds information.
 
+Ephemeral events (NIP-01's 20000–29999 range) are the one deliberate exception to all of this: they
+never enter the retained level at all, so they never show up in a later `query`, are never counted,
+and are never written to the physical cache. Each one is delivered exactly once, through a separate
+per-read occurrence queue rather than the retained "current state" a matching read otherwise
+maintains — a reader drains that queue explicitly rather than re-reading a coalesced snapshot, which
+matters because an ephemeral occurrence, unlike a retained record, has no later state to catch up on
+if one is missed.
+
 The physical cache sits behind this selection, not inside it, and it's optional. An app that
 supplies none still gets the full read model, just with nothing contributing historical records
 before this process's own memory. Turning the cache off for one operation (`cache: false`) removes
@@ -316,7 +338,10 @@ account switch can never produce a value that's half Alice's and half Bob's.
 | a publication's facts | its destinations or an answer changed |
 
 No DTO or method name is promised by this table — only that each of these is observed through the
-same mechanism, not six different ones.
+same mechanism, not six different ones. Ephemeral occurrences (§3) are the exception worth flagging
+here: a wake still says "come read," but what's read is a queue to drain one event at a time, not a
+coalesced current state — there is nothing to "catch up to" if a wake is missed, so missing one
+loses that occurrence.
 
 The *capability* this enables is firm and shows up everywhere: a subscription whose filter is built
 from a live input (the current account, a follow list) automatically tracks that input. When Alice
@@ -376,14 +401,18 @@ is deliberate: the system checks a signature exactly once, at the edge where an 
 and never again, including never again for a signature its own signer just produced.
 
 A signing attempt that actually comes back with an error — including a remote signer that was asked
-and could not be reached — *is* an observable signing failure. An app can see it happen, in the
-moment. But it is a runtime fact about that attempt, not a durable state written into the
-publication: it never gets recorded as if a relay had refused the event, because only a relay's own
-answer can occupy a destination's answer. A publication that hits a signing error and later gets a
-working signer simply signs successfully the next time it's asked — there's no terminal
-"rejected-by-signing" state blocking that. Waiting for a signer that simply isn't available yet is
-not a failure at all; a relay declining the event once it is signed, and an app explicitly stopping
-the publication, are two more states that are easy to mix up with a signing failure and are not one.
+and could not be reached — is a distinct, momentary fact about that one attempt, not a durable state
+written into the publication. It never gets recorded as if a relay had refused the event, because
+only a relay's own answer can occupy a destination's answer, and it does not rewrite the publication
+into some terminal "rejected by signing" state. This guide does not promise any particular retry
+behavior, automatic or otherwise, after a signing error — only that the error itself is not confused
+with a refusal, and does not foreclose the publication. Internally that distinction already holds:
+asking for a signature and getting nothing back is handled as its own case, separate from a relay's
+answer. Exposing it to an app as an observable, in-the-moment fact — rather than something only
+visible by its absence — is the part that has not landed; see §9. Waiting for a signer that simply
+isn't available yet is not a failure at all; a relay declining the event once it is signed, and an
+app explicitly stopping the publication, are two more states that are easy to mix up with a signing
+failure and are not one.
 
 ### Delivery facts
 
@@ -418,7 +447,7 @@ new record — only that it will, shortly, through the ordinary update path like
 |---|---|---|
 | not yet asked | the publication hasn't needed a signature yet (unusual — admission asks right away) | unsigned event, visible |
 | asked, waiting | no signer attached, or the attached signer isn't available right now | unsigned event, visible, no error |
-| asked, answered with an error | the signer was reached and declined, or a remote signer couldn't be reached | an observable signing failure, in the moment it happens |
+| asked, answered with an error | the signer was reached and declined, or a remote signer couldn't be reached | a distinct signing-failure fact, internally — not yet exposed as something an app observes directly (§9) |
 | stopped or cancelled | the app ended the publication | the record stops changing; what it had stays |
 | signed, then refused by a relay | the event has a signature; one relay said no | that one destination's answer is `Refused{message}` |
 
@@ -495,13 +524,14 @@ lifetime — closing when the last thing holding it releases.
 relay's own work, and belongs in its own crate rather than inside the connection owner or inside the
 assembly (see §1's caveat about where it lives today).
 
-**Request sharing** — new reads on the same relay being debounced together before sending, a new
-request being covered by one already sent rather than duplicating it, and a request that's already
-been sent never being replaced — is the settled design, stated plainly and repeatedly. It is also,
-plainly, not what the current, deliberately thin connection slice does yet: today a request is its
-own independent demand, with no sharing, covering, or batching across requests on the same relay.
-That gap is named here so a reader isn't misled by an overview that quietly assumes it already
-works.
+**Request sharing, in part.** Two reads that end up wanting *exactly* the same filters on the same
+relay already share one wire request today: the second one reuses the first's subscription id and
+its progress — the same live value, not a copy — and the request only closes once the last of them
+releases it. What the settled design also calls for, and what the current slice does not yet do, is
+the broader form: debouncing a short window of new, not-necessarily-identical requests into one
+union before anything is sent, and letting an already-sent *broader* request silently cover a new,
+*narrower* one instead of writing anything new for it. Exact-match sharing is built; union, debounce
+and coverage across non-identical requests are not yet.
 
 **Authentication** is not a fourth owner crate — the wire mechanics of answering a challenge live
 with the relay connection that received it, and the app's only contribution is policy. The design
@@ -541,9 +571,14 @@ on failure, whatever was waiting ends with the relay's message
 ## 7. Offline-first: what holds without a network, and where the limits really are
 
 fava2 treats being offline as an ordinary state, not an error path. An app can publish with no
-network and no available signer at all; the event is visible at once, in every read it matches,
-unsigned if that's what it is; and publishing simply continues once the world allows it. Nothing
-about this is a special case bolted onto the ordinary design — it's a consequence of three things
+network and no available signer at all; the event becomes visible, unsigned if that's what it is,
+in whatever reads it actually matches; and publishing simply continues once the world allows it.
+"Becomes visible" is doing real work in that sentence, not decoration: entry into the read level
+happens through the same asynchronous record sink as any other event (§5), and once there, the
+event still has to satisfy each read's own filter and relay admission like anything else (§3) — a
+read with no interest in this author, or an exclusive read naming other relays, simply won't show
+it. The rest of this section takes that qualifier as read rather than repeating it in every sentence.
+Nothing here is a special case bolted onto the ordinary design — it's a consequence of three things
 already described: intent is durable from the moment it's accepted (§5), an unsigned event is an
 ordinary event that reads already know how to show (§3), and resuming stalled work is an owner
 reacting to a changed input rather than a caller retrying anything (§8).
@@ -564,16 +599,23 @@ destination yet, under an exclusive read somewhere else that doesn't name any re
 headed for, does not make that event appear there. Bare local acceptance, on its own, is not a
 reason for an exclusive read to admit anything.
 
-**Local history depends on a cache the app may not have supplied.** Without one, a read sees
-exactly what this running process already knows, and nothing from before it started.
+**A cache is one source of history, not the only one.** Without one, a read loses exactly what a
+cache would have contributed: older records from before this process's own memory. It does not lose
+restored publications (§8 — those come back from the publication store, not the cache) or anything
+any other attached source already knows; those keep answering under the same admission rule as
+always. A cache is the way a process recovers plain relay-sourced history from before it started;
+it is not the only way a process knows about anything old.
 
-**One loss story, not three conflated into one.** Within a running process, a successful update
-that Events has decided to keep is queued for the cache in the order it arrived, and that queue
-isn't dropped — a failure writing it stays local to the cache, as a counter nobody polls, and the
-one read that asked for a cache snapshot at that exact moment gets an empty contribution instead of
-an error. That is a statement about runtime behavior with the process alive; it is deliberately not
-a promise about what survives a crash, which this guide does not make either way. And it is not the
-same story as the *durable publication store* (§5, §8), a different owner entirely, whose write
+**Two independent failure stories, not one causal chain.** Reading the cache and writing to it fail
+independently, and one does not cause the other's symptom. A read that fails contributes nothing to
+*that* selection — an empty candidate set, exactly as if the cache had nothing, with no error
+surfaced to the caller. A write that fails is counted at the cache owner, as its own separate
+tally, and otherwise simply means that particular update didn't make it to disk this time; it does
+not make any concurrent or later read return empty, and a later read failing is its own read's
+problem, not evidence that an earlier write failed. Neither tally is a promise about what survives a
+crash, which this guide does not make either way — only that, with the process alive, a read or a
+write failing is invisible to anything except that one call and that one counter. This is also not
+the same story as the *durable publication store* (§5, §8), a different owner entirely, whose write
 failure is reported straight back to the caller at the moment of publishing, not hidden as a silent
 counter.
 
@@ -581,10 +623,10 @@ A full walkthrough, crossing nearly every section above:
 
 ```
 airplane mode, no signer attached
-  → publish("gm")                         accepted; visible everywhere, unsigned
+  → publish("gm")                         accepted; enters the read level, unsigned
   → app process restarts                  (no network either way)
-  → Publications reloads its store; re-emits the record; it's visible again, unchanged
-  → signer becomes available              signature arrives; same id, now signed; re-visible
+  → Publications reloads its store; re-emits the record; reads see it again, unchanged
+  → signer becomes available              signature arrives; same id, now signed; re-emitted
   → network returns                       relay connections come up
   → routing finishes discovering          destinations committed
   → sends go out                          each relay's own answer settles its destination
@@ -677,20 +719,29 @@ the one thing restart is actually built around.
 
 ## 9. What's settled but unbuilt, and what's genuinely undecided
 
-Two different things get lumped together as "open" far too easily. One is a decision nobody has
-made yet. The other is a decision that's already made, just not implemented. Mistaking the second
-for the first makes a reader distrust design that's actually solid; mistaking the first for the
-second invents an answer nobody gave. Kept apart on purpose:
+This section separates two different kinds of status, because conflating them misleads either way:
+a requirement that's decided but not yet implemented, and a question nobody has answered yet. Each
+list below is exactly one of those, not a mix.
 
-**Settled, not yet built:**
+**Settled design, not yet built:**
 
-- The ordered, asynchronous AUTH policy chain (§6) — master has no authentication handling at all
-  today.
-- Request union, debounce, and covering across requests on one relay (§6) — today's connection
-  slice explicitly does none of that yet; each request stands alone.
-- The precise app-facing surface for publication facts (§5) — the facts themselves (durable intent,
-  distinct per-destination answers, an actual signing failure as its own fact) are settled; the
-  exact interface for reading them hasn't landed.
+- **One asynchronous, scope-respecting signing door for apps in general.** Signing is required to
+  be asynchronous — a signer can take real time, or be temporarily unavailable, and an app operation
+  should be able to wait for it rather than fail outright. Today's scoped-handle `sign` does the
+  opposite: it fails immediately if no signer is attached or available right now. The wait-for-a-
+  signer path exists, but only internally, used by Publications for its own delivery — it is not
+  exposed as something any app operation can do. This is a requirement to build, not an open
+  question about how many signing calls to have.
+- **The ordered, asynchronous AUTH policy chain (§6).** Master has no authentication handling at
+  all today — no challenge handling, no policy trait, nothing in the wire protocol for it.
+- **Debounce, union, and coverage across non-identical requests on one relay (§6).** Requests that
+  ask for exactly the same thing already share one wire request and its progress today; what's
+  missing is combining different-but-overlapping requests before sending, and letting an
+  already-sent broader request cover a new, narrower one.
+- **The precise app-facing surface for publication facts (§5).** The facts themselves (durable
+  intent, distinct per-destination answers, an actual signing failure as a fact in its own right,
+  separate from waiting or a relay's refusal) are settled, and the internal mechanism already keeps
+  them apart. The exact interface for an app to read them hasn't landed.
 
 **Genuinely undecided:**
 
@@ -700,10 +751,8 @@ second invents an answer nobody gave. Kept apart on purpose:
   what such a batch looks like, and how a non-validation error in it is reported, is still being
   worked out.
 
-Two things that might look open are not, and are worth saying so explicitly: whether signing is one
-call or two is an implementation-shape question with no bearing on behavior (waiting for an
-unavailable signer is the ordinary state either way), and the scoped-handle's exact public name is
-not a question this guide treats as open at all.
+One naming question is explicitly not treated as open here: the scoped handle's exact public name
+is a documentation choice for this guide, not a product decision this section tracks.
 
 ## Guides that go deeper
 
