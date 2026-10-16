@@ -1,10 +1,9 @@
 # Architecture overview
 
-fava2 is a Nostr client library an app embeds. The app supplies two different kinds of thing: the
-runtime pieces fava2 does not own — accounts and their signers, a transport — and the stores that
-carry data across a restart, a publication store and an event cache if the app wants local history.
-fava2 supplies the owners that turn an app call into relay traffic and relay traffic back into state
-the app can watch.
+fava2 is a Nostr client library an app embeds. The app supplies two different kinds of thing:
+runtime inputs — account keys and their signers, a transport — and the stores that carry data across
+a restart, a publication store and an event cache if the app wants local history. fava2 supplies the
+owners that turn an app call into relay traffic and relay traffic back into state the app can watch.
 
 The design rests on four mechanisms:
 
