@@ -72,12 +72,12 @@ thread and failure counters, generic over any `B: StoreBackend + Clone + Send + 
 - `persist` only enqueues, over an unbounded channel, so it never blocks waiting for room or for the
   write to land. A dedicated, detached writer thread (spawned by `EventStore::new`, with no join
   handle kept) applies `write` then `remove`, in submission order, off the caller's path; a failed
-  write skips that command's `remove` too. Dropping every clone of the `EventStore` (and so every
-  clone of the channel's sender) lets the writer finish draining whatever was already queued, then
-  exit on its own — there is no `shutdown`/`flush` method to await that drain, and no guarantee a
-  queued-but-not-yet-applied write survives the process exiting first. (This is a different,
-  narrower contract than `fava-events::Events::shutdown`, which stops that crate's own expiry
-  thread, not this one.)
+  write skips that command's `remove` too. There is no `shutdown`/`flush` method at all, here or
+  anywhere else in fava2: dropping every clone of the `EventStore` drops every clone of the
+  channel's sender, and once that count reaches zero the writer finishes draining whatever was
+  already queued and exits on its own — the same last-handle-drop pattern every owner in fava2
+  uses. There is no completion signal to await that drain, and no guarantee a queued-but-not-yet-
+  applied write survives the process exiting first.
 - `status()` returns `EventStoreStatus { read_failures, write_failures }`, the only visibility into
   physical failures this crate gives; no query, selection or observation surfaces one.
 - `count` is deliberately not proxied: it is each backend's own operation, not runtime work.
