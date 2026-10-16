@@ -127,16 +127,32 @@ let fixed_array: Request = [Filter::new().kind(Kind::TextNote)].into();
 bare `Filter`, `Vec<Filter>` or filter array can be passed directly wherever a `Request` is
 expected, as shown above. A `Request::live(filters)` wraps a `fava_live::Live<Vec<Filter>>` instead:
 later changes to that `Live`'s value refilter the same observation and relay demand — never open a
-second one — the same way a live request is described below.
+second one — the same way a live request is described below. Both variants, `Request::Fixed(..)`
+and `Request::Live(..)`, are public and directly constructible by name — `.into()`/`live(..)` are
+convenience, not the only way to build one. `Request` and `Demand` are plain `Clone` data, and
+`Subscriptions` (the constructor-level owner, distinct from one `Subscription`) is a cheap `Clone`
+handle too, the same as `Events`/`Routing`.
 
 ## Subscribing, reading and the relay demand it creates
 
 `subscribe` opens one `fava_events::Observation` for the request's filters, under the scope's
 `cache`/`admitted_relays` policy, plus (when the scope enables relays and the filters are
-non-empty) one relay `Req` per relay the scope names via `work_relays()` — and, when the scope uses
-routers, one more per router-selected destination. The example below scopes with an explicit
-`exclusive_relays` set, which both skips router discovery and is the scope's real relay work set;
-see `fava-scope`'s own documentation for the full merge/resolution rules this crate just consumes.
+non-empty) one relay `Req` per distinct relay URL that ends up wanted: every URL in
+`scope.work_relays()`, plus — when the scope uses routers — every router-selected destination's
+relay too. There is exactly one `Demand`/`Req` per URL, never one per source that named it: if both
+`work_relays()` and a router destination name the same relay, that relay's one `Demand.filters` is
+the union of every filter either source asked for there (each filter added once, duplicates
+dropped), not two separate demands. The example below scopes with an explicit `exclusive_relays`
+set, which both skips router discovery and is the scope's real relay work set; see `fava-scope`'s
+own documentation for the full merge/resolution rules this crate just consumes.
+
+`subscribe` is a plain synchronous function, but it calls `tokio::spawn` before returning whenever
+the request can change later (`Request::live(..)`) or the scope uses routers (`uses_routers()`) —
+either one needs a background task to re-run `refresh` when its input changes. A `Request::Fixed`
+subscription under a scope that doesn't use routers (an explicit `exclusive_relays` set, as in every
+example below) spawns nothing and would work even without a runtime active; don't rely on that,
+since it depends on exactly how a given call is scoped — call `subscribe` from within an active
+Tokio runtime regardless.
 
 ```rust
 use std::collections::BTreeSet;
@@ -248,10 +264,12 @@ assert_eq!(subscription.records().snapshot().len(), 1);
 
 A `Request::live` request's `Live<Vec<Filter>>` changing re-evaluates the observation's filters and
 the relay demand in place: an existing demand whose filters didn't change is kept untouched: no
-CLOSE/REQ round trip; one whose filters did change is replaced — and the replacement REQ is taken
-*before* the old one is released, so a relay never observes a gap in demand for that URL. A relay
-no longer named by the new filters at all is released (its `Req` dropped, sending CLOSE if the
-relay was connected) with no replacement.
+CLOSE/REQ round trip; one whose filters did change is replaced — the replacement `Req` is acquired
+before the old one is dropped, so `demands()` itself never has a moment with no entry for that URL.
+The two resulting outbound frames (the new REQ, the old CLOSE) can still reach the relay in either
+order over the wire; this crate guarantees the object-level replace-before-drop, not a specific wire
+arrival order. A relay no longer named by the new filters at all is released (its `Req` dropped,
+sending CLOSE if the relay was connected) with no replacement.
 
 ```rust
 # use std::collections::{BTreeMap, BTreeSet};
@@ -335,7 +353,7 @@ let mut demand_changes = subscription.demands().changes();
 filters.set(vec![Filter::new().kind(Kind::Metadata)]).unwrap();
 demand_changes.changed().await.unwrap();
 
-// Both frames land: the replacement REQ before the old one's CLOSE.
+// Both frames land, in either order over the wire.
 let mut saw_new_req = false;
 let mut saw_old_close = false;
 for _ in 0..2 {
@@ -357,10 +375,15 @@ assert_eq!(subscription.demands().snapshot().len(), 1);
 # }
 ```
 
-A scope whose `relays()` is `false`, or whose filters are empty, never calls `relay_for` at all —
-`subscribe` still opens the `Events` observation as usual, it just creates no `Demand`. That's the
-only way to get a subscription with no relay demand; `relay_for` itself is infallible and never
-asked to report "no relay" for a relay the scope does want.
+`relay_for` is only ever called for a URL that ends up with at least one filter wanted for it; it is
+infallible and never asked to report "no relay" for a relay the scope does want. A subscription
+ends up with zero `Demand`s — and `relay_for` is not called at all — in any of these cases: the
+scope's `relays()` is `false`; the request's filters are empty; `work_relays()` is empty because an
+explicit (empty) `exclusive_relays` set was given, which also turns routers off; or routers are in
+use but the current route has not selected any destination yet. The last case is not final: once
+routing does select a destination, the next refresh adds its `Demand` the same way a live request's
+filters changing does (see "Live requests refilter the same subscription" below) — a subscription
+that currently has zero demand is not the same as one that can never gain any.
 
 ## `Demand` and relay progress
 

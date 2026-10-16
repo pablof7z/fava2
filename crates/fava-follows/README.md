@@ -18,6 +18,11 @@ them. It holds no state of its own beyond that mapping: the subscription's relay
 observation, and when either stops, are entirely `fava`'s (specifically `fava-subscriptions`')
 concern, not this crate's.
 
+`follows` always calls `scope.subscribe(Request::live(..))` internally — never a fixed request — so
+it always needs an active Tokio runtime around it, with no exception: it spawns a background
+refresh task every time, unlike a plain `Scoped::subscribe` call with fixed filters under a
+non-router scope (see `fava-subscriptions`' README).
+
 `authors` changing — to a different, non-empty set, or to empty — refilters that same
 subscription, never opening a second one: a new contact-list request for the new authors replaces
 the old one (see `fava-subscriptions`' README for the exact no-gap replacement guarantee). An empty
@@ -150,8 +155,49 @@ A realistic consumer wires `follows` into another live subscription, so that the
 refilters whenever the followed set changes:
 
 ```rust
-use std::collections::BTreeSet;
-
+# use std::collections::BTreeSet;
+# use std::sync::{Arc, Mutex};
+# use fava::{Fava, Scope, Sources, Update};
+# use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
+# use fava_relay::{
+#     BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+#     TransportWriter,
+# };
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, RelayUrl, Tag, Timestamp};
+# use tokio::sync::{mpsc, oneshot};
+# #[derive(Clone, Default)]
+# struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
+# impl PublicationStore for MemoryStore {
+#     fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> { Ok(self.0.lock().unwrap().clone()) }
+#     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+#         let mut records = self.0.lock().unwrap();
+#         records.retain(|record| record.id != publication.id);
+#         records.push(publication.clone());
+#         Ok(())
+#     }
+# }
+# #[derive(Clone)]
+# struct TestTransport { connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>> }
+# impl Transport for TestTransport {
+#     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+#         let connects = self.connects.clone();
+#         Box::pin(async move {
+#             let (session, opened) = oneshot::channel();
+#             connects.send(session).map_err(|_| TransportError::new("stopped"))?;
+#             opened.await.map_err(|_| TransportError::new("refused"))
+#         })
+#     }
+#     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+#         Box::pin(async { Ok(None) })
+#     }
+# }
+# struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+# impl TransportWriter for TestWriter {
+#     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+#         let sent = self.0.send(frame);
+#         Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
+#     }
+# }
 use fava::{Request, Scoped, Subscription};
 use fava_follows::follows;
 use fava_live::Live;
@@ -159,20 +205,104 @@ use nostr::prelude::{Filter, Kind, PublicKey};
 
 fn notes_from_followed(scope: &Scoped, viewer: PublicKey) -> Subscription {
     let following = follows(scope, Live::fixed(BTreeSet::from([viewer])));
+    // Zero filters when nothing is followed yet — the same idiom `follows`
+    // itself uses — not `authors([])`, which would be an unrestricted "any
+    // author" request rather than "no author matches".
     let filters = following.map(|authors| {
-        vec![Filter::new()
-            .kind(Kind::TextNote)
-            .authors(authors.iter().copied())]
+        (!authors.is_empty())
+            .then(|| {
+                vec![Filter::new()
+                    .kind(Kind::TextNote)
+                    .authors(authors.iter().copied())]
+            })
+            .unwrap_or_default()
     });
     scope.subscribe(Request::live(filters))
 }
+
+# #[tokio::main]
+# async fn main() {
+let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+let fava = Fava::new(
+    MemoryStore::default(),
+    None,
+    Arc::new(TestTransport { connects }),
+)
+.unwrap();
+let relay = RelayUrl::parse("wss://relay.example").unwrap();
+let scope = fava.scoped(Scope {
+    sources: Sources {
+        exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+        ..Default::default()
+    },
+    ..Default::default()
+});
+
+let viewer = Keys::generate();
+let notes = notes_from_followed(&scope, viewer.public_key());
+
+let connection = awaiting_connection.recv().await.unwrap();
+let (writes, mut outbound) = mpsc::unbounded_channel();
+let (incoming, received) = mpsc::channel(2);
+assert!(
+    connection
+        .send(TransportSession { writer: Arc::new(TestWriter(writes)), incoming: received })
+        .is_ok()
+);
+
+// Only the contact-list REQ goes out: with no followed keys yet, the notes
+// subscription's filters are empty, so it holds zero relay demand.
+let contact_list_subscription_id = match outbound.recv().await.unwrap() {
+    OutboundFrame::Req { subscription_id, filters } => {
+        assert_eq!(
+            filters,
+            vec![Filter::new().kind(Kind::ContactList).author(viewer.public_key())]
+        );
+        subscription_id
+    }
+    frame => panic!("expected the contact-list REQ, got {frame:?}"),
+};
+assert!(notes.demands().snapshot().is_empty());
+
+// Deliver a real contact list naming one followed key.
+let followed = Keys::generate().public_key();
+let mut notes_demand_changes = notes.demands().changes();
+let list = EventBuilder::new(Kind::ContactList, "")
+    .tag(Tag::parse(["p".to_owned(), followed.to_hex()]).unwrap())
+    .custom_created_at(Timestamp::from_secs(1))
+    .finalize(&viewer)
+    .unwrap();
+incoming
+    .send(Ok(InboundFrame::Event {
+        subscription_id: contact_list_subscription_id,
+        event: list,
+    }))
+    .await
+    .unwrap();
+notes_demand_changes.changed().await.unwrap();
+
+// The two-layer refilter reached the notes subscription: a REQ for TextNote
+// by the followed key (never the viewer) now goes out.
+match outbound.recv().await.unwrap() {
+    OutboundFrame::Req { filters, .. } => {
+        assert_eq!(filters, vec![Filter::new().kind(Kind::TextNote).author(followed)]);
+    }
+    frame => panic!("expected the notes REQ for the followed author, got {frame:?}"),
+}
+let notes_demands = notes.demands().snapshot();
+assert_eq!(notes_demands.len(), 1);
+assert_eq!(notes_demands[0].relay, relay);
+# }
 ```
 
-Here `following` is itself a `Live` input to a second `map`, which becomes the live filters of a
-second subscription (the notes feed) — so a change to the viewer's contact list flows through two
-layers of refiltering: the contact-list subscription re-selects, `following` recomputes, and the
-notes subscription refilters and moves its own relay demand to the new author set, all without
-either subscription's identity ever changing. `Live::fixed` here means the viewer never changes in
+`following` is itself a `Live` input to a second `map`, which becomes the live filters of a second
+subscription (the notes feed) — so a change to the viewer's contact list flows through two layers of
+refiltering, proven above: the contact-list subscription re-selects, `following` recomputes, and the
+notes subscription refilters and moves its own relay demand to the new author set. What stays the
+same through all of that is the `notes` `Subscription` *handle* — the Rust value this function
+returns, and the retained registration behind it — not any wire-level NIP-01 subscription id: that
+id does change on a filter change, the same replacement-`Req`/new-id/old-id-closed mechanism
+`fava-subscriptions`' README already describes. `Live::fixed` here means the viewer never changes in
 this helper; using `follows(scope, viewers_live)` with a genuinely live `authors` (as in the example
 above) makes the viewer itself changeable too.
 

@@ -22,6 +22,16 @@ unbounded channel of `EventRecord`s arriving from relay connections and publicat
 publication store's own `load()` failing during assembly (`StoreFailure`, from `fava-publications`;
 see that crate's own README for its contract — `fava` only ever calls `load`/`save` through it).
 
+If `load()` instead returns publications saved by a previous run, construction re-emits each one's
+record into that same internal channel (so `Events` already has them before `new` returns) and
+resumes its delivery — which spawns one Tokio task per restored publication during construction
+itself, before `new` returns. `Fava::new` is a plain synchronous call, but it still needs an active
+Tokio runtime around it whenever the store isn't empty. Every example below starts from an empty
+`MemoryStore`, which happens not to spawn anything on construction; that's a property of starting
+empty, not evidence `Fava::new` is runtime-independent in general — every example here still runs
+inside `#[tokio::main]` because other operations shown (`subscribe`, awaiting `publish`'s delivery)
+need the runtime regardless.
+
 `Fava` is `Clone` — a cheap handle over one `Arc`-backed assembly; cloning it does not duplicate
 any of the owners above, every clone shares the same ones.
 
@@ -103,9 +113,14 @@ inside `Fava`'s own assembly: calling `relay` with a key not seen before creates
 `fava_relay::Relay` over the transport given to `Fava::new` and remembers it; calling it again with
 the same key returns the same `Relay`, not a new connection — infallibly, every call succeeds. A
 `required_account` of `None` and `Some(key)` are different identities at the same URL — a scope that
-names an account gets its own relay object there, separate from the unscoped one, which is how
-per-account auth state (owned by `fava-relay`, not `fava`) stays isolated per account at the same
-URL.
+names an account gets its own relay *connection* object there, separate from the unscoped one. This
+is only connection identity, not a claim that a relay's AUTH challenge is already exchanged or
+answered anywhere in this codebase today — no AUTH exchange is implemented (see
+`docs/internals/architecture-overview.md` §9, "the ordered, asynchronous AUTH policy chain": master
+has no challenge handling, no policy, nothing for it in the wire protocol yet). What
+`required_account` buys today is that one account's connection stays a separate `Relay` object from
+another account's at the same URL — ready for whatever AUTH policy lands on top of it later, not a
+sign that one already has.
 
 Two settled-but-not-yet-built facts about this, from `docs/internals/architecture-overview.md` §9:
 the relay registry is meant to move into its own crate, with ownership separate from the connection
@@ -239,9 +254,12 @@ always applies *after*, i.e. can override, whatever `apply` last set). `Fava::de
 #         Box::pin(async { Err(TransportError::new("no test document")) })
 #     }
 # }
+# #[tokio::main]
+# async fn main() {
 use std::collections::BTreeSet;
 
-use fava::{Scope, Sources, Update};
+use fava::{Scope, Sources};
+use nostr::prelude::{Filter, Kind};
 
 let fava = Fava::new(MemoryStore::default(), None, Arc::new(UnavailableTransport)).unwrap();
 let archive_relay = RelayUrl::parse("wss://archive.example").unwrap();
@@ -254,9 +272,15 @@ fava.apply(Scope {
     },
     ..Default::default()
 });
-assert!(fava.default().query(&[]).is_empty()); // no matching records yet, but no error either
+let default_demands = fava
+    .default()
+    .subscribe(Filter::new().kind(Kind::TextNote))
+    .demands()
+    .snapshot();
+assert_eq!(default_demands.len(), 1);
+assert_eq!(default_demands[0].relay, archive_relay);
 
-// A per-call override on top of that default: skip relays/cache entirely for this one scope.
+// A per-call override on top of that default: skip relays entirely for this one scope.
 let cache_only = fava.scoped(Scope {
     sources: Sources {
         relays: Some(false),
@@ -265,7 +289,14 @@ let cache_only = fava.scoped(Scope {
     },
     ..Default::default()
 });
-assert!(cache_only.query(&[]).is_empty());
+assert!(
+    cache_only
+        .subscribe(Filter::new().kind(Kind::TextNote))
+        .demands()
+        .snapshot()
+        .is_empty()
+);
+# }
 ```
 
 ## `Scoped`: the surface every app operation enters through
@@ -298,6 +329,11 @@ relay demand in place (see `fava-subscriptions`' README for `Request`, `Demand`,
 subscription alive — all of which apply unchanged here). One thing `fava` does *not* re-export is
 `Occurrences`: calling `subscription.occurrences()` works with no extra dependency, but naming that
 return type in your own code (e.g. a struct field) needs `fava-subscriptions` added directly.
+
+`subscribe` is itself a plain synchronous call, but it can call `tokio::spawn` before returning —
+whenever the request is `Request::live(..)` or the scope uses routers — so it needs an active Tokio
+runtime around it the same as `Fava::new` sometimes does (see `fava-subscriptions`' README for
+exactly when it spawns).
 
 ```rust
 # use std::sync::{Arc, Mutex};
@@ -356,16 +392,24 @@ assert_eq!(demands[0].relay, relay);
 ### Signing: today's synchronous, scope-respecting door
 
 `sign` is a direct, synchronous call into `fava_accounts::Accounts::sign` with this scope's
-resolved `account()`. It fails immediately — it never waits — if that account has no signer
-attached right now (`SignError::SignerUnavailable`), has no current/resolved account at all
-(`SignError::NoCurrentAccount`), or names an account `Accounts` doesn't know
-(`SignError::UnknownAccount`); it succeeds with the signed `Event` otherwise. `Accounts::wait_and_sign` — an async call that returns a
-`SigningRequest` and waits for a signer with no timeout instead of failing immediately — is real and
-already used today, but only internally, by `fava-publications` for its own delivery retries; it is
-reachable directly as `fava.accounts().wait_and_sign(builder, author)`, but that call takes an
-explicit author key rather than a resolved scope, and there is no scope-respecting, app-facing
-waiting/async door onto it yet. `docs/internals/architecture-overview.md` §9 lists exactly this —
-"one asynchronous, scope-respecting signing door for app operations" — as settled design, not built.
+resolved `account()`. It fails immediately — it never waits — on any of four `SignError`s: no
+current/resolved account at all (`NoCurrentAccount`); an account `Accounts` has never had a signer
+attached for (`UnknownAccount`); an account that *has* had a signer attached but isn't reporting
+`Available` right now (`SignerUnavailable` — this is "attached but currently unavailable", not only
+"never attached"); or the attached signer itself failing to produce a signature, or producing one
+that doesn't parse as valid (`Signer(SignerError)`, wrapping either case). Past all four, it returns
+the signed `Event`.
+
+`Accounts::wait_and_sign` — an async call that returns a `SigningRequest` and waits for a signer
+with no timeout instead of failing immediately — is real and already used today: `Scoped::publish`
+is a real, supported entry into it (see "Publishing" below — publishing an unsigned record waits
+through exactly this call), just not a general-purpose one. It's also reachable directly as
+`fava.accounts().wait_and_sign(builder, author)`, but that call takes an explicit author key rather
+than a resolved scope, and there is still no scope-respecting, general app-facing waiting/async
+`sign`-equivalent onto it. `docs/internals/architecture-overview.md` §9 lists exactly this — "one
+asynchronous, scope-respecting signing door for app operations" — as settled design, not built; this
+is a real implementation gap, not a case for inventing an async `Signer` trait or a new API to fill
+it.
 
 ```rust
 # use std::sync::{Arc, Mutex};
@@ -415,18 +459,61 @@ let event = fava
     .sign(EventBuilder::new(Kind::TextNote, "hello"))
     .unwrap();
 assert_eq!(event.pubkey, public_key);
+
+// A scope naming a second account signs through that account instead, for
+// this one call — `fava.default()` (and any scope not naming an account)
+// keeps using the current/first account, unaffected. See fava-scope's own
+// README for the full `Scope.account`/`Update` resolution rules; this is
+// just `Scoped::sign` reading the field it already resolves.
+use fava::{Scope, Update};
+
+let second_signer = Arc::new(LocalSigner::new(Keys::generate()));
+let second_public_key = second_signer.public_key();
+fava.accounts().add_signer(second_signer);
+
+let second_event = fava
+    .scoped(Scope {
+        account: Update::set(Some(second_public_key)),
+        ..Default::default()
+    })
+    .sign(EventBuilder::new(Kind::TextNote, "from the second account"))
+    .unwrap();
+assert_eq!(second_event.pubkey, second_public_key);
+
+let still_default = fava
+    .default()
+    .sign(EventBuilder::new(Kind::TextNote, "still the first account"))
+    .unwrap();
+assert_eq!(still_default.pubkey, public_key);
 ```
 
 ### Publishing
 
-`publish` delegates to `fava_publications::Publications::publish` with this scope: it admits and
-persists a `PublicationRecord` for the given `EventRecord` (by `Store(StoreFailure)` propagation of
-a persistence failure, or `PublishError::NoDeliveryPath` otherwise) and returns the
-assigned `PublicationId`; delivery to each target relay happens asynchronously afterward, inside
-`fava-publications` (which also uses `Fava::relay`'s registry to reach them). `publication(id)`
-reads back the durable `PublicationRecord` — its `targets`, per-relay `answers`, and
-`routing_finished`/`stopped` facts — or `None` once it's unknown. Both types, and the full delivery
-contract, belong to `fava-publications`' own documentation; `fava` only forwards to them under this
+`publish` delegates to `fava_publications::Publications::publish` with this scope. Before it ever
+tries to persist anything, it checks the scope has somewhere to deliver to: `PublishError::NoDeliveryPath`
+fires immediately when the scope's `relays()` is `false`, or when its `work_relays()` is empty *and*
+it doesn't use routers (an explicit, empty `exclusive_relays` set does both at once). A scope that
+uses routers but hasn't had any destination selected yet is accepted, not rejected — routing is
+expected to supply destinations later, the same way a subscription's relay demand can arrive after
+it opens (see `fava-subscriptions`' README). Only past that gate does it call the store: a real save
+failure comes back as `PublishError::Store(StoreFailure)`. On success it returns the assigned
+`PublicationId`; delivery to each target relay happens asynchronously afterward, inside
+`fava-publications` (which also uses `Fava::relay`'s registry to reach them).
+
+`publish` does not require `record`'s event to already be signed: an `EventRecord` built over an
+`Event` with `sig: None` is accepted. If delivery reaches a target relay before that event has a
+signature, `fava-publications` finalizes one from the body (kind, content, tags, `created_at`),
+picks the signing account as `scope.account()` or, absent that, the body's own `pubkey`, and waits
+(through `Accounts::wait_and_sign`, with no timeout) for that account's signer to become available —
+updating the stored record with the signed event once it does. This is a real, supported way to get
+the waiting/async signing behavior named under required gap #1 above today; it's just reachable only
+by publishing an unsigned record, not as a general-purpose call `Scoped` exposes on its own.
+
+`publication(id)` reads back the durable `PublicationRecord` — its `targets`, per-relay `answers`,
+and `routing_finished`/`stopped` facts — or `None` if `id` was never issued by this `Publications`
+owner (a stale/foreign id, never one that "expired" after being valid). The full delivery contract —
+`PublicationRecord`'s fields, `RelayAnswer`, retry/stop behavior — belongs to `fava-publications`'
+own documentation; `fava` only forwards to them under this
 scope.
 
 ```rust
