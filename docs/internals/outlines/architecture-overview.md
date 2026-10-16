@@ -54,8 +54,9 @@ retained state; the cache as one contributor to a read.
 ## 4. Observing a value
 
 Teaches snapshot-and-wake: one current value per producer, advisory payload-less wakes, coalescing,
-a view as a cursor that a reader binds once, derived values recomputed on read, a view outliving the
-handle that opened it, and reactive filters as the capability this buys.
+a view as a cursor that a reader binds once, derived values recomputed on read, work retention as
+an opt-in registration a subscription's result views carry, and reactive filters as the capability
+this buys.
 
 - Producer-to-views sequence figure.
 - "Everything observed the same way" table.

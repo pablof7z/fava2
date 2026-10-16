@@ -323,9 +323,14 @@ and can step over a wake that landed in between. Bind the view once, then altern
 `changed()` on it.
 
 A producer finishes its transition and releases its lock before any wake or any retired value's
-destructor runs, so code woken about a value can turn around and read it without deadlocking. A view
-retains the work feeding it independent of the handle that opened it: a live read result stays alive
-after the code that started it goes out of scope, because the value keeps the subscription open.
+destructor runs, so code woken about a value can turn around and read it without deadlocking.
+
+Keeping the underlying work alive is a separate, opt-in thing rather than a property of every live
+value. A view can carry a registration on the work that feeds it, and the views an app gets from a
+subscription do: `records()` and `demands()` hand back views holding the subscription's own
+registration, so a live read result — and the relay demand behind it — stays alive after the code
+that opened it goes out of scope. A plain view over a producer carries no such registration: drop
+the producer and the view closes, with its last value still readable.
 
 A derived value computes when something reads it, and re-checks that none of its inputs moved while
 it computed — so reading "Alice's follows minus Alice's mutes" during an account switch cannot
