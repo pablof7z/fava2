@@ -217,8 +217,7 @@ reported router crates still calling `fava.events()`. How `Fava` is built bends 
   the user answered "FavaHnalde" (2026-09-14 20:06 and 20:10, Codex session
   `01a09f37-cf44-76f1-8504-9f8ecbf5a87b`). The user chose the name. The agent's proposal also made
   `Fava` the only owner of shutdown; the user had not answered that part when it was proposed, and
-  closed it on 2026-09-24 by saying the user never asked for anything about shutdown (below) —
-  `Fava` owning shutdown does not hold, and no owner of shutdown exists now (see Product).
+  closed it on 2026-09-24 by saying the user never asked for anything about shutdown (below).
 
 > … 2.
 >

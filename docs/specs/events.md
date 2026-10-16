@@ -431,9 +431,7 @@ settled.
 
 2026-09-14 16:24, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. An agent recommended
 removing `Events::query` and `Events::count`, because only tests used them, leaving `fava-events`
-with `new`, `accept`, `watch` and `shutdown`; the user agreed. Both are removed (A13). `shutdown`
-was removed later still, with every other owner's (see Product); `fava-events` keeps `new`,
-`accept` and `watch`.
+with `new`, `accept` and `watch`; the user agreed. Both are removed (A13).
 
 > why would fava-router-* talk to fava-events instead of using fava.subscribe(.... like any other caller???
 
