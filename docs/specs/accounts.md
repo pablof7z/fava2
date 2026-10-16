@@ -573,14 +573,15 @@ for where such a check would otherwise sit).
   on a scoped/default operation handle ([Fava](fava.md) A6, A7). The user's "remove the seocnd door, fine" (2026-09-24) named
   `Fava::log_in`; the other eleven forwards went by the one-way rule. Logging in is `add_signer`
   then `select_account`.
-- A20. An event still waiting for its signer carries an absent signature, not a placeholder
-  value: `fava_event_model::Event.sig: Option<Signature>` holds `None` before signing
-  ([Publications](publications.md) A4). This is what the user's earlier wish for `null`, `""` or
-  `"signature-pending"` (2026-08-12) and later call for "an empty sig field" (2026-09-15)
-  describes, realized directly in the retained type rather than the all-zero value an earlier
-  agent draft used. Publications holds the absent value and [Subscriptions](subscriptions.md)
-  shows it; it never enters [Events](events.md) (A19 there). Accounts only produces the real
-  signature.
+- A20. An event still waiting for its signer carries an absent signature:
+  `fava_event_model::Event.sig: Option<Signature>` holds `None` before signing
+  ([Publications](publications.md) A4). The user wished for something other than an all-zero
+  value — `null`, `""` or `"signature-pending"` (2026-08-12) — and later called the
+  pre-signature value an event with "an empty sig field" (2026-09-15); neither quote specifies
+  this exact representation. Publications holds the absent value and emits it on the shared sink
+  the same as any other record, which Fava's drain forwards into Events
+  ([Publications](publications.md) A8); [Subscriptions](subscriptions.md) shows it too. Accounts
+  only produces the real signature.
 
 ## Design
 

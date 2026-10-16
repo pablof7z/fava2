@@ -912,11 +912,11 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
   An exclusive read requires actual matching relay provenance or matching retained publication
   destinations ([Scope](scope.md) A6). Intent is derived from the Publications snapshot, not
   encoded as relay provenance; destination-only changes also change membership (agent design).
-  Open: an unsigned event carries an all-zero Schnorr signature, because a `nostr` `Event` always
-  holds a 64-byte `Signature` and zeros are its nearest empty value. The user asked for an event
-  with an empty signature (2026-09-15) and earlier preferred null, "" or "signature-pending" to
-  zeros (2026-08-12), and has not ruled on the zero form; see [Accounts](accounts.md) A20 and
-  [Publications](publications.md) A4. Signing changes that record's signature, not its id. When an accepted copy of the
+  An unsigned event carries an absent signature: `fava_event_model::Event.sig: Option<Signature>`
+  holds `None` before signing ([Accounts](accounts.md) A20, [Publications](publications.md) A4).
+  The user asked for an event with an empty signature (2026-09-15) and earlier preferred null, ""
+  or "signature-pending" to an all-zero value (2026-08-12); neither quote specifies this exact
+  representation. Signing changes that record's signature, not its id. When an accepted copy of the
   same id exists, the accepted body wins and the sources unite. The level reads retained
   publications from Publications directly; the user's 2026-09-15 11:27 words had Publications send
   each new publication to `Events::accept` before its signature arrives, and the 2026-09-19
@@ -997,7 +997,7 @@ event reduction; actual sources stay unchanged by intended delivery, following t
 2026-09-30 correction.
 
 Every result is an `EventRecord` (A2). A publication is part of the level from admission, as one
-`Source::Local` record with its final id, carrying an all-zero signature until signed (A17). The
+`Source::Local` record with its final id, its signature absent until signed (A17). The
 same Nostr rules apply to it as to accepted events, so a queued contact list replaces the older
 one and a queued deletion removes its target at once.
 
