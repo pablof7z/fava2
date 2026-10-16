@@ -653,11 +653,14 @@ replaced. It does not withdraw eventual user-facing proof.
   target to the `//crates/...` pattern, so its tests do not run; nothing else checks parity between
   Cargo and Bazel.
 - A20. The test gate is a pattern, not a list: `//crates/...` and `//examples/...` cover every declared
-  test target, including `//crates/fava:scoped_api` and each crate's `doc`. `//crates/fava-events:workload`
-  also runs, and its tests repeat those in `//crates/fava-events:ingest_bench`, which compiles the same
-  file. `//examples/crates/event-samples:{fetch-events,sign-events,tests,doc}` were repaired so the
-  pattern builds and tests them again; as of this check, `crates/fava-subscriptions` has no `tests/`
-  directory at all, so no `sync_bench` target exists to repair or build.
+  test target, including `//crates/fava:scoped_api` and each crate's `doc`.
+  `//examples/crates/event-samples:{fetch-events,sign-events,tests,doc}` were repaired so those
+  targets build and test again. The pattern as a whole does not currently build end to end: as of
+  this check, `crates/fava-events` has no `tests/` directory, so its `batch`, `ingest`, `watch`,
+  `workload` and `ingest_bench` Bazel targets each declare `tests/*.rs` sources that don't exist, and
+  `crates/fava-subscriptions` likewise has no `tests/` directory, so no `sync_bench` target exists
+  either. Repairing `fava-events`' declarations is separate, bounded work tracked elsewhere; not
+  done here.
 - A21. fava2 has no gate against `_compat`, `_legacy` or deprecated code. Open: whether the user's
   2026-07-28 support for such a gate survives the user's 2026-08-15 demands to delete CI checks;
   recommendation: no gate, following the 2026-08-15 demands.
