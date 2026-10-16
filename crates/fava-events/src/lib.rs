@@ -395,7 +395,15 @@ fn expiry_worker(expiry: Arc<Expiry>, inner: Weak<Inner>) {
     loop {
         let mut state = expiry.state.lock().expect("event expiry lock poisoned");
         loop {
-            if inner.upgrade().is_none() {
+            // `inner.upgrade()` would do here too, but it creates a strong
+            // `Arc<Inner>`: if that upgrade is itself what takes the strong
+            // count to zero on drop (the last external handle having
+            // dropped moments earlier), `Drop for Inner` runs on this same
+            // thread while `state` is still held, and it locks
+            // `expiry.state` itself — a self-deadlock on a non-reentrant
+            // mutex. `strong_count` only reads the count; it can't trigger
+            // a drop.
+            if inner.strong_count() == 0 {
                 return;
             }
             let Some(deadline) = state.deadline else {
