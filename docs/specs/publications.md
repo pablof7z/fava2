@@ -138,8 +138,8 @@ agent's visualization of the publishing flow.
 
 2026-08-12 10:17, Codex session `019ff524-d366-7402-9195-71d530f8ebb8`. *Predecessor*, answering
 an agent's claim that an event waiting for an unavailable signer cannot be shown. The waiting event
-is shown; the user would rather its signature were empty than all zeros. Master uses all zeros
-(A4).
+is shown; the user would rather its signature were empty than all zeros. Master's retained
+signature is absent (A4).
 
 > … 10. group.publish, also taking engine, and authorPubkeyKey is stupid, same concept: should just use the active signer by default or accepts a signer when it will be signed with something else.
 > 11. kind of an addendum, but perhaps it would be better if EventBuilder allowed receiving a signer, and by consequence anything build on top of it like chat() or hwatever -- instead of group.publish(). What I'm thinking is, that we currently (I think) if we are offline and we attempt to publish an event and we are using a nip46 signer, we need to distribute the unsigned event (we don't have a signature from the remote signer until we go online, but if I say "hello" in a chat, while offline, it should show up on anything that has an nmp.observe() that matches it. But, obviously, it must carry the right pubkey, even though I don't have a signature yet. …
@@ -1373,9 +1373,8 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   ([Verification](verification.md) A16, [Product](product.md) A9).
   The synchronous `PublicationStore` boundary loads records with `load()` and saves the one
   publication that changed with `save(PublicationRecord)`, including its terminal state. The canonical
-  `PublicationRecord` carries the event, public `PublicationProgress`, routing state, destinations and
-  relay answers; app-defined `published()` is derived alongside it. The record exposes the
-  Publications-owned terminal classification, so the adapter does not recreate that rule.
+  `PublicationRecord` carries the event, routing state, destinations and
+  relay answers; app-defined `published()` is derived alongside it.
   Status alone cannot resume signing or delivery. A whole-store persisted revision, opaque
   owner-map envelope, public core codec and embedded file store are removed.
   Runtime snapshots and revision signals still serve observation. The current caller contracts
@@ -1484,16 +1483,16 @@ while publication.changed().await {
 ### One publication
 
 `PublicationState` is everything a publication is: `id()`, `author()`, `routing()` (whether
-routers may still add relays), `event()`, `error()` (`PublicationError::Signing` or
-`PublicationError::Event`), `destinations()`, `answers()` and `answer(relay)` (A9),
-`is_terminal()` and `published()` (A13, A13a). The event
-exists from admission; before signing it has an all-zero signature (A4). The adapter's
-`PublicationRecord` carries `PublicationProgress` (signing, accepting, accepted, failed);
+routers may still add relays), `event()`, `destinations()`, `answers()` and `answer(relay)` (A9),
+`is_terminal()` and `published()` (A13, A13a). A runtime signing failure must be visible to the app
+somehow; no interface for that is settled (A7). The event
+exists from admission; before signing its signature is absent (A4). The adapter's
+`PublicationRecord` carries what its owner needs to resume it;
 the runtime observation exposes the deliberate getters above rather than mutable record access.
 
 ### Signing and acceptance
 
-For a builder or all-zero event, Publications asks `Accounts::wait_and_sign` and keeps waiting
+For a builder or unsigned event, Publications asks `Accounts::wait_and_sign` and keeps waiting
 while the signer is unavailable (A6). Its signature completes the fixed payload (A7). The
 retained full record is updated in Publications; relay delivery and any Events composition consume
 that producer independently. An event already signed at admission skips signing (A5). Each
