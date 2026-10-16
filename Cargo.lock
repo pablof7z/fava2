@@ -520,7 +520,9 @@ dependencies = [
 name = "e2e-support"
 version = "0.1.0"
 dependencies = [
+ "fava-event-model",
  "fava-publications",
+ "fava-scope",
  "nostr",
  "serde",
  "serde_json",
@@ -779,6 +781,7 @@ dependencies = [
 name = "fava-transport-websocket"
 version = "0.1.0"
 dependencies = [
+ "fava-event-model",
  "fava-relay",
  "futures-util",
  "nostr",

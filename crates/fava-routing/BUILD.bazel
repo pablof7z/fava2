@@ -8,7 +8,6 @@ rust_doc_test(
         "//crates/fava:lib",
         "//crates/fava-event-store-sqlite:lib",
         "//crates/fava-publications-store-json:lib",
-        "//crates/fava-router-app:lib",
         "//crates/fava-router-fallback:lib",
     ],
 )
