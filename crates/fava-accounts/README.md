@@ -2,7 +2,7 @@
 
 The one owner of which Nostr public keys fava2 knows about, which one is current, which signer is
 attached to each, and signing. `Accounts::sign`/`wait_and_sign` are the only place an event gets a
-real signature; nothing downstream re-derives or re-checks one.
+real signature; this crate neither re-derives nor re-checks one once a signer has returned it.
 
 ## State
 
@@ -40,13 +40,12 @@ has no way to tell `Accounts` on its own; the caller must call `refresh_signer_a
 `nostr::Keys`. Remote (NIP-46) and encrypting signers, and an asynchronous `Signer::sign`, do not
 exist yet.
 
-Accounts never verifies a returned signature, by design: it parses the signer's `String` into the
-typed Nostr signature field and attaches it to the event whose id the builder already fixed before
-any signer was called. A string that doesn't parse as a signature surfaces as `SignerError`
-(wrapped in `SignError::Signer`); a well-formed but wrong signature is attached without any
-cryptographic check. Accounts trusts its own configured signer's output exactly once — the same way
-an incoming relay event is checked once at its own edge, not re-checked by every owner it passes
-through. No `fava-accounts` operation compares, re-derives, or re-verifies a signer's output.
+Accounts parses the signer's returned `String` into the typed Nostr signature field and attaches it
+to the event whose id the builder already fixed before any signer was called — that parsing is the
+only check it does; it never cryptographically verifies the signature. A string that doesn't parse
+as a signature surfaces as `SignerError` (wrapped in `SignError::Signer`); a well-formed but wrong
+signature is attached exactly as returned, unchecked. No `fava-accounts` operation compares,
+re-derives, or re-verifies a signer's output.
 
 ## Signing
 
@@ -64,13 +63,13 @@ An application normally reaches `sign` through `Fava`'s synchronous `Scoped::sig
 resolves the scope's account and calls `Accounts::sign` for it. There is no equivalent app-facing
 door for `wait_and_sign` yet: relay authentication is specified to sign its AUTH event through
 `wait_and_sign` the same way, but `fava-relay` doesn't implement AUTH today, so `fava-publications`
-is the one real `wait_and_sign` caller (shown below). **Required, not yet implemented**: an
-asynchronous app-facing signing door that exposes `wait_and_sign` the way `Scoped::sign` exposes
-`sign`. Until it exists, code that wants to wait for a signer calls `accounts.wait_and_sign(..)`
-directly, without the scope's own account resolution. A fully asynchronous `Signer` trait — for a
-remote or hardware-backed signer whose own `sign` call must itself await something — is separate,
-parked work; it isn't required by the signing door above, and `Signer::sign` stays a blocking call
-either way.
+is the one real `wait_and_sign` caller (shown below). **Required, not yet implemented**: one
+asynchronous, scope-respecting signing operation on `Fava`'s scoped handle, replacing today's
+synchronous `Scoped::sign` rather than sitting alongside it as a second door. Until it lands, code
+that needs to wait for a signer calls `accounts.wait_and_sign(..)` directly, without the scope's own
+account resolution. A fully asynchronous `Signer` trait — for a remote or hardware-backed signer
+whose own `sign` call must itself await something — is separate, parked work; it isn't required for
+that one signing operation, and `Signer::sign` stays a blocking call either way.
 
 A `SigningRequest` is `Clone`; every clone, and every `Live` returned by its `live()`, carries its
 own clone of the same retained-work registration, so dropping one doesn't cancel work another is
@@ -82,9 +81,11 @@ drop or `release()` — an unfinished request closes with `None`; a result that 
 readable from any handle (see
 [Clone a signing request](#clone-a-signing-request-and-release-one-clone) below).
 
-`Accounts::shutdown()` stops accepting new `sign`/`wait_and_sign`/account-change calls (every one
-after that returns `*Error::Closed`), ends every still-waiting `SigningRequest` with `None`, and its
-returned future resolves once every signer call already running has returned.
+`Accounts::shutdown()` stops accepting new calls: a new `sign` or account-change call after that
+returns `*Error::Closed`, while a new `wait_and_sign` call still returns a `SigningRequest`,
+immediately closed with `None` rather than refused. It also ends every already-waiting
+`SigningRequest` with `None`, and its returned future resolves once every signer call already
+running has returned.
 
 ## Errors
 
@@ -95,8 +96,9 @@ returned future resolves once every signer call already running has returned.
 - `SignError::{Closed, NoCurrentAccount, UnknownAccount(key), SignerUnavailable(key),
   Signer(SignerError)}` — all five are possible from `sign`. `wait_and_sign` returns a
   `SigningRequest` directly, never a `Result`; its eventual value is
-  `Option<Result<Event, SignError>>`, and the only `Err` it can ever carry is `SignError::Signer` (a
-  signer-returned string that doesn't parse) — a waiting request simply keeps waiting rather than
+  `Option<Result<Event, SignError>>`, and the only `Err` it can ever carry is `SignError::Signer` —
+  either the signer's own `sign` call returning `Err`, or `Accounts` failing to parse the string it
+  returned — a waiting request simply keeps waiting rather than
   failing with `NoCurrentAccount`, `UnknownAccount`, or `SignerUnavailable`. A request that closes
   unfinished (shutdown, or every retaining handle gone) reads `None`, not an error.
 - `SignerError` wraps the message an application's `Signer` returned (constructed with
