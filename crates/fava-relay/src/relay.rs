@@ -798,6 +798,8 @@ mod tests {
         permits: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>>,
     }
 
+    struct ErrorWriter;
+
     fn record_sink(records: mpsc::UnboundedSender<EventRecord>) -> RecordSink {
         Arc::new(move |record| {
             let _ = records.send(record);
@@ -830,6 +832,12 @@ mod tests {
                     .await
                     .ok_or_else(|| TransportError::new("test connection closed"))
             })
+        }
+    }
+
+    impl TransportWriter for ErrorWriter {
+        fn write(&self, _: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            Box::pin(async { Err(TransportError::new("controlled write failure")) })
         }
     }
 
@@ -1293,6 +1301,49 @@ mod tests {
             ReqState::Active
         ));
         drop(request);
+    }
+
+    #[tokio::test]
+    async fn every_acquired_session_completes_after_initial_failure_or_no_work() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let session = requested.recv().await.unwrap();
+        let (_incoming, received) = mpsc::channel(1);
+        let (failed_completed, failed_completion) = oneshot::channel();
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(ErrorWriter),
+                    incoming: received,
+                    completion: Box::pin(async move {
+                        let _ = failed_completed.send(());
+                    }),
+                })
+                .is_ok()
+        );
+        failed_completion.await.unwrap();
+
+        let next = requested.recv().await.unwrap();
+        drop(request);
+        let (writes, _written) = mpsc::unbounded_channel();
+        let (_incoming, received) = mpsc::channel(1);
+        let (idle_completed, idle_completion) = oneshot::channel();
+        assert!(
+            next.send(TransportSession {
+                writer: Arc::new(TestWriter(writes)),
+                incoming: received,
+                completion: Box::pin(async move {
+                    let _ = idle_completed.send(());
+                }),
+            })
+            .is_ok()
+        );
+        idle_completion.await.unwrap();
     }
 
     #[tokio::test]
