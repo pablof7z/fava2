@@ -102,9 +102,9 @@ The committed record reaches Events through the same one shared sink a relay con
 its own inbound events — Fava's one ordered full-record drain (architecture overview §5, "One
 sink, two producers"). A read becomes able to see it once that drain applies it through Events'
 ordinary selection and admission; that hop is asynchronous, with no scheduling or latency
-guarantee either way, not even "shortly after." Matching a read's filter is necessary but not
-sufficient — the same replacement, deletion, expiry and admission rules that apply to any other
-record still decide whether it actually survives into that read's result. A signature arriving
+guarantee either way. Matching a read's filter is necessary but not sufficient — the same
+replacement, deletion, expiry and admission rules that apply to any other record still decide
+whether it actually survives into that read's result. A signature arriving
 later, or a destination's answer landing, re-emits the same record the same way.
 
 ## 3. Reconnecting
@@ -161,16 +161,15 @@ overview §6).
 Building `Fava` again — after a crash, a restart, or just the app choosing to shut down —
 assembles fresh owners every time; `Fava` itself holds no state between runs. The app supplies a
 required publication-store adapter and an optional cache adapter, re-adds its accounts and
-signers, and reinstalls its routers; `Publications` is the one fava2 owner that persists anything
-on its own account, directing its durable intent — which record exists, its destinations, its
-answers — through whichever store the app handed it (architecture overview §8). Two things follow
-from that for offline-first specifically.
+signers, and reinstalls its routers; `Publications` persists its durable intent — which record
+exists, its destinations, its answers — through whichever store the app handed it (architecture
+overview §8). Two things follow from that for offline-first specifically.
 
 **Subscriptions are the app's to recreate.** fava2 holds no durable subscription of any kind —
 closing the process ends every open read, and nothing reopens on the next `Fava::new`. An app that
-wants the same read back issues the same `subscribe` call again. That fresh read already finds
-whatever the cache kept and whatever publications were restored; it isn't missing anything by
-having to be asked for again.
+wants the same read back issues the same `subscribe` call again. Its initial snapshot already
+reflects the cache the same way any fresh read's does (§1); a restored publication reaches it the
+same ordinary, asynchronous way any other update does (§2), not as part of that initial snapshot.
 
 **A publication resumes from what its store actually saved**, not from what might really have
 happened on a relay in the meantime. `Publications` loads every retained record and enqueues each
@@ -182,9 +181,10 @@ destination with no saved answer. That last part is not the same as "any destina
 really got a reply": if a relay answered `OK` true and the process crashed before that answer was
 written to the store, the saved record still shows that destination unanswered, and restart sends
 to it again. Whatever the store actually has on disk is the only thing that decides what resumes.
-A restored record becomes visible to a read the same way any other accepted record does — through
-the ordinary asynchronous drain above (§2) — once the app has recreated that read; nothing ties
-its visibility to when the drain thread itself starts, or guarantees it over new relay traffic.
+
+Past that one ordering fact — enqueued before resumed work begins — nothing else here has a fixed
+sequence: the drain applying a queued record, the app getting around to recreating a subscription,
+and resumed work producing its own further updates all proceed independently.
 
 ```
 process restarts, two publications still outstanding
@@ -196,25 +196,28 @@ Publications loads both saved records
         ▼
 both records enqueued on the shared sink, in order, before either one's resumed work begins
         │
-        ▼
-Fava::new returns; the app recreates its subscriptions the ordinary way
-        │
-        ▼
-the drain applies each queued record through Events' ordinary selection, same as §2 — no special
-immediacy or ordering guarantee relative to the app's reads or to new relay traffic
-        │
-        ▼
-outstanding work resumes: the missing signature is asked for again,
-unfinished routes keep discovering, relay1 is sent to again
+        ├───────────────────┬────────────────────────┐
+        ▼                   ▼                        ▼
+  the drain applies    Fava::new returns;      outstanding work resumes: the missing
+  each record through  the app recreates its    signature is asked for again, unfinished
+  Events' ordinary      subscriptions            routes keep discovering, relay1 is sent
+  selection, as in §2   whenever it does         to again
+        │                   │                        │
+        └───────────────────┴────────────────────────┘
+                             │
+                             ▼
+     a recreated read's current records update the ordinary way (§2) as the drain
+     catches up — not a guaranteed initial snapshot, just the same live update any
+     read gets
 ```
 
 Events' own submission to the cache is what's guaranteed ordered and never dropped: every write
 it decides to make is handed to the adapter, in the order decided, without waiting on it. Whether
 the write itself succeeds is a different question — a physical write can still fail for the
 backend's own reasons, and that failure is recorded locally while the worker continues with
-whatever comes next; nothing retries it (architecture overview §7). The cache stays a rebuildable
-cache either way. Whether a crash loses the cache's or the publication store's very last write is
-each adapter's own backend-specific durability question, not fava2's.
+whatever comes next (architecture overview §7). The cache stays a rebuildable cache either way.
+Whether a crash loses the cache's or the publication store's very last write is each adapter's
+own backend-specific durability question, not fava2's.
 
 ## 5. Implementation status
 
