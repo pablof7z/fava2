@@ -285,6 +285,10 @@ model and loses one thing: records that the cache retained from before this proc
 Restored publications (§8) come from the publication store, and any other attached source answers
 from its own knowledge, so both answer identically with or without a cache.
 
+One cache read contributes candidate records and supporting facts about the records in hand —
+stored deletions, and the newest stored version of a replaceable event. If any part of that read
+fails, the whole contribution is dropped and the selection proceeds without it (§7).
+
 ## 4. Observing a value
 
 One producer holds one current immutable value. Any number of views observe it. A wake carries no
@@ -586,11 +590,14 @@ earned a place in that read.
 contributed: records from before this process's own memory. Restored publications (§8) and other
 attached sources answer the same either way.
 
-Reading the cache and writing to it fail independently. A failed read contributes nothing to that
-one selection: no candidate records, and no supporting facts either — no deletion, no coordinate
-winner — even when part of the backend read had already succeeded before the failure. The caller
-sees no error, and the cache owner counts the failure. A failed write is counted the same way, and
-each later read still succeeds or fails on its own terms.
+Reading the cache and writing to it fail independently. A cache read normally contributes two
+things to a selection: candidate records, and supporting facts about the records the selection is
+already working with — which of them a stored deletion covers, and which stored version of a
+replaceable event is the newest. A failed read contributes neither of those. It is all or nothing,
+including when part of the read had already succeeded: if the candidate records came back and the
+supporting read then failed, the whole contribution is dropped rather than passed on in part. The
+caller sees no error, and the cache owner counts the failure. A failed write is counted the same
+way, and each later read still succeeds or fails on its own terms.
 
 What a queued cache write does guarantee, within a running process: Events hands the adapter exactly
 the records and retirements it decided to keep, in the order it decided them, and that handoff
