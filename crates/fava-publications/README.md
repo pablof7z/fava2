@@ -28,14 +28,15 @@ run publications — delivery is what the product's actual publication owner has
 - An optional delivery assembly (`Accounts`, `Routing`, and a `Fn(RelayUrl, Option<PublicKey>) ->
   Relay` factory), set once at construction. Present or absent for the whole lifetime of one
   `Publications` value — there's no way to attach or detach it later.
-- Needing a Tokio runtime tracks delivery, not `Publications` itself: `resume` — the thing that
-  starts one publication's delivery task — calls `tokio::spawn`, which panics outside a runtime.
-  `open_with_delivery` calls `resume` once per record its `load` actually returns (an empty store
-  needs no runtime just to open), and a `publish` call that admits successfully calls it once more;
-  a `publish` call that returns `Err` (either `PublishError` variant) never reaches `resume` at all.
-  Storage-only `Publications::open` never calls `resume` — its `delivery` is `None`, and `resume`
-  returns immediately whenever it is — so neither constructing nor publishing through it needs a
-  Tokio runtime.
+- Needing a Tokio runtime tracks whether `resume` actually reaches `tokio::spawn`, not whether
+  `resume` is called. `open_with_delivery` calls `resume` once per record its `load` actually
+  returns (an empty store calls it zero times), and `publish` always calls it once more, whether or
+  not that `Publications` value has a delivery assembly; a `publish` call that returns `Err` (either
+  `PublishError` variant) never reaches `resume` at all. `resume` itself only calls `tokio::spawn` —
+  which panics outside a runtime — when `delivery` is `Some`; it returns immediately otherwise.
+  Storage-only `Publications::open` always has `delivery: None`, so every `resume` call on it
+  returns before ever spawning: neither constructing nor publishing through it needs a Tokio
+  runtime.
 - One cancellation token per publication currently being delivered, shared across every `Clone` of
   one `Publications` value. A running delivery task holds its own clone of `Publications`, so
   dropping every clone the caller holds doesn't stop it by itself — only `stop`, or the task
@@ -183,22 +184,22 @@ at all are **not** errors on this path: `fava-accounts`'s scheduler simply leave
 waiting and re-checks it on every later account-state change, for as long as it's retained.
 `SignError::NoCurrentAccount`/`UnknownAccount`/`SignerUnavailable` come from `Accounts::sign`, the
 separate, immediate, non-waiting method reachable as `Scoped::sign` (via `fava`'s `Fava::scoped`/
-`Fava::default`) for interactive signing — `wait_and_sign` never produces them. Whether that
-app-facing `sign` should itself become a thin wrapper over the same waiting request `wait_and_sign`
-uses, so there's one signing path instead of two, is flagged open in the product's own spec
-(`docs/specs/accounts.md` A6) — unresolved, not a settled design either way; that's a different,
-undecided question from whichever `Signer` trait async interface the spec separately parks
-(`docs/specs/accounts.md` A5), which this crate has no part in.
+`Fava::default`) for interactive signing — `wait_and_sign` never produces them. A required, single
+async, scope-respecting signing operation is meant to replace that immediate `Scoped::sign` door for
+an app: the product's own settled direction is one way to sign, not two ("one way of signing,"
+"signing to go through one door," 2026-08-19; architected around signing being able to "take actual
+real time," 2026-08-12) — but the exact mechanism and interface for it aren't settled yet. That's a
+separate question from whichever async interface the `Signer` trait itself might get, which the
+spec parks on its own (`docs/specs/accounts.md` A5); this crate has no part in either.
 
 Either of the last two outcomes above ends the per-publication delivery task the same way: nothing
 is written to `PublicationRecord` about why, no `PublishError`-like type is produced, and the draft
 stays unsigned. This is a runtime delivery failure, separate from durable intent and from relay
 answers: no relay is contacted for it, no `RelayAnswer::Refused` is recorded, and nothing marks the
-publication done or failed. Making a signing failure like this visible to the app is a stated
-product requirement, not an implemented one: `docs/specs/publications.md` (A7) calls for the
-publication to end with a `PublicationError::Signing(message)` fact; today's `PublicationRecord` has
-no classification like it, and the interface that would add one is unsettled, not just missing.
-There is no public method to retry it; `resume`, the only thing that
+publication done or failed. The product requires a runtime signing failure like this to be visible
+to the app somehow (`docs/specs/publications.md` A7); today's `PublicationRecord` carries nothing
+about it, and the interface that would make it visible is unsettled, not just missing. There is no
+public method to retry it; `resume`, the only thing that
 starts a delivery task for an already-admitted publication, is private. `stop(id)` cancels a
 publication's delivery task outright, including a signing wait still in progress, without erasing
 its durable intent; `answer(id, ...)` keeps working on it regardless — delivery state and the
