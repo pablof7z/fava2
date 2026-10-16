@@ -77,11 +77,11 @@ thread and failure counters, generic over any `B: StoreBackend + Clone + Send + 
   it returns *before* the write applies — the writer thread may already have applied it concurrently
   by the time `persist` returns. A dedicated, detached writer thread (spawned by `EventStore::new`,
   with no join handle kept) applies `write` then `remove`, in submission order, off the caller's
-  path; a failed write skips that command's `remove` too. `EventStore` has no `shutdown`/`flush`
-  method: dropping every clone of the `EventStore` drops every clone of the channel's sender, and
-  once that count reaches zero the writer finishes draining whatever was already queued, then exits
-  — with no signal back to any caller that the drain finished, and no guarantee a queued-but-not-
-  yet-applied write survives the process exiting first.
+  path; a failed write skips that command's `remove` too. Dropping every clone of the `EventStore`
+  drops every clone of the channel's sender, and once that count reaches zero the writer finishes
+  draining whatever was already queued, then exits — with no signal back to any caller that the
+  drain finished, and no guarantee a queued-but-not-yet-applied write survives the process exiting
+  first.
 - `status()` returns `EventStoreStatus { read_failures, write_failures }`, the only visibility into
   physical failures this crate gives; no query, selection or observation surfaces one.
 - `count` is deliberately not proxied: it is each backend's own operation, not runtime work.
