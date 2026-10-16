@@ -1,115 +1,143 @@
 # Reading: queries and subscriptions — section plan
 
 Plans `docs/internals/reading.md`. For each section: what it teaches, and the illustrations it
-uses. Source/authority notes live separately, outside the repository.
+uses.
 
-**Teaches:** how `query`, `count`, `watch` and `subscribe` all read one combined selection; what a
-scope's fields do to that read; how a request's live filters and a relay's REQ sharing keep one
-subscription's demand current; what a subscription reports while open and what keeps it alive.
-**Depth:** the four read operations, scope-driven demand and admission, request/filter mechanics,
-routing and REQ union at the relay, progress reporting, retention and release.
+**Teaches:** `Scoped::query`/`count`/`subscribe` as the one real entry point into one combined
+selection; `Request` as fixed or live filters; what a scope's fields change about one read's
+demand and admission; one relay demand per URL and what sharing is actually built at the relay;
+what a subscription exposes to read and exactly what keeps it alive.
+**Depth:** the three operations, request mechanics, scope-driven demand/admission, per-relay
+demand and wire sharing, the four real subscription readers, retention and release.
 **Not covered:** ground [the architecture overview](../architecture-overview.md) and
 [offline-first](../offline-first.md) already teach (the owners, the event-level relay-fact
-vocabulary, `Live` itself, cache-off/offline behavior) — referenced, not repeated. A relay's own
-wire framing and REQ-combining mechanics belong to the relay crate, described here only as what a
-subscription's demand looks like from outside it. Status beyond the final section.
+vocabulary, `Live` itself, cache-off/offline behavior, and REQ debounce/union/coverage's
+built-vs-not-built split) — referenced, not repeated. A relay's own wire framing beyond what a
+subscription's demand looks like from outside it.
 
-**Opening.** Four calls, one path: `query` and `count` take fixed filters and return once;
-`watch` and `subscribe` take a retained `Request` and stay open; `subscribe` is the only one that
-may ask a relay, and only when the scope allows it. All four read the same combined selection, so
-nothing a reader sees depends on which of the four opened it — only on what it asked for and how
-long it stays open.
+**Opening.** Three calls, one path: `Scoped::query` and `Scoped::count` take fixed filters and
+return once; `Scoped::subscribe` takes a `Request` and stays open. There is no fourth, separate
+local-only call — that behavior is this same `subscribe` with the scope's `relays` field off. All
+three read the same combined selection; only `subscribe` can add relay demand, and only when the
+scope allows it.
 
 ---
 
-## 1. One level, four operations
+## 1. Three operations
 
-Teaches Events as the one combined selection every read opens: direct retained records, the
-optional cache, and whatever other read-only sources exist, reduced once by replacement, deletion,
-expiry and limits. A retained publication already reached that selection through Fava's one
-ordered drain before a read ever opens, so a subscription is not a second place that merges
-publications in — it reads the same level a `query` does, with relay work added on top for
-`subscribe`.
+Teaches `Scoped::query`, `Scoped::count` and `Scoped::subscribe` as the whole read surface:
+`query` and `count` both call straight into `Events::query`/`Events::count` under the scope's
+`cache` flag and admitted-relays set and return at once; `count` strips each filter's `limit`
+first and reports the size of the same combined selection `query` would return, not a separate
+count path. `subscribe` is the only one that can add relay demand, and only when the scope's
+`relays()` is true and the request's filters are non-empty — otherwise it is the local-only case:
+no REQ, no route, still fed by whatever other reads bring into the same selection.
 
-- Operation table: `query`/`count`/`watch`/`subscribe` — takes fixed filters or a `Request`, relay
-  work, lifetime.
-- Trace: `subscribe` registers and takes its first cache snapshot and direct records under one
-  gate, so nothing admitted between those two steps is lost, then streams further changes.
+- Real signatures: `Scoped::query(&self, filters: &[Filter]) -> Vec<EventRecord>`,
+  `count(&self, filters: &[Filter]) -> u64`, `subscribe(&self, request: impl Into<Request>) ->
+  Subscription`.
+- Table: the three calls against what they take, whether they can add relay demand, and lifetime.
 
-## 2. A request and its live filters
+## 2. Request: fixed or live
 
-Teaches `Request` as a set of filters plus NIP-19 event references, and `LiveFilter` as a filter
-whose `ids`/`authors`/`kinds`/tag fields may each be a live set unioned with the filter's own
-values; an empty live set matches nothing and opens no REQ; relay sets are never live, so reading
-over different relays means opening a new read.
+Teaches `Request::Fixed(Arc<[Filter]>)` and `Request::Live(Live<Vec<Filter>>)`: a bare `Filter`,
+`Vec<Filter>` or filter array converts to `Fixed`; `Request::live(filters)` wraps a changing
+`Live<Vec<Filter>>` instead. A live request's value changing refilters the same observation and
+relay demand in place — it never opens a second one. There is no `LiveFilter`, no per-field live
+set on a filter, and `Request` carries no NIP-19 event references.
 
-- Real sample: `fava.scoped(..).subscribe(LiveFilter::from(Filter::new().kind(Kind::Reaction)).authors(following))`
-  where `following` is `fava_follows::follows(&fava, ..)` — a follow added or removed changes the
-  subscription's matches and its relay demand without the app re-issuing anything.
-- Note: the current account is one more live input; a read built on it follows account switches.
+- Real example: `fava_follows::follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) ->
+  Live<BTreeSet<PublicKey>>` maps the live author set into a whole `Live<Vec<Filter>>` — one
+  filter naming every author when the set is non-empty, an **empty filter vector** (not a
+  wildcard filter) when it is empty — and subscribes with `Request::live(filters)`.
+- Consequence to show explicitly: an empty filter vector asks for nothing — no observation match,
+  no route, no relay demand, every held `Demand` released. The next author added produces a filter
+  and, from it, demand again.
 
-## 3. Scope: what a read asks for and what it accepts
+## 3. Scope: demand and admission
 
-Teaches the scope fields that shape a read specifically: `relays: false` (what `watch` is) opens
-no REQ and consults no router, yet still receives whatever other open reads bring in; an
-`exclusive_relays` set is the entire network demand and, unioned with `on_relays`, the only
-provenance or retained-intent a read admits; without it, admission is unrestricted and `on_relays`
-only adds demand.
+Teaches `ResolvedScope::account()` as a plain, fixed `Option<PublicKey>` — a scoped read does not
+itself follow an account switch. An app that wants that builds its own live request off
+`Accounts::live()`, the same way `follows` builds one off a live author set (§2); the scope is not
+where that liveness comes from. The read-relevant fields: `relays` (off is §1's local-only case),
+`on_relays` (adds demand), `exclusive_relays` (the whole network demand, and together with
+`on_relays` the only provenance a read admits), `cache` (this read's own cache contribution only —
+offline-first's table covers the rest, referenced not repeated).
 
-- Field-to-read-behavior table: `relays`, `on_relays`, `exclusive_relays`, `cache` — each as what
-  it changes about *this* read's demand and admission (cache-off's own four empty-result cases are
-  offline-first's table, referenced here, not repeated).
-- Worked pair: the same new event reaching a plain `subscribe` and an `exclusive_relays`
-  `subscribe` on a different relay set — one admits it, the other does not, from the same arrival.
+- Field table: `relays` / `on_relays` / `exclusive_relays` / `cache`, each against what it changes
+  for *this* read's demand and admission.
+- Note on timing, not behavior: a retained publication's record is already inside the one
+  selection `query`/`subscribe` reads by the time either runs — it reaches `Events` through
+  `Fava::new`'s own ordered drain (one channel, one thread calling `Events::update` in arrival
+  order), not through a second, subscription-level merge. Nothing guarantees it lands before the
+  `publish` call returns or before a read opens. Separately, opening or refiltering an observation
+  takes its cache snapshot first, then registers and makes its first selection under `Events`'
+  one mutation lock, so an arrival landing between those two steps still lands in that first
+  result — not a promise that every concurrent arrival does.
 
-## 4. Routing and REQ sharing
+## 4. One demand per relay
 
-Teaches a `subscribe`'s relay work as one route per request, turned into one REQ per (relay,
-filter) the route wants; a changed request re-routes, holding every REQ it still wants before
-releasing what it no longer does; while unchanged, the route only grows as destinations stream in.
-Separately, independent subscriptions' REQs on one relay combine before anything is sent: an equal
-or single-field-different filter joins a pending one by union, and a new REQ that a sent one
-already covers is never sent at all — it references the covering REQ instead.
+Teaches a `subscribe`'s relay work as exactly one `Demand` per distinct relay URL wanted, never
+one per (relay, filter): when more than one source names the same URL, that URL's one
+`Demand.filters` is the union of every filter asked for there, each added once. A changed request
+or route acquires every `Demand` it still wants before releasing what it no longer does, so a URL
+is never briefly absent. Separately, at the relay itself, two subscriptions' demands share one
+wire REQ only when their filter lists are exactly equal — `fava-relay` compares whole filter
+lists, not individual fields or subsets — and a filter change moves a demand to a new or
+already-matching wire request, acquired before the old one releases. The wire subscription id
+this produces is the relay's own bookkeeping, not a `Subscription`'s identity.
 
-- Routing-pass sketch, read as what it means for one subscription's demand (the general routing
-  mechanism is the architecture overview's §6).
-- REQ-sharing worked example: a subscription opens `kinds:[0], authors:[alice,carol]` on a relay;
-  a second subscription's `kinds:[0], authors:[alice]` on the same relay references the first
-  instead of sending its own REQ, and releases only its own reference when it closes.
-- Table: request change vs. REQ lifetime — new request, changed request, held-but-unwanted
-  release, a written REQ never rewritten.
+- Real signature: `pub struct Demand { relay: RelayUrl, filters: Arc<[Filter]>, progress:
+  Live<ReqProgress> }`.
+- Worked example: two subscriptions, each scoped to the same relay with exactly equal filters,
+  share one wire request and its progress while keeping separate `Demand.progress` handles; a
+  third whose filters differ in one field gets its own wire request.
+- Cross-reference, not repeated here: combining different-but-overlapping requests before
+  sending, and letting an already-sent broader request cover a narrower one, are the architecture
+  overview's named, user-required, not-yet-built gap (§6, §9) — this guide does not describe them
+  as current behavior.
 
-## 5. What a subscription reports
+## 5. Reading a subscription
 
-Teaches the two ways to read one: `next()`, a stream of items (a record entering or changing, an
-id leaving, a relay added or removed with its filters, a relay's EOSE, a relay's CLOSE message),
-and `live()`, a current `Results` snapshot with the same per-relay status and an aggregate `eose`
-flag. The aggregate flag reports what the routed relays have said so far; it never gates, closes or
-completes the read, which keeps receiving matching records before, at and after it reads true.
+Teaches the four real readers on `Subscription`: `records()` (`Live<Arc<[EventRecord]>>`),
+`occurrences()` (`Occurrences`, ephemeral matches drained once each), `demands()`
+(`Live<Arc<[Demand]>>`), and `current()` — one coordinated snapshot of all three, taken under the
+same lock the background refresh uses to publish a new demand set, so it cannot straddle a
+transition the way three separate reads of `records()`/`demands()`/a `Demand`'s own `progress` can.
+A `Demand`'s progress is `Live<ReqProgress>` — `ReqProgress { state: ReqState, eose: bool }` with
+`ReqState` `Pending`/`Active`/`Closed(String)` — read straight from the relay's own `Req`. EOSE
+only sets that flag; it never finishes, closes or gates the read. There is no `next()` item
+stream, no aggregate `Results`/`RelayReply` type, and no invalid-event counter on a subscription.
 
-- Item table and `Results`/per-relay `RelayReply` field table (status, eosed, closed message,
-  invalid-event count).
-- Short trace: a publication's record gains a relay as its source after that relay's `eose` has
-  already read true for the subscription — the aggregate flag describes relay replies, not
-  delivery order.
+- Real signatures: `records()`, `occurrences()`, `demands()`, and `current() ->
+  (Level<Arc<[EventRecord]>>, Arc<[Demand]>, Vec<(Live<ReqProgress>, Level<ReqProgress>)>)`.
+- Worked example: reading `records()` then `demands()` as two separate calls can catch a relay's
+  `Req` mid-replacement next to records that already reflect the new filters; `current()` cannot.
 
-## 6. Sharing, retention and release
+## 6. Lifetime
 
-Teaches two reads with equal inputs sharing one core — one route, one relay demand, one results
-map — while each has its own reader queue, isolated from the others and from new arrivals; and
-what specifically keeps that shared work alive: holding the `Subscription`, its records view, or
-its outer demands observation retains the whole thing, while a cloned per-relay progress handle on
-its own retains only that one REQ. The final drop of every such handle releases the route and REQ
-handles at once, with no timer.
+Teaches that each `subscribe` call owns its own observation, route and demand map — two
+subscriptions with identical requests are two independent registrations, not one shared core. What
+keeps one alive: the `Subscription` value itself, or any `Live`/`Occurrences` taken from
+`records()`, `demands()` or `occurrences()` — each of those, on creation, retains the
+subscription's registration on its own, so dropping the `Subscription` value right after reading
+one of them leaves the work running. A `Demand`'s own `progress` handle, taken out and held on its
+own, retains only that one relay's `Req` — not the subscription, not its route. The last such
+handle dropping ends the background refresh task (if any), drops every held `Req` (sending CLOSE
+where connected), and closes the underlying `Events` observation — ordinary per-operation
+disposal, all at that moment, with no application-exit step involved.
 
-- Table: handle kind (`Subscription` / records view / outer demands observation / a cloned
-  per-relay progress handle) against what it keeps alive.
-- Note: this ownership is specific to a subscription's retained work, not a general rule that
-  every `Live` view retains its producer — the architecture overview's §4 covers the general case.
+- Table: handle kind (`Subscription` / a `records()`/`demands()`/`occurrences()` view / a held
+  `Demand.progress`) against what it keeps alive.
+- Note: this is `fava-subscriptions`' own concrete retention rule for its registration, not a
+  general property of `Live` — a plain `Live` view never retains its producer on its own.
 
-## 7. Implementation status
+## 7. Status
 
-Teaches the difference between settled-but-unbuilt and undecided for reading, in two short lists.
-Settled but not yet built: one scope reaching the live inputs a request is built from, rather than
-each helper opening its own under shared defaults. Undecided: the internal name replacing `Core`,
-and whether a runtime, non-persisted explanation of why a relay was chosen is worth building.
+No internal-naming question remains open for this guide: no `Core` type exists to rename. An
+explicit, scope-aware `follows` helper already exists (`fava_follows::follows(&Scoped, ..)`, §2)
+— not an open gap. What is genuinely undecided: whether a request built from several helpers
+should reach the outer scope without each one being passed it explicitly (no mechanism exists
+either way, and none is proposed here); and whether a runtime, non-persisted explanation of why a
+relay was picked (architecture overview §9) is worth building. A relay-selection explanation UI is
+not a requirement this guide takes a position on.
