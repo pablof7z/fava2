@@ -328,7 +328,7 @@ mod tests {
         support
             .newest
             .insert(coordinate.clone(), Arc::clone(new.event()));
-        backend.write(&[new.clone()], &support).unwrap();
+        backend.write(std::slice::from_ref(&new), &support).unwrap();
         let (events, changes) = owner(backend);
         events.update(old.clone());
         assert_eq!(
@@ -425,7 +425,7 @@ mod tests {
         support
             .newest
             .insert(old.event().coordinate().unwrap(), Arc::clone(old.event()));
-        backend.write(&[old.clone()], &support).unwrap();
+        backend.write(std::slice::from_ref(&old), &support).unwrap();
         let (events, changes) = owner(backend.clone());
         assert_eq!(
             events

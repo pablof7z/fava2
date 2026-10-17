@@ -186,7 +186,9 @@ mod tests {
         support
             .newest
             .insert(coordinate.clone(), Arc::clone(winner.event()));
-        backend.write(&[winner.clone()], &support).unwrap();
+        backend
+            .write(std::slice::from_ref(&winner), &support)
+            .unwrap();
         backend.remove(&BTreeSet::from([winner.id()])).unwrap();
         assert_eq!(backend.count().unwrap(), 0);
         assert_eq!(
@@ -202,7 +204,7 @@ mod tests {
         );
         let ephemeral = record(&Keys::generate(), Kind::Custom(20001), 2);
         backend
-            .write(&[ephemeral.clone()], &Supporting::default())
+            .write(std::slice::from_ref(&ephemeral), &Supporting::default())
             .unwrap();
         assert_eq!(backend.read(&[Filter::new()]).unwrap(), vec![ephemeral]);
         assert!(
@@ -228,9 +230,9 @@ mod tests {
         support
             .newest
             .insert(coordinate.clone(), Arc::clone(new.event()));
-        backend.write(&[new.clone()], &support).unwrap();
+        backend.write(std::slice::from_ref(&new), &support).unwrap();
         backend
-            .write(&[old.clone()], &Supporting::default())
+            .write(std::slice::from_ref(&old), &Supporting::default())
             .unwrap();
         assert!(backend.contains(&old.id()).unwrap());
         assert_eq!(

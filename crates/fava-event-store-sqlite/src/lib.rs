@@ -306,9 +306,9 @@ mod tests {
         support
             .newest
             .insert(coordinate.clone(), Arc::clone(new.event()));
-        backend.write(&[new.clone()], &support).unwrap();
+        backend.write(std::slice::from_ref(&new), &support).unwrap();
         backend
-            .write(&[old.clone()], &Supporting::default())
+            .write(std::slice::from_ref(&old), &Supporting::default())
             .unwrap();
         assert!(backend.contains(&old.id()).unwrap());
         let facts = backend
@@ -337,7 +337,7 @@ mod tests {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let record = record(&Keys::generate(), Kind::Custom(20001), 1);
         backend
-            .write(&[record.clone()], &Supporting::default())
+            .write(std::slice::from_ref(&record), &Supporting::default())
             .unwrap();
         assert_eq!(
             backend.read(&[Filter::new().id(record.id())]).unwrap(),
@@ -369,14 +369,14 @@ mod tests {
         let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
         let unsigned = EventRecord::new(Arc::new(event), BTreeMap::from([(relay.clone(), None)]));
         backend
-            .write(&[unsigned.clone()], &Supporting::default())
+            .write(std::slice::from_ref(&unsigned), &Supporting::default())
             .unwrap();
         let confirmed = EventRecord::new(
             Arc::clone(signed.event()),
             BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(3)))]),
         );
         backend
-            .write(&[confirmed.clone()], &Supporting::default())
+            .write(std::slice::from_ref(&confirmed), &Supporting::default())
             .unwrap();
         backend.write(&[unsigned], &Supporting::default()).unwrap();
         assert_eq!(backend.read(&[Filter::new()]).unwrap(), vec![confirmed]);
