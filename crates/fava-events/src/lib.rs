@@ -177,10 +177,6 @@ impl Events {
         seed
     }
 
-    pub fn support(&self, names: &Names) -> Supporting {
-        self.inner.cache.support(names)
-    }
-
     fn schedule(&self, records: &[EventRecord]) {
         let mut deadlines = self
             .inner

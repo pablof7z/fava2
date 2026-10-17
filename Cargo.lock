@@ -673,7 +673,6 @@ dependencies = [
  "fava-event-store",
  "fava-event-store-sqlite",
  "nostr",
- "tokio",
 ]
 
 [[package]]

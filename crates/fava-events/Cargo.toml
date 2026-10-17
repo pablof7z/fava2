@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Combined selection and observations over ordinary event sources"
+description = "Shared event facts and synchronous producer input"
 
 [dependencies]
 fava-event-model.workspace = true
@@ -14,4 +14,3 @@ nostr.workspace = true
 
 [dev-dependencies]
 fava-event-store-sqlite.workspace = true
-tokio.workspace = true
