@@ -16,7 +16,7 @@ demand, routing and a read's own lifetime are Reading's.
 
 **Opening.** Every full record reaches `Events::update` the same way, through Fava's one
 drain — a verified inbound relay event, or Publications emitting a new, restored, or
-later-changed record — never through the source mechanism §2 covers.
+later-changed record. The optional constructor cache supplies read snapshots (§6).
 
 ## 1. One body, one relay map
 
@@ -30,20 +30,16 @@ under it.
 
 ## 2. Combined selection: candidates, then support
 
-Teaches: direct state and each added `Source` run a genuine two-pass protocol — first
-filter-matching *candidates* (every contributor asked with each filter's own `limit` already
-stripped), then, asked again over the combined candidates' ids and coordinates, *support*:
-bodies, relay facts, applicable deletions, newest-coordinate facts, none of which has to match
-the filter itself as a candidate. The cache never takes that second ask: it supplies one
-separate snapshot of its own matching candidates plus its own support, computed before the
-combined names exist. §6 covers that shape.
+Teaches: direct state and the constructor cache contribute filter-matching candidates, with
+filter limits stripped. Direct state supplies supporting bodies, relay facts, deletions and newest
+coordinate versions for the combined candidate names. The cache supplies one separate snapshot of
+its own matching candidates plus its own support, computed before the combined names exist. §6
+covers that shape.
 
-- Example: the current cache backend returns every deletion it holds as support
-  unconditionally, regardless of whether that deletion event was ever itself a matching
-  candidate.
-- Example: an added `Source` asked for support on an exact-id filter's coordinate returns a
-  `newest` fact that excludes the old id without introducing the newer id the filter never
-  named.
+- Example: the cache backend returns every deletion it holds as support unconditionally,
+  regardless of whether the deletion event was itself a matching candidate.
+- Example: direct state retains a newer coordinate fact that excludes an old exact-id candidate
+  without introducing the newer id the filter never named.
 
 ## 3. What's useful: reduction on read, admission on write
 
@@ -69,15 +65,15 @@ Teaches: ephemeral records use direct state and §3's ordinary reduction, querie
 observation snapshots. The shared `EventStore::persist` runtime excludes their writes before
 enqueueing, preserving all retirements. Reads and physical adapters remain unchanged.
 
-- Example: an id two sources know differently (one intended, one observed) qualifying two
+- Example: an id two incoming records describe differently (one intended, one observed) qualifying two
   differently-admitting observations the same way §3's admission treats a retained record.
 - Note: same-id records merge and notifications may coalesce; closing an observation leaves its
   final snapshot readable.
 
 ## 5. What makes an observation recompute
 
-Teaches: four things trigger a full recompute of every open observation — any
-`update` (admitted or not), `add_source`, opening or refiltering an observation, and the
+Teaches: three things trigger a full recompute of every open observation — any
+`update` (admitted or not), opening or refiltering an observation, and the
 expiry worker — each one unconditionally, so a wake can fire on unchanged content.
 Registering an observation and taking its one initial selection happen under one gate: an
 `update` admitted before that gate closes is deterministically part of the initial selection;
@@ -98,8 +94,7 @@ case promises what a given first caller read will or won't show.
 
 Teaches: the optional cache is read once per observation, at `observe`/`refilter`, never on
 an ordinary `update`; that one read's own support covers only its own matching candidates'
-coordinates plus its blanket deletion set, never the full combined candidate names a `Source`
-answers against (§2). A one-shot `query`/`count` rereads the cache fresh on every call
+coordinates plus its blanket deletion set, never the full combined candidate names (§2). A one-shot `query`/`count` rereads the cache fresh on every call
 instead. Once read, an observation's snapshot isn't reread before the next refilter, but still
 retires and expires in place as later updates land.
 
@@ -111,7 +106,7 @@ retires and expires in place as later updates land.
   version without ever inserting an id nobody asked for — isn't reached by today's shape;
   closing that gap is separate work.
 - Table: what `cache: false` removes (that read's own candidates and support) against what
-  stays untouched (direct records, every other source, every write).
+  stays untouched (direct records and every write).
 
 ## 7. Implementation status
 
@@ -120,7 +115,3 @@ exclusion, §5's registration gate and expiry worker.
 
 Open: the shape of a batched admission entrypoint and its error reporting; the cache's
 own-candidates-only support gap (§6).
-
-Current-only fact, not a missing feature: `add_source` has test coverage but no production
-caller today; the cache is the only contributor currently wired into a running `Fava`,
-through its own dedicated path.

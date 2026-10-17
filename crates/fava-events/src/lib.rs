@@ -7,13 +7,13 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use fava_event_model::{
-    Event, EventRecord, Names, Source, Supporting, deletes, expired, matches_filter, supersedes,
+    Event, EventRecord, Names, Supporting, deletes, expired, matches_filter, supersedes,
 };
 use fava_event_store::{CacheRead, EventCache};
 use fava_live::{Live, Value};
 use nostr::prelude::{Coordinate, EventId, Filter, Kind, RelayUrl, Timestamp};
 
-/// The owner of useful-event selection across all event sources.
+/// The owner of useful-event selection over incoming records and an optional cache.
 #[derive(Clone)]
 pub struct Events {
     inner: Arc<Inner>,
@@ -22,7 +22,6 @@ pub struct Events {
 struct Inner {
     changes: Mutex<()>,
     direct: Mutex<Retained>,
-    sources: Mutex<Vec<Arc<dyn Source>>>,
     cache: Mutex<Option<Arc<dyn EventCache>>>,
     observations: Mutex<Vec<Weak<ObservationInner>>>,
     expiry: Arc<Expiry>,
@@ -55,7 +54,6 @@ impl Events {
         let inner = Arc::new(Inner {
             changes: Mutex::new(()),
             direct: Mutex::new(Retained::default()),
-            sources: Mutex::new(Vec::new()),
             cache: Mutex::new(cache),
             observations: Mutex::new(Vec::new()),
             expiry: Arc::clone(&expiry),
@@ -85,21 +83,6 @@ impl Drop for Inner {
 }
 
 impl Events {
-    /// Adds a source to the one combined read path.
-    pub fn add_source(&self, source: Arc<dyn Source>) {
-        let _changes = self
-            .inner
-            .changes
-            .lock()
-            .expect("event changes lock poisoned");
-        self.inner
-            .sources
-            .lock()
-            .expect("event sources lock poisoned")
-            .push(source);
-        self.refresh_observations_locked();
-    }
-
     /// Updates the record known directly by Events.
     ///
     /// A later body for the same id replaces the earlier body; relay facts are
@@ -110,15 +93,13 @@ impl Events {
             .changes
             .lock()
             .expect("event changes lock poisoned");
-        let sources = self.sources();
-        let support = sources_support(&sources, &names_for(record.event()));
         let update = {
             let mut direct = self
                 .inner
                 .direct
                 .lock()
                 .expect("event records lock poisoned");
-            admit(&mut direct, &support, record, Timestamp::now())
+            admit(&mut direct, record, Timestamp::now())
         };
         if let Some((stored, retired)) = update {
             for observation in self.observations() {
@@ -153,7 +134,6 @@ impl Events {
         cached: &Retained,
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<EventRecord> {
-        let sources = self.sources();
         let direct = self
             .inner
             .direct
@@ -167,9 +147,6 @@ impl Events {
             .filter(|record| matches_any(record.event(), &selection_filters))
             .cloned()
             .collect();
-        for source in &sources {
-            candidates.extend(source.select(&selection_filters));
-        }
         candidates.extend(
             cached
                 .records
@@ -185,14 +162,7 @@ impl Events {
                 .filter_map(|record| record.event().coordinate())
                 .collect(),
         };
-        let mut support = vec![support_for(&direct, &names)];
-        support.extend(
-            sources
-                .iter()
-                .map(|source| source.support(&names))
-                .collect::<Vec<_>>(),
-        );
-        support.push(support_for(cached, &names));
+        let support = vec![support_for(&direct, &names), support_for(cached, &names)];
         let records = select(candidates, support, Timestamp::now());
         apply_limits(
             records
@@ -328,14 +298,6 @@ impl Events {
             .expect("event observations lock poisoned");
         observations.retain(|observation| observation.strong_count() != 0);
         observations.iter().filter_map(Weak::upgrade).collect()
-    }
-
-    fn sources(&self) -> Vec<Arc<dyn Source>> {
-        self.inner
-            .sources
-            .lock()
-            .expect("event sources lock poisoned")
-            .clone()
     }
 
     fn reschedule_expiry(&self) {
@@ -540,7 +502,6 @@ impl Retained {
 
 fn admit(
     direct: &mut Retained,
-    source_support: &Supporting,
     incoming: EventRecord,
     now: Timestamp,
 ) -> Option<(EventRecord, BTreeSet<EventId>)> {
@@ -548,10 +509,7 @@ fn admit(
     if let Some(known) = direct.records.get(&stored.id()) {
         merge_record(&mut stored, known);
     }
-    merge_support_record(&mut stored, source_support);
-    if is_deleted(stored.event(), direct, source_support)
-        || is_superseded(stored.event(), direct, source_support)
-    {
+    if is_deleted(stored.event(), direct) || is_superseded(stored.event(), direct) {
         return None;
     }
 
@@ -569,26 +527,23 @@ fn admit(
     Some((stored, retired))
 }
 
-fn is_deleted(event: &Event, direct: &Retained, source_support: &Supporting) -> bool {
+fn is_deleted(event: &Event, direct: &Retained) -> bool {
     direct
         .support
         .deletions
         .iter()
-        .chain(source_support.deletions.iter())
         .any(|deletion| deletes(deletion, event))
 }
 
-fn is_superseded(event: &Event, direct: &Retained, source_support: &Supporting) -> bool {
+fn is_superseded(event: &Event, direct: &Retained) -> bool {
     let Some(coordinate) = event.coordinate() else {
         return false;
     };
-    [
-        direct.support.newest.get(&coordinate),
-        source_support.newest.get(&coordinate),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|newest| supersedes(newest, event))
+    direct
+        .support
+        .newest
+        .get(&coordinate)
+        .is_some_and(|newest| supersedes(newest, event))
 }
 
 fn retired_by(record: &EventRecord, direct: &Retained) -> BTreeSet<EventId> {
@@ -617,30 +572,6 @@ fn apply(retained: &mut Retained, record: &EventRecord, retired: &BTreeSet<Event
 fn reduce(retained: &mut Retained, record: &EventRecord, retired: &BTreeSet<EventId>) {
     retain_support(retained, record);
     retained.records.retain(|id, _| !retired.contains(id));
-}
-
-fn merge_support_record(record: &mut EventRecord, support: &Supporting) {
-    if let Some(event) = support.events.get(&record.id()) {
-        merge_body(record, Arc::clone(event));
-    }
-    if let Some(relays) = support.relays.get(&record.id()) {
-        merge_relays(record, relays);
-    }
-}
-
-fn names_for(event: &Event) -> Names {
-    Names {
-        ids: BTreeSet::from([event.id]),
-        addresses: event.coordinate().into_iter().collect(),
-    }
-}
-
-fn sources_support(sources: &[Arc<dyn Source>], names: &Names) -> Supporting {
-    let mut retained = Retained::default();
-    for source in sources {
-        merge_support(&mut retained, source.support(names));
-    }
-    retained.support
 }
 
 fn admitted(record: &EventRecord, admitted_relays: Option<&BTreeSet<RelayUrl>>) -> bool {
@@ -989,15 +920,15 @@ mod tests {
         }
 
         fn read_named(&self, names: &Names) -> Result<fava_event_model::Supporting, Self::Error> {
-            Ok(names
-                .ids
-                .contains(&self.record.id())
-                .then(|| Supporting {
+            Ok(if names.ids.contains(&self.record.id()) {
+                Supporting {
                     events: BTreeMap::from([(self.record.id(), Arc::clone(self.record.event()))]),
                     relays: BTreeMap::from([(self.record.id(), self.record.relays().clone())]),
                     ..Default::default()
-                })
-                .unwrap_or_default())
+                }
+            } else {
+                Supporting::default()
+            })
         }
 
         fn count(&self) -> Result<u64, Self::Error> {
@@ -1158,7 +1089,7 @@ mod tests {
         let observation = events.observe(vec![filter.clone()], true, None);
         assert_eq!(
             observation.records().snapshot().as_ref().as_ref(),
-            &[cached.clone()]
+            std::slice::from_ref(&cached)
         );
         assert_eq!(reads.load(Ordering::Relaxed), 1);
 
@@ -1291,29 +1222,24 @@ mod tests {
     }
 
     #[test]
-    fn newer_source_support_excludes_an_older_candidate() {
-        struct Current(EventRecord);
+    fn cache_support_excludes_deleted_and_older_candidates_without_adding_new_ids() {
+        struct CacheFacts(CacheRead);
 
-        impl Source for Current {
-            fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
-                matches_any(self.0.event(), filters)
-                    .then(|| self.0.clone())
-                    .into_iter()
-                    .collect()
+        impl EventCache for CacheFacts {
+            fn read(&self, filters: &[Filter]) -> CacheRead {
+                CacheRead {
+                    records: self
+                        .0
+                        .records
+                        .iter()
+                        .filter(|record| matches_any(record.event(), filters))
+                        .cloned()
+                        .collect(),
+                    support: self.0.support.clone(),
+                }
             }
 
-            fn support(&self, names: &Names) -> fava_event_model::Supporting {
-                let event = Arc::clone(self.0.event());
-                let coordinate = event.coordinate().unwrap();
-                names
-                    .addresses
-                    .contains(&coordinate)
-                    .then(|| fava_event_model::Supporting {
-                        newest: BTreeMap::from([(coordinate, event)]),
-                        ..Default::default()
-                    })
-                    .unwrap_or_default()
-            }
+            fn persist(&self, _: Vec<EventRecord>, _: BTreeSet<EventId>) {}
         }
 
         let keys = Keys::generate();
@@ -1325,97 +1251,59 @@ mod tests {
             event(&keys, Kind::Metadata, 2),
             Some(Timestamp::from_secs(2)),
         );
-        let events = Events::new(None);
+        let note = record(event(&keys, Kind::TextNote, 3), None);
+        let deletion = event_with_tags(&keys, Kind::EventDeletion, 4, [Tag::event(note.id())]);
+        let events = Events::new(Some(Arc::new(CacheFacts(CacheRead {
+            records: vec![old.clone(), note.clone()],
+            support: Supporting {
+                newest: BTreeMap::from([(
+                    new.event().coordinate().unwrap(),
+                    Arc::clone(new.event()),
+                )]),
+                deletions: vec![Arc::new(deletion)],
+                ..Default::default()
+            },
+        }))));
         events.update(old.clone());
-        events.add_source(Arc::new(Current(new.clone())));
+        events.update(note.clone());
 
+        for id in [old.id(), note.id(), new.id()] {
+            let filters = vec![Filter::new().id(id)];
+            assert!(events.query(&filters, true, None).is_empty());
+            assert!(
+                events
+                    .observe(filters, true, None)
+                    .records()
+                    .snapshot()
+                    .is_empty()
+            );
+        }
         assert_eq!(
             events.query(&[Filter::new().id(old.id())], false, None),
-            Vec::<EventRecord>::new()
+            vec![old]
         );
         assert_eq!(
-            events.query(&[Filter::new().id(new.id())], false, None),
-            vec![new]
+            events.query(&[Filter::new().id(note.id())], false, None),
+            vec![note]
         );
-    }
-
-    #[test]
-    fn source_deletion_and_newest_facts_reject_useless_input() {
-        struct Facts(Supporting);
-
-        impl Source for Facts {
-            fn select(&self, _: &[Filter]) -> Vec<EventRecord> {
-                Vec::new()
-            }
-
-            fn support(&self, _: &Names) -> Supporting {
-                self.0.clone()
-            }
-        }
-
-        let keys = Keys::generate();
-        let old = record(event(&keys, Kind::Metadata, 1), None);
-        let newer = event(&keys, Kind::Metadata, 2);
-        let deletion = event_with_tags(&keys, Kind::EventDeletion, 3, [Tag::event(old.id())]);
-        let (operations, received) = mpsc::channel();
-        let events = Events::new(Some(Arc::new(EventStore::new(RecordingBackend {
-            operations,
-        }))));
-        events.add_source(Arc::new(Facts(Supporting {
-            deletions: vec![Arc::new(deletion)],
-            newest: BTreeMap::from([(newer.coordinate().unwrap(), Arc::new(newer))]),
-            ..Default::default()
-        })));
-
-        events.update(old.clone());
-
-        assert!(
-            events
-                .query(&[Filter::new().id(old.id())], false, None)
-                .is_empty()
-        );
-        assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
     }
 
     #[test]
     fn scope_admission_uses_combined_relay_facts_for_records() {
-        struct RelayFact {
-            id: EventId,
-            relay: RelayUrl,
-        }
-
-        impl Source for RelayFact {
-            fn select(&self, _: &[Filter]) -> Vec<EventRecord> {
-                Vec::new()
-            }
-
-            fn support(&self, names: &Names) -> Supporting {
-                names
-                    .ids
-                    .contains(&self.id)
-                    .then(|| Supporting {
-                        relays: BTreeMap::from([(
-                            self.id,
-                            BTreeMap::from([(self.relay.clone(), None)]),
-                        )]),
-                        ..Default::default()
-                    })
-                    .unwrap_or_default()
-            }
-        }
-
-        let events = Events::new(None);
         let record = record(event(&Keys::generate(), Kind::TextNote, 1), None);
         let admitted_relay = RelayUrl::parse("wss://admitted.example").unwrap();
-        events.add_source(Arc::new(RelayFact {
-            id: record.id(),
-            relay: admitted_relay.clone(),
-        }));
+        let events = Events::new(Some(Arc::new(EventStore::new(SeedBackend {
+            record: EventRecord::new(
+                Arc::clone(record.event()),
+                BTreeMap::from([(admitted_relay.clone(), None)]),
+            ),
+            reads: Arc::new(AtomicUsize::new(0)),
+        }))));
         events.update(record.clone());
         let admitted = Some(BTreeSet::from([admitted_relay.clone()]));
 
         assert_eq!(
-            events.query(&[Filter::new().id(record.id())], false, admitted.clone()),
+            events.query(&[Filter::new().id(record.id())], true, admitted.clone()),
             vec![EventRecord::new(
                 Arc::clone(record.event()),
                 BTreeMap::from([
@@ -1425,7 +1313,7 @@ mod tests {
             )]
         );
         assert_eq!(
-            events.count(&[Filter::new().id(record.id())], false, admitted.clone()),
+            events.count(&[Filter::new().id(record.id())], true, admitted.clone()),
             1
         );
         let bare = EventRecord::new(
@@ -1667,57 +1555,23 @@ mod tests {
     }
 
     #[test]
-    fn filter_limits_apply_after_sources_are_combined() {
-        struct Limited(EventRecord);
-
-        impl Source for Limited {
-            fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
-                let limit = filters
-                    .iter()
-                    .find_map(|filter| filter.limit)
-                    .unwrap_or(usize::MAX);
-                matches_any(self.0.event(), filters)
-                    .then(|| self.0.clone())
-                    .into_iter()
-                    .take(limit)
-                    .collect()
-            }
-
-            fn support(&self, _: &Names) -> fava_event_model::Supporting {
-                Default::default()
-            }
-        }
-
+    fn filter_limits_apply_after_cache_and_input_are_combined() {
         let first = record(event(&Keys::generate(), Kind::TextNote, 1), None);
         let second = record(event(&Keys::generate(), Kind::TextNote, 2), None);
-        let events = Events::new(None);
-        events.add_source(Arc::new(Limited(first)));
-        events.add_source(Arc::new(Limited(second.clone())));
+        let events = Events::new(Some(Arc::new(EventStore::new(SeedBackend {
+            record: first,
+            reads: Arc::new(AtomicUsize::new(0)),
+        }))));
+        events.update(second.clone());
 
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::TextNote).limit(1)], false, None),
+            events.query(&[Filter::new().kind(Kind::TextNote).limit(1)], true, None),
             vec![second]
         );
     }
 
     #[test]
-    fn source_ephemerals_are_selected_merged_deleted_and_expired_normally() {
-        struct Records(Vec<EventRecord>);
-
-        impl Source for Records {
-            fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
-                self.0
-                    .iter()
-                    .filter(|record| matches_any(record.event(), filters))
-                    .cloned()
-                    .collect()
-            }
-
-            fn support(&self, _: &Names) -> Supporting {
-                Supporting::default()
-            }
-        }
-
+    fn input_ephemerals_are_selected_merged_deleted_and_expired_normally() {
         let keys = Keys::generate();
         let sourced = record(event(&keys, Kind::Custom(20_001), 1), None);
         let expired = record(
@@ -1730,7 +1584,8 @@ mod tests {
             None,
         );
         let events = Events::new(None);
-        events.add_source(Arc::new(Records(vec![sourced.clone(), expired])));
+        events.update(sourced.clone());
+        events.update(expired);
         let observation =
             events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
         assert_eq!(
@@ -1805,32 +1660,7 @@ mod tests {
     }
 
     #[test]
-    fn ephemeral_admission_combines_intended_and_observed_source_relays() {
-        struct EphemeralFacts {
-            record: EventRecord,
-        }
-
-        impl Source for EphemeralFacts {
-            fn select(&self, _: &[Filter]) -> Vec<EventRecord> {
-                Vec::new()
-            }
-
-            fn support(&self, names: &Names) -> Supporting {
-                names
-                    .ids
-                    .contains(&self.record.id())
-                    .then(|| Supporting {
-                        events: BTreeMap::from([(
-                            self.record.id(),
-                            Arc::clone(self.record.event()),
-                        )]),
-                        relays: BTreeMap::from([(self.record.id(), self.record.relays().clone())]),
-                        ..Default::default()
-                    })
-                    .unwrap_or_default()
-            }
-        }
-
+    fn ephemeral_admission_combines_intended_and_observed_input_relays() {
         let event = event(&Keys::generate(), Kind::Custom(20_001), 1);
         let intended = RelayUrl::parse("wss://intended.example").unwrap();
         let observed = RelayUrl::parse("wss://observed.example").unwrap();
@@ -1843,9 +1673,7 @@ mod tests {
         );
         let incoming = EventRecord::new(Arc::new(event), BTreeMap::new());
         let events = Events::new(None);
-        events.add_source(Arc::new(EphemeralFacts {
-            record: sourced.clone(),
-        }));
+        events.update(sourced.clone());
         let intended_observation = events.observe(
             vec![Filter::new().kind(Kind::Custom(20_001))],
             false,
@@ -1903,34 +1731,21 @@ mod tests {
     }
 
     #[test]
-    fn source_expiry_refreshes_open_records_without_a_later_update() {
-        struct Visible(EventRecord);
-
-        impl Source for Visible {
-            fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
-                matches_any(self.0.event(), filters)
-                    .then(|| self.0.clone())
-                    .into_iter()
-                    .collect()
-            }
-
-            fn support(&self, _: &Names) -> fava_event_model::Supporting {
-                Default::default()
-            }
-        }
-
+    fn cache_expiry_refreshes_open_records_without_a_later_update() {
         let expiration = Timestamp::from_secs(Timestamp::now().as_secs() + 1);
-        let events = Events::new(None);
-        events.add_source(Arc::new(Visible(record(
-            event_with_tags(
-                &Keys::generate(),
-                Kind::TextNote,
-                1,
-                [Tag::expiration(expiration)],
+        let events = Events::new(Some(Arc::new(EventStore::new(SeedBackend {
+            record: record(
+                event_with_tags(
+                    &Keys::generate(),
+                    Kind::TextNote,
+                    1,
+                    [Tag::expiration(expiration)],
+                ),
+                None,
             ),
-            None,
-        ))));
-        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
+            reads: Arc::new(AtomicUsize::new(0)),
+        }))));
+        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], true, None);
         let records = observation.records();
         let revision = records.revision();
 

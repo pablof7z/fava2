@@ -6,7 +6,7 @@ use std::error::Error;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
-use fava_event_model::{EventRecord, Names, Source, Supporting};
+use fava_event_model::{EventRecord, Names, Supporting};
 use nostr::prelude::{EventId, Filter};
 
 /// The physical operations an event-cache adapter provides.
@@ -22,7 +22,7 @@ pub trait StoreBackend {
 }
 
 /// The cache path Events can use without taking ownership of physical storage.
-pub trait EventCache: Source {
+pub trait EventCache: Send + Sync {
     /// Reads one complete cache contribution for a selection. Candidate bodies
     /// and relay facts come from the candidate read; support only supplies
     /// what candidates cannot: deletion facts and coordinate winners.
@@ -61,7 +61,7 @@ enum Write {
 
 /// A concrete cache runtime over one physical backend.
 ///
-/// Reads are synchronous source operations. Physical writes run in submission
+/// Reads are synchronous cache operations. Physical writes run in submission
 /// order and never hold up the event owner.
 pub struct EventStore<B> {
     backend: B,
@@ -106,25 +106,6 @@ where
             sender: self.sender.clone(),
             status: Arc::clone(&self.status),
         }
-    }
-}
-
-impl<B> Source for EventStore<B>
-where
-    B: StoreBackend + Clone + Send + Sync + 'static,
-{
-    fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
-        self.backend.read(filters).unwrap_or_else(|_| {
-            self.status.read_failures.fetch_add(1, Ordering::Relaxed);
-            Vec::new()
-        })
-    }
-
-    fn support(&self, names: &Names) -> Supporting {
-        self.backend.read_named(names).unwrap_or_else(|_| {
-            self.status.read_failures.fetch_add(1, Ordering::Relaxed);
-            Supporting::default()
-        })
     }
 }
 
@@ -316,7 +297,6 @@ mod tests {
             operations,
             seeded: seeded.clone(),
         });
-        assert_eq!(store.select(&[Filter::new()]), seeded);
         assert_eq!(store.read(&[Filter::new()]).records, seeded);
     }
 
@@ -386,12 +366,11 @@ mod tests {
     fn failed_reads_are_empty_and_only_change_cache_status() {
         let store = EventStore::new(FailingBackend);
 
-        assert!(store.select(&[Filter::new()]).is_empty());
-        assert_eq!(store.support(&Names::default()), Supporting::default());
+        assert_eq!(store.read(&[Filter::new()]), CacheRead::default());
         assert_eq!(
             store.status(),
             EventStoreStatus {
-                read_failures: 2,
+                read_failures: 1,
                 write_failures: 0,
             }
         );

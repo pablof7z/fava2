@@ -25,7 +25,7 @@ trait StoreBackend {
 A `StoreBackend` stores and returns physical facts only: it makes no usefulness, replacement,
 deletion, visibility or trust decision of its own. `write` persists full `EventRecord`s as given;
 `read` returns every stored record matching any of `filters`, ignoring any filter's `limit` — that
-is `fava-events`' job, applied once every source (cache included) has been combined, never a
+is `fava-events`' job, applied once cache and incoming records have been combined, never a
 backend's. `read_named` resolves the bodies and relay facts for `names.ids`, every deletion event
 the backend holds, and — for each coordinate in `names.addresses` — whichever event it was last
 told is that coordinate's current fact. A backend does not recompute a "newest" itself by comparing
@@ -42,7 +42,7 @@ layout for it nor any particular retention-limit or eviction policy.
 ### `EventCache` — what `Events` asks of a cache
 
 ```text
-trait EventCache: Source {
+trait EventCache: Send + Sync {
     fn read(&self, filters: &[Filter]) -> CacheRead;
     fn persist(&self, records: Vec<EventRecord>, retired: BTreeSet<EventId>);
 }
@@ -53,8 +53,7 @@ struct CacheRead {
 }
 ```
 
-`EventCache` extends `Source` (`select`/`support`, from `fava-event-model`), so a cache is also an
-ordinary read-only source. `read` is the cache's one complete contribution to a selection:
+`read` is the cache's one complete contribution to a selection:
 candidate records plus the support facts for them, as a single `CacheRead`. `persist` queues
 `fava-events`' already-decided records and retirements for physical storage; it does not report
 whether or when they land. The shared `EventStore` runtime excludes ephemeral writes while keeping
@@ -66,8 +65,6 @@ all retirements, including when no records remain.
 thread and failure counters, generic over any `B: StoreBackend + Clone + Send + Sync + 'static`.
 
 - `EventStore::new(backend)` spawns the writer thread and returns a handle.
-- As a `Source`, `select`/`support` read the backend directly and synchronously; a failed read
-  returns empty data and bumps `status().read_failures` — never an error.
 - As an `EventCache`, `read` combines one candidate read with one support read into a `CacheRead`;
   if either physical call fails, the whole contribution is empty (see Using it). The support call
   always asks with `names.ids` empty: candidate bodies and relay facts already came from the
@@ -234,8 +231,8 @@ assert_eq!(support.newest.get(&coordinate), Some(new.event())); // the last-dire
 
 ### Compose the runtime over a real backend, and prove a queued write actually applies
 
-`EventStore::new` takes ownership of a backend and exposes it as an ordinary read-only `Source`
-and, through `EventCache`, as what `fava-events` composes a cache from. `fava-event-store-sqlite`'s
+`EventStore::new` takes ownership of a backend and exposes it through `EventCache`, the contract
+`fava-events` uses for its optional cache. `fava-event-store-sqlite`'s
 `SqliteStoreBackend` is the real, production `StoreBackend`; wrapping it here is the same thing
 `fava-events` does.
 
@@ -251,7 +248,7 @@ use std::collections::BTreeSet;
 use std::sync::mpsc;
 use std::sync::Arc;
 
-use fava_event_model::{Event, EventRecord, Names, Source, Supporting};
+use fava_event_model::{Event, EventRecord, Names, Supporting};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use nostr::prelude::{EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, Timestamp};
@@ -299,12 +296,12 @@ let backend = ObservedWrites { inner: SqliteStoreBackend::open(":memory:").unwra
 let store = EventStore::new(backend);
 let filter = Filter::new().kind(Kind::TextNote);
 
-assert!(store.select(&[filter.clone()]).is_empty());
+assert!(store.read(&[filter.clone()]).records.is_empty());
 
 store.persist(vec![record.clone()], BTreeSet::new()); // enqueued: does not wait for the write to apply
 
 applied_rx.recv().unwrap(); // blocks until the real write actually ran — no polling, no fixed timeout
-assert_eq!(store.select(&[filter]), vec![record]); // the queued write really reached real SQLite
+assert_eq!(store.read(&[filter]).records, vec![record]); // the queued write really reached real SQLite
 ```
 
 ### Read one complete cache contribution
@@ -358,7 +355,7 @@ discards the whole contribution, not just the missing support.
 
 ```rust
 # use std::collections::BTreeSet;
-# use fava_event_model::{EventRecord, Names, Source, Supporting};
+# use fava_event_model::{EventRecord, Names, Supporting};
 # use fava_event_store::{CacheRead, EventCache, EventStore, EventStoreStatus, StoreBackend};
 # use nostr::prelude::{EventId, Filter};
 #[derive(Clone)]
@@ -383,11 +380,9 @@ impl StoreBackend for FailingBackend {
 
 let store = EventStore::new(FailingBackend);
 
-assert!(store.select(&[Filter::new()]).is_empty());
-assert_eq!(store.support(&Names::default()), Supporting::default());
 assert_eq!(store.read(&[Filter::new()]), CacheRead::default()); // candidate read failed too
 assert_eq!(
     store.status(),
-    EventStoreStatus { read_failures: 3, write_failures: 0 },
+    EventStoreStatus { read_failures: 1, write_failures: 0 },
 );
 ```

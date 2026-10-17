@@ -1,10 +1,8 @@
 # fava-event-model
 
-Shared event values and NIP-09/replaceable-version rules used by every event reader and the
-sources it reads from. This crate has no runtime of its own: `fava-events` holds the records,
-`fava-event-store` persists them, and both, plus every attached `Source`, agree on these same
-types so a selection can combine candidates from several places without each one inventing its
-own event shape.
+Shared event values and NIP-09/replaceable-version rules. This crate has no runtime of its own:
+`fava-events` holds the records and `fava-event-store` persists them. Both use these types to
+combine incoming records with constructor-supplied cache records.
 
 ## Event and EventRecord
 
@@ -25,43 +23,22 @@ own event shape.
 encoding can round-trip either directly. `Names` and `Supporting` do not: they are built fresh for
 one call and never stored or transmitted, so there's nothing to encode.
 
-## The Source contract
+## Named records and supporting facts
 
-```text
-pub trait Source: Send + Sync {
-    fn select(&self, filters: &[Filter]) -> Vec<EventRecord>;
-    fn support(&self, names: &Names) -> Supporting;
-}
-```
-
-A `Source` is a read-only selection a caller attaches to a combining reader (`fava-events`'
-`add_source`, or a `StoreBackend`-backed `EventStore` acting as the cache source). `select`
-returns every record it holds that matches at least one filter. `support` answers a narrower,
-already-known-interesting question instead of a full scan: given `Names`, it returns whatever
-bodies, relay facts, deletions and current-coordinate-version facts the source has an opinion on.
+`StoreBackend::read_named` in `fava-event-store` uses these values to return facts that a
+candidate read alone cannot supply, including deletions and current coordinate versions.
 
 - `Names` carries what a selection needs resolved: `ids: BTreeSet<EventId>` and
   `addresses: BTreeSet<Coordinate>`.
-- `Supporting` carries what a source knows about those names: `events: BTreeMap<EventId,
+- `Supporting` carries what is known about those names: `events: BTreeMap<EventId,
   Arc<Event>>`, `relays: BTreeMap<EventId, BTreeMap<RelayUrl, Option<Timestamp>>>`,
-  `deletions: Vec<Arc<Event>>` (NIP-09 deletion events the source holds), and
+  `deletions: Vec<Arc<Event>>` (NIP-09 deletion events), and
   `newest: BTreeMap<Coordinate, Arc<Event>>` (the current winner per replaceable/addressable
-  coordinate). All four default to empty; a source with nothing to add returns
-  `Supporting::default()`.
-
-`support` resolves facts for every kind. A source over a replaceable or addressable kind should
-answer `newest` even when it has no deletion or relay fact to add.
-
-A combining reader asks every attached source's `support` for the ids and coordinates
-the candidates from `select` carry, and a deletion or a newer coordinate version reported by *any*
-source — not necessarily the one that returned the candidate — can disqualify a record `select`
-returned. A source holding a NIP-09 deletion event, or a newer version of a replaceable or
-addressable coordinate, should report it from `support` even for candidates it did not itself
-select.
+  coordinate). All four default to empty.
 
 ## NIP-09 and versioning rules
 
-Four free functions carry the rules a `Source` or a combining reader applies when deciding what a
+Four free functions carry the rules a reader applies when deciding what a
 record means, independent of where the record came from:
 
 - `deletes(deletion: &Event, target: &Event) -> bool` — whether a NIP-09 deletion event applies to
@@ -76,7 +53,7 @@ record means, independent of where the record came from:
 - `matches_filter(event: &Event, filter: &Filter) -> bool` — whether `event` matches one NIP-01
   filter's `ids`, `authors`, `kinds`, `since`, `until` and single-letter tag sets
   (`filter.generic_tags`). It reads no other field: `limit` and the NIP-50 `search` string are
-  both ignored. `limit` is a caller's job to apply itself, once, after combining every source (as
+  both ignored. `limit` is a caller's job to apply itself, once, after combining cache and incoming records (as
   `fava-events`' `query` does); `search` is out of scope entirely (`fava-events`' own README
   explains where NIP-50 search is actually cleared upstream). `ids`, `authors` and `kinds` each
   treat an *absent* field and an explicitly *empty* collection the same way — unconstrained,
@@ -132,11 +109,6 @@ impl EventRecord {
     fn relays(&self) -> &BTreeMap<RelayUrl, Option<Timestamp>>
 }
 
-pub trait Source: Send + Sync {
-    fn select(&self, filters: &[Filter]) -> Vec<EventRecord>;
-    fn support(&self, names: &Names) -> Supporting;
-}
-
 pub struct Names { pub ids: BTreeSet<EventId>, pub addresses: BTreeSet<Coordinate> }
 pub struct Supporting {
     pub events: BTreeMap<EventId, Arc<Event>>,
@@ -170,7 +142,7 @@ own `nostr` dependency.
 
 ### Build an event and read its coordinate
 
-A replaceable/addressable event's `coordinate()` is what `supersedes` and a source's `newest` map
+A replaceable/addressable event's `coordinate()` is what `supersedes` and the `newest` map
 key on; an ordinary event (like a text note) has none.
 
 ```rust
@@ -234,127 +206,6 @@ let observed = EventRecord::new(
     BTreeMap::from([(relay.clone(), Some(observed_at))]),
 );
 assert_eq!(observed.relays().get(&relay), Some(&Some(observed_at)));
-```
-
-### Implement a minimal Source
-
-A `Source` answers `select` for ordinary scans and `support` for named lookups, for every kind.
-This one holds a single record and answers both from it:
-
-```rust
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
-use fava_event_model::{Event, EventRecord, Names, Source, Supporting, matches_filter};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
-
-struct Single(EventRecord);
-
-impl Source for Single {
-    fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
-        filters
-            .iter()
-            .any(|filter| matches_filter(self.0.event(), filter))
-            .then(|| vec![self.0.clone()])
-            .unwrap_or_default()
-    }
-
-    fn support(&self, names: &Names) -> Supporting {
-        if !names.ids.contains(&self.0.id()) {
-            return Supporting::default();
-        }
-        Supporting {
-            events: BTreeMap::from([(self.0.id(), Arc::clone(self.0.event()))]),
-            relays: BTreeMap::from([(self.0.id(), self.0.relays().clone())]),
-            ..Default::default()
-        }
-    }
-}
-
-let keys = Keys::generate();
-let signed: nostr::prelude::Event =
-    EventBuilder::new(Kind::TextNote, "indexed").finalize(&keys).unwrap();
-let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
-let source = Single(record.clone());
-
-assert_eq!(source.select(&[Filter::new().kind(Kind::TextNote)]), vec![record.clone()]);
-assert_eq!(source.select(&[Filter::new().kind(Kind::Metadata)]), vec![]);
-
-let support = source.support(&Names {
-    ids: [record.id()].into(),
-    ..Default::default()
-});
-assert_eq!(support.events.get(&record.id()), Some(record.event()));
-```
-
-### A source's support can disqualify a record it never selected
-
-A source that holds a deletion or a newer coordinate version reports it from `support` for any
-name a combining reader asks about — including a candidate id this source never `select`ed
-itself, which is how a deletion or a newer version from one source can reject a candidate another
-source returned:
-
-```rust
-use std::sync::Arc;
-
-use fava_event_model::{Event, Names, Source, Supporting};
-use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp};
-
-/// Knows one deletion and one coordinate's current version; never selects anything itself.
-struct DeletionsAndVersions {
-    deletion: Arc<Event>,
-    newest: Arc<Event>,
-}
-
-impl Source for DeletionsAndVersions {
-    fn select(&self, _filters: &[Filter]) -> Vec<fava_event_model::EventRecord> {
-        Vec::new()
-    }
-
-    fn support(&self, names: &Names) -> Supporting {
-        let mut support = Supporting::default();
-        if names
-            .ids
-            .iter()
-            .any(|id| self.deletion.tags.event_ids().any(|target| target == *id))
-        {
-            support.deletions.push(Arc::clone(&self.deletion));
-        }
-        if let Some(coordinate) = self.newest.coordinate().filter(|c| names.addresses.contains(c)) {
-            support.newest.insert(coordinate, Arc::clone(&self.newest));
-        }
-        support
-    }
-}
-
-let keys = Keys::generate();
-let target: Event = EventBuilder::new(Kind::TextNote, "gm").finalize(&keys).unwrap().into();
-let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
-    .tags([Tag::event(target.id)])
-    .finalize(&keys)
-    .unwrap()
-    .into();
-let newer_profile: Event = EventBuilder::new(Kind::Metadata, "v2")
-    .custom_created_at(Timestamp::from_secs(2))
-    .finalize(&keys)
-    .unwrap()
-    .into();
-let coordinate = newer_profile.coordinate().unwrap();
-
-let source = DeletionsAndVersions {
-    deletion: Arc::new(deletion.clone()),
-    newest: Arc::new(newer_profile.clone()),
-};
-
-// One `support` call answers both: a candidate this source never selected (`target`) is still
-// reported as deleted, and the current version of a coordinate is still reported as newest —
-// exactly what a combining reader needs to reject a stale or deleted candidate from elsewhere.
-let support = source.support(&Names {
-    ids: [target.id].into(),
-    addresses: [coordinate.clone()].into(),
-});
-assert_eq!(support.deletions, vec![Arc::new(deletion)]);
-assert_eq!(support.newest.get(&coordinate), Some(&Arc::new(newer_profile)));
 ```
 
 ### Decide whether a deletion applies

@@ -1246,6 +1246,24 @@ relay refusal or an intent-wide failure. The local live send work counts real re
 attempts, rather than route wakes or polling; the count is not persisted. Admission still reports a
 failed first save; later saves are best effort so the in-memory intent keeps advancing.
 
+> … my question is: $wtf does add_source even exist? the event cache and publications as sources of events are known... so why have it as this runtime thing that's added at any random time? this seems unnecessary flexibility
+
+2026-10-16 12:10, Codex session `01a1449d-0b92-7c62-99df-2a257ea22b1c`. The user challenged
+runtime source registration as unnecessary flexibility; the current adopted removal plan below
+settles the bounded implementation.
+
+> and what on fucking earth is "AttachedIndex" what the hell is all this garbage??!?!
+
+2026-10-16 12:10, Codex session `01a1449d-0b92-7c62-99df-2a257ea22b1c`. The user challenged
+the arbitrary attached-index example.
+
+
+> A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-17, current conversation. The user adopted the supplied "Remove runtime event-source
+registration" plan. Publications continues emitting full records through the ordinary input,
+without a read-only source requirement.
+
 ## Assumptions
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1442,9 +1460,8 @@ failed first save; later saves are best effort so the in-memory intent keeps adv
   facts with the observation time. There is no redundant intended bool and no id-only
   `Intended`/`Observed` update: the cache needs the event when that relay fact first arrives.
 - A30. **Producer implementation decision (2026-10-14).** Publications retains ordinary full
-  `EventRecord`s with the resolved scope that directed each intent. It is a `Source` of those
-  retained records; signing and relay delivery remain independent producers and do not call a
-  concrete Events instance.
+  `EventRecord`s with the resolved scope that directed each intent. It emits those full records through the ordinary record input;
+  signing and relay delivery remain independent producers and do not call a concrete Events instance.
 - A31. **Producer execution decision (2026-10-14).** Opening Publications with its assembled
   signing, routing and relay producers resumes saved intents immediately. The saved scope supplies
   explicit targets and routing adds targets as it resolves; observed relay facts are never made

@@ -9,12 +9,11 @@ storage formats; relay facts and cached records just arrive as data.
 
 - Direct records (`EventId -> EventRecord`), plus support facts: known deletions, and the newest
   version per replaceable/addressable coordinate.
-- Attached read-only sources (`add_source`), folded into every selection unconditionally.
 - One optional cache, given once at construction. Reads are gated per call by `cache: bool`; writes
   happen on every admitted, useful record regardless of that flag.
 - Every open `Observation`. `close` ends its live signals (last snapshot stays readable) without
   unregistering it; once the `Observation` drops, it's pruned on a later pass over observations (an `update`,
-  `add_source`, a new `observe`, or an expiry sweep — not only an admitted update).
+  a new `observe`, or an expiry sweep — not only an admitted update).
   Each also keeps its own cache snapshot, taken once at open/refilter and never reread after that
   (later updates/expiry can still shrink it or add deletion/newest-coordinate facts to it).
 - One shared expiry deadline across all open observations. When it fires, `Events` retires expired
@@ -49,18 +48,14 @@ the registration; it holds its own independent state instead (see Live updates).
   and correctly reports closure; it simply never wakes again, since nothing is left to produce a
   later one.
 - `Events::query`/`count` are the one-shot, non-live form of the same selection: newest-first, ties
-  broken by ascending event id; each filter's `limit` applies once every source is combined, never
-  per source; `count` ignores limits entirely.
+  broken by ascending event id; each filter's `limit` applies once cache and incoming records are
+  combined; `count` ignores limits entirely.
 
 ## Inputs
 
-- Cache: `fava_event_store::EventStore`, via `Source`/`EventCache`, read only when the caller's
+- Cache: `fava_event_store::EventStore`, via `EventCache`, read only when the caller's
   scope has `cache` on. A successful read contributes candidate records plus deletion/newer-version
   support facts for them; a failed read contributes nothing, not an error.
-- `add_source` attaches a read-only external index — a caller's own derived store that `Events`
-  doesn't otherwise know about — into the one combined selection. The attached `Source` is asked
-  for candidates (`select`) and support facts (`support`) on every selection and observation, with
-  no `cache` flag gating it (see Live updates).
 - `fava-relay` and `fava-publications` push `EventRecord`s into `update()` through a shared
   channel; a `fava`-owned thread drains it and calls `update` once per record, in enqueue order,
   asynchronously (the enqueueing call returning proves nothing about delivery timing).
@@ -85,7 +80,6 @@ and how a non-validation error would be reported for it, are all unresolved.
 ```text
 impl Events {
     fn new(cache: Option<Arc<dyn EventCache>>) -> Events
-    fn add_source(&self, source: Arc<dyn Source>)
     fn update(&self, record: EventRecord)
     fn query(&self, filters: &[Filter], cache: bool, admitted_relays: Option<BTreeSet<RelayUrl>>) -> Vec<EventRecord>
     fn count(&self, filters: &[Filter], cache: bool, admitted_relays: Option<BTreeSet<RelayUrl>>) -> u64
@@ -106,7 +100,7 @@ is unresolved.
 
 `fava-events` re-exports nothing; an external crate names each of these from its own dependency:
 
-- `fava-event-model`: `Event`, `EventRecord`, `Source`, `Names`, `Supporting`, `matches_filter`.
+- `fava-event-model`: `Event`, `EventRecord`, `Names`, `Supporting`, `matches_filter`.
 - `fava-event-store`: `EventCache`, `EventStore`, `StoreBackend`, `CacheRead`.
 - `fava-event-store-sqlite`: `SqliteStoreBackend`, a `StoreBackend` implementation.
 - `fava-live`: `Live`, `Changes`, `Closed`.
@@ -116,15 +110,12 @@ Shared types (`fava-event-model`):
 - `Event` — a Nostr event; `sig: Option<Signature>` while unsigned.
 - `EventRecord` — an `Event` plus its known relays (absent = unknown, `None` = intended,
   `Some(timestamp)` = observed).
-- `Source` — a read-only selection a caller attaches with `add_source`: `select(filters) ->
-  Vec<EventRecord>`, `support(names: &Names) -> Supporting`.
-- `Names`/`Supporting` — the inputs and outputs of `Source::support`: which ids/coordinates a
-  selection needs resolved, and the bodies, relay facts, deletions and newest-coordinate winners a
-  source knows about them.
+- `Names`/`Supporting` — the inputs and outputs of `StoreBackend::read_named`: which ids/coordinates
+  a selection needs resolved, and the known bodies, relay facts, deletions and coordinate winners.
 
 Cache types (`fava-event-store`):
 
-- `EventCache` — the `new`/constructor cache contract, a `Source` that also answers `read(filters)
+- `EventCache` — the `new`/constructor cache contract, which answers `read(filters)
   -> CacheRead` and takes `persist(records, retired)`; this crate only ever calls those two
   methods. `fava_event_store::EventStore` implements it over any `StoreBackend`; `StoreBackend`'s
   own contract (including `count`/`contains`, unrelated to `Events::count`) belongs to
@@ -199,7 +190,7 @@ assert!(notes_live.changed().await.is_err()); // Closed: close() ends the produc
 ### One-shot query and count
 
 `query`/`count` read the current combined selection once, with no observation to keep open.
-`count` ignores every filter's `limit`; `query` applies it after every source is combined.
+`count` ignores every filter's `limit`; `query` applies it after cache and incoming records are combined.
 
 ```rust
 # use std::sync::Arc;
@@ -219,57 +210,6 @@ events.update(note(&keys, "second"));
 let filter = Filter::new().kind(Kind::TextNote);
 assert_eq!(events.count(&[filter.clone()], false, None), 2);
 assert_eq!(events.query(&[filter.limit(1)], false, None).len(), 1);
-```
-
-### Attach a source
-
-`add_source` folds a read-only `Source` into every selection, query and observation alike, with no
-`cache` flag to gate it. `support()` returns the body/relay facts it knows for any id in
-`names.ids`, the newest-coordinate fact for any address in `names.addresses` it has an opinion on,
-and any deletion facts it knows. Every kind uses these same source operations. This one tracks a single
-non-replaceable record, so it has no coordinate/deletion fact to add; a source over a
-replaceable/addressable kind also supplies that coordinate's `newest` fact.
-
-```rust
-# use std::sync::Arc;
-# use fava_event_model::{Event, EventRecord, Names, Source, Supporting, matches_filter};
-# use fava_events::Events;
-# use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
-struct AttachedIndex(EventRecord);
-
-impl Source for AttachedIndex {
-    fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
-        filters
-            .iter()
-            .any(|filter| matches_filter(self.0.event(), filter))
-            .then(|| vec![self.0.clone()])
-            .unwrap_or_default()
-    }
-
-    fn support(&self, names: &Names) -> Supporting {
-        names
-            .ids
-            .contains(&self.0.id())
-            .then(|| Supporting {
-                events: std::collections::BTreeMap::from([(self.0.id(), Arc::clone(self.0.event()))]),
-                relays: std::collections::BTreeMap::from([(self.0.id(), self.0.relays().clone())]),
-                ..Default::default()
-            })
-            .unwrap_or_default()
-    }
-}
-
-# let keys = Keys::generate();
-# let signed: nostr::prelude::Event =
-#     EventBuilder::new(Kind::TextNote, "indexed elsewhere").finalize(&keys).unwrap();
-# let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
-let events = Events::new(None);
-events.add_source(Arc::new(AttachedIndex(record.clone())));
-
-assert_eq!(
-    events.query(&[Filter::new().kind(Kind::TextNote)], false, None),
-    vec![record]
-);
 ```
 
 ### Access the records payload

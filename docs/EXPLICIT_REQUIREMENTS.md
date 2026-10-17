@@ -738,6 +738,19 @@ explanations of the other three proposals:
 
 ## Events
 
+- On 2026-10-16 12:10 (Codex session `01a1449d-0b92-7c62-99df-2a257ea22b1c`), the user asked:
+  "my question is: $wtf does add_source even exist? the event cache and publications as sources of
+  events are known... so why have it as this runtime thing that's added at any random time? this
+  seems unnecessary flexibility"; also: "and what on fucking earth is \"AttachedIndex\" what the
+  hell is all this garbage??!?!" These challenge the mechanism and example.
+- On 2026-10-17 the user adopted the supplied "Remove runtime event-source registration" plan:
+  "A previous agent produced the plan below to accomplish the user's task. Implement the plan in a
+  fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the
+  work through implementation and verification." The adopted plan removes arbitrary runtime
+  source attachment and the standalone source contract; the optional constructor cache, ordinary
+  incoming records, cache support facts and existing selection behavior stay. Shared event memory,
+  lock consolidation, observation-scope changes and cache-read redesign are outside this change.
+  This records adoption of the agent-written plan in response to the earlier challenge.
 - On 2026-10-17 the user authorized the supplied "Remove separate ephemeral-event handling" plan
   with "Treat the plan as the source of user intent". Ephemeral events use ordinary in-memory
   records, queries, counts and snapshot notifications; remove the separate Occurrences API outright.

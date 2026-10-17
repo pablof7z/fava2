@@ -191,15 +191,14 @@ reaching this same `SqliteStoreBackend`, are in `fava-event-store`'s own README 
 here.
 
 ```rust
-use fava_event_model::Source;
-use fava_event_store::EventStore;
+use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use nostr::prelude::{Filter, Kind};
 
 let backend = SqliteStoreBackend::open(":memory:").unwrap();
 let store = EventStore::new(backend);
 
-assert!(store.select(&[Filter::new().kind(Kind::TextNote)]).is_empty());
+assert!(store.read(&[Filter::new().kind(Kind::TextNote)]).records.is_empty());
 ```
 
 ## Errors

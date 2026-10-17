@@ -657,11 +657,29 @@ stats/status, but no query, source or observer error path follows from them.
 This correction limits the proposed in-memory adapter to its LRU and supersedes the temporary
 2026-09-14 SQLite-only direction for that adapter. It does not change SQLite's own retention.
 
+> … my question is: $wtf does add_source even exist? the event cache and publications as sources of events are known... so why have it as this runtime thing that's added at any random time? this seems unnecessary flexibility
+
+2026-10-16 12:10, Codex session `01a1449d-0b92-7c62-99df-2a257ea22b1c`. The user challenged
+runtime source registration as unnecessary flexibility; the current adopted removal plan below
+settles the bounded implementation.
+
+> and what on fucking earth is "AttachedIndex" what the hell is all this garbage??!?!
+
+2026-10-16 12:10, Codex session `01a1449d-0b92-7c62-99df-2a257ea22b1c`. The user challenged
+the arbitrary attached-index example.
+
 > Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
 
 2026-10-17, current conversation. The user authorized the supplied "Remove separate ephemeral-event
 handling" plan. It places ephemeral write eligibility in the shared store runtime and preserves
 reads and all retirements; it does not change physical storage adapters.
+
+> A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-17, current conversation. The user adopted the supplied "Remove runtime event-source
+registration" plan. It removes arbitrary runtime source attachment while preserving the optional
+constructor cache, ordinary incoming records and existing selection behavior. This records the
+current authorization rather than attributing the agent's plan text to the earlier user.
 
 ### Requested, not met by master
 
@@ -673,6 +691,11 @@ The user decided these; master does not do them.
   ([Fava](fava.md#requested-not-met-by-master)).
 
 ## Assumptions
+
+- A36. **Runtime-source removal (2026-10-17).** `EventCache: Send + Sync` retains `read` and
+  `persist` as its complete contract. The standalone source trait and EventStore's implementation
+  of it are removed. `CacheRead`, every `Names`/`Supporting` field and backend `read`/`read_named`
+  remain unchanged; this removes an attachment mechanism without changing physical cache reads.
 
 - A35. **Ephemeral write eligibility (2026-10-17).** `EventStore::persist` removes signed and
   unsigned records whose kind `is_ephemeral()` before enqueueing. It preserves the retired-id set
@@ -778,20 +801,19 @@ The user decided these; master does not do them.
   Events when their current record rows are retired; it makes no visibility, replacement, deletion,
   validation or trust decision of its own.
 - A30. **Runtime integration implementation decision (2026-10-14).** The optional concrete
-  `EventStore<B>` owns one physical backend and is an infallible `Source`: a failed `read` or
-  `read_named` contributes empty data/support and increments only its own `EventStoreStatus` failure
+  `EventStore<B>` owns one physical backend and implements `EventCache`: a failed physical `read` or
+  `read_named` contributes an empty complete cache read and increments only its own `EventStoreStatus` failure
   count. It queues Events-selected full records and retired ids in order; a failed write skips that
   command's retirements. The runtime does not forward `count`, expose a physical error through an
   event read, or decide replacement, deletion, visibility or trust. Ephemeral write eligibility
   is owned by this runtime (A35).
 - A31. **Cache-read implementation decision (2026-10-14).** One `EventStore::read` first obtains
   candidates and then their named support. If either physical call fails, its entire cache
-  contribution is empty and only the store status changes. This is separate from the infallible
-  `Source` methods retained for ordinary source composition; Events uses the complete cache read.
+  contribution is empty and only the store status changes. Events uses this complete cache read.
   The named support request carries no candidate ids: candidate bodies and relay facts already
   came from the candidate read, so support only supplies what candidates cannot — deletion facts
   and coordinate winners. The backend's named-id lookup remains available and unconditional for
-  ordinary `Source::support` callers that pass their own ids.
+  backend callers that pass their own ids.
 - A32. **Same-id physical-record implementation decision (2026-10-14).** SQLite retains a known
   record's signed body and combines its relay map when a later full record has the same id. This is
   physical fact preservation during `write`, not a usefulness, deletion, replacement or visibility
@@ -816,7 +838,7 @@ ordinary physical error. `read` returns physical candidate records, and `read_na
 named bodies and relay facts plus retained deletion and Events-directed coordinate facts. The
 backend has no worker or observation policy.
 
-`EventStore<B>` is the optional concrete cache runtime over that backend. It supplies source reads
+`EventStore<B>` is the optional concrete cache runtime over that backend. It supplies complete cache reads
 and has one background writer for `write` then `remove`; the cache owner's status counts physical
 read and write failures. It gives neither queries nor observations a failure path. `count` remains
 an adapter operation and is not proxied by the runtime.

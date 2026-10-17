@@ -657,8 +657,8 @@ optional-cache API nor a replacement mechanism.
 > KISS
 
 Current conversation; exact timestamp/session provenance is unavailable. A cache IO failure supplies
-empty cache data and leaves Events' direct data and every other source usable. It does not add a
-query, observation or Source error channel.
+empty cache data and leaves Events' direct data usable. It does not add a
+query or observation error channel.
 
 > 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
 > 2. this `Report` thing is kind of a clusterfuck imo:
@@ -669,16 +669,41 @@ query, observation or Source error channel.
 observation time expresses intention. This rejects the redundant bool and id-only forms without
 approving an entire replacement API.
 
+> … my question is: $wtf does add_source even exist? the event cache and publications as sources of events are known... so why have it as this runtime thing that's added at any random time? this seems unnecessary flexibility
+
+2026-10-16 12:10, Codex session `01a1449d-0b92-7c62-99df-2a257ea22b1c`. The user challenged
+runtime source registration as unnecessary flexibility; the current adopted removal plan below
+settles the bounded implementation.
+
+> and what on fucking earth is "AttachedIndex" what the hell is all this garbage??!?!
+
+2026-10-16 12:10, Codex session `01a1449d-0b92-7c62-99df-2a257ea22b1c`. The user challenged
+the arbitrary attached-index example.
+
 > Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
 
 2026-10-17, current conversation. The user supplied the plan "Remove separate ephemeral-event
 handling" and explicitly authorized it as intent. Its ordinary-record semantics replace the prior
 occurrence-only decisions; the supplied plan is not a recovered quotation from the earlier user.
 
+> A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-17, current conversation. The user adopted the supplied "Remove runtime event-source
+registration" plan. It removes arbitrary runtime source attachment while preserving the optional
+constructor cache, ordinary incoming records and existing selection behavior. This records the
+current authorization rather than attributing the agent's plan text to the earlier user.
+
 ## Assumptions
 
+- A37. **Runtime-source removal (2026-10-17).** Events receives ordinary full records through
+  `update` and an optional `EventCache` at construction. There is no runtime source registration
+  or standalone source contract. This supersedes A28's read-only-source composition and A33's
+  source-support admission. Direct support decides whether incoming records are useful; cache reads
+  remain per query or observation and never occur in `update`. Candidate/support selection,
+  cache-off behavior, relay admission, merging, expiry and persistence retain their current shape.
+
 - A36. **Ordinary ephemeral records (2026-10-17).** With today's requirements, Events has one
-  admission, selection and snapshot path for every kind. Direct and source-provided ephemeral
+  admission, selection and snapshot path for every kind. Direct and cached ephemeral
   records participate in queries, counts, same-id merging, relay admission, deletion and expiry.
   Notifications may coalesce; no arrival queue or occurrence handle remains. Events submits useful
   full records and all retirements to the cache; `EventStore::persist` owns ephemeral write
@@ -688,14 +713,14 @@ occurrence-only decisions; the supplied plan is not a recovered quotation from t
 - A28. `begin` authorizes the first event-core implementation slice, not every sketch method or a
   cache integration. It supersedes A1 and A4-A27, which describe the removed one-store `accept` and
   `Watch` design. A2 and A3 remain the input-edge boundary: Events receives an ordinary admitted
-  event and performs no validation. The new slice keeps direct event records plus read-only Sources;
-  it makes one combined selection for `query`, `count`, and `observe`. Cache and Publications will
-  become Sources in their own later slices, so no cache write API is introduced here.
+  event and performs no validation. The current inputs are direct event records and the optional
+  constructor cache (A37);
+  they make one combined selection for `query`, `count`, and `observe`.
 
-- A29. **Current event-core correction (2026-10-13).** Direct retained records supply the same
-  deletion and newest-coordinate support as read-only Sources, even when their bodies do not match
-  the requested filters; a combined result applies each filter's limit only after every source has
-  contributed. An ordinary replaceable coordinate is `(kind, pubkey)` and ignores `d`; an
+- A29. **Current event-core correction (2026-10-13).** Direct retained records supply
+  deletion and newest-coordinate support even when their bodies do not match the requested filters;
+  a combined result applies each filter's limit after incoming and cached records are combined.
+  An ordinary replaceable coordinate is `(kind, pubkey)` and ignores `d`; an
   addressable coordinate also includes `d`. All kinds use ordinary retained selection (A36).
   Events schedules refresh at a
   retained record's expiry, so an open records view changes without later input. This supersedes
@@ -703,7 +728,7 @@ occurrence-only decisions; the supplied plan is not a recovered quotation from t
 
 - A30. **Expiry scheduling implementation decision (2026-10-13).** An Events owner has one expiry
   worker and one next deadline, calculated from the retained snapshots of its open observations.
-  Direct and Source-provided visible records therefore use the same expiry refresh. Repeated full
+  Direct and cached visible records therefore use the same expiry refresh. Repeated full
   record updates replace that deadline; they do not create another sleeping worker.
 
 - A31. **Cache-runtime assembly decision (2026-10-14).** `Events::new(cache)` receives
@@ -716,7 +741,7 @@ occurrence-only decisions; the supplied plan is not a recovered quotation from t
 - A32. **Retained-cache-state implementation decision (2026-10-14).**
   `query(filters, cache)` and `observe(filters, cache)` accept the resolved cache-read choice.
   Opening or refiltering with it enabled seeds separate cache candidates and support facts; `false`
-  excludes those facts, while direct input and other Sources still use the same selection. Refresh,
+  excludes those facts, while direct input still uses the same selection. Refresh,
   ordinary input, replacement, deletion and expiry reduce this Events-held state and queue physical
   work without rereading or waiting for SQLite. A full input whose id was seeded from cache merges
   its body and relay facts; an input already superseded or deleted is not queued to the cache.
@@ -731,10 +756,9 @@ occurrence-only decisions; the supplied plan is not a recovered quotation from t
   `query`, `count`, `observe` and `refilter` take `cache` plus
   `Option<BTreeSet<RelayUrl>>` admission directly from the resolved Scope. `None` admits every
   combined record; `Some` admits it only when its merged relay keys intersect the set, including an
-  intended relay represented by `None`. Direct and
-  ordinary Source supporting deletion/newest facts decide whether incoming input is useful; only
-  Events makes that decision.
-- A34. Superseded by A36. Same-id source body and relay facts now combine through ordinary record
+  intended relay represented by `None`. Direct supporting deletion/newest facts decide whether
+  incoming input is useful; only Events makes that decision (A37).
+- A34. Superseded by A36. Same-id body and relay facts now combine through ordinary record
   admission and selection, including intended (`None`) and observed relay facts.
 - A35. **Expired causal-input implementation decision (2026-10-14).** Events rejects an expired
   noncausal body. For an expired deletion or coordinate winner, it retains only the causal support,
@@ -841,12 +865,8 @@ occurrence-only decisions; the supplied plan is not a recovered quotation from t
   event is useful (for example, not an older version of one already known). This keeps source
   handling implementation-neutral. It does not approve r33's two independent semantic reducers,
   a Feed framework, a delivery channel, or an API signature.
-- A28. **First-core implementation decision (2026-10-13).** The shared synchronous `Source`
-  read contract lives in `fava-event-model`, below Events and its upcoming cache/Publications
-  implementations, avoiding a dependency cycle. The current selection and observation design
-  below replaces the former one-store implementation. Its corrective work follows agent review
-  findings; those findings are not additional user quotations or requirements. Cache persistence
-  and producer integration follow this core slice.
+- A28. **First-core implementation decision (2026-10-13), superseded by A37.** The former
+  shared read-only source contract is removed. Shared event values remain in `fava-event-model`.
 
 ## Design
 
@@ -856,16 +876,14 @@ validation judgment. `EventRecord` shares the immutable body and has one relay m
 is unknown, `None` is intended, and `Some(timestamp)` is observed. Combining records never lets an
 intention erase an observation, and a later signed body replaces the same-id unsigned body.
 
-`Events::update` receives direct full records. `Events::add_source` adds a read-only source, and
-`query`, `count`, and `observe` all use the same combined selection. Sources first select matching
-records, then support the selected ids and coordinates with bodies, relay facts, deletions, and
-newest coordinate versions. Events applies expiry, deletion, and replacement once to that combined
-material. A source's newer version can exclude an older candidate without making an unrequested
-newer id appear in an id-specific result. Observations refresh from that same selection after a
-direct update, source addition, or retained expiry. Direct retained records provide the same
-support facts. Selection is unbounded while sources are combined; each requested filter's limit is
-then applied to that one result. Ephemeral events use these same retained records, query results,
-counts and observation snapshots.
+`Events::update` receives direct full records. `query`, `count`, and `observe` combine those
+records with the optional constructor cache. Direct retained records supply bodies, relay facts,
+deletions and newest-coordinate facts for the selected ids and coordinates. Each cache read
+supplies its own candidates and support in one `CacheRead`; its support is computed from its own
+candidate coordinates, not the full combined candidate names. Events applies expiry, deletion and
+replacement to the combined material, then relay admission and each filter's limit. Observations
+refresh from that same selection after an update, opening or refiltering an observation, or expiry.
+Ephemeral events use the same retained records, query results, counts and observation snapshots.
 
 When constructed with `Some(Arc<dyn EventCache>)`, Events directs each useful update
 and its retirements to `EventCache::persist` after its own selection, without waiting for physical
@@ -892,8 +910,8 @@ between those two steps still lands in the first result (A33). After that, an `O
 exposes the ordinary snapshot view and its controls:
 
 - `records()` returns a `Live<Arc<[EventRecord]>>` of the combined, deduplicated,
-  newest-version-only selection; it is re-set on every admitted update, source addition, or
-  retained expiry, whether or not that selection's own result changed (A29, A30).
+  newest-version-only selection; it is re-set on every update or
+  expiry, whether or not that selection's own result changed (A29, A30).
 - `refilter(filters, cache, admitted_relays)` replaces the observation's filters, cache choice and
   admission set in place, taking a fresh cache snapshot the same way `observe` does (A32, A33).
 - `close()`, or dropping every handle still retaining the registration, ends live signals for

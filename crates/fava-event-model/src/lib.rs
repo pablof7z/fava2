@@ -97,12 +97,6 @@ impl EventRecord {
     }
 }
 
-/// A source that can answer ordinary event reads.
-pub trait Source: Send + Sync {
-    fn select(&self, filters: &[Filter]) -> Vec<EventRecord>;
-    fn support(&self, names: &Names) -> Supporting;
-}
-
 /// Bodies and coordinates a selection needs to resolve its current result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Names {
