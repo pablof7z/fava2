@@ -666,7 +666,7 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use e2e_support::MemoryPublicationStore;
-    use fava::{Fava, Scope, Sources};
+    use fava::Fava;
     use fava_event_model::{Event, Names, Supporting};
     use fava_event_store::{EventCache, EventStore, StoreBackend};
     use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};

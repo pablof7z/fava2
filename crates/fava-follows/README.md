@@ -100,7 +100,7 @@ impl TransportWriter for TestWriter {
 let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
 let fava = Fava::new(
     MemoryStore::default(),
-    None,
+    Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
     Arc::new(TestTransport { connects }),
 )
 .unwrap();
@@ -225,7 +225,7 @@ fn notes_from_followed(scope: &Scoped, viewer: PublicKey) -> Subscription {
 let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
 let fava = Fava::new(
     MemoryStore::default(),
-    None,
+    Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
     Arc::new(TestTransport { connects }),
 )
 .unwrap();

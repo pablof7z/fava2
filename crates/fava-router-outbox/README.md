@@ -64,7 +64,7 @@ relays; it stays empty for `#p`-tagged reads (above) and for the indexer destina
 # let indexer: RelayUrl = "wss://indexer.example".parse()?;
 # let fava = Fava::new(
 #     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest")),
-#     None,
+#     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
 #     Arc::new(OfflineTransport),
 # )?;
 let routing = fava.routing();
@@ -181,7 +181,7 @@ route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
 let (connections, mut pending) = mpsc::unbounded_channel();
 let fava = Fava::new(
     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest-learn")),
-    None,
+    Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
     Arc::new(TestTransport(connections)),
 )
 .unwrap();

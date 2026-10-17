@@ -83,9 +83,9 @@ volatile `MemoryPublicationStore` (see `e2e-support`'s README; nothing survives 
 the transport is always a real `WebSocketTransport` (actual network connections, no fake
 transport option). Neither is configurable. Two further `Commands` methods customize what's built
 around those two fixed choices, both optional and distinct from each other:
-`Commands::event_cache() -> Result<Option<Arc<dyn EventCache>>, _>` is called *before*
-construction and supplies the optional physical cache `Fava::new` itself is built with (default
-`None`); `Commands::configure(fava: Fava) -> Result<Fava, _>` runs *after*, on the already-fully-
+`Commands::event_cache() -> Result<Arc<dyn EventCache>, _>` is called *before*
+construction and supplies the required cache `Fava::new` is built with (default: a memory LRU
+holding up to 1,000 records); `Commands::configure(fava: Fava) -> Result<Fava, _>` runs *after*, on the already-fully-
 built `Fava` — installing routers with `fava.routing().install(..)` is the common case — and so
 can't replace the publication store, the transport, or the cache `event_cache` already chose; it
 defaults to returning the `Fava` unchanged. See
@@ -158,7 +158,10 @@ async fn read_for_author(
     relay: RelayUrl,
     author: PublicKey,
 ) -> Result<usize, Box<dyn std::error::Error>> {
-    let fava = Fava::new(MemoryPublicationStore::new(), None, transport)?;
+    let cache = Arc::new(fava_event_store::EventStore::new(
+        fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()),
+    ));
+    let fava = Fava::new(MemoryPublicationStore::new(), cache, transport)?;
     let authors = Value::new(BTreeSet::from([author]));
     let subscription = subscribe_on(&fava, relay, live_author_request(Kind::TextNote, authors.live()));
 
@@ -226,7 +229,7 @@ fn run<C: Commands>() -> ExitCode
 trait Commands: Subcommand + Send + 'static {
     fn run(self, session: &mut Session) -> impl Future<Output = Result<Output, CommandError>> + Send;
     fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> { .. }               // default: unchanged
-    fn event_cache() -> Result<Option<Arc<dyn EventCache>>, Box<dyn Error>> { .. } // default: None
+    fn event_cache() -> Result<Arc<dyn EventCache>, Box<dyn Error>> { .. } // default: memory LRU
 }
 
 impl Session {
