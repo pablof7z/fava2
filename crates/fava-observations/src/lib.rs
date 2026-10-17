@@ -164,8 +164,8 @@ impl Observations {
                     affected.extend(holders);
                 }
                 for (id, view) in &registry.views {
-                    if let Some(view) = view.upgrade() {
-                        if view
+                    if let Some(view) = view.upgrade()
+                        && (view
                             .filters
                             .live()
                             .snapshot()
@@ -174,10 +174,9 @@ impl Observations {
                             || view.records.live().snapshot().iter().any(|held| {
                                 supersedes(record.event(), held.event())
                                     || deletes(record.event(), held.event())
-                            })
-                        {
-                            affected.insert(*id);
-                        }
+                            }))
+                    {
+                        affected.insert(*id);
                     }
                 }
             }

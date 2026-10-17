@@ -368,7 +368,7 @@ impl Seed {
     }
 
     async fn run_with_fava(self, seeder: Fava) -> Result<Output, CommandError> {
-        let result = async {
+        async {
             let mut builder = EventBuilder::new(Kind::from(self.kind), self.content);
             if !self.tags.is_empty() {
                 for row in self.tags.split(|word| word == ";") {
@@ -403,8 +403,7 @@ impl Seed {
             .await?;
             Ok(Output::record([("event_id", event_id.into())]))
         }
-        .await;
-        result
+        .await
     }
 }
 

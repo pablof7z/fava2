@@ -236,7 +236,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
 
     let visible = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let records = fava.default().query(&[filter.clone()]);
+            let records = fava.default().query(std::slice::from_ref(&filter));
             if matches!(
                 records.as_slice(),
                 [record] if matches!(record.relays().get(&relay), Some(Some(_)))
@@ -265,7 +265,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     assert_eq!(reopened_publication, accepted);
     let reopened_records = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let records = reopened.default().query(&[filter.clone()]);
+            let records = reopened.default().query(std::slice::from_ref(&filter));
             if !records.is_empty() {
                 return records;
             }
@@ -276,7 +276,9 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     .unwrap();
     assert_eq!(reopened_records, visible);
     assert_eq!(
-        reopened.default().query(&[cache_filter.clone()]),
+        reopened
+            .default()
+            .query(std::slice::from_ref(&cache_filter)),
         vec![cached]
     );
     assert!(
@@ -435,7 +437,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         })
         .await;
         wait_for(|| {
-            disk.read(&[filter.clone()])
+            disk.read(std::slice::from_ref(&filter))
                 .unwrap()
                 .into_iter()
                 .find(|r| r.id() == a.id && matches!(r.relays().get(&relay), Some(Some(_))))
@@ -445,7 +447,10 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
 
     let c_publication = runtime().block_on(async {
         let (fava, disk, _offline_sessions) = persisted_app(&root, &alice, &relay);
-        assert_eq!(fava.default().query(&[filter.clone()])[0].id(), a.id);
+        assert_eq!(
+            fava.default().query(std::slice::from_ref(&filter))[0].id(),
+            a.id
+        );
         let view = fava.default().subscribe(filter.clone());
         let broad = fava.default().subscribe(Filter::new().kind(Kind::Metadata));
         let mut unsigned: Event = c.clone().into();
@@ -478,7 +483,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         })
         .await;
         wait_for(|| {
-            disk.read(&[filter.clone()])
+            disk.read(std::slice::from_ref(&filter))
                 .unwrap()
                 .into_iter()
                 .find(|r| r.id() == c.id && r.event().sig.is_some())
@@ -577,7 +582,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         })
         .await;
         wait_for(|| {
-            disk.read(&[filter.clone()])
+            disk.read(std::slice::from_ref(&filter))
                 .unwrap()
                 .into_iter()
                 .find(|r| r.id() == c.id && matches!(r.relays().get(&relay), Some(Some(_))))

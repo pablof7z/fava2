@@ -82,15 +82,15 @@ fn refresh(
         for relay in scope.work_relays() {
             add_filters(&mut wanted, relay.clone(), filters.to_vec());
         }
-        if scope.uses_routers() {
-            if let Some(route) = route {
-                for destination in route.snapshot().destinations() {
-                    add_filters(
-                        &mut wanted,
-                        destination.relay().clone(),
-                        destination.filters().to_vec(),
-                    );
-                }
+        if scope.uses_routers()
+            && let Some(route) = route
+        {
+            for destination in route.snapshot().destinations() {
+                add_filters(
+                    &mut wanted,
+                    destination.relay().clone(),
+                    destination.filters().to_vec(),
+                );
             }
         }
     }
