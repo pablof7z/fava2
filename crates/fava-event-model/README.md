@@ -20,8 +20,9 @@ combine incoming records with constructor-supplied cache records.
   `BTreeMap` and the `Arc`, not the event body) and compares by value (`PartialEq`/`Eq`).
 
 `Event` and `EventRecord` implement `Serialize`/`Deserialize` — a cache backend or a wire
-encoding can round-trip either directly. `Names` and `Supporting` do not: they are built fresh for
-one call and never stored or transmitted, so there's nothing to encode.
+encoding can round-trip either directly. `Names` and `Supporting` do not implement those traits.
+`Names` describes a lookup; `Supporting` carries facts which cache writes pass to a backend
+separately from bodies. The backend chooses how to encode and retain those facts.
 
 ## Named records and supporting facts
 
@@ -59,8 +60,8 @@ record means, independent of where the record came from:
   filter's `ids`, `authors`, `kinds`, `since`, `until` and single-letter tag sets
   (`filter.generic_tags`). It reads no other field: `limit` and the NIP-50 `search` string are
   both ignored. `limit` is a caller's job to apply itself, once, after combining cache and incoming records (as
-  `fava-observations` does); `search` is out of scope entirely (`fava-events`' own README
-  explains where NIP-50 search is actually cleared upstream). `ids`, `authors` and `kinds` each
+  `fava-observations` does); NIP-50 `search` is unsupported and ignored by this helper.
+  `ids`, `authors` and `kinds` each
   treat an *absent* field and an explicitly *empty* collection the same way — unconstrained,
   matching anything — but a generic-tag entry with an empty value list is never satisfied: an
   event needs an actual matching tag value, so a filter with `{'t': []}` in `generic_tags`

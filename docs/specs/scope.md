@@ -751,14 +751,14 @@ the cache-read choice. Relay work remains independently requestable even when st
   that demand. This supersedes A1/A3's cache field/default and A7/A8's bypass mechanics.
 
 - A1. `Scope` has two fields: `account`, an account key (`PublicKey`), and `sources` with
-  `relays` (yes/no), `on_relays` and `exclusive_relays` (sets of `RelayUrl`), and `cache`.
+  `relays` (yes/no), `on_relays` and `exclusive_relays` (sets of `RelayUrl`).
   There is no routing parameter, relay type, policy type, session, signer or recent-check field
   in it.
 - A2. Every field is partial: `Option` means "not supplied, inherit". `account` and
   `exclusive_relays` also need "clear", so they are `Update<Option<_>>`
   (`Update::Inherit` or `Update::Set(value)`, where `Set(None)` clears).
 - A3. The root defaults are: no account override, `relays` true, empty `on_relays`, no
-  `exclusive_relays`, `cache` true. With no account override an operation uses the
+  `exclusive_relays`. With no account override an operation uses the
   current account.
 - A4. Scope applies supplied values without rewriting either relay set. `on_relays` is
   additive for reads and writes. `exclusive_relays` suppresses routers, including when empty;
@@ -773,10 +773,9 @@ the cache-read choice. Relay work remains independently requestable even when st
   intended-destination admission rule from the 2026-09-30 correction, extended to the mixed-set
   union by the 2026-10-07 answer.
   An intended entry stays distinct from an observed one; it does not become relay confirmation
-  on its own. For one event id, Events' held record retains the intended entries learned from
-  each publication of that id, merged in as each arrives through the drain; ending that
-  publication's own retention in Publications does not withdraw them — only Events' ordinary
-  expiry, deletion or disposal of the record does (agent assumption). For publication,
+  on its own. Full-record inputs merge intended entries from publications into the cache and
+  held observations. Ending a publication's own retention does not withdraw those event facts;
+  deletion, expiry and each holder's retention still apply (agent assumption). For publication,
   `exclusive_relays` is the
   complete destination set: it overrides `on_relays` and consults no routers, per the user's
   2026-10-07 correction. With no exclusive set, `on_relays` supplements destinations routers
@@ -785,19 +784,11 @@ the cache-read choice. Relay work remains independently requestable even when st
   Scope owns this selection policy; the facade delegates the canonical `ResolvedScope`.
   Read demand and read admission retain their distinct sets: with an exclusive set, reads query
   that set but admit matching provenance or retained intent in its union with `on_relays`.
-- A7. `cache` false omits stored history that the caller's filters select, for `query`, `count`,
-  `watch` and `subscribe`; matches accepted after the call opens still arrive. It neither selects
-  nor suppresses cache writes. In particular, a successful relay publication stores the full event
-  even when the publication scope has cache off (2026-10-12).
-- A8. Retained publications participate in reads whatever `cache` says, subject to A6's
-  exclusive-relay membership. Membership derives from Publications' durable acquired destinations;
-  destination-only changes reevaluate active reads, and signing, acceptance, relay answers,
-  failure and stopping alone do not retract retained intent (agent design, preserving the
-  publication lifecycle). Open: on 2026-09-07 the user
-  floated, "if it's easy to implement", that a no-cache query not match queued events because
-  the queue "is a store after all", and that a queued event show only when its destinations
-  could satisfy the read's relay limits. The destination half is settled by the 2026-09-30
-  correction; the cache half remains open.
+- A7. Superseded by A20: the former `cache` read flag and its getter are removed. Reads always
+  consult the supplied event cache; relay demand remains a separate choice.
+- A8. Unfinished publications contribute matching seeds alongside the cache, subject to A6's
+  exclusive-relay membership. Later destination, signature and relay changes use the ordinary
+  synchronous event input. The former open question about a no-cache query is superseded by A20.
 - A9. `relays` false means no relay work: reads open no REQ and consult no router, whatever
   the relay sets say. Otherwise an exclusive set is the entire network demand; without one,
   network demand is `on_relays` plus destinations routers discover incrementally.
@@ -839,11 +830,12 @@ the cache-read choice. Relay work remains independently requestable even when st
   routing parameter, make explicit relays additive, and let exclusive relays suppress routers.
   The Rust context and caller APIs implement that policy without the former flag, normalization
   or conflict-error plumbing.
-- A19. The resolved Scope is the canonical fixed input to Publications, Observations and Subscriptions;
+- A19. The resolved Scope is the canonical fixed input to Publications and Subscriptions;
   separate copies of its account/relay fields are removed. Scope derives one work set
   (exclusive when supplied, otherwise on), router participation (relay work enabled and no
   exclusive set), and read admission (unrestricted without exclusive, otherwise the union).
-  Observations matches provenance and retained intent against that admission constraint.
+  The facade passes the admission projection to Observations, which matches provenance and
+  retained intent against it.
   Applying a Scope and creating a scoped Fava handle are infallible. Converting a partial Scope
   to a resolved Scope applies it over root defaults; no normalization history is retained.
 
@@ -883,13 +875,12 @@ without normalization or rejection (A4, A5). `fava-scope` depends only on
 
 ### Defaults and handles
 
-`Fava` holds configurable defaults and exposes no direct operation doors. Every `sign`, `publish`,
-`query`, `count`, `watch` and `subscribe` call is on a `FavaHandle`. An app gets one by applying an
-explicit scope or calling `fava.default()` for the currently configured scope. `FavaHandle` is
-cloneable and has exactly those six operations; it has no `apply` or field shorthand.
+`Fava` holds configurable defaults and exposes no direct operation doors. `Scoped` is the
+cloneable handle returned by `fava.scoped(scope)` or `fava.default()`. It provides `sign`,
+`publish`, `query`, `count`, `subscribe` and publication inspection, with no `apply` or field shorthand.
 `scoped` is the only way to vary one operation's context: there is no `with_account`,
 `only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication input
-(`EventInput`) carries only the event.
+is an ordinary `EventRecord`.
 
 ```rust
 // Illustrative; later convenience methods remain open.
@@ -897,16 +888,18 @@ let bob_on_relay1 = fava.scoped(Scope {
     account: Update::set(Some(bob)),
     sources: Sources { on_relays: Some(BTreeSet::from([relay1])), ..Default::default() },
 });
-bob_on_relay1.publish(EventBuilder::text_note("gm"))?; // Bob signs; relay1 plus router destinations
+let signed = bob_on_relay1.sign(EventBuilder::text_note("gm"))?;
+bob_on_relay1.publish(EventRecord::new(Arc::new(signed.into()), Default::default()))?;
 ```
 
 ### Reads
 
-The handle passes the canonical `ResolvedScope` to [Observations](observations.md), which requests
-network work from [Subscriptions](subscriptions.md).
+The facade composes an [Observations](observations.md) view with
+[Subscriptions](subscriptions.md) network demand. It passes read admission to Observations and
+the canonical `ResolvedScope` to Subscriptions.
 `subscribe` asks Scope's work relays and, without exclusivity, routers' incremental destinations.
 With relay work off it opens no REQ or route, and still receives matching admitted events other
-operations bring in (A9). `watch` is the same call with relay work disabled (A14). `query`
+operations bring in (A9). A passive live read uses `subscribe` with relay work disabled. `query`
 and `count` read the current event level without opening relay work.
 Results use the admission union under exclusivity (A6); all reads include available stored matches
 and unfinished publications (A20). A scoped account's reads use relay connections
@@ -920,7 +913,7 @@ on `&Fava` under the shared defaults, so a scoped subscription does not pass its
 
 ### Publishing
 
-`FavaHandle::publish` passes the canonical `ResolvedScope` to [Publications](publications.md).
+`Scoped::publish` passes the canonical `ResolvedScope` to [Publications](publications.md).
 Scope chooses its first destinations: the entire exclusive set when supplied, otherwise
 `on_relays`. Without exclusivity, routers keep adding destinations incrementally. An exclusive
 set consults no routers and ignores `on_relays`. With no delivery path the publish returns

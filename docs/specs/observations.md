@@ -49,8 +49,9 @@ interfaces and internal indexes remain agent design decisions.
 - A5. An observation asks Events for seeds, with its filters passed to the cache and unfinished
   Publications. It applies final selection to their combined ordinary records and event facts.
   Registration and seeding add no cross-owner barrier or replay protocol.
-- A6. Relay work is optional per operation. An observation retains the Subscriptions-owned
-  network demand when enabled; passive observations create no route or REQ. EOSE is relay
+- A6. Relay work is optional per operation. The facade composes an observation with a
+  Subscriptions-owned network demand handle when enabled; passive observations create no route
+  or REQ. EOSE is relay
   progress, never a signal that matching or app consumption has finished.
 - A7. The facade assembles callbacks between owners. Events has no dependency on the concrete
   Observations or Publications crates. The facade composes an observation with Subscriptions'
@@ -70,10 +71,11 @@ when its replacement no longer matches. A view explicitly selecting that older I
 when superseded. Same-ID signing and relay facts update the held record rather than adding a
 second event. Limits apply after candidates are combined.
 
-When relay work is enabled, Observations asks Subscriptions to retain the request's routes and
-REQs. Cached matches do not suppress that explicitly requested network work. Changing live
+When relay work is enabled, the facade asks Subscriptions to retain the view's live filters and
+resolved scope as network demand. Cached matches do not suppress that explicitly requested work. Changing live
 filters updates both selection and network demand. The selected records and demand progress
 remain independently observable; a sample creates no cross-owner transaction.
 
-The view owns its held records. Releasing its final retaining handle releases that registration
-and its owned network demand. Exact-ID retention requires no global archive or storage pin API.
+The view owns its held records. The facade's subscription holds that view and its separate
+network demand handle; releasing the final retaining subscription handle releases both.
+Exact-ID retention requires no global archive or storage pin API.

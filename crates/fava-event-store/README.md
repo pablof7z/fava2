@@ -27,3 +27,34 @@ that an unflushed write survives process exit. The cache's failure counters are 
 
 The gated integration test holds the physical writer before its first write and verifies that
 both the record and its relationship facts are already readable.
+
+```rust
+use std::sync::Arc;
+use fava_event_model::{EventRecord, Names, Supporting};
+use fava_event_store::{CacheWrite, EventCache, EventStore, StoreBackend};
+use fava_event_store_sqlite::SqliteStoreBackend;
+use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind};
+
+let signed = EventBuilder::new(Kind::Metadata, r#"{"name":"alice"}"#)
+    .finalize(&Keys::generate()).unwrap();
+let record = EventRecord::new(Arc::new(signed.into()), Default::default());
+let coordinate = record.event().coordinate().unwrap();
+let mut facts = Supporting::default();
+facts.newest.insert(coordinate.clone(), record.event().clone());
+// Seed a physical backend to model records from an earlier app run.
+let backend = SqliteStoreBackend::open(":memory:").unwrap();
+backend.write(std::slice::from_ref(&record), &facts).unwrap();
+let cache = EventStore::new(backend);
+assert_eq!(cache.read(&[Filter::new().id(record.id())]).records, vec![record.clone()]);
+let named = cache.support(&Names {
+    ids: [record.id()].into(),
+    addresses: [coordinate.clone()].into(),
+});
+assert_eq!(named.newest[&coordinate].id, record.id());
+// Events supplies subsequent changes without waiting for the writer.
+cache.persist(CacheWrite {
+    records: vec![record],
+    support: facts,
+    ..Default::default()
+});
+```

@@ -484,7 +484,7 @@ The app installs its routers on `fava.routing()` after construction. A router th
 
 `Fava` is cloneable; clones share everything (A5).
 
-- Operations: `sign`, `publish`, `query`, `count`, `watch` and `subscribe` are handle operations
+- Operations: `sign`, `publish`, `query`, `count` and `subscribe` are handle operations
   ([Scope](scope.md)); Fava itself has no second direct door (A8).
 - Publishing state: `publications` (the current snapshot) and `publication`
   ([Publications](publications.md)).
