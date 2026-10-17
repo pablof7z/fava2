@@ -267,15 +267,12 @@ contradict. The combination only adds information.
 
 ### Ephemeral events
 
-Ephemeral events (NIP-01's 20000–29999 range) never enter the retained level. They are not returned
-by a later `query`, not counted, and not written to the cache. Each one is delivered once, through a
-per-read occurrence queue.
+Ephemeral events (NIP-01's 20000–29999 range) use the ordinary retained level, queries, counts and
+record snapshots. Same-id records merge and wakes may coalesce, so a reader catches up by reading
+the latest snapshot. Relay admission, deletion and expiry apply to them in the same way.
 
-The difference for a reader is catching up. A retained value has a current state: re-reading its
-snapshot gives the latest result however many wakes were missed. An occurrence has no current state,
-so each one is drained from the queue individually. Queuing and wake delivery are separate, so the
-queue holds everything that arrived until it is drained — a coalesced wake means several occurrences
-are waiting, never that one was dropped.
+The shared cache runtime excludes their writes before enqueueing; reads remain unchanged. Every
+submitted retirement still runs, including when the batch contains only ephemeral records.
 
 ### The cache as one contributor
 
@@ -350,8 +347,7 @@ last value it held stays readable through `snapshot()`.
 | the current account, or an account's signer availability | the account picture changed |
 | a publication's facts | its destinations or one destination's answer changed |
 
-Ephemeral occurrences (§3) are read differently: the wake is the same, but what is read is a queue
-to drain rather than a coalesced current state.
+Ephemeral records (§3) use that same current-state observation.
 
 This is what makes a filter reactive. A subscription whose filter is built from a live input — the
 current account, a follow list — tracks that input: when Alice follows Dave, the subscription starts

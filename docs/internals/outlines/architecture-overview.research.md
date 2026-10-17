@@ -123,8 +123,8 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
 - [target behavior, name unproven] the reactive-input capability is firm (`subscriptions.md:1005-
   1021`); the `LiveFilter` type name in that spec sample is implementation text, not a proven final
   spelling.
-- [current] ephemeral occurrence queue: `events.md:681-688` (A29, queue sentence at `:685-686`);
-  `crates/fava-events/src/lib.rs:165-168`.
+- [current] ephemeral records use ordinary selection and snapshots: Events spec A36;
+  `EventStore::persist` excludes ephemeral writes before enqueueing (Event store spec A35).
 
 ## 5. Publishing
 

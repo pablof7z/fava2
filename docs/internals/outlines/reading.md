@@ -105,7 +105,7 @@ or subsets. The wire subscription id this produces is the relay's own bookkeepin
 ## 5. Reading a subscription
 
 Teaches the real readers on `Subscription`: `records()` (`Live<Arc<[EventRecord]>>`),
-`occurrences()` (`Occurrences`, ephemeral matches drained once each), `demands()`
+including ephemeral records, `demands()`
 (`Live<Arc<[Demand]>>`), and `current()` — one coordinated capture of the records level, the
 current demand list, and each demand's own progress as a (resample-able cursor, frozen level)
 pair, all under the same lock the background refresh takes to publish a transition. Each
@@ -113,13 +113,13 @@ progress cursor is armed — its `Live<ReqProgress>` handle taken — *before* i
 read, so a caller that later waits on that cursor cannot miss a change that happened in between.
 This keeps `current()`'s three parts from straddling one of this subscription's own
 refilter/demand-publication transitions; it says nothing about unrelated `Events` updates
-elsewhere or any global relay state, and it does not capture `occurrences()`.
+elsewhere or any global relay state.
 
 A `Demand`'s progress, `Live<ReqProgress>` — `ReqProgress { state: ReqState, eose: bool }` with
 `ReqState` `Pending`/`Active`/`Closed(String)` — reads straight from the relay's own `Req`. EOSE
 only sets that flag; it never finishes, closes or gates the read.
 
-- Real signatures: `records()`, `occurrences()`, `demands()`, and `current() ->
+- Real signatures: `records()`, `demands()`, and `current() ->
   (Level<Arc<[EventRecord]>>, Arc<[Demand]>, Vec<(Live<ReqProgress>, Level<ReqProgress>)>)`.
 - Worked example: reading `records()` then `demands()` as two separate calls can catch a relay's
   `Req` mid-replacement next to records that already reflect the new filters; `current()` cannot.
@@ -130,7 +130,7 @@ Teaches that each `subscribe` call owns its own observation, route and demand ma
 subscriptions with identical requests are two independent registrations, not one shared core.
 `Live::retain_registration` is how a view holds extra state alive alongside its value: a `Live`
 has no retention of its own by default, but `fava-subscriptions` attaches it explicitly in two
-places. `records()`, `demands()` and `occurrences()` each attach the subscription's own
+places. `records()` and `demands()` each attach the subscription's own
 registration this way, so taking any one of them and dropping the `Subscription` value right
 after leaves that registration's background refresh task, held `Req`s and `Events` observation
 running until the last such view also drops — at which point the task ends, the subscription
@@ -143,5 +143,5 @@ so a caller who clones a `Demand.progress` out and holds it on its own keeps exa
 relay demand open — independent of the `Subscription` it came from, and able to outlive every
 other handle on that subscription.
 
-- Table: handle kind (`Subscription` / a `records()`/`demands()`/`occurrences()` view / a held
+- Table: handle kind (`Subscription` / a `records()`/`demands()` view / a held
   `Demand.progress`) against what it keeps alive.

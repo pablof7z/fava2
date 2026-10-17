@@ -330,10 +330,8 @@ re-exports `Request`, `Subscription` and `Demand` from `fava-subscriptions` — 
 `Vec<Filter>` or filter array converts into a one-shot `Request` directly, and `Request::live(..)`
 wraps a `fava_live::Live<Vec<Filter>>` whose later changes refilter the same subscription and its
 relay demand in place (see `fava-subscriptions`' README for `Request`, `Demand`, and the full
-`Subscription` contract — `records()`, `occurrences()`, `demands()`, `current()`, and what keeps a
-subscription alive — all of which apply unchanged here). One thing `fava` does *not* re-export is
-`Occurrences`: calling `subscription.occurrences()` works with no extra dependency, but naming that
-return type in your own code (e.g. a struct field) needs `fava-subscriptions` added directly.
+`Subscription` contract — `records()`, `demands()`, `current()`, and what keeps a subscription alive —
+all of which apply unchanged here). Ephemeral events use those same record snapshots.
 
 `subscribe` is itself a plain synchronous call, but two things inside it can spawn: its own
 background watcher task (only for a live request or a scope that uses routers), and acquiring a

@@ -669,7 +669,21 @@ query, observation or Source error channel.
 observation time expresses intention. This rejects the redundant bool and id-only forms without
 approving an entire replacement API.
 
+> Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-17, current conversation. The user supplied the plan "Remove separate ephemeral-event
+handling" and explicitly authorized it as intent. Its ordinary-record semantics replace the prior
+occurrence-only decisions; the supplied plan is not a recovered quotation from the earlier user.
+
 ## Assumptions
+
+- A36. **Ordinary ephemeral records (2026-10-17).** With today's requirements, Events has one
+  admission, selection and snapshot path for every kind. Direct and source-provided ephemeral
+  records participate in queries, counts, same-id merging, relay admission, deletion and expiry.
+  Notifications may coalesce; no arrival queue or occurrence handle remains. Events submits useful
+  full records and all retirements to the cache; `EventStore::persist` owns ephemeral write
+  exclusion before enqueueing. Reads and physical adapters are unchanged. This replaces A29/A34's
+  occurrence-only behavior and A31's ephemeral exclusion at Events.
 
 - A28. `begin` authorizes the first event-core implementation slice, not every sketch method or a
   cache integration. It supersedes A1 and A4-A27, which describe the removed one-store `accept` and
@@ -682,8 +696,8 @@ approving an entire replacement API.
   deletion and newest-coordinate support as read-only Sources, even when their bodies do not match
   the requested filters; a combined result applies each filter's limit only after every source has
   contributed. An ordinary replaceable coordinate is `(kind, pubkey)` and ignores `d`; an
-  addressable coordinate also includes `d`. Ephemeral direct input is delivered only through an
-  observation's occurrence queue, never retained or selected. Events schedules refresh at a
+  addressable coordinate also includes `d`. All kinds use ordinary retained selection (A36).
+  Events schedules refresh at a
   retained record's expiry, so an open records view changes without later input. This supersedes
   A8 and A11's old watch/store delivery mechanics and A23's claim that Events reads no clock.
 
@@ -694,7 +708,7 @@ approving an entire replacement API.
 
 - A31. **Cache-runtime assembly decision (2026-10-14).** `Events::new(cache)` receives
   `Option<Arc<dyn EventCache>>`; the existing `fava_event_store::EventCache` is the only cache
-  boundary. After Events merges an admitted non-ephemeral record, it decides the full record and ids
+  boundary. After Events merges an admitted record, it decides the full record and ids
   retired by its own deletion/replacement rules, queues them to that cache, and immediately refreshes
   observations. Cache IO cannot gate delivery or create a second semantic reducer. Writes receive no
   scope; `cache: false` remains a read choice. Repeated full records preserve actual event bodies and
@@ -717,14 +731,11 @@ approving an entire replacement API.
   `query`, `count`, `observe` and `refilter` take `cache` plus
   `Option<BTreeSet<RelayUrl>>` admission directly from the resolved Scope. `None` admits every
   combined record; `Some` admits it only when its merged relay keys intersect the set, including an
-  intended relay represented by `None`. Occurrences use their observation's same rule. Direct and
+  intended relay represented by `None`. Direct and
   ordinary Source supporting deletion/newest facts decide whether incoming input is useful; only
   Events makes that decision.
-- A34. **Occurrence admission implementation decision (2026-10-14).** Before an ephemeral input
-  is matched to an observation, Events combines same-id ordinary Source body and relay facts with
-  it. The observation then applies its existing admission set to that combined relay map, so either
-  an intended (`None`) or observed relay fact qualifies the occurrence. Ephemeral inputs remain
-  unretained, and this composition does not read the optional cache.
+- A34. Superseded by A36. Same-id source body and relay facts now combine through ordinary record
+  admission and selection, including intended (`None`) and observed relay facts.
 - A35. **Expired causal-input implementation decision (2026-10-14).** Events rejects an expired
   noncausal body. For an expired deletion or coordinate winner, it retains only the causal support,
   retires affected held bodies, refreshes observations, and queues the full record plus retired ids
@@ -853,12 +864,13 @@ material. A source's newer version can exclude an older candidate without making
 newer id appear in an id-specific result. Observations refresh from that same selection after a
 direct update, source addition, or retained expiry. Direct retained records provide the same
 support facts. Selection is unbounded while sources are combined; each requested filter's limit is
-then applied to that one result. Ephemeral direct input goes only to matching observation
-occurrences and never enters retained records or query results.
+then applied to that one result. Ephemeral events use these same retained records, query results,
+counts and observation snapshots.
 
-When constructed with `Some(Arc<dyn EventCache>)`, Events directs each useful non-ephemeral update
+When constructed with `Some(Arc<dyn EventCache>)`, Events directs each useful update
 and its retirements to `EventCache::persist` after its own selection, without waiting for physical
-storage. `EventStore<B>` queues that work to its background writer; a physical read or write failure
+storage. `EventStore<B>` filters ephemeral records before queueing work to its background writer,
+preserving every submitted retired id; a physical read or write failure
 is reflected only in `EventStoreStatus`, while cache reads contribute an empty snapshot and direct
 selection/observations continue. A scope's cache setting controls only whether Events reads that
 cache. It never suppresses this automatic persistence, including a relay-confirmed full event from
@@ -877,22 +889,19 @@ a cache-off publication scope. No additional producer path or cache policy exist
 `Events::observe(filters, cache, admitted_relays)` opens an `Observation`: it reads its cache
 snapshot, then registers and selects while holding Events' mutation gate, so a record admitted
 between those two steps still lands in the first result (A33). After that, an `Observation`
-exposes two independent views of the same registration:
+exposes the ordinary snapshot view and its controls:
 
 - `records()` returns a `Live<Arc<[EventRecord]>>` of the combined, deduplicated,
   newest-version-only selection; it is re-set on every admitted update, source addition, or
   retained expiry, whether or not that selection's own result changed (A29, A30).
-- `occurrences()` returns an `Occurrences`, drained one match at a time with `next()`; it carries
-  only ephemeral-kind matches, which never enter the retained selection or `records()` (A29, A34).
-  `changes()` gives a wake-only cursor over that queue.
 - `refilter(filters, cache, admitted_relays)` replaces the observation's filters, cache choice and
   admission set in place, taking a fresh cache snapshot the same way `observe` does (A32, A33).
 - `close()`, or dropping every handle still retaining the registration, ends live signals for
   good; the last snapshot stays readable.
 
-Delivery never waits for an observation's occurrences to be drained. Every admitted record, and
-every source-merged ephemeral match, is checked against each open observation's current filters
-and admission set (A33, A34). How this fan-out is measured is in [Verification](verification.md).
+Every admitted record is checked against each open observation's current filters and admission
+set (A33, A36). Same-id records merge and notifications may coalesce; there is no arrival queue.
+How this fan-out is measured is in [Verification](verification.md).
 
 Subscriptions is the only reader of observations ([Subscriptions](subscriptions.md)); routers and
 apps observe through `fava.subscribe`.

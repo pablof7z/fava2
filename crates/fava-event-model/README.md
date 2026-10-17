@@ -49,12 +49,10 @@ bodies, relay facts, deletions and current-coordinate-version facts the source h
   coordinate). All four default to empty; a source with nothing to add returns
   `Supporting::default()`.
 
-`support` is the only path ephemeral-kind delivery has into a source (a combining reader never
-calls `select` for that path), so a source over a replaceable or addressable kind should answer
-`newest` even when it has no deletion or relay fact to add.
+`support` resolves facts for every kind. A source over a replaceable or addressable kind should
+answer `newest` even when it has no deletion or relay fact to add.
 
-`support`'s deletion and newest facts matter for ordinary admission too, not only for ephemeral
-delivery: a combining reader asks every attached source's `support` for the ids and coordinates
+A combining reader asks every attached source's `support` for the ids and coordinates
 the candidates from `select` carry, and a deletion or a newer coordinate version reported by *any*
 source — not necessarily the one that returned the candidate — can disqualify a record `select`
 returned. A source holding a NIP-09 deletion event, or a newer version of a replaceable or
@@ -240,9 +238,8 @@ assert_eq!(observed.relays().get(&relay), Some(&Some(observed_at)));
 
 ### Implement a minimal Source
 
-A `Source` answers `select` for ordinary scans and `support` for named lookups (including the
-ephemeral delivery path, which only ever calls `support`). This one holds a single record and
-answers both from it:
+A `Source` answers `select` for ordinary scans and `support` for named lookups, for every kind.
+This one holds a single record and answers both from it:
 
 ```rust
 use std::collections::BTreeMap;

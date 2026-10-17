@@ -583,6 +583,13 @@ explanations of the other three proposals:
 
 ## Event store
 
+- On 2026-10-17 the user asked: "Implement the plan in a fresh context. Treat the plan as the
+  source of user intent, re-read files as needed, and carry the work through implementation and
+  verification." The supplied plan, "Remove separate ephemeral-event handling", keeps ephemeral
+  records in ordinary Events and Subscriptions state and excludes signed and unsigned ephemeral
+  writes in the shared store before enqueueing. All submitted retired ids and existing reads remain
+  unchanged, including when every record is excluded. Physical adapters stay unchanged.
+
 - The event cache is its own area, with efficient indexing so it can serve a REQ such as `"#t":
   ['nostr']` (2026-09-03).
 - How stores are given to Fava when it is built, and the crate folders grouped by purpose, are in
@@ -731,6 +738,12 @@ explanations of the other three proposals:
 
 ## Events
 
+- On 2026-10-17 the user authorized the supplied "Remove separate ephemeral-event handling" plan
+  with "Treat the plan as the source of user intent". Ephemeral events use ordinary in-memory
+  records, queries, counts and snapshot notifications; remove the separate Occurrences API outright.
+  Same-id merging and notification coalescing use ordinary snapshot semantics, without an arrival
+  queue. The store alone excludes ephemeral writes. This replaces the occurrence-only design.
+
 - On 2026-10-13 the user said: "begin". It authorizes implementation of the approved event-core
   direction; it does not approve every illustrative method name or future cache integration.
 - Every event from a relay is validated on the way in, so a forged event never reaches anything, for
@@ -837,6 +850,10 @@ explanations of the other three proposals:
   are the user's own illustrative example, not chosen syntax.
 
 ## Subscriptions
+
+- On 2026-10-17 the user authorized the supplied "Remove separate ephemeral-event handling" plan
+  with "Treat the plan as the source of user intent". Subscriptions exposes ephemeral records through
+  its existing retained record-observation lifetime; remove its Occurrences wrapper with no alias.
 
 - On 2026-10-07, correcting a proposed publication-specific input:
 

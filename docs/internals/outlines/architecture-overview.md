@@ -41,8 +41,8 @@ separate things, and each gets its own short passage.
 
 Teaches Events as the sole owner of matching, replacement, deletion, expiry, counts and relay
 admission; the relay-fact map as the one provenance vocabulary, with an observed timestamp coming
-from an arriving event or from that relay's `OK` true; ephemeral events as occurrences rather than
-retained state; the cache as one contributor to a read.
+from an arriving event or from that relay's `OK` true; ephemeral events as ordinary retained
+records whose writes the shared cache runtime excludes; the cache as one contributor to a read.
 
 - Cross-crate trace: `subscribe` → observation + route → REQ → verification at the receiving
   connection → sink → drain → `Events::update` → wake → the app's bound records view.

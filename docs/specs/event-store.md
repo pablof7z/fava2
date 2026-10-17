@@ -657,6 +657,12 @@ stats/status, but no query, source or observer error path follows from them.
 This correction limits the proposed in-memory adapter to its LRU and supersedes the temporary
 2026-09-14 SQLite-only direction for that adapter. It does not change SQLite's own retention.
 
+> Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-17, current conversation. The user authorized the supplied "Remove separate ephemeral-event
+handling" plan. It places ephemeral write eligibility in the shared store runtime and preserves
+reads and all retirements; it does not change physical storage adapters.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -667,6 +673,11 @@ The user decided these; master does not do them.
   ([Fava](fava.md#requested-not-met-by-master)).
 
 ## Assumptions
+
+- A35. **Ephemeral write eligibility (2026-10-17).** `EventStore::persist` removes signed and
+  unsigned records whose kind `is_ephemeral()` before enqueueing. It preserves the retired-id set
+  unchanged, even when no records remain. Reads, adapters, worker ordering and error handling stay
+  unchanged. No signature check, read filter, cleanup or migration is added.
 
 - A1. SQLite is the only engine, pinned as `rusqlite` 0.40.2 with its bundled SQLite 3.53.2. The
   user asked for "the latest"; the exact pin is the agent's.
@@ -771,7 +782,8 @@ The user decided these; master does not do them.
   `read_named` contributes empty data/support and increments only its own `EventStoreStatus` failure
   count. It queues Events-selected full records and retired ids in order; a failed write skips that
   command's retirements. The runtime does not forward `count`, expose a physical error through an
-  event read, or decide replacement, deletion, visibility, trust or eligibility.
+  event read, or decide replacement, deletion, visibility or trust. Ephemeral write eligibility
+  is owned by this runtime (A35).
 - A31. **Cache-read implementation decision (2026-10-14).** One `EventStore::read` first obtains
   candidates and then their named support. If either physical call fails, its entire cache
   contribution is empty and only the store status changes. This is separate from the infallible
@@ -808,6 +820,10 @@ backend has no worker or observation policy.
 and has one background writer for `write` then `remove`; the cache owner's status counts physical
 read and write failures. It gives neither queries nor observations a failure path. `count` remains
 an adapter operation and is not proxied by the runtime.
+
+Before enqueueing `persist` work, the runtime excludes every ephemeral-kind record (20000–29999),
+whether signed or unsigned, while keeping every submitted retired id. A batch filtered down to no
+records still executes its removals. Reads return existing physical records unchanged.
 
 The runtime's complete cache read is candidate records plus their support as one contribution. A
 failure in either physical read contributes neither part, so partially-read cache data never reaches

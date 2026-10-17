@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fava_event_model::EventRecord;
-use fava_events::{Events, Observation, Occurrences as EventOccurrences};
+use fava_events::{Events, Observation};
 use fava_live::{Changes, Level, Live, Value};
 use fava_relay::{Relay, Req, ReqProgress};
 use fava_routing::{Route, RouteRequest, Routing};
@@ -329,12 +329,6 @@ impl Subscription {
             .records()
             .retain_registration(Arc::clone(&self.owner))
     }
-    pub fn occurrences(&self) -> Occurrences {
-        Occurrences {
-            occurrences: self.owner.observation.occurrences(),
-            _owner: Arc::clone(&self.owner),
-        }
-    }
     /// The current relay demands. A live request or route update replaces this
     /// value before releasing displaced REQs, so consumers can resample it.
     pub fn demands(&self) -> Live<Arc<[Demand]>> {
@@ -392,22 +386,6 @@ impl Subscription {
             resume: wait_for_resume,
         });
         (wait_for_reached, resume)
-    }
-}
-
-/// Transient matching records that retain the subscription until dropped.
-pub struct Occurrences {
-    occurrences: EventOccurrences,
-    _owner: Arc<SubscriptionOwner>,
-}
-
-impl Occurrences {
-    pub fn next(&self) -> Option<EventRecord> {
-        self.occurrences.next()
-    }
-
-    pub fn changes(&self) -> Changes {
-        self.occurrences.changes()
     }
 }
 
@@ -528,7 +506,8 @@ mod tests {
             session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(writes)),
-                    incoming: received,                })
+                    incoming: received,
+                })
                 .is_ok()
         );
         (written, incoming)
@@ -761,10 +740,11 @@ mod tests {
     #[test]
     fn records_keep_the_subscription_open_after_its_handle_drops() {
         let events = Events::new(None);
-        let subscriptions =
-            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| {
-                unreachable!("scope has no relay demand")
-            }));
+        let subscriptions = Subscriptions::new(
+            events.clone(),
+            Routing::new(),
+            Arc::new(|_, _| unreachable!("scope has no relay demand")),
+        );
         let subscription = subscriptions.subscribe(
             nostr::prelude::Filter::new().kind(Kind::TextNote),
             ResolvedScope::from(Scope {
@@ -792,12 +772,13 @@ mod tests {
     }
 
     #[test]
-    fn occurrences_keep_the_subscription_open_after_its_handle_drops() {
+    fn ephemeral_records_keep_the_subscription_open_after_its_handle_drops() {
         let events = Events::new(None);
-        let subscriptions =
-            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| {
-                unreachable!("scope has no relay demand")
-            }));
+        let subscriptions = Subscriptions::new(
+            events.clone(),
+            Routing::new(),
+            Arc::new(|_, _| unreachable!("scope has no relay demand")),
+        );
         let subscription = subscriptions.subscribe(
             nostr::prelude::Filter::new().kind(Kind::Custom(20_001)),
             ResolvedScope::from(Scope {
@@ -808,7 +789,8 @@ mod tests {
                 ..Default::default()
             }),
         );
-        let occurrences = subscription.occurrences();
+        let records = subscription.records();
+        let revision = records.revision();
         drop(subscription);
 
         let event: Event = EventBuilder::new(Kind::Custom(20_001), "transient")
@@ -818,16 +800,18 @@ mod tests {
         let record = EventRecord::new(Arc::new(event), BTreeMap::new());
         events.update(record.clone());
 
-        assert_eq!(occurrences.next(), Some(record));
+        assert!(records.revision() > revision);
+        assert_eq!(records.snapshot().as_ref().as_ref(), &[record]);
     }
 
     #[tokio::test]
     async fn live_request_refilters_the_held_observation() {
         let events = Events::new(None);
-        let subscriptions =
-            Subscriptions::new(events.clone(), Routing::new(), Arc::new(|_, _| {
-                unreachable!("scope has no relay demand")
-            }));
+        let subscriptions = Subscriptions::new(
+            events.clone(),
+            Routing::new(),
+            Arc::new(|_, _| unreachable!("scope has no relay demand")),
+        );
         let inputs = Value::new(vec![nostr::prelude::Filter::new().kind(Kind::TextNote)]);
         let subscription = subscriptions.subscribe(
             Request::live(inputs.live()),
@@ -857,5 +841,4 @@ mod tests {
 
         assert_eq!(records.snapshot().as_ref().as_ref(), &[record]);
     }
-
 }

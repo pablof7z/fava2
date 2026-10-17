@@ -818,7 +818,18 @@ live observer keeps receiving source observations and ordinary coordinate replac
 faster path, an example, not a measured guarantee) delivers first. This rules out one candidate
 design for A31's reconciliation; it does not by itself choose the source-neutral input contract.
 
+> Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-17, current conversation. The user authorized the supplied "Remove separate ephemeral-event
+handling" plan: ordinary record snapshots and their retained subscription lifetime also cover
+ephemeral records; the separate occurrence wrapper is removed.
+
 ## Assumptions
+
+- A32. **Ordinary ephemeral observations (2026-10-17).** Subscriptions presents every kind through
+  `records()` and the record level in `current()`. An extracted record view retains the existing
+  subscription owner, including its Events observation and relay demand. No separate ephemeral
+  lifetime or queue remains. This supersedes A18's never-current ephemeral behavior.
 
 - A28. **Restored thin-subscription decision (2026-10-14).** One subscription owns one Events
   observation, its current request inputs, its retained route, and its retained relay request
@@ -831,7 +842,7 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
   already-armed progress cursor plus frozen progress level under that subscription's transition
   lock. Consumer predicates and waits run only after the lock is released, so they cannot combine
   records and demands from different applied transitions or miss progress after the frozen read.
-  Derived records, occurrences and the outer demands observation retain that whole owner until
+  Derived records and the outer demands observation retain that whole owner until
   the final outer handle releases it. A cloned demand progress observation retains only its
   individual REQ, not the subscription owner, route or Events observation. A CLOSED REQ remains
   its own progress result while a still-open route keeps discovering other relay demand. Relay
@@ -924,8 +935,8 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
   words had Publications send each new publication to `Events::accept` before its signature
   arrives, and the 2026-09-19 agreement does not say which path.
 - A18. Replacement, deletion (NIP-09) and expiry (NIP-40) apply to the whole level, queued
-  publications included; an expired record leaves every open read as a removal. An incoming
-  ephemeral event held by neither owner may reach reads already open but is never current state.
+  publications included; an expired record leaves every open read. Ephemeral records use this same
+  current-state path (A32).
 - A19. A filter's NIP-50 `search` field is silently set to `None` when any of the four reads
   opens (`Subscriptions::open`), so no app read searches and none is refused. This is the one
   place it is cleared, because `nostr::Filter` carries the field. The store's suite and benchmark
@@ -1061,7 +1072,7 @@ open observations is indexed by id, author, kind and tag values ([Events](events
 
 ### Release
 
-A subscription owner lives while its `Subscription`, records, occurrences or outer demands
+A subscription owner lives while its `Subscription`, records or outer demands
 observation is held. The final outer-owner drop releases its owner-held REQ handles and drops its
 route immediately; a cloned demand progress observation retains only that individual REQ. A relay
 connection closes when nothing else holds it (A21).

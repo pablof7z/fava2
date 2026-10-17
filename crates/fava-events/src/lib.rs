@@ -2,7 +2,7 @@
 #![doc = include_str!("../README.md")]
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use fava_event_model::{
     Event, EventRecord, Names, Source, Supporting, deletes, expired, matches_filter, supersedes,
 };
 use fava_event_store::{CacheRead, EventCache};
-use fava_live::{Changes, Live, Value};
+use fava_live::{Live, Value};
 use nostr::prelude::{Coordinate, EventId, Filter, Kind, RelayUrl, Timestamp};
 
 /// The owner of useful-event selection across all event sources.
@@ -110,10 +110,6 @@ impl Events {
             .changes
             .lock()
             .expect("event changes lock poisoned");
-        if record.event().kind.is_ephemeral() {
-            self.deliver_occurrence(record);
-            return;
-        }
         let sources = self.sources();
         let support = sources_support(&sources, &names_for(record.event()));
         let update = {
@@ -239,8 +235,6 @@ impl Events {
             admitted_relays: Mutex::new(admitted_relays),
             cached: Mutex::new(cached),
             records: Value::new(Arc::from([])),
-            occurrences: Mutex::new(VecDeque::new()),
-            occurrence_changes: Value::new(()),
         });
         let _changes = self
             .inner
@@ -323,26 +317,6 @@ impl Events {
             && !retired.is_empty()
         {
             cache.persist(Vec::new(), retired);
-        }
-    }
-
-    fn deliver_occurrence(&self, record: EventRecord) {
-        let sources = self.sources();
-        let support = sources_support(&sources, &names_for(record.event()));
-        let mut record = record;
-        merge_support_record(&mut record, &support);
-        let observations = self.observations();
-        for observation in observations {
-            let (filters, _, admitted_relays) = observation.selection();
-            if matches_any(record.event(), &filters) && admitted(&record, admitted_relays.as_ref())
-            {
-                observation
-                    .occurrences
-                    .lock()
-                    .expect("observation occurrences lock poisoned")
-                    .push_back(record.clone());
-                let _ = observation.occurrence_changes.set(());
-            }
         }
     }
 
@@ -451,20 +425,11 @@ struct ObservationInner {
     admitted_relays: Mutex<Option<BTreeSet<RelayUrl>>>,
     cached: Mutex<Retained>,
     records: Value<Arc<[EventRecord]>>,
-    occurrences: Mutex<VecDeque<EventRecord>>,
-    occurrence_changes: Value<()>,
 }
 
 impl Observation {
     pub fn records(&self) -> Live<Arc<[EventRecord]>> {
         self.inner.records.live()
-    }
-
-    /// Drains transient matching events that never enter the retained selection.
-    pub fn occurrences(&self) -> Occurrences {
-        Occurrences {
-            inner: Arc::clone(&self.inner),
-        }
     }
 
     pub fn refilter(
@@ -508,29 +473,9 @@ impl Observation {
     }
 }
 
-/// The transient matching events of one observation.
-pub struct Occurrences {
-    inner: Arc<ObservationInner>,
-}
-
-impl Occurrences {
-    pub fn next(&self) -> Option<EventRecord> {
-        self.inner
-            .occurrences
-            .lock()
-            .expect("observation occurrences lock poisoned")
-            .pop_front()
-    }
-
-    pub fn changes(&self) -> Changes {
-        self.inner.occurrence_changes.live().changes()
-    }
-}
-
 impl ObservationInner {
     fn close(&self) {
         self.records.close();
-        self.occurrence_changes.close();
     }
     fn selection(&self) -> (Vec<Filter>, Retained, Option<BTreeSet<RelayUrl>>) {
         let filters = self
@@ -825,9 +770,6 @@ fn select(
     let mut deletions = Vec::new();
 
     for candidate in candidates {
-        if candidate.event().kind.is_ephemeral() {
-            continue;
-        }
         if candidate.event().kind == Kind::EventDeletion {
             deletions.push(Arc::clone(candidate.event()));
         }
@@ -1436,7 +1378,7 @@ mod tests {
     }
 
     #[test]
-    fn scope_admission_uses_combined_relay_facts_for_records_and_occurrences() {
+    fn scope_admission_uses_combined_relay_facts_for_records() {
         struct RelayFact {
             id: EventId,
             relay: RelayUrl,
@@ -1507,7 +1449,10 @@ mod tests {
             BTreeMap::from([(admitted_relay, None)]),
         );
         events.update(transient.clone());
-        assert_eq!(observation.occurrences().next(), Some(transient));
+        assert_eq!(
+            observation.records().snapshot().as_ref().as_ref(),
+            &[transient]
+        );
     }
 
     #[test]
@@ -1756,26 +1701,111 @@ mod tests {
     }
 
     #[test]
-    fn ephemeral_events_are_occurrences_not_retained_records() {
+    fn source_ephemerals_are_selected_merged_deleted_and_expired_normally() {
+        struct Records(Vec<EventRecord>);
+
+        impl Source for Records {
+            fn select(&self, filters: &[Filter]) -> Vec<EventRecord> {
+                self.0
+                    .iter()
+                    .filter(|record| matches_any(record.event(), filters))
+                    .cloned()
+                    .collect()
+            }
+
+            fn support(&self, _: &Names) -> Supporting {
+                Supporting::default()
+            }
+        }
+
+        let keys = Keys::generate();
+        let sourced = record(event(&keys, Kind::Custom(20_001), 1), None);
+        let expired = record(
+            event_with_tags(
+                &keys,
+                Kind::Custom(20_002),
+                2,
+                [Tag::expiration(Timestamp::from_secs(1))],
+            ),
+            None,
+        );
         let events = Events::new(None);
+        events.add_source(Arc::new(Records(vec![sourced.clone(), expired])));
+        let observation =
+            events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
+        assert_eq!(
+            observation.records().snapshot().as_ref().as_ref(),
+            std::slice::from_ref(&sourced)
+        );
+        assert_eq!(
+            events.query(&[Filter::new()], false, None),
+            vec![sourced.clone()]
+        );
+        assert_eq!(events.count(&[Filter::new()], false, None), 1);
+
+        let observed = record(
+            sourced.event().as_ref().clone(),
+            Some(Timestamp::from_secs(10)),
+        );
+        events.update(observed.clone());
+        events.update(observed.clone());
+        assert_eq!(
+            events.query(&[Filter::new()], false, None),
+            vec![observed.clone()]
+        );
+        assert_eq!(
+            observation.records().snapshot().as_ref().as_ref(),
+            &[observed]
+        );
+        assert_eq!(events.count(&[Filter::new()], false, None), 1);
+
+        let deletion = record(
+            event_with_tags(&keys, Kind::EventDeletion, 3, [Tag::event(sourced.id())]),
+            None,
+        );
+        events.update(deletion);
+        assert!(observation.records().snapshot().is_empty());
+        events.update(sourced);
+        assert!(observation.records().snapshot().is_empty());
+        assert_eq!(
+            events.count(&[Filter::new().kind(Kind::Custom(20_001))], false, None),
+            0
+        );
+    }
+
+    #[test]
+    fn ephemeral_events_are_ordinary_retained_records() {
+        let (operations, received) = mpsc::channel();
+        let events = Events::new(Some(Arc::new(EventStore::new(RecordingBackend {
+            operations,
+        }))));
         let observation =
             events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
         let ephemeral = record(event(&Keys::generate(), Kind::Custom(20_001), 1), None);
 
         events.update(ephemeral.clone());
 
-        assert!(
-            events
-                .query(&[Filter::new().kind(Kind::Custom(20_001))], false, None)
-                .is_empty()
+        assert_eq!(
+            events.query(&[Filter::new().kind(Kind::Custom(20_001))], false, None),
+            vec![ephemeral.clone()]
         );
-        assert!(observation.records().snapshot().is_empty());
-        assert_eq!(observation.occurrences().next(), Some(ephemeral));
-        assert_eq!(observation.occurrences().next(), None);
+        assert_eq!(events.count(&[Filter::new()], false, None), 1);
+        assert_eq!(
+            observation.records().snapshot().as_ref().as_ref(),
+            &[ephemeral]
+        );
+
+        // An acknowledged later write also proves the ephemeral update was not written.
+        let marker = record(event(&Keys::generate(), Kind::TextNote, 2), None);
+        events.update(marker.clone());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            CacheOperation::Write(vec![marker])
+        );
     }
 
     #[test]
-    fn occurrence_admission_combines_intended_and_observed_source_relays() {
+    fn ephemeral_admission_combines_intended_and_observed_source_relays() {
         struct EphemeralFacts {
             record: EventRecord,
         }
@@ -1830,38 +1860,45 @@ mod tests {
         events.update(incoming);
 
         assert_eq!(
-            intended_observation.occurrences().next(),
-            Some(sourced.clone())
+            intended_observation.records().snapshot().as_ref().as_ref(),
+            std::slice::from_ref(&sourced)
         );
-        assert_eq!(observed_observation.occurrences().next(), Some(sourced));
-        assert!(
-            events
-                .query(&[Filter::new().kind(Kind::Custom(20_001))], false, None)
-                .is_empty()
+        assert_eq!(
+            observed_observation.records().snapshot().as_ref().as_ref(),
+            std::slice::from_ref(&sourced)
+        );
+        assert_eq!(
+            events.query(&[Filter::new().kind(Kind::Custom(20_001))], false, None),
+            vec![sourced]
         );
     }
 
-    #[test]
-    fn expiry_refreshes_open_records_without_a_later_update() {
+    #[tokio::test]
+    async fn expiry_refreshes_open_ephemeral_records_without_a_later_update() {
         let events = Events::new(None);
         let expiration = Timestamp::from_secs(Timestamp::now().as_secs() + 1);
         let record = record(
             event_with_tags(
                 &Keys::generate(),
-                Kind::TextNote,
+                Kind::Custom(20_001),
                 1,
                 [Tag::expiration(expiration)],
             ),
             None,
         );
         events.update(record);
-        let observation = events.observe(vec![Filter::new().kind(Kind::TextNote)], false, None);
+        let observation =
+            events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
         let records = observation.records();
-        let revision = records.revision();
+        let mut changes = records.changes();
 
-        std::thread::sleep(Duration::from_secs(3));
-
-        assert!(records.revision() > revision);
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while !records.snapshot().is_empty() {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
         assert!(records.snapshot().is_empty());
     }
 
@@ -1930,5 +1967,4 @@ mod tests {
         assert_eq!(records.revision(), revision + 1);
         assert!(records.snapshot().is_empty());
     }
-
 }

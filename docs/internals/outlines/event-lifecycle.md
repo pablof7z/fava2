@@ -63,20 +63,20 @@ causes, not just that fact, so the old body can't resurface later.
 - Example: two filters sharing one `query` call, each with its own `limit`, showing reduction
   and admission run once while each filter's limit is still applied independently.
 
-## 4. Ephemeral events: delivered, never retained
+## 4. Ephemeral events: ordinary records, excluded cache writes
 
-Teaches: an ephemeral record never touches direct state, §3's reduction, or the cache; its
-pre-match support comes only from added `Source`s. A match is cloned into each qualifying
-observation's own queue; an arrival matching no observation is discarded outright.
+Teaches: ephemeral records use direct state and §3's ordinary reduction, queries, counts and
+observation snapshots. The shared `EventStore::persist` runtime excludes their writes before
+enqueueing, preserving all retirements. Reads and physical adapters remain unchanged.
 
 - Example: an id two sources know differently (one intended, one observed) qualifying two
   differently-admitting observations the same way §3's admission treats a retained record.
-- Note: closing an observation stops its wakes but leaves an already-queued occurrence still
-  poppable through `next()`.
+- Note: same-id records merge and notifications may coalesce; closing an observation leaves its
+  final snapshot readable.
 
 ## 5. What makes an observation recompute
 
-Teaches: four things trigger a full recompute of every open observation — any non-ephemeral
+Teaches: four things trigger a full recompute of every open observation — any
 `update` (admitted or not), `add_source`, opening or refiltering an observation, and the
 expiry worker — each one unconditionally, so a wake can fire on unchanged content.
 Registering an observation and taking its one initial selection happen under one gate: an
@@ -115,8 +115,8 @@ retires and expires in place as later updates land.
 
 ## 7. Implementation status
 
-Built: §2–§3's candidate/support/admission pipeline, §4's occurrence queue, §5's registration
-gate and expiry worker.
+Built: §2–§3's candidate/support/admission pipeline, §4's ordinary records and cache-write
+exclusion, §5's registration gate and expiry worker.
 
 Open: the shape of a batched admission entrypoint and its error reporting; the cache's
 own-candidates-only support gap (§6).

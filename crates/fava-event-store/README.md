@@ -57,7 +57,8 @@ struct CacheRead {
 ordinary read-only source. `read` is the cache's one complete contribution to a selection:
 candidate records plus the support facts for them, as a single `CacheRead`. `persist` queues
 `fava-events`' already-decided records and retirements for physical storage; it does not report
-whether or when they land.
+whether or when they land. The shared `EventStore` runtime excludes ephemeral writes while keeping
+all retirements, including when no records remain.
 
 ### `EventStore<B>` — the concrete runtime
 
@@ -72,7 +73,10 @@ thread and failure counters, generic over any `B: StoreBackend + Clone + Send + 
   always asks with `names.ids` empty: candidate bodies and relay facts already came from the
   candidate read, so support only needs to supply what candidates cannot — deletion facts and the
   last-directed coordinate fact for the candidates' own coordinates.
-- `persist` only enqueues, over an unbounded channel, so it never blocks waiting for room or for the
+- `persist` removes ephemeral-kind records (20000–29999), signed or unsigned, before enqueueing.
+  It keeps all submitted retired ids unchanged; an ephemeral-only batch still executes removals.
+  Reads return existing backend records unchanged. It enqueues over an unbounded channel, so it
+  never blocks waiting for room or for the
   write to land: the call does not *wait* for the write to apply, but it also makes no promise that
   it returns *before* the write applies — the writer thread may already have applied it concurrently
   by the time `persist` returns. A dedicated, detached writer thread (spawned by `EventStore::new`,

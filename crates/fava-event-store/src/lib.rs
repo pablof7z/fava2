@@ -28,7 +28,7 @@ pub trait EventCache: Source {
     /// what candidates cannot: deletion facts and coordinate winners.
     fn read(&self, filters: &[Filter]) -> CacheRead;
 
-    /// Queues Events' already-decided records and retirements for physical storage.
+    /// Queues records eligible for caching and all submitted retirements.
     fn persist(&self, records: Vec<EventRecord>, retired: BTreeSet<EventId>);
 }
 
@@ -157,7 +157,8 @@ where
         CacheRead { records, support }
     }
 
-    fn persist(&self, records: Vec<EventRecord>, retired: BTreeSet<EventId>) {
+    fn persist(&self, mut records: Vec<EventRecord>, retired: BTreeSet<EventId>) {
+        records.retain(|record| !record.event().kind.is_ephemeral());
         let _ = self.sender.send(Write::Records { records, retired });
     }
 }
@@ -199,6 +200,125 @@ mod tests {
     }
 
     impl Error for Failed {}
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Operation {
+        Write(Vec<EventRecord>),
+        Remove(BTreeSet<EventId>),
+    }
+
+    #[derive(Clone)]
+    struct RecordingBackend {
+        operations: mpsc::Sender<Operation>,
+        seeded: Vec<EventRecord>,
+    }
+
+    impl StoreBackend for RecordingBackend {
+        type Error = std::convert::Infallible;
+
+        fn write(&self, records: &[EventRecord]) -> Result<(), Self::Error> {
+            self.operations
+                .send(Operation::Write(records.to_vec()))
+                .unwrap();
+            Ok(())
+        }
+
+        fn read(&self, _: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
+            Ok(self.seeded.clone())
+        }
+
+        fn read_named(&self, _: &Names) -> Result<Supporting, Self::Error> {
+            Ok(Supporting::default())
+        }
+
+        fn count(&self) -> Result<u64, Self::Error> {
+            Ok(self.seeded.len() as u64)
+        }
+
+        fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
+            Ok(self.seeded.iter().any(|record| record.id() == *id))
+        }
+
+        fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
+            self.operations
+                .send(Operation::Remove(ids.clone()))
+                .unwrap();
+            Ok(())
+        }
+    }
+
+    fn record(kind: u16, signed: bool) -> EventRecord {
+        let mut event: Event = EventBuilder::new(Kind::Custom(kind), "")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        if !signed {
+            event.sig = None;
+        }
+        EventRecord::new(Arc::new(event), BTreeMap::new())
+    }
+
+    #[test]
+    fn persist_filters_ephemeral_bodies_before_queueing_but_preserves_retirements() {
+        let (operations, received) = mpsc::channel();
+        let store = EventStore::new(RecordingBackend {
+            operations,
+            seeded: Vec::new(),
+        });
+        let records: Vec<_> = [19_999, 20_000, 29_999, 30_000]
+            .into_iter()
+            .flat_map(|kind| [record(kind, false), record(kind, true)])
+            .collect();
+        let retained = vec![
+            records[0].clone(),
+            records[1].clone(),
+            records[6].clone(),
+            records[7].clone(),
+        ];
+        let retired: BTreeSet<_> = records.iter().map(EventRecord::id).collect();
+        store.persist(records, retired.clone());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Operation::Write(retained)
+        );
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Operation::Remove(retired)
+        );
+
+        // The next acknowledged write is a barrier for both empty commands.
+        store.persist(
+            vec![record(20_000, false), record(29_999, true)],
+            BTreeSet::new(),
+        );
+        store.persist(Vec::new(), BTreeSet::new());
+        let marker = record(1, true);
+        store.persist(vec![marker.clone()], BTreeSet::new());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Operation::Write(vec![marker])
+        );
+
+        let ephemeral = record(20_001, true);
+        let retired = BTreeSet::from([ephemeral.id(), EventId::from_byte_array([42; 32])]);
+        store.persist(vec![ephemeral], retired.clone());
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Operation::Remove(retired)
+        );
+    }
+
+    #[test]
+    fn cache_reads_do_not_filter_preexisting_ephemeral_records() {
+        let (operations, _received) = mpsc::channel();
+        let seeded = vec![record(20_000, false), record(29_999, true)];
+        let store = EventStore::new(RecordingBackend {
+            operations,
+            seeded: seeded.clone(),
+        });
+        assert_eq!(store.select(&[Filter::new()]), seeded);
+        assert_eq!(store.read(&[Filter::new()]).records, seeded);
+    }
 
     #[derive(Clone)]
     struct FailingBackend;

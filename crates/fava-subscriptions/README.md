@@ -412,22 +412,21 @@ replaces its whole snapshot *before* a displaced `Req` is dropped, so a consumer
 `demands()` never observes a relay disappear from the list without a replacement already in place
 for it (when one was wanted).
 
-## Reading a `Subscription`: records, occurrences, demands, and `current()`
+## Reading a `Subscription`: records, demands, and `current()`
 
 ```text
 impl Subscription {
     fn records(&self) -> Live<Arc<[EventRecord]>>
-    fn occurrences(&self) -> Occurrences
     fn demands(&self) -> Live<Arc<[Demand]>>
     fn current(&self) -> (Level<Arc<[EventRecord]>>, Arc<[Demand]>, Vec<(Live<ReqProgress>, Level<ReqProgress>)>)
 }
 ```
 
 `records()` and `demands()` are the same kind of `Live` view `fava-events` and `fava-relay` already
-use; `occurrences()` drains ephemeral-kind matches once each, the same way `fava_events::Observation`
-does. `Subscription` is **not** `Clone`; each of these three accessors, every time it is called,
+use. Ephemeral-kind records use that same record snapshot. `Subscription` is **not** `Clone`;
+each of these two accessors, every time it is called,
 retains the `Subscription`'s underlying registration on its own via an internal reference count —
-so a caller can drop the `Subscription` value itself right after extracting a `Live`/`Occurrences`
+so a caller can drop the `Subscription` value itself right after extracting a `Live`
 from it, and the subscription (its observation and its relay demand) stays live for as long as that
 extracted handle is held. See "Lifetime: what keeps a subscription alive" below.
 
@@ -513,32 +512,16 @@ assert_eq!(frozen.value(), demands[0].progress.level().value());
 # }
 ```
 
-## Draining ephemeral occurrences
-
-```text
-impl Occurrences {
-    fn next(&self) -> Option<EventRecord>
-    fn changes(&self) -> Changes
-}
-```
-
-`Subscription::occurrences()` has the exact same contract as `fava_events::Observation::occurrences()`
-(see that crate's README for the full semantics: once-each delivery, no `Iterator` impl, a shared
-queue across every `Occurrences` handle taken from the same subscription, coalesced wakes that never
-drop a queued arrival). The only thing this crate adds is that an `Occurrences` taken here also
-retains the `Subscription`'s registration — including its relay demand — for as long as it is held,
-the same as `records()` and `demands()` do.
-
 ## Lifetime: what keeps a subscription alive
 
 `Subscription` has no `close()`/`stop()` method. A subscription's observation and relay demand stay
 open exactly as long as at least one handle that retains them is alive: the `Subscription` value
-itself, or any `Live`/`Occurrences` taken from `records()`, `demands()`, or `occurrences()`. Once
+itself, or any `Live` taken from `records()` or `demands()`. Once
 the *last* such handle drops, the subscription stops the same way an explicit stop would: its
 background live-refresh task (if the request or route can change) is aborted, every held `Req` is
 dropped (sending CLOSE to each relay that was connected), and the underlying `Events::Observation`
-is closed. A `Live`/`Occurrences` taken before that point keeps returning its last value and
-reports closure correctly afterward, the same as `fava-events`' own `Live`/`Occurrences` do.
+is closed. A cloned `Demand.progress` retains its individual REQ independently and may keep
+updating after the subscription releases it.
 
 ```rust
 # use std::collections::{BTreeMap, BTreeSet};

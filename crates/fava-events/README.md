@@ -1,7 +1,7 @@
 # fava-events
 
 Decides, for every incoming Nostr event, whether it's new, a better version of something already
-held, a deletion, or a throwaway (ephemeral) match — then feeds that decision to every open
+held, or a deletion — then feeds that decision to every open
 observation. Does no signature/id verification, makes no relay connections, and knows nothing about
 storage formats; relay facts and cached records just arrive as data.
 
@@ -13,8 +13,7 @@ storage formats; relay facts and cached records just arrive as data.
 - One optional cache, given once at construction. Reads are gated per call by `cache: bool`; writes
   happen on every admitted, useful record regardless of that flag.
 - Every open `Observation`. `close` ends its live signals (last snapshot stays readable) without
-  unregistering it; once the last `Observation`/`Occurrences` handle
-  retaining that registration drops, it's pruned on a later pass over observations (an `update`,
+  unregistering it; once the `Observation` drops, it's pruned on a later pass over observations (an `update`,
   `add_source`, a new `observe`, or an expiry sweep — not only an admitted update).
   Each also keeps its own cache snapshot, taken once at open/refilter and never reread after that
   (later updates/expiry can still shrink it or add deletion/newest-coordinate facts to it).
@@ -26,12 +25,8 @@ storage formats; relay facts and cached records just arrive as data.
 `Events` is a cheap `Clone` handle: an `Arc` to the state above, safe to hand a clone to another
 thread. `Observation` holds its own `Events` clone internally, so dropping every `Events` handle
 the caller holds does not stop the expiry thread while any `Observation` is still alive.
-`Observation` and `Occurrences` are **not** `Clone`, but both retain the same underlying
-registration: `observation.occurrences()` returns a fresh `Occurrences` each call, and every
-`Occurrences` taken from one `Observation` keeps that registration alive on its own (see Using it)
-and shares one underlying queue — draining through one handle drains it for every other handle too.
-A `Live` taken from `observation.records()`, or a `Changes` from `occurrences().changes()`, does
-**not** retain the registration; each holds its own independent state instead (see Live updates).
+`Observation` is **not** `Clone`. A `Live` taken from `observation.records()` does **not** retain
+the registration; it holds its own independent state instead (see Live updates).
 
 ## Live updates
 
@@ -44,13 +39,12 @@ A `Live` taken from `observation.records()`, or a `Changes` from `occurrences().
   "this selection's records changed." Opening an observation reads its cache snapshot before
   registering; a record admitted while that read is still in flight still lands in the first
   result.
-- `Observation::occurrences()` drains ephemeral-kind matches once each. Before matching one against
-  open observations, `Events` merges in whatever its attached sources know about that event id (no
-  cache read), then applies the same `admitted_relays` rule.
-- Dropping every `Observation`/`Occurrences` handle retaining a registration (see State) ends its
-  live signals, same as an explicit `close()`, as soon as that last handle's drop runs — `Events`
+- Ephemeral-kind events use ordinary retained records, queries, counts and snapshots. Same-id
+  records merge; wakes may coalesce. The cache runtime excludes their writes.
+- Dropping the `Observation` ends its
+  live signals, same as an explicit `close()`, as soon as its drop runs — `Events`
   only notices and prunes the dead weak entry later, on its next pass over observations. A `Live`
-  taken from `records()`, or a `Changes` from `occurrences().changes()`, keeps working after that:
+  taken from `records()` keeps working after that:
   each holds its own state independent of the registration, so it keeps returning its last value
   and correctly reports closure; it simply never wakes again, since nothing is left to produce a
   later one.
@@ -100,15 +94,10 @@ impl Events {
 
 impl Observation {
     fn records(&self) -> Live<Arc<[EventRecord]>>
-    fn occurrences(&self) -> Occurrences
     fn refilter(&self, filters: Vec<Filter>, cache: bool, admitted_relays: Option<BTreeSet<RelayUrl>>)
     fn close(&self)
 }
 
-impl Occurrences {
-    fn next(&self) -> Option<EventRecord>
-    fn changes(&self) -> Changes
-}
 ```
 
 No method here returns a `Result` today; a failed cache read contributes no facts rather than an
@@ -142,8 +131,8 @@ Cache types (`fava-event-store`):
   `fava-event-store`'s own README.
 - `CacheRead` — one cache read's `records: Vec<EventRecord>` and `support: Supporting`.
 
-Live values (`fava-live`): `Observation::records()` returns a `Live<Arc<[EventRecord]>>` and
-`Occurrences::changes()` returns a `Changes`; `snapshot()`, `changes()`/`changed()` and `Closed` are
+Live values (`fava-live`): `Observation::records()` returns a `Live<Arc<[EventRecord]>>`;
+`snapshot()`, `changes()`/`changed()` and `Closed` are
 that crate's contract, used here as shown below.
 
 ## Using it
@@ -237,8 +226,7 @@ assert_eq!(events.query(&[filter.limit(1)], false, None).len(), 1);
 `add_source` folds a read-only `Source` into every selection, query and observation alike, with no
 `cache` flag to gate it. `support()` returns the body/relay facts it knows for any id in
 `names.ids`, the newest-coordinate fact for any address in `names.addresses` it has an opinion on,
-and any deletion facts it knows; ephemeral delivery calls `support` without ever calling `select`
-(see Live updates), so this is a source's only path to contribute there. This one tracks a single
+and any deletion facts it knows. Every kind uses these same source operations. This one tracks a single
 non-replaceable record, so it has no coordinate/deletion fact to add; a source over a
 replaceable/addressable kind also supplies that coordinate's `newest` fact.
 
@@ -319,13 +307,10 @@ assert_eq!(kept.len(), 1);
 assert_eq!(live.level().value().len(), 1); // borrows the slice without taking a snapshot
 ```
 
-### Drain ephemeral occurrences
+### Observe ephemeral records
 
-An ephemeral-kind record never joins the retained selection; it is delivered once, through
-`occurrences()`, to every observation whose filters and `admitted_relays` match it at that moment.
-`Occurrences` has no `Iterator` impl; drain it with `next()` until `None`. Its queue is shared by
-every `Occurrences` taken from the same `Observation`, and a coalesced wake never drops a queued
-arrival.
+Ephemeral-kind records join the same retained selection as every other kind. Repeated updates
+merge by id, and a coalesced wake means to read the latest snapshot.
 
 ```rust
 # use std::sync::Arc;
@@ -344,21 +329,17 @@ arrival.
 let events = Events::new(None);
 let observation = events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
 
-let occurrences = observation.occurrences();
-let mut changes = occurrences.changes(); // arm before the arrivals below
+let records = observation.records();
+let mut changes = records.changes(); // arm before the updates below
 
-events.update(custom(&keys)); // two arrivals; their wakes may coalesce into one
-events.update(custom(&keys));
+let record = custom(&keys);
+events.update(record.clone()); // same id; wakes may coalesce
+events.update(record.clone());
 
 changes.changed().await?;
 
-let shared = observation.occurrences(); // a second handle, same underlying queue
-let mut drained = Vec::new();
-while let Some(occurrence) = shared.next() {
-    drained.push(occurrence);
-}
-assert_eq!(drained.len(), 2); // both arrivals survived the coalesced wake
-assert_eq!(occurrences.next(), None); // the first handle sees the same, now-empty queue
+assert_eq!(records.snapshot().as_ref().as_ref(), &[record]);
+assert_eq!(events.count(&[Filter::new()], false, None), 1);
 # Ok(())
 # }
 ```
@@ -368,8 +349,9 @@ assert_eq!(occurrences.next(), None); // the first handle sees the same, now-emp
 `Events::new` takes an optional `EventCache`; `fava_event_store::EventStore` builds one over any
 `StoreBackend` — `fava-event-store-sqlite`'s `SqliteStoreBackend` is a real, production one (see
 that crate's own README for its contract; only `Events`' own use of it is shown here). Writes reach
-the backend on every admitted record regardless of the `cache` flag on calls — only reads are
-gated by it — asynchronously, on the worker thread `EventStore::new` starts.
+the backend for every admitted non-ephemeral record regardless of the `cache` flag on calls — only
+reads are gated by it. The store filters ephemeral writes before enqueueing; its worker applies the
+remaining records and every submitted retirement asynchronously.
 
 ```rust
 # use std::sync::Arc;
@@ -450,27 +432,5 @@ drop(observation); // the only handle to this registration
 
 assert!(live.snapshot().is_empty()); // still readable: its own state, not borrowed
 assert!(live.is_closed()); // closed once nothing was left to produce a later value
-```
-
-An `Occurrences` taken from the same `Observation` is different: it retains the registration
-itself, so dropping the `Observation` alone does not end it.
-
-```rust
-# use std::sync::Arc;
-# use fava_event_model::{Event, EventRecord};
-# use fava_events::Events;
-# use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
-# let keys = Keys::generate();
-# let signed: nostr::prelude::Event =
-#     EventBuilder::new(Kind::Custom(20_001), "").finalize(&keys).unwrap();
-# let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
-let events = Events::new(None);
-let observation = events.observe(vec![Filter::new().kind(Kind::Custom(20_001))], false, None);
-let occurrences = observation.occurrences(); // retains the same registration as `observation`
-
-drop(observation); // `occurrences` keeps the registration alive on its own
-
-events.update(record.clone()); // only delivered if the registration is still live
-assert_eq!(occurrences.next(), Some(record));
 ```
 
